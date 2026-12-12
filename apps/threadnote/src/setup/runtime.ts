@@ -30,7 +30,7 @@ import {runInitManifest, runSeed} from '../seeding.js';
 import type {DoctorCheck} from '../types.js';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {expandPath} from '@threadnote/platform/paths';
-import {readFileIfExists, resolveRepoName} from '../utils.js';
+import {isFile, readFileIfExists, resolveRepoName} from '../utils.js';
 import {
   SETUP_MAX_DURATION_MILLISECONDS,
   SetupOperationError,
@@ -431,7 +431,18 @@ interface SetupSourceEvidenceBrief {
     readonly graph: {readonly complete: boolean};
     readonly omissions: {readonly graphCards: number; readonly graphContracts: number};
   };
-  readonly graph: {readonly cards: readonly unknown[]; readonly contracts: readonly unknown[]};
+  readonly graph: {
+    readonly cards: readonly {
+      readonly ref?: string;
+      readonly symbol?: {
+        readonly kind?: string;
+        readonly line?: number;
+        readonly path?: string;
+        readonly qualifiedName?: string;
+      };
+    }[];
+    readonly contracts: readonly unknown[];
+  };
   readonly output?: {readonly truncated: boolean};
   readonly scope: {
     readonly freshness: string;
@@ -450,6 +461,8 @@ interface SetupGraphLocatorEvidence {
 }
 
 export interface SetupSourceVerificationDependencies<Requirements = never> {
+  /** Repository-relative guidance file (README.md, AGENTS.md or CLAUDE.md) that anchors the orientation brief. */
+  readonly guidanceAnchor?: (projectRoot: string) => Effect.Effect<string | undefined, unknown, Requirements>;
   readonly compileFinal: (
     request: ContextBriefRequestV1,
   ) => Effect.Effect<SetupSourceVerificationBrief, unknown, Requirements>;
@@ -471,17 +484,28 @@ export const verifySetupSourceVerificationWith = Effect.fn('setup.verifySourceVe
       message: 'Final Context Brief did not contain stable, fresh, complete source evidence for the setup repository.',
     });
   }
-  const locator = yield* dependencies.graphLocator(setupContextBriefRequest(projectRoot, task, project));
-  const anchor = setupContextBriefAnchor(locator);
-  if (anchor === undefined) {
-    return yield* SetupOperationError.make({
-      message: 'Final Context Brief did not contain stable, fresh, complete source evidence for the setup repository.',
-    });
+  const compileAt = (anchor: string) =>
+    dependencies.compileFinal(setupContextBriefRequest(projectRoot, task, project, anchor));
+  // The verification task is an orientation task, so the repository guidance file is its best anchor. The first
+  // graph card anchors a repository without one, or one whose guidance file is not graph evidence.
+  const guidance =
+    dependencies.guidanceAnchor === undefined ? undefined : yield* dependencies.guidanceAnchor(projectRoot);
+  let compiled = guidance === undefined ? undefined : yield* compileAt(guidance);
+  if (compiled === undefined || !setupBriefIsSourceVerified(compiled.structuredContent)) {
+    const anchor = setupContextBriefAnchor(
+      yield* dependencies.graphLocator(setupContextBriefRequest(projectRoot, task, project)),
+    );
+    if (anchor === undefined) {
+      return yield* SetupOperationError.make({
+        message:
+          'Final Context Brief did not contain stable, fresh, complete source evidence for the setup repository.',
+      });
+    }
+    compiled = yield* compileAt(anchor);
   }
-  const projected = yield* dependencies.compileFinal(setupContextBriefRequest(projectRoot, task, project, anchor));
   const completedAt = yield* Clock.currentTimeMillis;
   const sourceHashAfter = yield* dependencies.sourceHash(projectRoot);
-  const brief = projected.structuredContent;
+  const brief = compiled.structuredContent;
   if (!setupBriefIsSourceVerified(brief) || sourceHashBefore !== sourceHashAfter) {
     return yield* SetupOperationError.make({
       message: 'Final Context Brief did not contain stable, fresh, complete source evidence for the setup repository.',
@@ -499,7 +523,7 @@ export const verifySetupSourceVerificationWith = Effect.fn('setup.verifySourceVe
     sourceVerified: true,
   };
   return {
-    finalOutput: projected.text,
+    finalOutput: setupContextBriefSummary(brief),
     ownership: 'preexisting',
     status: 'verified',
     verification,
@@ -515,6 +539,7 @@ const verifyContextBrief = Effect.fn('setup.verifyContextBrief')(function* (
     {
       compileFinal: request => compileSetupSourceVerificationBrief(config, request),
       graphLocator: request => retrieveContextBriefGraphEvidence(config, planContextBrief(request).graph),
+      guidanceAnchor: setupGuidanceAnchor,
       resolveProject: resolveRepoName,
       sourceHash: setupRepositorySourceHash,
     },
@@ -522,6 +547,26 @@ const verifyContextBrief = Effect.fn('setup.verifyContextBrief')(function* (
     task,
   );
 });
+
+const SETUP_GUIDANCE_FILES = ['README.md', 'AGENTS.md', 'CLAUDE.md'] as const;
+
+const setupGuidanceAnchor = Effect.fn('setup.guidanceAnchor')(function* (projectRoot: string) {
+  const path = yield* Path.Path;
+  for (const name of SETUP_GUIDANCE_FILES) if (yield* isFile(path.join(projectRoot, name))) return name;
+  return undefined;
+});
+
+/** Short human summary of the structured setup brief: the verified counts and the top graph evidence. */
+export function setupContextBriefSummary(brief: SetupSourceEvidenceBrief): string {
+  const cards = brief.graph.cards.length;
+  const header = `Context Brief verified: ${brief.scope.freshness} source, ${cards} graph ${cards === 1 ? 'card' : 'cards'}.`;
+  const symbol = brief.graph.cards[0]?.symbol;
+  if (symbol?.path === undefined) return header;
+  const line = symbol.line === undefined ? '' : `:${symbol.line}`;
+  const name = symbol.qualifiedName;
+  const label = name === undefined ? '' : ` (${symbol.kind === undefined ? name : `${symbol.kind} ${name}`})`;
+  return `${header}\nTop evidence: ${symbol.path}${line}${label}.`;
+}
 
 export function setupContextBriefRequest(
   projectRoot: string,
