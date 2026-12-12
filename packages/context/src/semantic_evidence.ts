@@ -54,10 +54,12 @@ export function compactSemanticContextKnowledge(
   options: {readonly omitFollowUps?: boolean; readonly omitCitationDetails?: boolean} = {},
 ): SemanticContextKnowledgeV1 {
   const brief = knowledge.brief;
-  if (!brief || ((brief.activeHandoffs?.length ?? 0) === 0 && (brief.durableDecisions?.length ?? 0) === 0))
-    return knowledge;
+  if (!brief) return knowledge;
   const graph = brief.graph;
+  // A brief with only graph content keeps its graph; trimSemanticContextGraph shortens it card by card.
+  const hasMemory = (brief.activeHandoffs?.length ?? 0) > 0 || (brief.durableDecisions?.length ?? 0) > 0;
   const omitGraph =
+    hasMemory &&
     graph !== undefined &&
     ((graph.cards?.length ?? 0) > 0 ||
       (graph.contracts?.length ?? 0) > 0 ||
@@ -124,6 +126,49 @@ export function compactSemanticContextKnowledge(
           ...(omitCitations && keptIssues.length < issues.length
             ? {stalenessAndConflicts: (omissions?.stalenessAndConflicts ?? 0) + issues.length - keptIssues.length}
             : {}),
+        },
+      },
+    },
+    gaps: [...new Set([...knowledge.gaps, 'knowledge-output-budget-exhausted'])],
+  };
+}
+
+/**
+ * Keep the first `keepCards` graph cards and omit graph contracts, lexical hits and source excerpts. A brief with
+ * only graph content shrinks through this step, one card at a time, before the brief is dropped.
+ */
+export function trimSemanticContextGraph(
+  knowledge: SemanticContextKnowledgeV1,
+  keepCards: number,
+): SemanticContextKnowledgeV1 {
+  const brief = knowledge.brief;
+  const graph = brief?.graph;
+  if (!brief || !graph) return knowledge;
+  const cards = graph.cards ?? [];
+  const omittedCards = Math.max(0, cards.length - Math.max(0, keepCards));
+  const contracts = graph.contracts?.length ?? 0;
+  const lexical = graph.lexical?.length ?? 0;
+  const sources = graph.sources?.length ?? 0;
+  if (omittedCards === 0 && contracts === 0 && lexical === 0 && sources === 0) return knowledge;
+  const {answer: _answer, ...withoutDerivedAnswer} = brief;
+  const omissions = brief.output?.omissions;
+  return {
+    ...knowledge,
+    brief: {
+      ...withoutDerivedAnswer,
+      graph: {
+        ...(graph.continuation === undefined ? {} : {continuation: graph.continuation}),
+        cards: cards.slice(0, cards.length - omittedCards),
+      },
+      evidenceState: brief.evidenceState === 'sufficient' ? 'partial' : brief.evidenceState,
+      output: {
+        truncated: true,
+        omissions: {
+          ...omissions,
+          ...(omittedCards > 0 ? {graphCards: (omissions?.graphCards ?? 0) + omittedCards} : {}),
+          ...(contracts > 0 ? {graphContracts: (omissions?.graphContracts ?? 0) + contracts} : {}),
+          ...(lexical > 0 ? {lexicalHits: (omissions?.lexicalHits ?? 0) + lexical} : {}),
+          ...(sources > 0 ? {sourceExcerpts: (omissions?.sourceExcerpts ?? 0) + sources} : {}),
         },
       },
     },

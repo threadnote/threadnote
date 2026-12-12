@@ -17,7 +17,7 @@ import type {
   SemanticContextDefinitionGap,
   ContextBriefRequestV1,
 } from '@threadnote/context/types';
-import {compactSemanticContextKnowledge} from '@threadnote/context/compiler';
+import {compactSemanticContextKnowledge, trimSemanticContextGraph} from '@threadnote/context/compiler';
 import {compileSemanticContextKnowledge} from '../context_brief/index.js';
 import {
   ContextBriefNativeReadWorkers,
@@ -44,6 +44,7 @@ import {
   SemanticAgentReadOperation,
   semanticAgentQueryKey,
   semanticReadinessLimits,
+  SEMANTIC_CONTEXT_MAX_BUDGET_TOKENS,
 } from './agent_query_protocol.js';
 import {semanticHostSelection, semanticSetupGap} from './host_catalog.js';
 import {relativeFileBase, resolveProjectPath, resolveWorktreeRoot} from './worktree_root.js';
@@ -187,7 +188,10 @@ const executeSemanticAgentQueryWith = Effect.fn('semantic.agentQueryWith')(funct
   const operation = contextQuery ? 'hover' : request.operation;
   if (!Schema.is(SemanticAgentReadOperation)(operation)) return invalid();
   const limit = contextQuery
-    ? Math.min(request.maxBytes ?? 8192, (request.budgetTokens ?? 1500) * AGENT_RESPONSE_ESTIMATED_BYTES_PER_TOKEN)
+    ? Math.min(
+        request.maxBytes ?? 8192,
+        (request.budgetTokens ?? SEMANTIC_CONTEXT_MAX_BUDGET_TOKENS) * AGENT_RESPONSE_ESTIMATED_BYTES_PER_TOKEN,
+      )
     : (request.maxBytes ?? 3200);
   const remaining = Effect.gen(function* () {
     const milliseconds = request.milliseconds ?? 10000;
@@ -522,6 +526,13 @@ const executeSemanticAgentQueryWith = Effect.fn('semantic.agentQueryWith')(funct
       knowledge = compactSemanticContextKnowledge(knowledge, {omitFollowUps: true});
     if (new TextEncoder().encode(JSON.stringify(page())).length > limit)
       knowledge = compactSemanticContextKnowledge(knowledge, {omitFollowUps: true, omitCitationDetails: true});
+    // A brief with only graph content shrinks card by card; the first step also omits excerpts and contracts.
+    for (
+      let keep = knowledge.brief?.graph?.cards?.length ?? 0;
+      keep >= 0 && new TextEncoder().encode(JSON.stringify(page())).length > limit;
+      keep -= 1
+    )
+      knowledge = trimSemanticContextGraph(knowledge, keep);
     if (new TextEncoder().encode(JSON.stringify(page())).length > limit) {
       knowledge = {
         ...knowledge,
@@ -529,6 +540,17 @@ const executeSemanticAgentQueryWith = Effect.fn('semantic.agentQueryWith')(funct
         gaps: [...new Set([...knowledge.gaps, 'knowledge-output-budget-exhausted'])],
       };
     }
+    // A larger budgetTokens helps only when the token budget, not maxBytes or the maximum, set the limit.
+    const largerBudgetFits =
+      (request.budgetTokens ?? SEMANTIC_CONTEXT_MAX_BUDGET_TOKENS) < SEMANTIC_CONTEXT_MAX_BUDGET_TOKENS &&
+      limit < (request.maxBytes ?? 8192);
+    if (!largerBudgetFits && knowledge.gaps.includes('knowledge-output-budget-exhausted'))
+      knowledge = {
+        ...knowledge,
+        gaps: EffectArray.map(knowledge.gaps, gap =>
+          gap === 'knowledge-output-budget-exhausted' ? 'knowledge-output-budget-at-limit' : gap,
+        ),
+      };
     result = yield* Schema.decodeUnknownEffect(SemanticAgentQueryResult)(page());
     if (new TextEncoder().encode(JSON.stringify(result)).length > limit)
       return fail('budget-exceeded', 'Mandatory context evidence exceeds the requested output budget');
