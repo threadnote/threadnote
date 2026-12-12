@@ -8,6 +8,7 @@ import fc from 'fast-check';
 import {fcEffectProp} from '@threadnote/testing/fast-check-property';
 import {
   composeWorkflowSetup,
+  unrequestedWorkflowsNotice,
   workflowSetupIdentity,
   recordSetupWorkflowCheckpoint,
   undoSetupWorkflows,
@@ -76,7 +77,16 @@ effectIt.effect('setup without --dev-skills creates no enrollment and keeps an e
       });
     yield* f.run(composeWorkflowSetup(f.config, {agent: 'codex'}, {apply: true, key: 'unrequested'}, core));
     expect((yield* f.run(statusDevSkills(f.config, {agent: 'codex'}))).targets[0]).toMatchObject({enrolled: false});
+    // A fresh home must not claim that an enrollment exists.
+    expect(yield* f.run(unrequestedWorkflowsNotice(f.config, {agent: 'codex'}))).toMatch(
+      /^Development workflows: not installed\./u,
+    );
     yield* f.run(composeWorkflowSetup(f.config, {agent: 'codex'}, {apply: true, devSkills: true, key: 'opt-in'}, core));
+    expect(yield* f.run(unrequestedWorkflowsNotice(f.config, {agent: 'codex'}))).toContain(
+      'existing enrollment is kept current',
+    );
+    // Another host's enrollment does not count for this one.
+    expect(yield* f.run(unrequestedWorkflowsNotice(f.config, {agent: 'claude-code'}))).toMatch(/not installed/u);
     yield* f.run(composeWorkflowSetup(f.config, {agent: 'codex'}, {apply: true, key: 'repeat'}, core));
     expect((yield* f.run(statusDevSkills(f.config, {agent: 'codex'}))).targets[0]).toMatchObject({
       enabled: true,

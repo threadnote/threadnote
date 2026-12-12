@@ -369,7 +369,7 @@ export default function DocsPage() {
       <div className="docs-shell">
         <aside className={`docs-sidebar${navOpen ? ' docs-sidebar--open' : ''}`} id="docs-sidebar" ref={sidebarRef}>
           <div className="docs-sidebar__top">
-            <span className="eyebrow">Threadnote 5</span>
+            <span className="eyebrow">Threadnote 6</span>
             <strong>Documentation</strong>
             <button
               className="docs-sidebar__close"

@@ -1,6 +1,6 @@
 # Guided two-agent activation
 
-Threadnote 5 can prove a local decision moves from reviewed repository evidence to a second managed agent surface. The
+Threadnote 6 can prove a local decision moves from reviewed repository evidence to a second managed agent surface. The
 journey is local/offline, resumable, and preview-first. It does not provision an organization service.
 
 Start from the bounded [request fixture](examples/threadnote-activation-request.json). Copy it, replace both absolute

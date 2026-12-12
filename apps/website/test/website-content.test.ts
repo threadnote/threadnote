@@ -881,6 +881,7 @@ The body remains ordinary **Markdown**.
       expect.arrayContaining([
         'installation',
         'upgrade-from-4',
+        'upgrade-from-5',
         'connect-an-agent',
         'threadnote-5-journey',
         'context-lifecycle',

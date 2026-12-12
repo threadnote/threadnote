@@ -169,7 +169,7 @@ export default function LandingPage() {
         <div className="hero__copy">
           <div className="hero__version">
             <span className="status-dot" />
-            Threadnote 5.0 · local and Git-backed
+            Threadnote 6.0 · local and Git-backed
           </div>
           <h1>
             Less rediscovery.
