@@ -17,6 +17,7 @@ import {codeGraphCitationSourceKey, readCodeGraphCitationSources} from '@threadn
 import {retrieveContextBriefSourceEvidence, type ContextBriefSourceEvidenceRequest} from './graph/source_evidence.js';
 import {projectContextBriefAgentView} from './projector.js';
 import type {
+  ContextBriefAgentViewV1,
   ProjectedContextBriefV1,
   SemanticContextKnowledgeV1,
   SemanticContextSourceBindingV1,
@@ -54,14 +55,16 @@ export function compactSemanticContextKnowledge(
   options: {readonly omitFollowUps?: boolean; readonly omitCitationDetails?: boolean} = {},
 ): SemanticContextKnowledgeV1 {
   const brief = knowledge.brief;
-  if (!brief || ((brief.activeHandoffs?.length ?? 0) === 0 && (brief.durableDecisions?.length ?? 0) === 0))
-    return knowledge;
+  if (!brief) return knowledge;
   const graph = brief.graph;
+  const hasMemory = (brief.activeHandoffs?.length ?? 0) > 0 || (brief.durableDecisions?.length ?? 0) > 0;
   const omitGraph =
+    hasMemory &&
     graph !== undefined &&
     ((graph.cards?.length ?? 0) > 0 ||
       (graph.contracts?.length ?? 0) > 0 ||
       (graph.sources?.length ?? 0) > 0 ||
+      (graph.lexical?.length ?? 0) > 0 ||
       graph.continuation !== undefined);
   const followUps = options.omitFollowUps ? brief.recommendedFollowUps : undefined;
   const omitFollowUps = (followUps?.length ?? 0) > 0;
@@ -86,12 +89,10 @@ export function compactSemanticContextKnowledge(
     options.omitCitationDetails === true &&
     (keptIssues.length < issues.length || EffectArray.some(cards, card => withoutCitationDetails(card) !== card));
   if (!omitGraph && !omitFollowUps && !omitCitations) return knowledge;
-  const {answer: _answer, ...withoutDerivedAnswer} = brief;
-  const omissions = brief.output?.omissions;
-  return {
-    ...knowledge,
-    brief: {
-      ...withoutDerivedAnswer,
+  return markBriefTruncated(
+    knowledge,
+    brief,
+    {
       // These omitted optional bundles are counted below, not reported as absent evidence.
       ...(omitGraph ? {graph: {}} : {}),
       ...(omitFollowUps ? {recommendedFollowUps: []} : {}),
@@ -106,26 +107,85 @@ export function compactSemanticContextKnowledge(
             ...(brief.stalenessAndConflicts ? {stalenessAndConflicts: keptIssues} : {}),
           }
         : {}),
-      evidenceState: brief.evidenceState === 'sufficient' ? 'partial' : brief.evidenceState,
-      output: {
-        truncated: true,
-        omissions: {
-          ...omissions,
-          ...(omitGraph
-            ? {
-                graphCards: (omissions?.graphCards ?? 0) + (graph?.cards?.length ?? 0),
-                graphContracts: (omissions?.graphContracts ?? 0) + (graph?.contracts?.length ?? 0),
-                sourceExcerpts: (omissions?.sourceExcerpts ?? 0) + (graph?.sources?.length ?? 0),
-              }
-            : {}),
-          ...(omitFollowUps
-            ? {recommendedFollowUps: (omissions?.recommendedFollowUps ?? 0) + (followUps?.length ?? 0)}
-            : {}),
-          ...(omitCitations && keptIssues.length < issues.length
-            ? {stalenessAndConflicts: (omissions?.stalenessAndConflicts ?? 0) + issues.length - keptIssues.length}
-            : {}),
-        },
+    },
+    {
+      ...(omitGraph
+        ? {
+            graphCards: graph?.cards?.length ?? 0,
+            graphContracts: graph?.contracts?.length ?? 0,
+            lexicalHits: graph?.lexical?.length ?? 0,
+            sourceExcerpts: graph?.sources?.length ?? 0,
+          }
+        : {}),
+      recommendedFollowUps: omitFollowUps ? (followUps?.length ?? 0) : 0,
+      stalenessAndConflicts: omitCitations ? issues.length - keptIssues.length : 0,
+    },
+  );
+}
+
+/**
+ * Keep the first `keepCards` graph cards, and omit graph contracts, lexical hits and source excerpts. A brief with only graph content shrinks through this step, one card at a time, before it is dropped.
+ */
+export function trimSemanticContextGraph(
+  knowledge: SemanticContextKnowledgeV1,
+  keepCards: number,
+): SemanticContextKnowledgeV1 {
+  const brief = knowledge.brief;
+  const graph = brief?.graph;
+  if (!brief || !graph) return knowledge;
+  const cards = graph.cards ?? [];
+  const kept = cards.slice(0, Math.max(0, keepCards));
+  const added = {
+    graphCards: cards.length - kept.length,
+    graphContracts: graph.contracts?.length ?? 0,
+    lexicalHits: graph.lexical?.length ?? 0,
+    sourceExcerpts: graph.sources?.length ?? 0,
+  };
+  if (added.graphCards + added.graphContracts + added.lexicalHits + added.sourceExcerpts === 0) return knowledge;
+  return markBriefTruncated(
+    knowledge,
+    brief,
+    // A continuation counts from the last returned card, so it stays only while every card stays.
+    {
+      graph: {
+        ...(graph.continuation === undefined || added.graphCards > 0 ? {} : {continuation: graph.continuation}),
+        cards: kept,
       },
+    },
+    added,
+  );
+}
+
+type BriefOmissions = NonNullable<ContextBriefAgentViewV1['output']>['omissions'];
+const TRUNCATION_OMISSION_KEYS = [
+  'graphCards',
+  'graphContracts',
+  'lexicalHits',
+  'sourceExcerpts',
+  'recommendedFollowUps',
+  'stalenessAndConflicts',
+] as const;
+
+/** Apply an omission, count it and mark the brief truncated; the derived answer covered the omitted evidence. */
+function markBriefTruncated(
+  knowledge: SemanticContextKnowledgeV1,
+  brief: ContextBriefAgentViewV1,
+  changes: Partial<ContextBriefAgentViewV1>,
+  added: {readonly [K in (typeof TRUNCATION_OMISSION_KEYS)[number]]?: number},
+): SemanticContextKnowledgeV1 {
+  const {answer: _answer, ...withoutDerivedAnswer} = brief;
+  const omissions: {-readonly [K in keyof BriefOmissions]?: number} = {...brief.output?.omissions};
+  for (const key of TRUNCATION_OMISSION_KEYS) {
+    const count = added[key] ?? 0;
+    if (count > 0) omissions[key] = (omissions[key] ?? 0) + count;
+  }
+  return {
+    ...knowledge,
+    brief: {
+      ...withoutDerivedAnswer,
+      ...changes,
+      evidenceState: brief.evidenceState === 'sufficient' ? 'partial' : brief.evidenceState,
+      output: {truncated: true, omissions},
     },
     gaps: [...new Set([...knowledge.gaps, 'knowledge-output-budget-exhausted'])],
   };

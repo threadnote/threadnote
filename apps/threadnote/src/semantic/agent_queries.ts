@@ -17,7 +17,7 @@ import type {
   SemanticContextDefinitionGap,
   ContextBriefRequestV1,
 } from '@threadnote/context/types';
-import {compactSemanticContextKnowledge} from '@threadnote/context/compiler';
+import {compactSemanticContextKnowledge, trimSemanticContextGraph} from '@threadnote/context/compiler';
 import {compileSemanticContextKnowledge} from '../context_brief/index.js';
 import {
   ContextBriefNativeReadWorkers,
@@ -44,6 +44,7 @@ import {
   SemanticAgentReadOperation,
   semanticAgentQueryKey,
   semanticReadinessLimits,
+  SEMANTIC_CONTEXT_MAX_BUDGET_TOKENS,
 } from './agent_query_protocol.js';
 import {semanticHostSelection, semanticSetupGap} from './host_catalog.js';
 import {relativeFileBase, resolveProjectPath, resolveWorktreeRoot} from './worktree_root.js';
@@ -186,9 +187,15 @@ const executeSemanticAgentQueryWith = Effect.fn('semantic.agentQueryWith')(funct
   const language = request.language;
   const operation = contextQuery ? 'hover' : request.operation;
   if (!Schema.is(SemanticAgentReadOperation)(operation)) return invalid();
-  const limit = contextQuery
-    ? Math.min(request.maxBytes ?? 8192, (request.budgetTokens ?? 1500) * AGENT_RESPONSE_ESTIMATED_BYTES_PER_TOKEN)
-    : (request.maxBytes ?? 3200);
+  const contextMaxBytes = request.maxBytes ?? 8192;
+  const contextBudgetTokens = request.budgetTokens ?? SEMANTIC_CONTEXT_MAX_BUDGET_TOKENS;
+  const contextBudgetBytes = contextBudgetTokens * AGENT_RESPONSE_ESTIMATED_BYTES_PER_TOKEN;
+  const limit = contextQuery ? Math.min(contextMaxBytes, contextBudgetBytes) : (request.maxBytes ?? 3200);
+  // A larger budgetTokens helps only when the token budget, below its maximum, set the limit.
+  const budgetGap =
+    contextBudgetTokens < SEMANTIC_CONTEXT_MAX_BUDGET_TOKENS && contextBudgetBytes < contextMaxBytes
+      ? 'knowledge-output-budget-exhausted'
+      : 'knowledge-output-budget-at-limit';
   const remaining = Effect.gen(function* () {
     const milliseconds = request.milliseconds ?? 10000;
     return Math.max(
@@ -516,19 +523,25 @@ const executeSemanticAgentQueryWith = Effect.fn('semantic.agentQueryWith')(funct
       remaining: 0,
       next: null,
     });
-    if (new TextEncoder().encode(JSON.stringify(page())).length > limit)
-      knowledge = compactSemanticContextKnowledge(knowledge);
-    if (new TextEncoder().encode(JSON.stringify(page())).length > limit)
-      knowledge = compactSemanticContextKnowledge(knowledge, {omitFollowUps: true});
-    if (new TextEncoder().encode(JSON.stringify(page())).length > limit)
-      knowledge = compactSemanticContextKnowledge(knowledge, {omitFollowUps: true, omitCitationDetails: true});
-    if (new TextEncoder().encode(JSON.stringify(page())).length > limit) {
-      knowledge = {
-        ...knowledge,
-        brief: null,
-        gaps: [...new Set([...knowledge.gaps, 'knowledge-output-budget-exhausted'])],
-      };
+    const overLimit = () => new TextEncoder().encode(JSON.stringify(page())).length > limit;
+    for (const options of [{}, {omitFollowUps: true}, {omitFollowUps: true, omitCitationDetails: true}])
+      if (overLimit()) knowledge = compactSemanticContextKnowledge(knowledge, options);
+    // A brief with only graph content first omits contracts and excerpts, then its graph cards one at a time.
+    let keepCards = knowledge.brief?.graph?.cards?.length ?? 0;
+    while (keepCards >= 0 && overLimit()) {
+      knowledge = trimSemanticContextGraph(knowledge, keepCards);
+      keepCards -= 1;
     }
+    if (overLimit())
+      knowledge = {...knowledge, brief: null, gaps: [...knowledge.gaps, 'knowledge-output-budget-exhausted']};
+    knowledge = {
+      ...knowledge,
+      gaps: [
+        ...new Set(
+          EffectArray.map(knowledge.gaps, gap => (gap === 'knowledge-output-budget-exhausted' ? budgetGap : gap)),
+        ),
+      ],
+    };
     result = yield* Schema.decodeUnknownEffect(SemanticAgentQueryResult)(page());
     if (new TextEncoder().encode(JSON.stringify(result)).length > limit)
       return fail('budget-exceeded', 'Mandatory context evidence exceeds the requested output budget');

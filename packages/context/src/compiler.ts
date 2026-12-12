@@ -7,6 +7,7 @@ export {
   filterSemanticContextMemory,
   projectSemanticContextKnowledge,
   compactSemanticContextKnowledge,
+  trimSemanticContextGraph,
 } from './semantic_evidence.js';
 import {Clock, DateTime, Effect, Schema} from 'effect';
 import {

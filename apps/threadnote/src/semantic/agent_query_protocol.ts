@@ -13,7 +13,12 @@ const PathText = Schema.String.check(
 const MaxItems = Counter.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(1000));
 const MaxBytes = Counter.check(Schema.isGreaterThanOrEqualTo(1024), Schema.isLessThanOrEqualTo(8 * 1024 * 1024));
 const Milliseconds = Counter.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(45000));
-const ContextBudget = Counter.check(Schema.isGreaterThanOrEqualTo(800), Schema.isLessThanOrEqualTo(1500));
+/** The largest context budget a semantic context query accepts. */
+export const SEMANTIC_CONTEXT_MAX_BUDGET_TOKENS = 1500;
+const ContextBudget = Counter.check(
+  Schema.isGreaterThanOrEqualTo(800),
+  Schema.isLessThanOrEqualTo(SEMANTIC_CONTEXT_MAX_BUDGET_TOKENS),
+);
 const Cursor = Schema.Struct({...Continuation.fields, observation: Schema.String.check(Schema.isMaxLength(32768))});
 export const SemanticAgentBufferHandle = Schema.Struct({id: Digest, capability: Digest});
 export const SemanticReadinessHandle = Schema.Struct({id: Digest, capability: Digest});
