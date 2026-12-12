@@ -263,7 +263,9 @@ function parseWorkerJson(text: string): unknown {
 export function corpusActions(candidate: CorpusCase): readonly CorpusDecision['action'][] {
   if (candidate.category === 'citation-unknown' || candidate.category === 'handoff-completion-unverified')
     return ['keep', 'defer'];
-  if (candidate.category === 'completed-handoff') return ['keep', 'defer', 'archive'];
+  // A superseded release handoff is archived only by an explicit user decision; no model reviews it.
+  if (candidate.category === 'completed-handoff' || candidate.category === 'superseded-release-handoff')
+    return ['keep', 'defer', 'archive'];
   if (candidate.category === 'completed-workflow-scaffolding') return ['keep', 'defer', 'archive'];
   switch (candidate.kind) {
     case 'duplicate':

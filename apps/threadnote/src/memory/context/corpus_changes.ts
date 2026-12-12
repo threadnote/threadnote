@@ -1267,6 +1267,19 @@ export const applyCorpusDecision = Effect.fn('corpusChange.apply')(function* (
                 scanInbound: true,
                 beforeFirstWrite,
               });
+            if (
+              action === 'archive' &&
+              input.case.category === 'superseded-release-handoff' &&
+              records.length > 0 &&
+              (yield* corpusHandoffInboundState(config, {
+                uri: records[0].uri,
+                memoryId: records[0].metadata.memoryId,
+              })) !== 'clear'
+            )
+              return yield* corpusChangeError(
+                'An active memory links to this handoff. Resolve the reference before archival.',
+                beforeFirstWrite,
+              );
             if (workflowArchive && records.length > 0) {
               const inbound = yield* corpusArchiveInboundState(
                 config,
