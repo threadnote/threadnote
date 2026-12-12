@@ -1034,11 +1034,13 @@ const validateBoundedMemoryCitations = Effect.fn('contextBrief.validateBoundedMe
   }
   const query = yield* CodeGraphQueryService;
   const statusOptions = citationStatusOptions(config, scope);
+  const observedRepositoryIds = new Set<string>();
   const observations = yield* Effect.forEach(
     resolution.targets,
     target => {
       const use = (status: CodeGraphStatus) => {
         const repositoryId = status.identity.repositoryId;
+        observedRepositoryIds.add(repositoryId);
         const tasks = eligibleByRepository.get(repositoryId);
         if (tasks === undefined) return succeedUndefined;
         if (
@@ -1137,7 +1139,16 @@ const validateBoundedMemoryCitations = Effect.fn('contextBrief.validateBoundedMe
         task =>
           [
             task,
-            {...unknown(task.citation, resolution.unavailableReason), repositoryRouteUnavailable: true as const},
+            {
+              // A citation of a repository that no observed checkout has is unavailable, not stale.
+              ...unknown(
+                task.citation,
+                observedRepositoryIds.size > 0 && !observedRepositoryIds.has(repositoryId)
+                  ? 'repository-unavailable'
+                  : resolution.unavailableReason,
+              ),
+              repositoryRouteUnavailable: true as const,
+            },
             false,
           ] as const,
       ),
