@@ -39,6 +39,8 @@ type PrivacySafeStorage<Storage = CodeGraphStorage> = Storage extends {readonly 
 
 export interface CodeGraphDiagnosticsOptions {
   readonly analyze?: boolean;
+  /** Inspect only the database of this checkout; the summary counts only it. */
+  readonly checkoutId?: string;
   readonly deep?: boolean;
   readonly onProgress?: (progress: CodeGraphDiagnosticsProgress) => Effect.Effect<void, never>;
 }
@@ -159,7 +161,10 @@ export const inspectAllCodeGraphs = Effect.fn('codeGraph.inspectAllDiagnostics')
 ) {
   const path = yield* Path.Path;
   const store = yield* CodeGraphStore;
-  const databases = yield* codeGraphDatabasePaths(threadnoteHome);
+  const databases = EffectArray.filter(
+    yield* codeGraphDatabasePaths(threadnoteHome),
+    database => options.checkoutId === undefined || path.basename(path.dirname(database)) === options.checkoutId,
+  );
   const buildSelection = selectCodeGraphBuildStatuses(yield* readAllCodeGraphBuildStatuses(threadnoteHome));
   const obsolete = yield* inspectObsoleteCodeGraphStores(threadnoteHome);
   const entries = yield* Effect.forEach(
@@ -558,6 +563,10 @@ export function renderCodeGraphDiagnostics(
       );
       if ('localAssociation' in view) {
         lines.push(`Folder: ${codeGraphLocalAssociationLabel(view.localAssociation)} · ${view.localAssociation.state}`);
+        if (view.localAssociation.state === 'missing')
+          lines.push(
+            `Clean-up: the folder of this view is missing. Preview the removal with \`threadnote graph remove-view --checkout-id ${database.checkoutId} --worktree-id ${view.viewWorktreeId} --snapshot-id ${view.snapshot.id}\`, then add --apply.`,
+          );
       }
       if (view.analysis) {
         const topology = view.analysis.coverage.topology;

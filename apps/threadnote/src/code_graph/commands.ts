@@ -311,9 +311,13 @@ export const runCodeGraphRepair = Effect.fn('codeGraph.command.repair')(function
 
 export const runCodeGraphDiagnostics = Effect.fn('codeGraph.command.diagnostics')(function* (
   config: RuntimeConfig,
-  options: {readonly analyze?: boolean; readonly deep?: boolean; readonly json?: boolean},
+  options: CwdOption & {readonly analyze?: boolean; readonly deep?: boolean; readonly json?: boolean},
 ) {
+  // With --cwd the report covers only the database of that repository checkout.
+  const checkoutId =
+    options.cwd === undefined ? undefined : (yield* resolveRepositoryIdentity(yield* commandCwd(options.cwd))).checkoutId;
   const report = yield* inspectAllCodeGraphsLocal(config.agentContextHome, {
+    ...(checkoutId === undefined ? {} : {checkoutId}),
     analyze: options.analyze,
     deep: options.deep,
     onProgress: options.json

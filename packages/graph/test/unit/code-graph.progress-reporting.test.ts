@@ -9,7 +9,7 @@ import {
   withCodeGraphProgressHeartbeat,
 } from '@threadnote/graph/cli/progress';
 import {makeCodeGraphEtaTracker, observeCodeGraphEta} from '@threadnote/graph/progress/eta';
-import {renderCodeGraphBuildOwner} from '@threadnote/graph/status/render';
+import {formatCodeGraphStatusDuration, renderCodeGraphBuildOwner} from '@threadnote/graph/status/render';
 import type {CodeGraphProgress} from '@threadnote/graph/types';
 
 type Scanning = Extract<CodeGraphProgress, {readonly phase: 'scanning'}>;
@@ -38,6 +38,16 @@ describe('code graph index progress lines', () => {
     const line = formatCodeGraphIndexProgressLine(scanning({completed: 10, excluded: 3, skipped: 2, total: 100}));
     expect(line).toContain('2 skipped');
     expect(line).toContain('3 excluded');
+  });
+});
+
+describe('code graph status durations', () => {
+  it('shows minutes with seconds and hours with minutes instead of rounding up to one unit', () => {
+    expect(formatCodeGraphStatusDuration(42_100)).toBe('43s');
+    expect(formatCodeGraphStatusDuration(137_000)).toBe('2m 17s');
+    expect(formatCodeGraphStatusDuration(120_000)).toBe('2m');
+    expect(formatCodeGraphStatusDuration(3_900_000)).toBe('1h 5m');
+    expect(formatCodeGraphStatusDuration(7_200_000)).toBe('2h');
   });
 });
 

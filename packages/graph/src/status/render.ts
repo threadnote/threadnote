@@ -70,9 +70,10 @@ export function formatCodeGraphStatusDuration(milliseconds: number): string {
   if (!Number.isFinite(milliseconds)) return 'unknown';
   const seconds = Math.max(0, Math.ceil(milliseconds / 1_000));
   if (seconds < 60) return `${seconds}s`;
-  const minutes = Math.ceil(seconds / 60);
-  if (minutes < 60) return `${minutes}m`;
-  return `${Math.ceil(minutes / 60)}h`;
+  // Two units keep a phase time exact enough to compare: 137 s is "2m 17s", not "3m".
+  if (seconds < 3_600) return seconds % 60 === 0 ? `${seconds / 60}m` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+  const minutes = Math.floor(seconds / 60);
+  return minutes % 60 === 0 ? `${minutes / 60}h` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
 }
 
 export function codeGraphEtaBasisLabel(
