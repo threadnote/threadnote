@@ -71,12 +71,17 @@ describe('index closeout storage', () => {
 });
 
 describe('index closeout stop reasons', () => {
-  const completed = (rowsDeleted: number, remaining: boolean): CodeGraphRoutineMaintenanceResult => ({
+  const completed = (
+    rowsDeleted: number,
+    remaining: boolean,
+    scannedRows?: number,
+  ): CodeGraphRoutineMaintenanceResult => ({
     cleanup: rowsDeleted > 0 ? 'retired-snapshot' : 'none',
     expiredLeases: 0,
     remaining,
     retiredSnapshots: 0,
     rowsDeleted,
+    ...(scannedRows === undefined ? {} : {scannedRows}),
     state: 'completed',
   });
   const writerBusy: CodeGraphRoutineMaintenanceResult = {reason: 'writer-busy', state: 'deferred'};
@@ -98,10 +103,8 @@ describe('index closeout stop reasons', () => {
         threadnoteHome: home,
         worktreeId: WORKTREE_ID,
       }).pipe(Effect.provideService(CodeGraphStore, scripted), Effect.forkChild);
-      // Deferrals pause between attempts; drive the test clock past the deferral wait.
-      for (let step = 0; step < CODE_GRAPH_INDEX_CLOSEOUT_DEFERRAL_WAIT_MILLISECONDS / 50 + 10; step++) {
-        yield* TestClock.adjust(50);
-      }
+      // Deferrals pause between attempts; move the test clock past the deferral wait in one step.
+      yield* TestClock.adjust(CODE_GRAPH_INDEX_CLOSEOUT_DEFERRAL_WAIT_MILLISECONDS + 1_000);
       return {closeout: yield* Fiber.join(fiber), calls: call};
     }).pipe(Effect.scoped, provideTestLayer(ApplicationLayer));
 
@@ -111,14 +114,13 @@ describe('index closeout stop reasons', () => {
         Effect.succeed(writerBusy),
         Effect.succeed(completed(5_000, true)),
         Effect.succeed(writerBusy),
-        Effect.succeed(completed(0, true)),
-        Effect.succeed(completed(0, true)),
+        ...Array.from({length: 100}, () => Effect.succeed(completed(0, true, 1_000))),
         Effect.succeed(completed(5_000, true)),
         Effect.succeed(completed(0, false)),
       ]);
       expect(closeout).toMatchObject({
         compaction: 'missing',
-        maintenancePages: 5,
+        maintenancePages: 103,
         maintenanceRemaining: false,
         maintenanceStop: 'complete',
         rowsDeleted: 10_000,
@@ -131,10 +133,24 @@ describe('index closeout stop reasons', () => {
     Effect.gen(function* () {
       const {closeout} = yield* closeOutWith([Effect.succeed(completed(5_000, true)), Effect.succeed(writerBusy)]);
       expect(closeout).toMatchObject({
-        maintenanceNext: 'retry-when-idle',
+        maintenanceNext: 'detached-maintenance-continues',
         maintenancePages: 1,
         maintenanceRemaining: true,
         maintenanceStop: 'writer-busy',
+      });
+    }),
+  );
+
+  effectIt.effect('stops at once on an owner deferral and reports a skip as unknown work', () =>
+    Effect.gen(function* () {
+      const owner = yield* closeOutWith([Effect.succeed({reason: 'owner-protected', state: 'deferred'} as const)]);
+      expect(owner.calls).toBe(1);
+      expect(owner.closeout).toMatchObject({maintenanceRemaining: true, maintenanceStop: 'owner-protected'});
+      const skipped = yield* closeOutWith([Effect.succeed({reason: 'schema-unavailable', state: 'skipped'} as const)]);
+      expect(skipped.closeout).toMatchObject({
+        maintenanceNext: 'retry-when-idle',
+        maintenanceRemaining: true,
+        maintenanceStop: 'schema-unavailable',
       });
     }),
   );
@@ -147,7 +163,7 @@ describe('index closeout stop reasons', () => {
       ]);
       expect(closeout).toMatchObject({
         maintenanceFailure: 'busy',
-        maintenanceNext: 'rerun-graph-index',
+        maintenanceNext: 'retry-when-idle',
         maintenanceRemaining: true,
         maintenanceStop: 'maintenance-error',
         rowsDeleted: 5_000,
