@@ -219,6 +219,39 @@ describe('hybrid recall ranker', () => {
     }
   });
 
+  it('ranks workflow process records below slightly weaker matching memories unless the query asks for the workflow', () => {
+    const text = 'mcp-install accepts --dry-run and previews even with --apply.';
+    const contract = {
+      fields: {project: 'threadnote', title: 'mcp-install dry-run flag', topic: 'cli-dry-run-flag-contract'},
+      kind: 'durable' as const,
+      text,
+      uri: 'contract',
+    };
+    const handoff = {
+      fields: {
+        project: 'threadnote',
+        title: 'mcp-install accepts dry-run flag',
+        topic: 'workflow-mcp-install-dry-run-handoff',
+      },
+      kind: 'durable' as const,
+      text,
+      uri: 'workflow-handoff',
+    };
+    const plain = rankRecallCandidates('does mcp-install accept dry-run', [handoff, contract], {
+      project: 'threadnote',
+    }).results;
+    expect(EffectArray.map(plain, result => result.candidate.uri)).toEqual(['contract', 'workflow-handoff']);
+    expect(EffectArray.map(plain[1]?.reasons ?? [], entry => entry.code)).toContain('workflow_process');
+
+    const workflow = rankRecallCandidates('mcp-install dry-run workflow handoff', [contract, handoff], {
+      project: 'threadnote',
+    }).results;
+    expect(workflow[0]?.candidate.uri).toBe('workflow-handoff');
+    expect(EffectArray.flatMap(workflow, result => EffectArray.map(result.reasons, entry => entry.code))).not.toContain(
+      'workflow_process',
+    );
+  });
+
   it('collapses authorized share aliases only when logical identity and body both agree', () => {
     const contentHash = recallMemoryContentHash('Use the package-local recall scope.');
     const personal = {

@@ -208,6 +208,11 @@ const META_QUERY_INTENT_TERMS = intentTerms(
   'accuracy audit backlog benchmark eval evaluation fixture latency performance quality test testing trial',
 );
 
+const WORKFLOW_PROCESS_TOPIC =
+  /^workflow-.+-(?:handoff|history(?:-\d+)?|plan|plan-overview|overview|decisions|index|source|spec)$/u;
+const WORKFLOW_QUERY_INTENT_TERMS = intentTerms('closeout cycle dev-cycle handoff history phase plan review workflow');
+const WORKFLOW_PROCESS_SCORE_MULTIPLIER = 0.75;
+
 const FRESHNESS_HALF_LIFE_DAYS: Readonly<Record<MemoryKind, number>> = {
   durable: 180,
   handoff: 14,
@@ -940,13 +945,26 @@ function scoreCandidate(
   const recencyRanking = recencyIntentRanking(candidate.timestamp, context.now, branchRelationship, {
     enabled: context.recencyIntent,
   });
-  const unmodifiedFinalScore = relevanceScore * lifecycleMultiplier * trustMultiplier;
+  const workflowProcessMultiplier = workflowProcessDemoted(originalQueryTerms, candidate.fields)
+    ? WORKFLOW_PROCESS_SCORE_MULTIPLIER
+    : 1;
+  const unmodifiedFinalScore = relevanceScore * lifecycleMultiplier * trustMultiplier * workflowProcessMultiplier;
+  const workflowProcessScoreDelta = relevanceScore * lifecycleMultiplier * trustMultiplier - unmodifiedFinalScore;
   const recencyScoreDelta = unmodifiedFinalScore * (recencyRanking.multiplier - 1);
   const finalScore = clamp(unmodifiedFinalScore * recencyRanking.multiplier);
   const reasons = [
     ...explainSignals(signals, candidate, context),
     ...(context.recencyIntent && Math.abs(recencyScoreDelta) >= EXPLANATION_CONTRIBUTION_MINIMUM
       ? [reason('query_recency', recencyScoreDelta, `original-query recency ${recencyRanking.detail}`)]
+      : []),
+    ...(workflowProcessScoreDelta >= EXPLANATION_CONTRIBUTION_MINIMUM
+      ? [
+          reason(
+            'workflow_process',
+            -workflowProcessScoreDelta,
+            `workflow process record without workflow query intent; multiplier ${WORKFLOW_PROCESS_SCORE_MULTIPLIER.toFixed(2)}`,
+          ),
+        ]
       : []),
   ].sort((left, right) => right.contribution - left.contribution);
   const lexicalOnly =
@@ -1130,6 +1148,14 @@ function focusedFieldContainsTerm(fields: RecallFields | undefined, term: string
     ),
   );
   return EffectArray.some(tokenize(term), token => focusedTerms.has(token));
+}
+
+function workflowProcessDemoted(queryTerms: readonly string[], fields: RecallFields | undefined): boolean {
+  return (
+    fields?.topic !== undefined &&
+    WORKFLOW_PROCESS_TOPIC.test(fields.topic) &&
+    !EffectArray.some(queryTerms, term => WORKFLOW_QUERY_INTENT_TERMS.has(term))
+  );
 }
 
 function metaTopicMismatch(queryTerms: readonly string[], fields: RecallFields | undefined): boolean {
