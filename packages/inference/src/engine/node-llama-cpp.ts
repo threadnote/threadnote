@@ -306,8 +306,8 @@ function makeEngine(
             requestedContexts: contextPoolSize,
           });
           const contexts: NativeEmbeddingContext[] = [];
-          for (const threads of contextPlan.threadCounts) {
-            const created = Effect.acquireRelease(
+          const createContext = (threads: number | undefined) =>
+            Effect.acquireRelease(
               fromPromiseInterruptible(
                 signal =>
                   model.createEmbeddingContext({
@@ -320,19 +320,28 @@ function makeEngine(
               ),
               native => disposeIgnoringFailure(native),
             );
-            if (contexts.length === 0) {
-              contexts.push(yield* created);
-              continue;
-            }
-            // Extra contexts only add throughput, so a memory refusal keeps the pool already created.
-            const extra = yield* created.pipe(
-              Effect.asSome,
-              Effect.catchTag('InsufficientMemory', () => Effect.succeedNone),
-            );
-            if (EffectOption.isNone(extra)) break;
-            contexts.push(extra.value);
-          }
-          const embeddingContextPlan = {
+          let poolExhausted = false;
+          // Extra contexts only add throughput, so a memory refusal keeps the pool already created. A background
+          // session grows during a request, where any extra-context failure also keeps the pool.
+          const growContexts = (count: number, keepOnAnyFailure = false) =>
+            Effect.gen(function* () {
+              while (!poolExhausted && contexts.length < Math.min(count, contextPlan.threadCounts.length)) {
+                const extra = yield* createContext(contextPlan.threadCounts[contexts.length]).pipe(
+                  Effect.asSome,
+                  Effect.catchTag('InsufficientMemory', () => Effect.succeedNone),
+                  Effect.catchIf(
+                    () => keepOnAnyFailure,
+                    () => Effect.succeedNone,
+                  ),
+                );
+                if (EffectOption.isNone(extra)) poolExhausted = true;
+                else contexts.push(extra.value);
+              }
+            }).pipe(Effect.provideService(Scope.Scope, sessionScope));
+          contexts.push(yield* createContext(contextPlan.threadCounts[0]));
+          // A background session creates extra contexts only when a turn is granted them.
+          if (embeddingPolicy.background !== true) yield* growContexts(contextPlan.threadCounts.length);
+          const embeddingContextPlan = () => ({
             effectiveContexts: contexts.length,
             ...(modelGpuLayers === undefined ? {} : {modelGpuLayers}),
             requestedContexts: contextPoolSize,
@@ -340,16 +349,18 @@ function makeEngine(
               contextPlan.threadCounts.slice(0, contexts.length),
               (threads): threads is number => threads !== undefined,
             ),
-          };
-          diagnostics.embeddingContextPlan = embeddingContextPlan;
+          });
+          diagnostics.embeddingContextPlan = embeddingContextPlan();
           return embeddingSession(
             options,
             model,
             contexts,
-            embeddingPolicy.background === true,
+            embeddingPolicy.background === true
+              ? (count: number) => growContexts(count, true).pipe(Effect.orDie)
+              : undefined,
             activeBatches,
             () => {
-              diagnostics.embeddingContextPlan = embeddingContextPlan;
+              diagnostics.embeddingContextPlan = embeddingContextPlan();
             },
             exit => Scope.close(sessionScope, exit),
           );
@@ -574,7 +585,7 @@ function embeddingSession(
   options: LocalModelLoadOptions & {readonly dimensions: number},
   model: NativeModel,
   contexts: readonly NativeEmbeddingContext[],
-  background: boolean,
+  growBackgroundContexts: ((count: number) => Effect.Effect<void>) | undefined,
   activeBatches: Set<Promise<unknown>>,
   activateDiagnostics: () => void,
   close: (exit: Exit.Exit<unknown, unknown>) => Effect.Effect<void>,
@@ -582,52 +593,57 @@ function embeddingSession(
   return {
     dimensions: options.dimensions,
     embedMany: inputs =>
-      Effect.flatMap(CurrentBackgroundBatchAuthority, authority =>
-        fromPromiseInterruptible(
-          signal => {
-            activateDiagnostics();
-            // A background turn uses only the contexts its admission granted: one when the machine is loaded.
-            const pool = background ? contexts.slice(0, authority?.parallelism ?? 1) : contexts;
-            const running = embedInputsWithContextPool(model, pool, inputs, options.contextSize, signal);
-            const tracked = running.finally(() => activeBatches.delete(tracked));
-            activeBatches.add(tracked);
-            return tracked;
-          },
-          cause =>
-            isAbortError(cause)
-              ? InferenceInterrupted.make({
-                  message: `Embedding with ${options.modelId} was interrupted.`,
-                  modelId: options.modelId,
-                  operation: 'embed',
-                })
-              : EmbeddingFailed.make({
-                  cause,
-                  message: `Embedding with ${options.modelId} failed: ${errorMessage(cause)}`,
-                  modelId: options.modelId,
-                }),
-        ).pipe(
-          Effect.flatMap(embeddings => {
-            const vectors = EffectArray.map(embeddings, embedding => embedding.vector);
-            const invalid = EffectOption.getOrUndefined(
-              EffectArray.findFirst(
-                vectors,
-                __effectArrayValue =>
-                  !!(vector =>
-                    vector.length !== options.dimensions ||
-                    EffectArray.some(vector, component => !Number.isFinite(component)))(__effectArrayValue),
-              ),
-            );
-            return invalid
-              ? Effect.fail(
-                  EmbeddingFailed.make({
-                    cause: invalid,
-                    message: `Embedding model ${options.modelId} returned an invalid vector; expected ${options.dimensions} finite dimensions.`,
+      Effect.gen(function* () {
+        // A background turn uses only the contexts its admission granted: one when the machine is loaded.
+        const granted = (yield* CurrentBackgroundBatchAuthority)?.parallelism ?? 1;
+        if (growBackgroundContexts) yield* growBackgroundContexts(granted);
+        return growBackgroundContexts ? contexts.slice(0, granted) : contexts;
+      }).pipe(
+        Effect.flatMap(pool =>
+          fromPromiseInterruptible(
+            signal => {
+              activateDiagnostics();
+              const running = embedInputsWithContextPool(model, pool, inputs, options.contextSize, signal);
+              const tracked = running.finally(() => activeBatches.delete(tracked));
+              activeBatches.add(tracked);
+              return tracked;
+            },
+            cause =>
+              isAbortError(cause)
+                ? InferenceInterrupted.make({
+                    message: `Embedding with ${options.modelId} was interrupted.`,
+                    modelId: options.modelId,
+                    operation: 'embed',
+                  })
+                : EmbeddingFailed.make({
+                    cause,
+                    message: `Embedding with ${options.modelId} failed: ${errorMessage(cause)}`,
                     modelId: options.modelId,
                   }),
-                )
-              : Effect.succeed(vectors);
-          }),
-          Effect.onExit(exit => (Exit.isFailure(exit) ? close(exit) : Effect.void)),
+          ).pipe(
+            Effect.flatMap(embeddings => {
+              const vectors = EffectArray.map(embeddings, embedding => embedding.vector);
+              const invalid = EffectOption.getOrUndefined(
+                EffectArray.findFirst(
+                  vectors,
+                  __effectArrayValue =>
+                    !!(vector =>
+                      vector.length !== options.dimensions ||
+                      EffectArray.some(vector, component => !Number.isFinite(component)))(__effectArrayValue),
+                ),
+              );
+              return invalid
+                ? Effect.fail(
+                    EmbeddingFailed.make({
+                      cause: invalid,
+                      message: `Embedding model ${options.modelId} returned an invalid vector; expected ${options.dimensions} finite dimensions.`,
+                      modelId: options.modelId,
+                    }),
+                  )
+                : Effect.succeed(vectors);
+            }),
+            Effect.onExit(exit => (Exit.isFailure(exit) ? close(exit) : Effect.void)),
+          ),
         ),
       ),
     modelId: options.modelId,

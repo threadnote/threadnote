@@ -245,8 +245,15 @@ describe('background CPU admission policy', () => {
       admitted: false,
       reason: 'foreground',
     });
+    // An idle machine at the floor time gets a normal turn, and a stale refusal record grants no floor turn.
+    const idleTen: CpuCapacity = {state: 'idle', utilization: 0.1, spareCpus: 9, logicalCpus: 10};
+    expect(planBackgroundInferenceBatch(early.state, 'graph', owner(3), 61_000, idleTen)).toMatchObject({
+      admitted: true,
+      parallelism: 5,
+    });
+    expect(planBackgroundInferenceBatch(early.state, 'graph', owner(3), 71_000, busy).admitted).toBe(false);
     const floor = planBackgroundInferenceBatch(early.state, 'graph', owner(3), 61_000, busy);
-    expect(floor).toMatchObject({admitted: true, progressFloor: true});
+    expect(floor).toMatchObject({admitted: true, progressFloor: true, parallelism: 1});
     expect(floor.state.turns?.graph).toEqual({refusals: 0, lastGrantedAt: 61_000, lastGrantFloor: true});
     const released = releaseBackgroundInferenceLease(floor.state, owner(3).token, 62_000);
     expect(planBackgroundInferenceBatch(released, 'graph', owner(3), 62_000, busy).admitted).toBe(false);

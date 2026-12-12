@@ -1049,7 +1049,7 @@ export function formatSemanticVectors(semantic: NonNullable<CodeGraphStatus['sem
   const turns = semantic.state === 'ready' ? undefined : semantic.turns;
   if (turns !== undefined && turns.refusals > 0 && turns.reason !== undefined)
     parts.push(
-      `background turns refused: ${BACKGROUND_TURN_REFUSALS[turns.reason] ?? turns.reason}` +
+      `background graph turns (all repositories) refused: ${BACKGROUND_TURN_REFUSALS[turns.reason] ?? turns.reason}` +
         `${turns.refusedSince === undefined ? '' : ` since ${iso(turns.refusedSince)}`} (${turns.refusals} refused)`,
     );
   if (turns?.lastGrantFloor === true && turns.lastGrantedAt !== undefined)

@@ -28,6 +28,8 @@ export const BACKGROUND_INFERENCE_QUIET_MILLISECONDS = 1_000;
 export const BACKGROUND_INFERENCE_FOREGROUND_AGE_MILLISECONDS = 30_000;
 /** A domain refused this long gets one minimal turn while no foreground work holds the machine. */
 export const BACKGROUND_INFERENCE_PROGRESS_FLOOR_MILLISECONDS = 60_000;
+/** Refusals older than this no longer count as continuing; a stale record never grants a floor turn. */
+export const BACKGROUND_INFERENCE_PROGRESS_FLOOR_RECENT_MILLISECONDS = 10_000;
 const MINIMUM_CAPACITY_YIELD_MILLISECONDS = 100;
 const LEASE_MILLISECONDS = 30_000;
 const HEARTBEAT_MILLISECONDS = 5_000;
@@ -296,16 +298,27 @@ export function planBackgroundInferenceBatch(
   const spareCapacity = since !== undefined && now >= since + BACKGROUND_INFERENCE_FOREGROUND_AGE_MILLISECONDS;
   if (contended && !spareCapacity) return deny(state.foreground.length ? 'foreground' : 'foreground-quiet');
   if (state.active) return deny('inference-active');
-  // Busy CPUs alone never starve a domain: after the floor period it gets one minimal turn.
+  const capacityRefusal: BackgroundInferenceDeferral | undefined =
+    capacity.state !== 'idle'
+      ? capacity.state === 'busy'
+        ? 'cpu-busy'
+        : 'cpu-unknown'
+      : spareCapacity && capacity.spareCpus < BACKGROUND_INFERENCE_THREADS + 1
+        ? 'cpu-busy'
+        : (state.spareCapacityNotBefore ?? 0) > now
+          ? 'foreground-quiet'
+          : undefined;
+  // Busy CPUs alone never starve a domain: after a minute of continuing capacity refusals it gets one minimal turn.
   // Foreground leases and their quiet period were checked above and still win.
   const progressFloor =
+    capacityRefusal !== undefined &&
     !contended &&
     turns?.refusedSince !== undefined &&
-    now - turns.refusedSince >= BACKGROUND_INFERENCE_PROGRESS_FLOOR_MILLISECONDS;
+    now - turns.refusedSince >= BACKGROUND_INFERENCE_PROGRESS_FLOOR_MILLISECONDS &&
+    turns.lastRefusedAt !== undefined &&
+    now - turns.lastRefusedAt <= BACKGROUND_INFERENCE_PROGRESS_FLOOR_RECENT_MILLISECONDS;
+  if (capacityRefusal !== undefined && !progressFloor) return deny(capacityRefusal);
   if (!progressFloor) {
-    if (capacity.state !== 'idle') return deny(capacity.state === 'busy' ? 'cpu-busy' : 'cpu-unknown');
-    if (spareCapacity && capacity.spareCpus < BACKGROUND_INFERENCE_THREADS + 1) return deny('cpu-busy');
-    if ((state.spareCapacityNotBefore ?? 0) > now) return deny('foreground-quiet');
     if (state.foreground.length >= 128) return deny('admission-unavailable');
     const ordered = [...pending].sort(
       (left, right) =>
