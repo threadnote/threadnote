@@ -13,7 +13,7 @@ import {
   withDevSkillsMutationLease,
 } from '../dev_skills/index.js';
 import type {DevSkillsMutationLease, DevSkillsSelector} from '../dev_skills/index.js';
-import {readHomeIndex} from '../dev_skills/registry.js';
+import {statusDevSkills} from '../dev_skills/index.js';
 import type {DevSkillsEnsureResult} from '../dev_skills/index.js';
 import {SetupOperationError} from './contract.js';
 import * as EffectRecord from 'effect/Record';
@@ -192,16 +192,19 @@ export function composeWorkflowSetup<A, E, R>(
   });
 }
 
-/** Says that an existing enrollment is kept current only when one exists; a fresh home has none. */
+/**
+ * Says that an existing enrollment is kept current only when this host has an enabled one; a fresh home has none.
+ * A status that cannot be read makes no claim, because apply reports the real state.
+ */
 export const unrequestedWorkflowsNotice = Effect.fn('setup.unrequestedWorkflowsNotice')(function* (
   config: RuntimeConfig,
+  selector: DevSkillsSelector,
 ) {
-  const home = yield* readHomeIndex(config).pipe(Effect.option);
-  const enrolled = Option.exists(home, ({index}) =>
-    EffectArray.some(EffectRecord.values(index?.targets ?? {}), entry => entry.state === 'enrolled'),
-  );
-  return enrolled
-    ? `Development workflows: not requested; an existing enrollment is kept current. ${DEV_SKILLS_OPT_IN_HINT}.`
+  const status = yield* statusDevSkills(config, selector).pipe(Effect.option);
+  if (Option.isNone(status)) return `Development workflows: not requested. ${DEV_SKILLS_OPT_IN_HINT}.`;
+  const kept = EffectArray.some(status.value.targets, target => target.enrolled && target.enabled);
+  return kept
+    ? `Development workflows: not requested; the existing enrollment is kept current. ${DEV_SKILLS_OPT_IN_HINT}.`
     : `Development workflows: not installed. ${DEV_SKILLS_OPT_IN_HINT}.`;
 });
 
@@ -226,7 +229,7 @@ const composeUnrequestedWorkflowSetup = <A, E, R>(
         const result = yield* core();
         yield* Console.log(
           hostSupportsWorkflows(selector)
-            ? yield* unrequestedWorkflowsNotice(config)
+            ? yield* unrequestedWorkflowsNotice(config, selector)
             : 'Development workflows: not supported for this host or scope.',
         );
         return result;

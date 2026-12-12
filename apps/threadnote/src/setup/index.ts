@@ -222,7 +222,7 @@ export const runSetupWith = Effect.fn('setup.runWith')(function* <R>(
     };
   yield* Console.log(renderSetupPlan(plan, adapter.catalog.displayName));
   if (dependencies.workflowSetup === true && !workflowSetup && options.apply !== true)
-    yield* Console.log(yield* unrequestedWorkflowsNotice(config));
+    yield* Console.log(yield* unrequestedWorkflowsNotice(config, selector));
   if (options.apply !== true) {
     yield* previewSetup(config, adapter, plan, dependencies);
     yield* Console.log('\nPreview complete. Re-run with --apply to execute this plan.');
