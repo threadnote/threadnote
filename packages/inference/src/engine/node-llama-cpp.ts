@@ -2,7 +2,12 @@ import {Array as EffectArray, Option as EffectOption} from 'effect';
 import {Effect, Exit, Layer, Path, Scope} from 'effect';
 import {fromPromiseInterruptible} from '@threadnote/platform/errors';
 import {SystemInfo} from '@threadnote/platform/system';
-import {BACKGROUND_INFERENCE_ENV, BACKGROUND_INFERENCE_THREADS} from '../background/admission.js';
+import {
+  BACKGROUND_INFERENCE_ENV,
+  BACKGROUND_INFERENCE_MAX_PARALLELISM,
+  BACKGROUND_INFERENCE_THREADS,
+  CurrentBackgroundBatchAuthority,
+} from '../background/admission.js';
 import {
   EmbeddingFailed,
   GenerationFailed,
@@ -341,6 +346,7 @@ function makeEngine(
             options,
             model,
             contexts,
+            embeddingPolicy.background === true,
             activeBatches,
             () => {
               diagnostics.embeddingContextPlan = embeddingContextPlan;
@@ -419,7 +425,11 @@ export function nativeEmbeddingContextPlan(options: {
   readonly contexts: number;
   readonly threadCounts: readonly (number | undefined)[];
 } {
-  if (options.background) return {contexts: 1, threadCounts: [BACKGROUND_INFERENCE_THREADS]};
+  // Background turns choose how many of these single-thread contexts to use from the admitted parallelism.
+  if (options.background) {
+    const contexts = Math.max(1, Math.min(BACKGROUND_INFERENCE_MAX_PARALLELISM, Math.floor(options.cpuMathCores / 2)));
+    return {contexts, threadCounts: Array.from({length: contexts}, () => BACKGROUND_INFERENCE_THREADS)};
+  }
   if (options.requestedContexts === 1 || options.modelGpuLayers === undefined) {
     return {contexts: 1, threadCounts: [undefined]};
   }
@@ -564,6 +574,7 @@ function embeddingSession(
   options: LocalModelLoadOptions & {readonly dimensions: number},
   model: NativeModel,
   contexts: readonly NativeEmbeddingContext[],
+  background: boolean,
   activeBatches: Set<Promise<unknown>>,
   activateDiagnostics: () => void,
   close: (exit: Exit.Exit<unknown, unknown>) => Effect.Effect<void>,
@@ -571,49 +582,53 @@ function embeddingSession(
   return {
     dimensions: options.dimensions,
     embedMany: inputs =>
-      fromPromiseInterruptible(
-        signal => {
-          activateDiagnostics();
-          const running = embedInputsWithContextPool(model, contexts, inputs, options.contextSize, signal);
-          const tracked = running.finally(() => activeBatches.delete(tracked));
-          activeBatches.add(tracked);
-          return tracked;
-        },
-        cause =>
-          isAbortError(cause)
-            ? InferenceInterrupted.make({
-                message: `Embedding with ${options.modelId} was interrupted.`,
-                modelId: options.modelId,
-                operation: 'embed',
-              })
-            : EmbeddingFailed.make({
-                cause,
-                message: `Embedding with ${options.modelId} failed: ${errorMessage(cause)}`,
-                modelId: options.modelId,
-              }),
-      ).pipe(
-        Effect.flatMap(embeddings => {
-          const vectors = EffectArray.map(embeddings, embedding => embedding.vector);
-          const invalid = EffectOption.getOrUndefined(
-            EffectArray.findFirst(
-              vectors,
-              __effectArrayValue =>
-                !!(vector =>
-                  vector.length !== options.dimensions ||
-                  EffectArray.some(vector, component => !Number.isFinite(component)))(__effectArrayValue),
-            ),
-          );
-          return invalid
-            ? Effect.fail(
-                EmbeddingFailed.make({
-                  cause: invalid,
-                  message: `Embedding model ${options.modelId} returned an invalid vector; expected ${options.dimensions} finite dimensions.`,
+      Effect.flatMap(CurrentBackgroundBatchAuthority, authority =>
+        fromPromiseInterruptible(
+          signal => {
+            activateDiagnostics();
+            // A background turn uses only the contexts its admission granted: one when the machine is loaded.
+            const pool = background ? contexts.slice(0, authority?.parallelism ?? 1) : contexts;
+            const running = embedInputsWithContextPool(model, pool, inputs, options.contextSize, signal);
+            const tracked = running.finally(() => activeBatches.delete(tracked));
+            activeBatches.add(tracked);
+            return tracked;
+          },
+          cause =>
+            isAbortError(cause)
+              ? InferenceInterrupted.make({
+                  message: `Embedding with ${options.modelId} was interrupted.`,
+                  modelId: options.modelId,
+                  operation: 'embed',
+                })
+              : EmbeddingFailed.make({
+                  cause,
+                  message: `Embedding with ${options.modelId} failed: ${errorMessage(cause)}`,
                   modelId: options.modelId,
                 }),
-              )
-            : Effect.succeed(vectors);
-        }),
-        Effect.onExit(exit => (Exit.isFailure(exit) ? close(exit) : Effect.void)),
+        ).pipe(
+          Effect.flatMap(embeddings => {
+            const vectors = EffectArray.map(embeddings, embedding => embedding.vector);
+            const invalid = EffectOption.getOrUndefined(
+              EffectArray.findFirst(
+                vectors,
+                __effectArrayValue =>
+                  !!(vector =>
+                    vector.length !== options.dimensions ||
+                    EffectArray.some(vector, component => !Number.isFinite(component)))(__effectArrayValue),
+              ),
+            );
+            return invalid
+              ? Effect.fail(
+                  EmbeddingFailed.make({
+                    cause: invalid,
+                    message: `Embedding model ${options.modelId} returned an invalid vector; expected ${options.dimensions} finite dimensions.`,
+                    modelId: options.modelId,
+                  }),
+                )
+              : Effect.succeed(vectors);
+          }),
+          Effect.onExit(exit => (Exit.isFailure(exit) ? close(exit) : Effect.void)),
+        ),
       ),
     modelId: options.modelId,
   };

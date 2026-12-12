@@ -5,6 +5,7 @@ import {
   BACKGROUND_INFERENCE_INPUT_LIMIT,
   BackgroundInferenceAdmission,
   BackgroundInferenceDeferred,
+  CurrentBackgroundBatchAuthority,
 } from '@threadnote/inference/background/admission';
 import {
   BACKGROUND_WORKER_LOCK_STALE_MILLISECONDS,
@@ -159,6 +160,8 @@ const processCodeGraphEmbeddingWorkerUnit = Effect.fn('codeGraph.embeddingWorker
   const crypto = yield* SecureRandom.SecureRandom;
   const {home, layout, lane, owner} = input;
   const turnStartedAt = yield* Clock.currentTimeMillis;
+  // A progress-floor turn runs on a busy machine, so it does the minimum: one step.
+  const maximumSteps = (yield* CurrentBackgroundBatchAuthority)?.progressFloor ? 1 : WORKER_STEPS_PER_ADMISSION;
   const pacing = input.pacing ?? {batchSize: BACKGROUND_INFERENCE_INPUT_LIMIT};
   // Shrinking can still help only while the batch is above one input.
   const retriableOverrun = (error: unknown) => pacing.batchSize > 1 && isCodeGraphEmbeddingRequestOverrun(error);
@@ -359,7 +362,7 @@ const processCodeGraphEmbeddingWorkerUnit = Effect.fn('codeGraph.embeddingWorker
           ownerToken: pinned.owner.token,
           retainPublicationClaimOnFailure: error =>
             isCodeGraphEmbeddingWorkerContention(error) || retriableOverrun(error),
-          maximumSteps: WORKER_STEPS_PER_ADMISSION,
+          maximumSteps,
           maximumInferenceSymbolsPerStep: pacing.batchSize,
           maximumRawSymbolsPerStep: WORKER_RAW_PAGE_SIZE,
           inferenceBatchSize: pacing.batchSize,

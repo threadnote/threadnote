@@ -17,6 +17,8 @@ import {syncDirectoryBestEffort, syncWritableFile} from '@threadnote/platform/fi
 import {SystemInfo, type SystemCpuTimes} from '@threadnote/platform/system';
 
 export const BACKGROUND_INFERENCE_THREADS = 1;
+/** The most single-thread contexts one background turn uses, as the largest embedding context pool. */
+export const BACKGROUND_INFERENCE_MAX_PARALLELISM = 8;
 export const BACKGROUND_INFERENCE_ENV = 'THREADNOTE_BACKGROUND_INFERENCE';
 /** Each request pays a fixed capacity sample, so callers batch inputs up to this bound. */
 export const BACKGROUND_INFERENCE_INPUT_LIMIT = 32;
@@ -24,6 +26,8 @@ export const BACKGROUND_INFERENCE_REQUEST_MILLISECONDS = 10_000;
 export const BACKGROUND_INFERENCE_BATCH_MILLISECONDS = 15_000;
 export const BACKGROUND_INFERENCE_QUIET_MILLISECONDS = 1_000;
 export const BACKGROUND_INFERENCE_FOREGROUND_AGE_MILLISECONDS = 30_000;
+/** A domain refused this long gets one minimal turn while no foreground work holds the machine. */
+export const BACKGROUND_INFERENCE_PROGRESS_FLOOR_MILLISECONDS = 60_000;
 const MINIMUM_CAPACITY_YIELD_MILLISECONDS = 100;
 const LEASE_MILLISECONDS = 30_000;
 const HEARTBEAT_MILLISECONDS = 5_000;
@@ -54,6 +58,12 @@ export const backgroundBatchAuthoritySchema = Schema.Struct({
   domain: domainSchema,
   owner: ownerSchema,
   capacityMode: Schema.optionalKey(Schema.Literal('spare-cpu-v2')),
+  /** The progress floor admitted this turn; the holder runs one minimal step. */
+  progressFloor: Schema.optionalKey(Schema.Literal(true)),
+  /** Single-thread contexts this turn may use; absent means one. */
+  parallelism: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({minimum: 1, maximum: BACKGROUND_INFERENCE_MAX_PARALLELISM})),
+  ),
 });
 export type BackgroundBatchAuthority = typeof backgroundBatchAuthoritySchema.Type;
 export const CurrentBackgroundBatchAuthority = Context.Reference<BackgroundBatchAuthority | undefined>(
@@ -66,6 +76,16 @@ export class BackgroundInferenceDeferred extends Schema.TaggedError<
 >()('BackgroundInferenceDeferred', {message: Schema.String}) {}
 const executionDeferred = () =>
   BackgroundInferenceDeferred.make({message: 'Background execution authority is no longer eligible.'});
+const turnsSchema = Schema.Struct({
+  refusedSince: Schema.optionalKey(timestamp),
+  refusals: Schema.Int.check(Schema.isBetween({minimum: 0, maximum: Number.MAX_SAFE_INTEGER})),
+  reason: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(64))),
+  lastRefusedAt: Schema.optionalKey(timestamp),
+  lastGrantedAt: Schema.optionalKey(timestamp),
+  lastGrantFloor: Schema.optionalKey(Schema.Boolean),
+});
+/** Turn outcomes of one domain, kept for status: refused turns otherwise leave no trace. */
+export type BackgroundInferenceTurns = typeof turnsSchema.Type;
 export const backgroundInferenceAdmissionStateSchema = Schema.Struct({
   version: Schema.Literals([1]),
   foreground: Schema.Array(leaseSchema).check(Schema.isMaxLength(128)),
@@ -77,6 +97,10 @@ export const backgroundInferenceAdmissionStateSchema = Schema.Struct({
   quietUntil: timestamp,
   foregroundBusySince: Schema.optionalKey(timestamp),
   spareCapacityNotBefore: Schema.optionalKey(timestamp),
+  // Older v1 readers strip this optional record; it never grants authority.
+  turns: Schema.optionalKey(
+    Schema.Struct({recall: Schema.optionalKey(turnsSchema), graph: Schema.optionalKey(turnsSchema)}),
+  ),
 });
 export type BackgroundInferenceOwner = typeof ownerSchema.Type;
 export type BackgroundInferenceAdmissionState = typeof backgroundInferenceAdmissionStateSchema.Type;
@@ -95,7 +119,12 @@ export type BackgroundInferenceResult<A> =
   | {readonly state: 'deferred'; readonly reason: BackgroundInferenceDeferral};
 export type CpuCapacity =
   | {readonly state: 'unknown'}
-  | {readonly state: 'busy' | 'idle'; readonly utilization: number; readonly spareCpus: number};
+  | {
+      readonly state: 'busy' | 'idle';
+      readonly utilization: number;
+      readonly spareCpus: number;
+      readonly logicalCpus?: number;
+    };
 export interface CpuCapacitySample extends SystemCpuTimes {
   readonly atMilliseconds: number;
 }
@@ -127,7 +156,12 @@ export function classifyBackgroundCpuCapacity(
   const utilization = 1 - idle / total;
   const spareCpus = (idle / total) * after.logicalCpus;
   const minimumSpare = Math.min(BACKGROUND_INFERENCE_THREADS + 1, after.logicalCpus * 0.75);
-  return {state: utilization <= 0.6 && spareCpus >= minimumSpare ? 'idle' : 'busy', utilization, spareCpus};
+  return {
+    state: utilization <= 0.6 && spareCpus >= minimumSpare ? 'idle' : 'busy',
+    utilization,
+    spareCpus,
+    logicalCpus: after.logicalCpus,
+  };
 }
 
 export const emptyBackgroundInferenceAdmission = (): BackgroundInferenceAdmissionState => ({
@@ -189,6 +223,22 @@ export function registerBackgroundForegroundLease(
   };
 }
 
+/**
+ * An idle machine lends background inference up to half of its logical CPUs, one thread per context, while keeping
+ * one spare CPU free. Busy or unknown capacity, a foreground lease and a progress-floor turn all get one thread.
+ */
+export function backgroundInferenceParallelism(capacity: CpuCapacity): number {
+  if (capacity.state !== 'idle' || capacity.logicalCpus === undefined) return BACKGROUND_INFERENCE_THREADS;
+  return Math.max(
+    BACKGROUND_INFERENCE_THREADS,
+    Math.min(
+      BACKGROUND_INFERENCE_MAX_PARALLELISM,
+      Math.floor(capacity.logicalCpus / 2),
+      Math.floor(capacity.spareCpus) - 1,
+    ),
+  );
+}
+
 /** The atomic grant is the start of one bounded batch, before any domain claim. */
 export function planBackgroundInferenceBatch(
   state: BackgroundInferenceAdmissionState,
@@ -200,6 +250,8 @@ export function planBackgroundInferenceBatch(
   readonly state: BackgroundInferenceAdmissionState;
   readonly admitted: boolean;
   readonly reason?: BackgroundInferenceDeferral;
+  readonly progressFloor?: boolean;
+  readonly parallelism?: number;
 } {
   const old = EffectArray.findFirst(state.pending, ticket => ticket.domain === domain);
   const pending = [
@@ -213,7 +265,24 @@ export function planBackgroundInferenceBatch(
   const {foregroundBusySince, ...withoutAge} = state;
   const since = contended ? (foregroundBusySince ?? now) : undefined;
   const next = {...withoutAge, pending, ...(since === undefined ? {} : {foregroundBusySince: since})};
-  const deny = (reason: BackgroundInferenceDeferral) => ({state: next, admitted: false, reason});
+  const turns = state.turns?.[domain];
+  const deny = (reason: BackgroundInferenceDeferral) => ({
+    state: {
+      ...next,
+      turns: {
+        ...state.turns,
+        [domain]: {
+          ...turns,
+          refusedSince: turns?.refusedSince ?? now,
+          refusals: (turns?.refusals ?? 0) + 1,
+          reason,
+          lastRefusedAt: now,
+        },
+      },
+    },
+    admitted: false,
+    reason,
+  });
   if (!owner.startIdentity) return deny('identity-unavailable');
   if (EffectArray.some(state.foreground, lease => lease.purpose === 'idle-execution')) return deny('foreground');
   // Unknown/inference-bearing owners never opt into overlap, even after aging.
@@ -227,17 +296,25 @@ export function planBackgroundInferenceBatch(
   const spareCapacity = since !== undefined && now >= since + BACKGROUND_INFERENCE_FOREGROUND_AGE_MILLISECONDS;
   if (contended && !spareCapacity) return deny(state.foreground.length ? 'foreground' : 'foreground-quiet');
   if (state.active) return deny('inference-active');
-  if (capacity.state !== 'idle') return deny(capacity.state === 'busy' ? 'cpu-busy' : 'cpu-unknown');
-  if (spareCapacity && capacity.spareCpus < BACKGROUND_INFERENCE_THREADS + 1) return deny('cpu-busy');
-  if ((state.spareCapacityNotBefore ?? 0) > now) return deny('foreground-quiet');
-  if (state.foreground.length >= 128) return deny('admission-unavailable');
-  const ordered = [...pending].sort(
-    (left, right) =>
-      left.requestedAt - right.requestedAt || (left.domain < right.domain ? -1 : left.domain > right.domain ? 1 : 0),
-  );
-  const other = EffectArray.findFirst(ordered, ticket => ticket.domain !== state.lastGranted);
-  const selected = Option.isSome(other) ? other.value.domain : ordered[0].domain;
-  if (selected !== domain) return deny('fair-turn');
+  // Busy CPUs alone never starve a domain: after the floor period it gets one minimal turn.
+  // Foreground leases and their quiet period were checked above and still win.
+  const progressFloor =
+    !contended &&
+    turns?.refusedSince !== undefined &&
+    now - turns.refusedSince >= BACKGROUND_INFERENCE_PROGRESS_FLOOR_MILLISECONDS;
+  if (!progressFloor) {
+    if (capacity.state !== 'idle') return deny(capacity.state === 'busy' ? 'cpu-busy' : 'cpu-unknown');
+    if (spareCapacity && capacity.spareCpus < BACKGROUND_INFERENCE_THREADS + 1) return deny('cpu-busy');
+    if ((state.spareCapacityNotBefore ?? 0) > now) return deny('foreground-quiet');
+    if (state.foreground.length >= 128) return deny('admission-unavailable');
+    const ordered = [...pending].sort(
+      (left, right) =>
+        left.requestedAt - right.requestedAt || (left.domain < right.domain ? -1 : left.domain > right.domain ? 1 : 0),
+    );
+    const other = EffectArray.findFirst(ordered, ticket => ticket.domain !== state.lastGranted);
+    const selected = Option.isSome(other) ? other.value.domain : ordered[0].domain;
+    if (selected !== domain) return deny('fair-turn');
+  }
   return {
     state: {
       ...next,
@@ -249,8 +326,11 @@ export function planBackgroundInferenceBatch(
         ...(spareCapacity ? {spareCapacityStartedAt: now} : {}),
       },
       lastGranted: domain,
+      turns: {...state.turns, [domain]: {refusals: 0, lastGrantedAt: now, lastGrantFloor: progressFloor}},
     },
     admitted: true,
+    ...(progressFloor ? {progressFloor: true} : {}),
+    parallelism: progressFloor || spareCapacity ? 1 : backgroundInferenceParallelism(capacity),
   };
 }
 
@@ -714,6 +794,12 @@ export const makeBackgroundInferenceAdmission = Effect.gen(function* () {
                         ...(admission.state.active?.spareCapacityStartedAt === undefined
                           ? {}
                           : {capacityMode: 'spare-cpu-v2' as const}),
+                        ...('progressFloor' in admission && admission.progressFloor
+                          ? {progressFloor: true as const}
+                          : {}),
+                        ...('parallelism' in admission && (admission.parallelism ?? 1) > 1
+                          ? {parallelism: admission.parallelism}
+                          : {}),
                       }),
                     ),
                   ),
@@ -736,6 +822,23 @@ export const makeBackgroundInferenceAdmission = Effect.gen(function* () {
   };
   return service;
 });
+
+/**
+ * Lock-free status read of one domain's turn outcomes. The state file is replaced by rename, so the read sees one
+ * whole version; any failure reads as no record.
+ */
+export const readBackgroundInferenceTurns = (home: string, domain: BackgroundInferenceDomain) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const filename = path.join(home, 'locks', 'inference-idle-v1', 'state.json');
+    const stat = yield* fs.stat(filename);
+    if (stat.type !== 'File' || Number(stat.size) > MAXIMUM_STATE_BYTES) return undefined;
+    const state = yield* Schema.decodeEffect(Schema.fromJsonString(backgroundInferenceAdmissionStateSchema))(
+      yield* fs.readFileString(filename),
+    );
+    return state.turns?.[domain];
+  }).pipe(Effect.orElseSucceed(() => undefined));
 
 export class BackgroundInferenceAdmission extends Context.Service<
   BackgroundInferenceAdmission,

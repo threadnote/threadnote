@@ -158,7 +158,12 @@ export type CodeGraphEmbeddingCheck =
       readonly reason: string;
       readonly state: 'stale' | 'unavailable';
       /** Metadata-only observation of an unfinished generation for the selected snapshot and model. */
-      readonly building?: {readonly completed: number; readonly total?: number; readonly lastProgressAt?: number};
+      readonly building?: {
+        readonly completed: number;
+        readonly total?: number;
+        readonly lastProgressAt?: number;
+        readonly startedAt?: number;
+      };
     };
 
 /** Loads symbols by id from the queried snapshot so stale-generation vectors can be fingerprint-checked. */
@@ -315,8 +320,9 @@ const checkGraphVectors = Effect.fn('codeGraph.checkVectors')(function* (input: 
           readonly reused: number;
           readonly count: number;
           readonly expires_at: number;
+          readonly created_at: string;
         }>(
-          `SELECT progress.embedded, progress.reused, generation.count, progress.expires_at
+          `SELECT progress.embedded, progress.reused, generation.count, progress.expires_at, generation.created_at
                FROM vector_generations AS generation
                JOIN vector_generation_progress AS progress ON progress.generation = generation.generation
                WHERE generation.snapshot_id = ? AND generation.model_id = ? AND generation.model_sha256 = ?
@@ -341,6 +347,7 @@ const checkGraphVectors = Effect.fn('codeGraph.checkVectors')(function* (input: 
                   ...(Number(row.expires_at) > CODE_GRAPH_GENERATION_LEASE_MILLISECONDS
                     ? {lastProgressAt: Number(row.expires_at) - CODE_GRAPH_GENERATION_LEASE_MILLISECONDS}
                     : {}),
+                  ...(Number.isFinite(Date.parse(row.created_at)) ? {startedAt: Date.parse(row.created_at)} : {}),
                 },
               }
             : {}),
