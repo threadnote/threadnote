@@ -39,16 +39,16 @@ function runtime(home: string): RuntimeConfig {
 }
 
 describe('shared-first local personal floor', () => {
-  effectIt.effect('defaults stdio MCP to core without a remote memory endpoint', () =>
+  effectIt.effect('defaults stdio MCP to coding without a remote memory endpoint', () =>
     Effect.scoped(
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const home = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-local-floor-mcp-'});
-        expect(DEFAULT_MCP_TOOLSET).toBe('core');
+        expect(DEFAULT_MCP_TOOLSET).toBe('coding');
         const output = yield* captureConsole(runMcpInstall(runtime(home), 'codex', {})).pipe(
           Effect.map(result => result.output),
         );
-        expect(output).toContain('THREADNOTE_MCP_TOOLSET=core');
+        expect(output).toContain('THREADNOTE_MCP_TOOLSET=coding');
         expect(output).not.toContain('THREADNOTE_CURSOR_MEMORY_ENDPOINT');
       }),
     ).pipe(provideTestLayer(ApplicationLayer)),
@@ -69,6 +69,7 @@ describe('shared-first local personal floor', () => {
   effectIt.effect('keeps Cursor Cloud local graph-only and independent of personal namespaces', () =>
     Effect.sync(() => {
       expect(mcpToolCapabilities(parseMcpToolset('cursor-cloud-local'))).toEqual({
+        extendedTools: true,
         contextBrief: false,
         graphLocal: true,
         graphWorkset: false,
