@@ -2,9 +2,17 @@ import {it as effectIt} from '@effect/vitest';
 import {Database} from 'bun:sqlite';
 import {Array as EffectArray, Effect, FileSystem, Path} from 'effect';
 import {TestClock} from 'effect/testing';
-import {describe, expect} from 'vitest';
+import {describe, expect, it} from 'vitest';
 import {codeGraphLayout} from '@threadnote/graph/layout';
-import {closeOutCodeGraphIndexStorage} from '@threadnote/graph/maintenance/index_closeout';
+import {
+  closeOutCodeGraphIndexStorage,
+  codeGraphIndexCloseoutCompactionFailure,
+  CODE_GRAPH_INDEX_CLOSEOUT_DEFERRAL_WAIT_MILLISECONDS,
+} from '@threadnote/graph/maintenance/index_closeout';
+import {CodeGraphCompactionSpaceError} from '@threadnote/graph/storage';
+import {type CodeGraphRoutineMaintenanceResult} from '@threadnote/graph/store/models';
+import {CodeGraphStoreBusyError} from '@threadnote/graph/types';
+import {Fiber} from 'effect';
 import {compactCodeGraphStorage, inspectCodeGraphStorage} from '@threadnote/graph/storage';
 import {CodeGraphStore} from '@threadnote/graph/store';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
@@ -60,6 +68,127 @@ describe('index closeout storage', () => {
         }),
       ).pipe(Effect.scoped, provideTestLayer(ApplicationLayer)),
   );
+});
+
+describe('index closeout stop reasons', () => {
+  const completed = (rowsDeleted: number, remaining: boolean): CodeGraphRoutineMaintenanceResult => ({
+    cleanup: rowsDeleted > 0 ? 'retired-snapshot' : 'none',
+    expiredLeases: 0,
+    remaining,
+    retiredSnapshots: 0,
+    rowsDeleted,
+    state: 'completed',
+  });
+  const writerBusy: CodeGraphRoutineMaintenanceResult = {reason: 'writer-busy', state: 'deferred'};
+
+  const closeOutWith = (
+    pages: ReadonlyArray<Effect.Effect<CodeGraphRoutineMaintenanceResult, CodeGraphStoreBusyError>>,
+  ) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const home = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-index-closeout-stop-'});
+      const store = yield* CodeGraphStore;
+      let call = 0;
+      const scripted = CodeGraphStore.of({
+        ...store,
+        runRoutineMaintenance: () => Effect.suspend(() => pages[Math.min(call++, pages.length - 1)]),
+      });
+      const fiber = yield* closeOutCodeGraphIndexStorage({
+        checkoutId: CHECKOUT_ID,
+        threadnoteHome: home,
+        worktreeId: WORKTREE_ID,
+      }).pipe(Effect.provideService(CodeGraphStore, scripted), Effect.forkChild);
+      // Deferrals pause between attempts; drive the test clock past the deferral wait.
+      for (let step = 0; step < CODE_GRAPH_INDEX_CLOSEOUT_DEFERRAL_WAIT_MILLISECONDS / 50 + 10; step++) {
+        yield* TestClock.adjust(50);
+      }
+      return {closeout: yield* Fiber.join(fiber), calls: call};
+    }).pipe(Effect.scoped, provideTestLayer(ApplicationLayer));
+
+  effectIt.effect('retries writer deferrals and continues through idle cache-scan pages', () =>
+    Effect.gen(function* () {
+      const {closeout} = yield* closeOutWith([
+        Effect.succeed(writerBusy),
+        Effect.succeed(completed(5_000, true)),
+        Effect.succeed(writerBusy),
+        Effect.succeed(completed(0, true)),
+        Effect.succeed(completed(0, true)),
+        Effect.succeed(completed(5_000, true)),
+        Effect.succeed(completed(0, false)),
+      ]);
+      expect(closeout).toMatchObject({
+        compaction: 'missing',
+        maintenancePages: 5,
+        maintenanceRemaining: false,
+        maintenanceStop: 'complete',
+        rowsDeleted: 10_000,
+      });
+      expect(closeout).not.toHaveProperty('maintenanceNext');
+    }),
+  );
+
+  effectIt.effect('reports a persistent writer deferral with a next step', () =>
+    Effect.gen(function* () {
+      const {closeout} = yield* closeOutWith([Effect.succeed(completed(5_000, true)), Effect.succeed(writerBusy)]);
+      expect(closeout).toMatchObject({
+        maintenanceNext: 'retry-when-idle',
+        maintenancePages: 1,
+        maintenanceRemaining: true,
+        maintenanceStop: 'writer-busy',
+      });
+    }),
+  );
+
+  effectIt.effect('classifies a failed page instead of ending silently', () =>
+    Effect.gen(function* () {
+      const {closeout} = yield* closeOutWith([
+        Effect.succeed(completed(5_000, true)),
+        Effect.fail(CodeGraphStoreBusyError.make({message: 'busy', operation: 'routine maintenance'})),
+      ]);
+      expect(closeout).toMatchObject({
+        maintenanceFailure: 'busy',
+        maintenanceNext: 'rerun-graph-index',
+        maintenanceRemaining: true,
+        maintenanceStop: 'maintenance-error',
+        rowsDeleted: 5_000,
+      });
+    }),
+  );
+
+  effectIt.effect('stops after a bounded run of pages without progress', () =>
+    Effect.gen(function* () {
+      const {calls, closeout} = yield* closeOutWith([Effect.succeed(completed(0, true))]);
+      expect(closeout).toMatchObject({maintenanceRemaining: true, maintenanceStop: 'no-progress'});
+      expect(calls).toBe(64);
+    }),
+  );
+
+  it('gives every compaction failure a reason and a next step', () => {
+    const space = (volume: 'shared' | 'database', availableBytes: number) =>
+      CodeGraphCompactionSpaceError.make({
+        availableBytes,
+        databaseVolumeBytes: 10,
+        message: 'insufficient',
+        requiredBytes: 20,
+        temporaryVolumeBytes: 10,
+        volume,
+      });
+    expect(codeGraphIndexCloseoutCompactionFailure(space('shared', 15))).toMatchObject({
+      compactionNext: 'rerun-graph-compact-with-temp-dir-on-another-volume',
+      compactionReason: 'insufficient-disk-space',
+    });
+    expect(codeGraphIndexCloseoutCompactionFailure(space('database', 5))).toMatchObject({
+      compactionNext: 'free-disk-space',
+      compactionReason: 'insufficient-disk-space',
+    });
+    expect(
+      codeGraphIndexCloseoutCompactionFailure(CodeGraphStoreBusyError.make({message: 'busy', operation: 'compact'})),
+    ).toMatchObject({compaction: 'failed', compactionNext: 'retry-when-idle', compactionReason: 'busy'});
+    expect(codeGraphIndexCloseoutCompactionFailure(new Error('unexpected'))).toMatchObject({
+      compactionNext: 'rerun-graph-compact',
+      compactionReason: 'unknown',
+    });
+  });
 });
 
 function seedTwoBuilds(databasePath: string) {
