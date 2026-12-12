@@ -234,7 +234,8 @@ export function makeCodeGraphStoreMaintenanceMethods(runtime: CodeGraphStoreRunt
             (ordinary.cleanup !== 'none' ||
               ordinary.expiredLeases > 0 ||
               ordinary.retiredSnapshots > 0 ||
-              ordinary.rowsDeleted > 0)
+              ordinary.rowsDeleted > 0 ||
+              (ordinary.scannedRows ?? 0) > 0)
           ) {
             return ordinary;
           }
