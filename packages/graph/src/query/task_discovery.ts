@@ -160,7 +160,9 @@ export function taskSearchQuery(task: string, identityWords: ReadonlySet<string>
   const isWord = (token: string | undefined): token is string => token !== undefined && /^\p{L}+$/u.test(token);
   const isStopOrRequestWord = (token: string) => {
     const word = EffectString.toLowerCase(token);
-    return isWord(token) && (TASK_STOP_WORDS.has(word) || TASK_REQUEST_WORDS.has(word) || TASK_ORIENTATION_WORDS.has(word))
+    return (
+      isWord(token) && (TASK_STOP_WORDS.has(word) || TASK_REQUEST_WORDS.has(word) || TASK_ORIENTATION_WORDS.has(word))
+    );
   };
   const pairStarts = new Set(
     EffectArray.filter(
