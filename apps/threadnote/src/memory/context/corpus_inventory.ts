@@ -34,6 +34,7 @@ import {
   corpusHandoffCompletionHint,
   corpusHandoffLinkKey,
   corpusHandoffLinks,
+  corpusSupersededReleaseHandoffs,
   type CorpusHandoffPullProof,
   verifyCorpusHandoffPullRemote,
 } from './corpus_handoffs.js';
@@ -525,6 +526,16 @@ const verifyPublishedRelease = Effect.fn('corpus.verifyPublishedRelease')(functi
   return result.tagName === tag && result.tagCommit.oid === commit && Number.isFinite(Date.parse(result.publishedAt));
 });
 
+// The package.json version at the pinned commit; undefined when the manifest is absent or unreadable.
+const pinnedPackageVersion = Effect.fn('corpus.pinnedPackageVersion')(function* (source: CorpusSource) {
+  const manifest = yield* observePinnedBlob(source, 'package.json', 64 * 1024);
+  if (manifest.state !== 'content') return undefined;
+  const parsed = yield* Effect.try((): unknown => JSON.parse(decoder.decode(manifest.bytes))?.version).pipe(
+    Effect.option,
+  );
+  return Option.getOrUndefined(parsed);
+});
+
 const readReleaseTag = Effect.fn('corpus.readReleaseTag')(function* (source: CorpusSource, tag: string, hosted = true) {
   if (!/^v(?:0|[1-9][0-9]{0,5})\.(?:0|[1-9][0-9]{0,5})\.(?:0|[1-9][0-9]{0,5})$/u.test(tag)) return undefined;
   const commit = yield* commitAt(source.root, `refs/tags/${tag}`);
@@ -532,17 +543,11 @@ const readReleaseTag = Effect.fn('corpus.readReleaseTag')(function* (source: Cor
   const ancestry = yield* gitBytes(source.root, ['merge-base', '--is-ancestor', commit, source.commit]);
   if (Option.isNone(ancestry) || ancestry.value.exitCode !== 0 || ancestry.value.stderr) return undefined;
   const taggedSource = {...source, commit};
-  const [notes, manifest] = yield* Effect.all(
-    [
-      observePinnedBlob(taggedSource, `.github/release-notes/${tag}.md`, 96 * 1024),
-      observePinnedBlob(taggedSource, 'package.json', 64 * 1024),
-    ],
+  const [notes, version] = yield* Effect.all(
+    [observePinnedBlob(taggedSource, `.github/release-notes/${tag}.md`, 96 * 1024), pinnedPackageVersion(taggedSource)],
     {concurrency: 2},
   );
-  if (notes.state !== 'content' || manifest.state !== 'content' || notes.bytes.byteLength === 0) return undefined;
-  const version = yield* Effect.try(() => JSON.parse(decoder.decode(manifest.bytes))?.version).pipe(
-    Effect.orElseSucceed(() => undefined),
-  );
+  if (notes.state !== 'content' || notes.bytes.byteLength === 0) return undefined;
   if (version !== EffectString.slice(1)(tag)) return undefined;
   return !hosted || (yield* verifyPublishedRelease(source, tag, commit)) ? commit : undefined;
 });
@@ -1974,6 +1979,10 @@ export const buildCorpusInventory = Effect.fn('corpus.buildInventory')(function*
       ...(crossLabel?.cases ?? []),
       ...(complete ? explicitSuccessorCases(all) : []),
       ...(handoffs?.cases ?? []),
+      ...EffectArray.map(
+        complete ? yield* corpusSupersededReleaseHandoffs(all, pinned.sources, pinnedPackageVersion) : [],
+        ({record, fields}) => findCase('health', [record], fields),
+      ),
       ...health.findings,
       ...(relations?.cases ?? []),
     ],

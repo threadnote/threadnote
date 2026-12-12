@@ -314,7 +314,8 @@ function outputCorpusStatus(status: Effect.Success<ReturnType<typeof corpusRunSt
     if (
       row.category === 'completed-handoff' ||
       row.category === 'completed-workflow-scaffolding' ||
-      row.category === 'handoff-completion-unverified'
+      row.category === 'handoff-completion-unverified' ||
+      row.category === 'superseded-release-handoff'
     ) {
       for (const detail of row.details ?? []) lines.push(`  - ${detail}`);
     }

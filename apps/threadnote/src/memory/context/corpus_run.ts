@@ -586,6 +586,7 @@ export const reviewCorpusRun = Effect.fn('corpus.review')(function* (config: Run
           candidate.category === 'completed-handoff' ||
           candidate.category === 'completed-workflow-scaffolding' ||
           candidate.category === 'handoff-completion-unverified' ||
+          candidate.category === 'superseded-release-handoff' ||
           (automaticCorpusDecisions(candidate).length && !deferred.has(key)) ||
           known.has(key) ||
           settled.has(key)
