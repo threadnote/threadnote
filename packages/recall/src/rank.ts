@@ -209,7 +209,7 @@ const META_QUERY_INTENT_TERMS = intentTerms(
 );
 
 const WORKFLOW_PROCESS_TOPIC =
-  /^workflow-.+-(?:handoff|history(?:-\d+)?|plan|plan-overview|overview|decisions|index|source|spec)$/u;
+  /^workflow-.+-(?:handoff|history(?:-\d+)?|plan(?:-overview)?|overview|decisions|index|source|spec)$/u;
 const WORKFLOW_QUERY_INTENT_TERMS = intentTerms('closeout cycle dev-cycle handoff history phase plan review workflow');
 const WORKFLOW_PROCESS_SCORE_MULTIPLIER = 0.75;
 
@@ -460,6 +460,7 @@ function blendClosingRecallOrder(
         candidate.trust === 'untrusted' ||
         signals.lifecycle !== LIFECYCLE_SCORES.active ||
         signals.temporal === 0 ||
+        workflowProcessMultiplier(queryTerms, candidate.fields) < 1 ||
         hasExactDistinctiveIdentifierMatch(query, queryTerms, candidate.fields),
     )
   ) {
@@ -945,11 +946,9 @@ function scoreCandidate(
   const recencyRanking = recencyIntentRanking(candidate.timestamp, context.now, branchRelationship, {
     enabled: context.recencyIntent,
   });
-  const workflowProcessMultiplier = workflowProcessDemoted(originalQueryTerms, candidate.fields)
-    ? WORKFLOW_PROCESS_SCORE_MULTIPLIER
-    : 1;
-  const unmodifiedFinalScore = relevanceScore * lifecycleMultiplier * trustMultiplier * workflowProcessMultiplier;
-  const workflowProcessScoreDelta = relevanceScore * lifecycleMultiplier * trustMultiplier - unmodifiedFinalScore;
+  const undemotedScore = relevanceScore * lifecycleMultiplier * trustMultiplier;
+  const unmodifiedFinalScore = undemotedScore * workflowProcessMultiplier(originalQueryTerms, candidate.fields);
+  const workflowProcessScoreDelta = undemotedScore - unmodifiedFinalScore;
   const recencyScoreDelta = unmodifiedFinalScore * (recencyRanking.multiplier - 1);
   const finalScore = clamp(unmodifiedFinalScore * recencyRanking.multiplier);
   const reasons = [
@@ -1150,12 +1149,13 @@ function focusedFieldContainsTerm(fields: RecallFields | undefined, term: string
   return EffectArray.some(tokenize(term), token => focusedTerms.has(token));
 }
 
-function workflowProcessDemoted(queryTerms: readonly string[], fields: RecallFields | undefined): boolean {
-  return (
-    fields?.topic !== undefined &&
+/** Workflow process records rank below feature and contract memories unless the query asks for the workflow. */
+function workflowProcessMultiplier(queryTerms: readonly string[], fields: RecallFields | undefined): number {
+  return fields?.topic !== undefined &&
     WORKFLOW_PROCESS_TOPIC.test(fields.topic) &&
     !EffectArray.some(queryTerms, term => WORKFLOW_QUERY_INTENT_TERMS.has(term))
-  );
+    ? WORKFLOW_PROCESS_SCORE_MULTIPLIER
+    : 1;
 }
 
 function metaTopicMismatch(queryTerms: readonly string[], fields: RecallFields | undefined): boolean {

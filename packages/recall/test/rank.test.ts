@@ -242,6 +242,14 @@ describe('hybrid recall ranker', () => {
     }).results;
     expect(EffectArray.map(plain, result => result.candidate.uri)).toEqual(['contract', 'workflow-handoff']);
     expect(EffectArray.map(plain[1]?.reasons ?? [], entry => entry.code)).toContain('workflow_process');
+    const blended = rankRecallCandidates('install dry run flag', [handoff, contract], {
+      closingDenseScores: new Map([
+        ['workflow-handoff', 0.9],
+        ['contract', 0.1],
+      ]),
+      project: 'threadnote',
+    }).results;
+    expect(EffectArray.map(blended, result => result.candidate.uri)).toEqual(['contract', 'workflow-handoff']);
 
     const workflow = rankRecallCandidates('mcp-install dry-run workflow handoff', [contract, handoff], {
       project: 'threadnote',
