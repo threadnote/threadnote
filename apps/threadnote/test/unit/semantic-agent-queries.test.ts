@@ -79,7 +79,7 @@ import {
 import {SemanticProposalHandle} from '../../src/semantic/agent_change_protocol.js';
 import type {ContextBriefFollowUpV1, SemanticContextKnowledgeV1} from '@threadnote/context/types';
 import {parseContextBriefJsonText} from '@threadnote/context/projector';
-import {compactSemanticContextKnowledge} from '@threadnote/context/compiler';
+import {compactSemanticContextKnowledge, trimSemanticContextGraph} from '@threadnote/context/compiler';
 
 // This fixture grants protocol tests only their own current profile bytes; native ACL proof is tested separately.
 const protocolProfiles = new Map<
@@ -1726,6 +1726,21 @@ describe('document-linked semantic context', () => {
         expect(graphOnlyBrief?.output?.omissions).toMatchObject({graphContracts: 2, sourceExcerpts: 2});
         expect(graphOnlyItem.knowledge.gaps).toContain('knowledge-output-budget-at-limit');
         expect(new TextEncoder().encode(JSON.stringify(graphOnly)).length).toBeLessThanOrEqual(4500);
+        const card = withoutMemory.brief.graph!.cards![0];
+        const twoCards = trimSemanticContextGraph(
+          {
+            ...withoutMemory,
+            brief: {
+              ...withoutMemory.brief,
+              graph: {cards: [card, {...card, line: 2}], continuation: {state: 'rerun-required', omittedCards: 1}},
+            },
+          },
+          1,
+        );
+        expect(twoCards.brief?.graph).toEqual({cards: [card]});
+        expect(twoCards.brief?.output?.omissions.graphCards).toBe(
+          withoutMemory.brief.output!.omissions.graphCards! + 1,
+        );
         const fits: SemanticContextKnowledgeV1 = {
           ...knowledge,
           brief: {
