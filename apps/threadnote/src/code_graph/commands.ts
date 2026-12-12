@@ -315,7 +315,9 @@ export const runCodeGraphDiagnostics = Effect.fn('codeGraph.command.diagnostics'
 ) {
   // With --cwd the report covers only the database of that repository checkout.
   const checkoutId =
-    options.cwd === undefined ? undefined : (yield* resolveRepositoryIdentity(yield* commandCwd(options.cwd))).checkoutId;
+    options.cwd === undefined
+      ? undefined
+      : (yield* resolveRepositoryIdentity(yield* commandCwd(options.cwd))).checkoutId;
   const report = yield* inspectAllCodeGraphsLocal(config.agentContextHome, {
     ...(checkoutId === undefined ? {} : {checkoutId}),
     analyze: options.analyze,
