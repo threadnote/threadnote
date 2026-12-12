@@ -1,11 +1,11 @@
-# Threadnote 5 context workflows reference
+# Threadnote 6 context workflows reference
 
-This is the technical reference for Threadnote 5’s context lifecycle. For a first task, install Threadnote, connect one
+This is the technical reference for Threadnote 6’s context lifecycle. For a first task, install Threadnote, connect one
 catalog-supported coding-agent environment, and give it a normal engineering task. The installed instructions and
 skills automatically start with a Context Brief and prepare closeout; you verify exact local code and review the
 Knowledge Delta the agent presents. Git sharing and a second-agent proof are optional team steps after that journey.
 
-Threadnote 5 is a source-verifiable context compiler for engineering work. Its core loop is deliberately small:
+Threadnote 6 is a source-verifiable context compiler for engineering work. Its core loop is deliberately small:
 
 1. An agent automatically starts non-trivial work with a bounded Context Brief and cited current-code evidence.
 2. At meaningful task closeout, the agent writes a private handoff and, when the task produced reusable knowledge,

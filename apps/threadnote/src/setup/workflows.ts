@@ -13,6 +13,7 @@ import {
   withDevSkillsMutationLease,
 } from '../dev_skills/index.js';
 import type {DevSkillsMutationLease, DevSkillsSelector} from '../dev_skills/index.js';
+import {readHomeIndex} from '../dev_skills/registry.js';
 import type {DevSkillsEnsureResult} from '../dev_skills/index.js';
 import {SetupOperationError} from './contract.js';
 import * as EffectRecord from 'effect/Record';
@@ -191,6 +192,19 @@ export function composeWorkflowSetup<A, E, R>(
   });
 }
 
+/** Says that an existing enrollment is kept current only when one exists; a fresh home has none. */
+export const unrequestedWorkflowsNotice = Effect.fn('setup.unrequestedWorkflowsNotice')(function* (
+  config: RuntimeConfig,
+) {
+  const home = yield* readHomeIndex(config).pipe(Effect.option);
+  const enrolled = Option.exists(home, ({index}) =>
+    EffectArray.some(EffectRecord.values(index?.targets ?? {}), entry => entry.state === 'enrolled'),
+  );
+  return enrolled
+    ? `Development workflows: not requested; an existing enrollment is kept current. ${DEV_SKILLS_OPT_IN_HINT}.`
+    : `Development workflows: not installed. ${DEV_SKILLS_OPT_IN_HINT}.`;
+});
+
 export const DEV_SKILLS_OPT_IN_HINT =
   'To install dev-spec, dev-plan, dev-cycle and watch-pr, pass --dev-skills to `mcp-install` or `agents install` (it also selects the core toolset)';
 
@@ -212,7 +226,7 @@ const composeUnrequestedWorkflowSetup = <A, E, R>(
         const result = yield* core();
         yield* Console.log(
           hostSupportsWorkflows(selector)
-            ? `Development workflows: not requested; an existing enrollment is kept current. ${DEV_SKILLS_OPT_IN_HINT}.`
+            ? yield* unrequestedWorkflowsNotice(config)
             : 'Development workflows: not supported for this host or scope.',
         );
         return result;

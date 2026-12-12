@@ -7,7 +7,7 @@ export const installationDocsArticle: DocsArticle = {
   body: [
     {
       type: 'note',
-      text: 'Already using Threadnote 4? Follow the [upgrade guide](upgrade-from-4/) for your existing installation.',
+      text: 'Already using Threadnote? Follow the [upgrade from Threadnote 5](upgrade-from-5/) or [upgrade from Threadnote 4](upgrade-from-4/) guide for your existing installation.',
     },
     {
       type: 'heading',
@@ -109,6 +109,10 @@ threadnote setup <surface> --apply`,
     {
       type: 'note',
       text: 'Setup is resumable. If it is interrupted, run the same command again. If everything is already current, it does nothing.',
+    },
+    {
+      type: 'note',
+      text: 'The first setup on a medium repository of about 4,000 files takes about 6 minutes. Most of that time is the first full code-graph build: Threadnote reads and parses every source file and resolves the references between symbols. Later runs reuse that graph and update only changed files, so they take seconds. Embedding vectors for semantic search continue in the background after setup.',
     },
     {
       type: 'note',

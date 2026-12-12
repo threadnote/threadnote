@@ -34,6 +34,7 @@ import {jevConfigurationBlocks, jevConfigurationRows} from './docsJev.js';
 import {optionalAnonymousTelemetryCliCommand, optionalAnonymousTelemetryDocsArticle} from './docsTelemetry.js';
 import type {CliCommandReference, DocsSection, McpToolReference} from './docsTypes.js';
 import {upgradeFromThreadnote4DocsArticle} from './docsUpgradeV5.js';
+import {upgradeFromThreadnote5DocsArticle} from './docsUpgradeV6.js';
 
 export type {
   CliCommandReference,
@@ -427,7 +428,7 @@ export const docsSections: DocsSection[] = [
           },
           {
             type: 'paragraph',
-            text: 'Threadnote 5 is a standalone executable with an embedded Bun runtime. It owns canonical content, models, SQLite indexes, locks, logs, migration receipts, and share metadata below ~/.threadnote. The complete local and Git-team workflow needs no Python, OpenViking service, separately installed Node or Bun runtime, database server, hosted organization account, or background daemon.',
+            text: 'Threadnote 6 is a standalone executable with an embedded Bun runtime. It owns canonical content, models, SQLite indexes, locks, logs, migration receipts, and share metadata below ~/.threadnote. The complete local and Git-team workflow needs no Python, OpenViking service, separately installed Node or Bun runtime, database server, hosted organization account, or background daemon.',
           },
         ],
       },
@@ -553,15 +554,16 @@ bun run check:self-contained`,
           },
         ],
       },
+      upgradeFromThreadnote5DocsArticle,
       upgradeFromThreadnote4DocsArticle,
       {
         id: 'upgrade-from-3',
         title: 'Migrate from 3.x',
-        summary: 'Move a legacy OpenViking home directly into Threadnote 5 without deleting the rollback source.',
+        summary: 'Move a legacy OpenViking home directly into Threadnote 6 without deleting the rollback source.',
         body: [
           {
             type: 'paragraph',
-            text: 'The stable `/docs/upgrade-from-3/` route remains the migration guide for existing links. Threadnote 3 cannot cross the standalone-runtime boundary with `threadnote update`; install Threadnote 5 with the bootstrap installer, then run the one-time, non-destructive migration from the legacy ~/.openviking home. Users already on Threadnote 4 should follow [Upgrade from Threadnote 4](upgrade-from-4/) instead.',
+            text: 'The stable `/docs/upgrade-from-3/` route remains the migration guide for existing links. Threadnote 3 cannot cross the standalone-runtime boundary with `threadnote update`; install Threadnote 6 with the bootstrap installer, then run the one-time, non-destructive migration from the legacy ~/.openviking home. Users already on Threadnote 5 or 4 should follow [Upgrade from Threadnote 5](upgrade-from-5/) or [Upgrade from Threadnote 4](upgrade-from-4/) instead.',
           },
           {
             type: 'code',
@@ -1735,7 +1737,7 @@ threadnote update --check`,
           },
           {
             type: 'paragraph',
-            text: "The beta channel is an inclusive preview channel: it selects the newest immutable Threadnote release across stable and prerelease builds, so an invoked update can graduate an older beta to a fresher stable without --stable. After that graduation, ordinary updates follow stable; use --beta to re-enter preview selection. Use --stable to request stable explicitly, even when it is numerically lower than an installed prerelease. Add --json to --check for a versioned machine-readable result. Updates verify immutable release assets, promote atomically, preserve ~/.threadnote data and verified model files, then repair Threadnote-owned integrations. Cursor Marketplace plugin updates remain owned by Cursor and the organization's policy. Existing 4.x users can follow the focused [Threadnote 5 upgrade guide](upgrade-from-4/).",
+            text: "The beta channel is an inclusive preview channel: it selects the newest immutable Threadnote release across stable and prerelease builds, so an invoked update can graduate an older beta to a fresher stable without --stable. After that graduation, ordinary updates follow stable; use --beta to re-enter preview selection. Use --stable to request stable explicitly, even when it is numerically lower than an installed prerelease. Add --json to --check for a versioned machine-readable result. Updates verify immutable release assets, promote atomically, preserve ~/.threadnote data and verified model files, then repair Threadnote-owned integrations. Cursor Marketplace plugin updates remain owned by Cursor and the organization's policy. Existing users can follow the focused [upgrade from Threadnote 5](upgrade-from-5/) or [upgrade from Threadnote 4](upgrade-from-4/) guide.",
           },
           {
             type: 'paragraph',
@@ -1794,7 +1796,7 @@ threadnote report-issue \\
   {
     id: 'reference',
     title: 'Reference',
-    description: 'CLI, MCP, configuration, storage, and architecture contracts for Threadnote 5.',
+    description: 'CLI, MCP, configuration, storage, and architecture contracts for Threadnote 6.',
     articles: [
       {
         id: 'cli-reference',
@@ -1804,7 +1806,7 @@ threadnote report-issue \\
         body: [
           {
             type: 'paragraph',
-            text: 'Run threadnote <command> --help for the installed version’s exact flags. The groups below cover the stable Threadnote 5 operator surface.',
+            text: 'Run threadnote <command> --help for the installed version’s exact flags. The groups below cover the stable Threadnote 6 operator surface.',
           },
           {
             type: 'table',

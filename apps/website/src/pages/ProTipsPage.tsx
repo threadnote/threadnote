@@ -56,7 +56,7 @@ export default function ProTipsPage() {
   useEffect(() => {
     setDocumentMeta(
       'Pro tips',
-      'Practical Threadnote 5 workflows for cited task context, reviewed closeout, cross-agent reuse, and continuous health.',
+      'Practical Threadnote 6 workflows for cited task context, reviewed closeout, cross-agent reuse, and continuous health.',
     );
   }, []);
 
@@ -70,7 +70,7 @@ export default function ProTipsPage() {
     <SiteShell page="pro-tips" fullBleed>
       <section className="subpage-hero">
         <div>
-          <span className="eyebrow">Threadnote 5 field guide</span>
+          <span className="eyebrow">Threadnote 6 field guide</span>
           <h1>Make context trustworthy across the whole task.</h1>
           <p>
             Threadnote is the source-verifiable context lifecycle for engineering work. These practical patterns cover a
