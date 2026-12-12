@@ -28,6 +28,7 @@ import {describeCodexMcpConfiguration} from '../../src/mcp/install.js';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import {activateStandaloneRelease} from '@threadnote/threadnote/installations';
 import {CommandExecutor, formatShellCommand, shellQuote} from '@threadnote/platform/command';
+import {redactSensitiveText} from '@threadnote/platform/scrubber';
 import {SystemInfo} from '@threadnote/platform/system';
 import {repairRegisteredMcpClients, runUninstall} from '@threadnote/threadnote/lifecycle';
 import {
@@ -1523,7 +1524,8 @@ describe('Codex receipt-owned release marker', () => {
         });
 
         yield* fs.remove(target);
-        const formattedHome = formatShellCommand(hostRoot, []);
+        // The doctor instruction can reach issue reports, so it hides a local path as production does.
+        const formattedHome = redactSensitiveText(formatShellCommand(hostRoot, []));
         const expectedHome = formattedHome === shellQuote(hostRoot) ? formattedHome : 'the recorded Codex home';
         const instruction = `Set CODEX_HOME to ${expectedHome}, then run \`threadnote mcp-install codex --apply --name threadnote\``;
         const missing = yield* inFixture(mcpConfigurationChecks(config));

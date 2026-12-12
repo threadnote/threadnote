@@ -1074,8 +1074,9 @@ export function commandEnvironment(
 }
 
 /**
- * A command the user can copy and run in their own terminal: credentials are redacted, local paths stay. Text that
- * leaves the machine (telemetry, issue reports, errors) applies `redactSensitiveText` as well.
+ * A command the user can copy and run in their own terminal: credentials are redacted, local paths stay. Git path
+ * options keep their role placeholders. Text that can leave the machine (issue reports, diagnostics) applies
+ * `redactSensitiveText` as well.
  */
 export function formatShellCommand(executable: string, args: readonly string[]): string {
   const values = isGitExecutable(executable) ? formatGitCommandValues(executable, args) : [executable, ...args];
