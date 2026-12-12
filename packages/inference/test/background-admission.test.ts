@@ -237,9 +237,13 @@ describe('background CPU admission policy', () => {
     const first = planBackgroundInferenceBatch(emptyBackgroundInferenceAdmission(), 'graph', owner(3), 1_000, busy);
     expect(first).toMatchObject({admitted: false, reason: 'cpu-busy'});
     expect(first.state.turns?.graph).toMatchObject({refusedSince: 1_000, refusals: 1, reason: 'cpu-busy'});
-    const early = planBackgroundInferenceBatch(first.state, 'graph', owner(3), 60_999, busy);
-    expect(early.admitted).toBe(false);
-    expect(early.state.turns?.graph?.refusals).toBe(2);
+    // The worker retries every few seconds; each refusal continues the same run.
+    let early = first;
+    for (let now = 6_000; now <= 61_000; now += 5_000) {
+      early = planBackgroundInferenceBatch(early.state, 'graph', owner(3), now - (now === 61_000 ? 1 : 0), busy);
+      expect(early.admitted).toBe(false);
+    }
+    expect(early.state.turns?.graph).toMatchObject({refusedSince: 1_000, refusals: 13});
     const foreground = registerBackgroundForegroundLease(early.state, owner(1), 61_000);
     expect(planBackgroundInferenceBatch(foreground, 'graph', owner(3), 61_000, busy)).toMatchObject({
       admitted: false,
@@ -251,7 +255,10 @@ describe('background CPU admission policy', () => {
       admitted: true,
       parallelism: 5,
     });
-    expect(planBackgroundInferenceBatch(early.state, 'graph', owner(3), 71_000, busy).admitted).toBe(false);
+    const stale = planBackgroundInferenceBatch(early.state, 'graph', owner(3), 71_000, busy);
+    expect(stale.admitted).toBe(false);
+    // The refusal after the gap starts a new run, so the next retry still gets no floor turn.
+    expect(planBackgroundInferenceBatch(stale.state, 'graph', owner(3), 72_000, busy).admitted).toBe(false);
     const floor = planBackgroundInferenceBatch(early.state, 'graph', owner(3), 61_000, busy);
     expect(floor).toMatchObject({admitted: true, progressFloor: true, parallelism: 1});
     expect(floor.state.turns?.graph).toEqual({refusals: 0, lastGrantedAt: 61_000, lastGrantFloor: true});

@@ -590,13 +590,17 @@ function embeddingSession(
   activateDiagnostics: () => void,
   close: (exit: Exit.Exit<unknown, unknown>) => Effect.Effect<void>,
 ): LlamaEmbeddingSession {
+  let warm = false;
   return {
     dimensions: options.dimensions,
     embedMany: inputs =>
       Effect.gen(function* () {
         // A background turn uses only the contexts its admission granted: one when the machine is loaded.
         const granted = (yield* CurrentBackgroundBatchAuthority)?.parallelism ?? 1;
-        if (growBackgroundContexts) yield* growBackgroundContexts(granted);
+        // The request that loads the session adds no contexts, so a cold start stays inside the request deadline.
+        // LocalModelRuntime serializes embedMany calls, so growth never races on one session.
+        if (growBackgroundContexts && warm) yield* growBackgroundContexts(granted);
+        warm = true;
         return growBackgroundContexts ? contexts.slice(0, granted) : contexts;
       }).pipe(
         Effect.flatMap(pool =>
@@ -642,9 +646,9 @@ function embeddingSession(
                   )
                 : Effect.succeed(vectors);
             }),
-            Effect.onExit(exit => (Exit.isFailure(exit) ? close(exit) : Effect.void)),
           ),
         ),
+        Effect.onExit(exit => (Exit.isFailure(exit) ? close(exit) : Effect.void)),
       ),
     modelId: options.modelId,
   };

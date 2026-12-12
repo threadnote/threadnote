@@ -345,15 +345,19 @@ describe('Effect AI native harness', () => {
           // Load and an ungranted request keep one single-thread context.
           expect(yield* session.embedMany(['a', 'bb', 'ccc'])).toHaveLength(3);
           expect(contextThreads).toEqual([1]);
+          expect(contextThreads).toEqual([1]);
           const authority = {
             home: '/home',
             domain: 'graph' as const,
             owner: {processId: 1, identityKind: 'runtime' as const, token: '00000000-0000-4000-8000-000000000001'},
           };
-          yield* session
+          const granted = session
             .embedMany(['a', 'bb', 'ccc'])
             .pipe(Effect.provideService(CurrentBackgroundBatchAuthority, {...authority, parallelism: 3}));
+          yield* granted;
           // Eight cores plan four contexts; a grant of three creates only two more.
+          expect(contextThreads).toEqual([1, 1, 1]);
+          yield* granted;
           expect(contextThreads).toEqual([1, 1, 1]);
         }),
       ).pipe(provideTestLayer(layer));

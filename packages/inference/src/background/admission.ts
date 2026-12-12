@@ -275,7 +275,13 @@ export function planBackgroundInferenceBatch(
         ...state.turns,
         [domain]: {
           ...turns,
-          refusedSince: turns?.refusedSince ?? now,
+          // A refusal after a gap starts a new run: a stale record never counts toward the progress floor.
+          refusedSince:
+            turns?.refusedSince !== undefined &&
+            turns.lastRefusedAt !== undefined &&
+            now - turns.lastRefusedAt <= BACKGROUND_INFERENCE_PROGRESS_FLOOR_RECENT_MILLISECONDS
+              ? turns.refusedSince
+              : now,
           refusals: (turns?.refusals ?? 0) + 1,
           reason,
           lastRefusedAt: now,
