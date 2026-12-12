@@ -431,7 +431,18 @@ interface SetupSourceEvidenceBrief {
     readonly graph: {readonly complete: boolean};
     readonly omissions: {readonly graphCards: number; readonly graphContracts: number};
   };
-  readonly graph: {readonly cards: readonly unknown[]; readonly contracts: readonly unknown[]};
+  readonly graph: {
+    readonly cards: readonly {
+      readonly ref?: string;
+      readonly symbol?: {
+        readonly kind?: string;
+        readonly line?: number;
+        readonly path?: string;
+        readonly qualifiedName?: string;
+      };
+    }[];
+    readonly contracts: readonly unknown[];
+  };
   readonly output?: {readonly truncated: boolean};
   readonly scope: {
     readonly freshness: string;
@@ -450,6 +461,8 @@ interface SetupGraphLocatorEvidence {
 }
 
 export interface SetupSourceVerificationDependencies<Requirements = never> {
+  /** Repository-relative guidance file (README.md, AGENTS.md or CLAUDE.md) that anchors the orientation brief. */
+  readonly guidanceAnchor?: (projectRoot: string) => Effect.Effect<string | undefined, unknown, Requirements>;
   readonly compileFinal: (
     request: ContextBriefRequestV1,
   ) => Effect.Effect<SetupSourceVerificationBrief, unknown, Requirements>;
@@ -472,7 +485,11 @@ export const verifySetupSourceVerificationWith = Effect.fn('setup.verifySourceVe
     });
   }
   const locator = yield* dependencies.graphLocator(setupContextBriefRequest(projectRoot, task, project));
-  const anchor = setupContextBriefAnchor(locator);
+  // The verification task is an orientation task, so the repository guidance file is its best anchor. The first
+  // graph card anchors only a repository without one.
+  const guidance =
+    dependencies.guidanceAnchor === undefined ? undefined : yield* dependencies.guidanceAnchor(projectRoot);
+  const anchor = guidance ?? setupContextBriefAnchor(locator);
   if (anchor === undefined) {
     return yield* SetupOperationError.make({
       message: 'Final Context Brief did not contain stable, fresh, complete source evidence for the setup repository.',
@@ -499,7 +516,7 @@ export const verifySetupSourceVerificationWith = Effect.fn('setup.verifySourceVe
     sourceVerified: true,
   };
   return {
-    finalOutput: projected.text,
+    finalOutput: setupContextBriefSummary(brief),
     ownership: 'preexisting',
     status: 'verified',
     verification,
@@ -515,6 +532,7 @@ const verifyContextBrief = Effect.fn('setup.verifyContextBrief')(function* (
     {
       compileFinal: request => compileSetupSourceVerificationBrief(config, request),
       graphLocator: request => retrieveContextBriefGraphEvidence(config, planContextBrief(request).graph),
+      guidanceAnchor: setupGuidanceAnchor,
       resolveProject: resolveRepoName,
       sourceHash: setupRepositorySourceHash,
     },
@@ -522,6 +540,30 @@ const verifyContextBrief = Effect.fn('setup.verifyContextBrief')(function* (
     task,
   );
 });
+
+const SETUP_GUIDANCE_FILES = ['README.md', 'AGENTS.md', 'CLAUDE.md'] as const;
+
+const setupGuidanceAnchor = Effect.fn('setup.guidanceAnchor')(function* (projectRoot: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  for (const name of SETUP_GUIDANCE_FILES) {
+    const info = yield* fs.stat(path.join(projectRoot, name)).pipe(Effect.option);
+    if (info._tag === 'Some' && info.value.type === 'File') return name;
+  }
+  return undefined;
+});
+
+/** Short human summary of the structured setup brief: the verified counts and the top graph evidence. */
+export function setupContextBriefSummary(brief: SetupSourceEvidenceBrief): string {
+  const cards = brief.graph.cards.length;
+  const header = `Context Brief verified: ${brief.scope.freshness} source, ${cards} graph ${cards === 1 ? 'card' : 'cards'}.`;
+  const symbol = brief.graph.cards[0]?.symbol;
+  if (symbol?.path === undefined) return header;
+  const line = symbol.line === undefined ? '' : `:${symbol.line}`;
+  const name = symbol.qualifiedName;
+  const label = name === undefined ? '' : ` (${symbol.kind === undefined ? name : `${symbol.kind} ${name}`})`;
+  return `${header}\nTop evidence: ${symbol.path}${line}${label}.`;
+}
 
 export function setupContextBriefRequest(
   projectRoot: string,

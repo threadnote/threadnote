@@ -1812,6 +1812,19 @@ describe('task query repository identity words', () => {
     expect(taskSearchQuery('VS Code?', repositoryIdentityWords({displayName: 'microsoft/vscode'}))).toBe('VS Code');
   });
 
+  plainIt('drops orientation words as standalone words and keeps them inside identifiers', () => {
+    const words = queryWords(
+      taskSearchQuery(
+        'Orient this agent to the current repository architecture, durable decisions, active handoffs, and next safe step.',
+      ),
+    );
+    for (const word of ['Orient', 'architecture', 'next', 'safe', 'step'] as const) expect(words).not.toContain(word);
+    expect(words).toEqual(expect.arrayContaining(['durable', 'handoffs']));
+    expect(queryWords(taskSearchQuery('fix nextStep and architectureView next step'))).toEqual(
+      expect.arrayContaining(['nextStep', 'architectureView']),
+    );
+  });
+
   plainIt('never uses a linked worktree folder name', () => {
     expect(intellij).toEqual(new Set(['jetbrains', 'intellij', 'community']));
     expect(

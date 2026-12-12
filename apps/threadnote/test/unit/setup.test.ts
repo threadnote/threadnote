@@ -332,6 +332,31 @@ describe('setup orchestration', () => {
     }).pipe(run),
   );
 
+  effectIt.effect('anchors the orientation brief on the guidance file and prints a summary', () =>
+    Effect.gen(function* () {
+      const anchor = `cgs_${Effect2.pipe('d', EffectString.repeat(32))}`;
+      const codeRefs: (readonly string[] | undefined)[] = [];
+      const result = yield* verifySetupSourceVerificationWith(
+        {
+          compileFinal: request =>
+            Effect.sync(() => {
+              codeRefs.push(request.codeRefs);
+              return verifiedContextBrief(anchor);
+            }),
+          graphLocator: () => Effect.succeed({cards: [{ref: anchor}]}),
+          guidanceAnchor: () => Effect.succeed('README.md'),
+          resolveProject: () => Effect.succeed('remote-less-repository'),
+          sourceHash: () => Effect.succeed(digest),
+        },
+        '/repository',
+        'verify setup',
+      );
+      expect(codeRefs).toEqual([['README.md']]);
+      expect(result.finalOutput).not.toMatch(/^\{/u);
+      expect(result.finalOutput).toContain('Context Brief verified');
+    }).pipe(run),
+  );
+
   effectIt.effect('fails when the graph-only locator cannot choose an anchor', () =>
     Effect.gen(function* () {
       let finalCompiles = 0;

@@ -88,6 +88,23 @@ const TASK_REQUEST_WORDS: ReadonlySet<string> = new Set([
   'update',
 ]);
 
+/**
+ * Orientation and instruction words of a task sentence: "orient this agent to the architecture ... and next safe
+ * step". They describe how to answer, not what to find, and match unrelated names, so a standalone one is dropped
+ * like a request word. The same word inside an identifier (`nextStep`, `architectureView`) stays.
+ */
+const TASK_ORIENTATION_WORDS: ReadonlySet<string> = new Set([
+  'architecture',
+  'codebase',
+  'next',
+  'orient',
+  'orientation',
+  'overview',
+  'safe',
+  'step',
+  'steps',
+]);
+
 const NO_IDENTITY_WORDS: ReadonlySet<string> = new Set();
 
 /**
@@ -143,7 +160,7 @@ export function taskSearchQuery(task: string, identityWords: ReadonlySet<string>
   const isWord = (token: string | undefined): token is string => token !== undefined && /^\p{L}+$/u.test(token);
   const isStopOrRequestWord = (token: string) => {
     const word = EffectString.toLowerCase(token);
-    return isWord(token) && (TASK_STOP_WORDS.has(word) || TASK_REQUEST_WORDS.has(word));
+    return isWord(token) && (TASK_STOP_WORDS.has(word) || TASK_REQUEST_WORDS.has(word) || TASK_ORIENTATION_WORDS.has(word))
   };
   const pairStarts = new Set(
     EffectArray.filter(
