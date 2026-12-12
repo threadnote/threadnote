@@ -462,7 +462,7 @@ interface SetupGraphLocatorEvidence {
 
 export interface SetupSourceVerificationDependencies<Requirements = never> {
   /** Repository-relative guidance file (README.md, AGENTS.md or CLAUDE.md) that anchors the orientation brief. */
-  readonly guidanceAnchor: (projectRoot: string) => Effect.Effect<string | undefined, unknown, Requirements>;
+  readonly guidanceAnchor?: (projectRoot: string) => Effect.Effect<string | undefined, unknown, Requirements>;
   readonly compileFinal: (
     request: ContextBriefRequestV1,
   ) => Effect.Effect<SetupSourceVerificationBrief, unknown, Requirements>;
@@ -488,7 +488,8 @@ export const verifySetupSourceVerificationWith = Effect.fn('setup.verifySourceVe
     dependencies.compileFinal(setupContextBriefRequest(projectRoot, task, project, anchor));
   // The verification task is an orientation task, so the repository guidance file is its best anchor. The first
   // graph card anchors a repository without one, or one whose guidance file is not graph evidence.
-  const guidance = yield* dependencies.guidanceAnchor(projectRoot);
+  const guidance =
+    dependencies.guidanceAnchor === undefined ? undefined : yield* dependencies.guidanceAnchor(projectRoot);
   let compiled = guidance === undefined ? undefined : yield* compileAt(guidance);
   if (compiled === undefined || !setupBriefIsSourceVerified(compiled.structuredContent)) {
     const anchor = setupContextBriefAnchor(

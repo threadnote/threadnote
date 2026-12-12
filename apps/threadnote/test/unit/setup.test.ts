@@ -328,7 +328,6 @@ describe('setup orchestration', () => {
                 warnings: ['Graph traversal reached a configured result limit.'],
               };
             }),
-          guidanceAnchor: () => Effect.void,
           resolveProject: () => Effect.succeed('remote-less-repository'),
           sourceHash: () => Effect.succeed(digest),
         },
@@ -405,7 +404,6 @@ describe('setup orchestration', () => {
         {
           compileFinal: () => Effect.sync(() => ++finalCompiles).pipe(Effect.as(verifiedContextBrief(digest))),
           graphLocator: () => Effect.succeed({cards: []}),
-          guidanceAnchor: () => Effect.void,
           resolveProject: () => Effect.succeed('remote-less-repository'),
           sourceHash: () => Effect.succeed(digest),
         },
