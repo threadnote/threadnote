@@ -633,7 +633,7 @@ const graphDiagnostics = Command.make(
   'diagnostics',
   {
     analyze: boolean('analyze', 'Include bounded structural statistics for every ready indexed view'),
-    cwd: graphBounds.cwd,
+    cwd: optionalPath('cwd', 'Limit the report to this repository checkout; the default is all checkouts'),
     deep: boolean('deep', 'Run full SQLite integrity and foreign-key checks for every idle database'),
     json: graphBounds.json,
   },

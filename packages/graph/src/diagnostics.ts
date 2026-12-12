@@ -165,8 +165,13 @@ export const inspectAllCodeGraphs = Effect.fn('codeGraph.inspectAllDiagnostics')
     yield* codeGraphDatabasePaths(threadnoteHome),
     database => options.checkoutId === undefined || path.basename(path.dirname(database)) === options.checkoutId,
   );
-  const buildSelection = selectCodeGraphBuildStatuses(yield* readAllCodeGraphBuildStatuses(threadnoteHome));
-  const obsolete = yield* inspectObsoleteCodeGraphStores(threadnoteHome);
+  const buildSelection = selectCodeGraphBuildStatuses(
+    EffectArray.filter(
+      yield* readAllCodeGraphBuildStatuses(threadnoteHome),
+      status => options.checkoutId === undefined || status.identity.checkoutId === options.checkoutId,
+    ),
+  );
+  const obsolete = yield* inspectObsoleteCodeGraphStores(threadnoteHome, options.checkoutId);
   const entries = yield* Effect.forEach(
     databases,
     (database, index) =>
@@ -563,7 +568,8 @@ export function renderCodeGraphDiagnostics(
       );
       if ('localAssociation' in view) {
         lines.push(`Folder: ${codeGraphLocalAssociationLabel(view.localAssociation)} · ${view.localAssociation.state}`);
-        if (view.localAssociation.state === 'missing')
+        // remove-view selects unscoped views only, so a scoped view gets no command.
+        if (view.localAssociation.state === 'missing' && view.viewScopeId === undefined)
           lines.push(
             `Clean-up: the folder of this view is missing. Preview the removal with \`threadnote graph remove-view --checkout-id ${database.checkoutId} --worktree-id ${view.viewWorktreeId} --snapshot-id ${view.snapshot.id}\`, then add --apply.`,
           );
