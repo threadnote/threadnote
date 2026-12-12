@@ -30,7 +30,7 @@ import {runInitManifest, runSeed} from '../seeding.js';
 import type {DoctorCheck} from '../types.js';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {expandPath} from '@threadnote/platform/paths';
-import {readFileIfExists, resolveRepoName} from '../utils.js';
+import {isFile, readFileIfExists, resolveRepoName} from '../utils.js';
 import {
   SETUP_MAX_DURATION_MILLISECONDS,
   SetupOperationError,
@@ -462,7 +462,7 @@ interface SetupGraphLocatorEvidence {
 
 export interface SetupSourceVerificationDependencies<Requirements = never> {
   /** Repository-relative guidance file (README.md, AGENTS.md or CLAUDE.md) that anchors the orientation brief. */
-  readonly guidanceAnchor?: (projectRoot: string) => Effect.Effect<string | undefined, unknown, Requirements>;
+  readonly guidanceAnchor: (projectRoot: string) => Effect.Effect<string | undefined, unknown, Requirements>;
   readonly compileFinal: (
     request: ContextBriefRequestV1,
   ) => Effect.Effect<SetupSourceVerificationBrief, unknown, Requirements>;
@@ -484,21 +484,27 @@ export const verifySetupSourceVerificationWith = Effect.fn('setup.verifySourceVe
       message: 'Final Context Brief did not contain stable, fresh, complete source evidence for the setup repository.',
     });
   }
-  const locator = yield* dependencies.graphLocator(setupContextBriefRequest(projectRoot, task, project));
+  const compileAt = (anchor: string) =>
+    dependencies.compileFinal(setupContextBriefRequest(projectRoot, task, project, anchor));
   // The verification task is an orientation task, so the repository guidance file is its best anchor. The first
-  // graph card anchors only a repository without one.
-  const guidance =
-    dependencies.guidanceAnchor === undefined ? undefined : yield* dependencies.guidanceAnchor(projectRoot);
-  const anchor = guidance ?? setupContextBriefAnchor(locator);
-  if (anchor === undefined) {
-    return yield* SetupOperationError.make({
-      message: 'Final Context Brief did not contain stable, fresh, complete source evidence for the setup repository.',
-    });
+  // graph card anchors a repository without one, or one whose guidance file is not graph evidence.
+  const guidance = yield* dependencies.guidanceAnchor(projectRoot);
+  let compiled = guidance === undefined ? undefined : yield* compileAt(guidance);
+  if (compiled === undefined || !setupBriefIsSourceVerified(compiled.structuredContent)) {
+    const anchor = setupContextBriefAnchor(
+      yield* dependencies.graphLocator(setupContextBriefRequest(projectRoot, task, project)),
+    );
+    if (anchor === undefined) {
+      return yield* SetupOperationError.make({
+        message:
+          'Final Context Brief did not contain stable, fresh, complete source evidence for the setup repository.',
+      });
+    }
+    compiled = yield* compileAt(anchor);
   }
-  const projected = yield* dependencies.compileFinal(setupContextBriefRequest(projectRoot, task, project, anchor));
   const completedAt = yield* Clock.currentTimeMillis;
   const sourceHashAfter = yield* dependencies.sourceHash(projectRoot);
-  const brief = projected.structuredContent;
+  const brief = compiled.structuredContent;
   if (!setupBriefIsSourceVerified(brief) || sourceHashBefore !== sourceHashAfter) {
     return yield* SetupOperationError.make({
       message: 'Final Context Brief did not contain stable, fresh, complete source evidence for the setup repository.',
@@ -544,12 +550,8 @@ const verifyContextBrief = Effect.fn('setup.verifyContextBrief')(function* (
 const SETUP_GUIDANCE_FILES = ['README.md', 'AGENTS.md', 'CLAUDE.md'] as const;
 
 const setupGuidanceAnchor = Effect.fn('setup.guidanceAnchor')(function* (projectRoot: string) {
-  const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  for (const name of SETUP_GUIDANCE_FILES) {
-    const info = yield* fs.stat(path.join(projectRoot, name)).pipe(Effect.option);
-    if (info._tag === 'Some' && info.value.type === 'File') return name;
-  }
+  for (const name of SETUP_GUIDANCE_FILES) if (yield* isFile(path.join(projectRoot, name))) return name;
   return undefined;
 });
 

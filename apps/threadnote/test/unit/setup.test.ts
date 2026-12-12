@@ -36,6 +36,7 @@ import {
   resolveSetupRuntimeConfig,
   seedSetupProject,
   setupContextBriefAnchor,
+  setupContextBriefSummary,
   setupBriefIsSourceVerified,
   setupContextBriefRequest,
   setupRepositorySourceHash,
@@ -282,6 +283,17 @@ describe('setup contracts', () => {
     };
     expect(setupContextBriefAnchor(partialLocator)).toBe(anchor);
     expect(setupContextBriefAnchor({cards: []})).toBeUndefined();
+    const brief = {
+      coverage: {gaps: [], graph: {complete: true}, omissions: {graphCards: 0, graphContracts: 0}},
+      graph: {
+        cards: [{symbol: {kind: 'document', line: 1, path: 'README.md', qualifiedName: 'README.md'}}, {ref: anchor}],
+        contracts: [],
+      },
+      scope: {freshness: 'fresh', readyRepositories: 1, requestedRepositories: 1},
+    } satisfies Parameters<typeof setupContextBriefSummary>[0];
+    expect(setupContextBriefSummary(brief)).toBe(
+      'Context Brief verified: fresh source, 2 graph cards.\nTop evidence: README.md:1 (document README.md).',
+    );
     expect(
       setupBriefIsSourceVerified({
         coverage: {gaps: [], graph: {complete: true}, omissions: {graphCards: 0, graphContracts: 0}},
@@ -316,6 +328,7 @@ describe('setup orchestration', () => {
                 warnings: ['Graph traversal reached a configured result limit.'],
               };
             }),
+          guidanceAnchor: () => Effect.void,
           resolveProject: () => Effect.succeed('remote-less-repository'),
           sourceHash: () => Effect.succeed(digest),
         },
@@ -336,12 +349,41 @@ describe('setup orchestration', () => {
     Effect.gen(function* () {
       const anchor = `cgs_${Effect2.pipe('d', EffectString.repeat(32))}`;
       const codeRefs: (readonly string[] | undefined)[] = [];
+      let locatorCalls = 0;
       const result = yield* verifySetupSourceVerificationWith(
         {
           compileFinal: request =>
             Effect.sync(() => {
               codeRefs.push(request.codeRefs);
               return verifiedContextBrief(anchor);
+            }),
+          graphLocator: () => Effect.sync(() => ++locatorCalls).pipe(Effect.as({cards: [{ref: anchor}]})),
+          guidanceAnchor: () => Effect.succeed('README.md'),
+          resolveProject: () => Effect.succeed('remote-less-repository'),
+          sourceHash: () => Effect.succeed(digest),
+        },
+        '/repository',
+        'verify setup',
+      );
+      expect(codeRefs).toEqual([['README.md']]);
+      expect(locatorCalls).toBe(0);
+      expect(result.finalOutput).toBe('Context Brief verified: fresh source, 1 graph card.');
+    }).pipe(run),
+  );
+
+  effectIt.effect('falls back to the locator card when the guidance file is not graph evidence', () =>
+    Effect.gen(function* () {
+      const anchor = `cgs_${Effect2.pipe('e', EffectString.repeat(32))}`;
+      const codeRefs: (readonly string[] | undefined)[] = [];
+      const result = yield* verifySetupSourceVerificationWith(
+        {
+          compileFinal: request =>
+            Effect.sync(() => {
+              codeRefs.push(request.codeRefs);
+              const brief = verifiedContextBrief(anchor);
+              return request.codeRefs?.[0] === 'README.md'
+                ? {...brief, structuredContent: {...brief.structuredContent, graph: {cards: [], contracts: []}}}
+                : brief;
             }),
           graphLocator: () => Effect.succeed({cards: [{ref: anchor}]}),
           guidanceAnchor: () => Effect.succeed('README.md'),
@@ -351,9 +393,8 @@ describe('setup orchestration', () => {
         '/repository',
         'verify setup',
       );
-      expect(codeRefs).toEqual([['README.md']]);
-      expect(result.finalOutput).not.toMatch(/^\{/u);
-      expect(result.finalOutput).toContain('Context Brief verified');
+      expect(codeRefs).toEqual([['README.md'], [anchor]]);
+      expect(result.status).toBe('verified');
     }).pipe(run),
   );
 
@@ -364,6 +405,7 @@ describe('setup orchestration', () => {
         {
           compileFinal: () => Effect.sync(() => ++finalCompiles).pipe(Effect.as(verifiedContextBrief(digest))),
           graphLocator: () => Effect.succeed({cards: []}),
+          guidanceAnchor: () => Effect.void,
           resolveProject: () => Effect.succeed('remote-less-repository'),
           sourceHash: () => Effect.succeed(digest),
         },
