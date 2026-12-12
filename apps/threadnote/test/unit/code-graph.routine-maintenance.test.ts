@@ -362,8 +362,9 @@ describe('routine code graph maintenance', () => {
       rowsDeleted: CODE_GRAPH_ROUTINE_CACHE_PAGE_SIZE,
     });
     expect(results[3]).toMatchObject({cleanup: 'materialized-shard-cache', remaining: false, rowsDeleted: 1});
-    expect(results[4]).toMatchObject({cleanup: 'none', remaining: true, rowsDeleted: 0});
-    expect(results[5]).toEqual(noWorkResult);
+    expect(results[4]).toMatchObject({cleanup: 'none', remaining: true, rowsDeleted: 0, scannedRows: 1});
+    // The final shard scan inspects the one live row and deletes nothing.
+    expect(results[5]).toEqual({...noWorkResult, scannedRows: 1});
     expect(readRoutineCacheCounts(fixture.databasePath)).toEqual({fileBlobs: 1, materializedShards: 1});
   });
 

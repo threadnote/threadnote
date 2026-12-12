@@ -85,13 +85,14 @@ const runRoutineMaintenancePage = Effect.fn('codeGraph.runRoutineMaintenancePage
       state: 'completed',
     } satisfies CodeGraphRoutineMaintenanceResult;
   }
-  const physical = yield* pruneRoutinePhysicalRowsPage(sql);
+  const physical: RoutinePhysicalCleanupPage = yield* pruneRoutinePhysicalRowsPage(sql);
   return {
     cleanup: physical.cleanup,
     expiredLeases: leasePage.deleted,
     remaining: leasePage.remaining || physical.remaining,
     retiredSnapshots: leasePage.retiredSnapshots,
     rowsDeleted: physical.deleted,
+    ...(physical.scanned === undefined || physical.scanned === 0 ? {} : {scannedRows: physical.scanned}),
     state: 'completed',
   } satisfies CodeGraphRoutineMaintenanceResult;
 });

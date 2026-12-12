@@ -1,6 +1,9 @@
-import {Cause, Clock, Effect, Option, Path} from 'effect';
+import {Cause, Clock, Effect, Option, Path, Schema} from 'effect';
 import {codeGraphLayout} from '../layout.js';
-import {compactCodeGraphStorage, type CodeGraphCompactionSummary} from '../storage.js';
+import {CodeGraphCompactionSpaceError, compactCodeGraphStorage, type CodeGraphCompactionSummary} from '../storage.js';
+import {type CodeGraphRoutineMaintenanceResult} from '../store/models.js';
+import {classifyCodeGraphStoreFailure} from '../store/failure.js';
+import {type CodeGraphStoreFailureCode} from '../types.js';
 import {CodeGraphStore} from '../store.js';
 import {CODE_GRAPH_CLEANUP_YIELD_MILLISECONDS} from '../store/session.js';
 
@@ -13,13 +16,64 @@ import {CODE_GRAPH_CLEANUP_YIELD_MILLISECONDS} from '../store/session.js';
 export const CODE_GRAPH_INDEX_CLOSEOUT_MAINTENANCE_BUDGET_MILLISECONDS = 120_000;
 /** Work time between pauses; a pause lets a foreground writer that polls the writer gate take it. */
 const CLOSEOUT_WORK_SLICE_MILLISECONDS = 200;
+/**
+ * Longest continuous wait for another writer (a detached collector, an MCP server, another index). Pages take the
+ * writer gate without waiting, so closeout retries a deferred page instead of ending the drain at the first contention.
+ */
+export const CODE_GRAPH_INDEX_CLOSEOUT_DEFERRAL_WAIT_MILLISECONDS = 5_000;
+/**
+ * Stop after this many pages in a row that neither delete nor scan anything (for example, a protected unit).
+ * A cache scan that advances its cursor counts as progress; the time budget bounds long scans.
+ */
+export const CODE_GRAPH_INDEX_CLOSEOUT_IDLE_PAGE_LIMIT = 64;
 const millisecondsNow = Effect.map(Clock.currentTimeNanos, nanos => Number(nanos / 1_000_000n));
+
+type DeferredPage = Extract<CodeGraphRoutineMaintenanceResult, {readonly state: 'deferred'}>;
+type SkippedPage = Extract<CodeGraphRoutineMaintenanceResult, {readonly state: 'skipped'}>;
+
+/** Short-lived contention; owner and sidecar deferrals do not clear within a closeout, so they stop at once. */
+const RETRYABLE_DEFERRALS: ReadonlySet<DeferredPage['reason']> = new Set([
+  'external-maintenance',
+  'home-tick-active',
+  'snapshot-busy',
+  'worktree-busy',
+  'writer-busy',
+]);
+
+/** Why the closeout drain stopped. `complete` is the only stop with no remaining work. */
+export type CodeGraphIndexCloseoutMaintenanceStop =
+  | 'complete'
+  | 'maintenance-error'
+  | 'no-progress'
+  | 'store-unavailable'
+  | 'time-budget'
+  | DeferredPage['reason']
+  | SkippedPage['reason'];
+
+/** Closed next steps; the CLI and Manager render them, so they never carry paths or messages. */
+export type CodeGraphIndexCloseoutNext =
+  | 'detached-maintenance-continues'
+  | 'free-disk-space'
+  | 'rerun-graph-compact'
+  | 'rerun-graph-compact-with-temp-dir-on-another-volume'
+  | 'rerun-graph-index'
+  | 'retry-when-idle';
 
 export interface CodeGraphIndexStorageCloseout {
   readonly compaction: CodeGraphCompactionSummary['action'] | 'failed';
+  /** Present when compaction was deferred or failed. */
+  readonly compactionNext?: CodeGraphIndexCloseoutNext;
+  /** Present when compaction was deferred or failed: the deferral reason or the classified failure. */
+  readonly compactionReason?:
+    NonNullable<CodeGraphCompactionSummary['reason']> | 'insufficient-disk-space' | CodeGraphStoreFailureCode;
+  /** Classified store failure when a maintenance page failed. */
+  readonly maintenanceFailure?: CodeGraphStoreFailureCode;
+  /** Present when maintenance work remains. */
+  readonly maintenanceNext?: CodeGraphIndexCloseoutNext;
   readonly maintenancePages: number;
-  /** True when the time budget stopped the drain; detached maintenance continues the rest. */
+  /** True when work remains after the drain; `maintenanceStop` says why it stopped. */
   readonly maintenanceRemaining: boolean;
+  readonly maintenanceStop: CodeGraphIndexCloseoutMaintenanceStop;
   readonly reclaimedBytes: number;
   readonly retiredSnapshots: number;
   readonly rowsDeleted: number;
@@ -28,7 +82,8 @@ export interface CodeGraphIndexStorageCloseout {
 /**
  * After an index, retire and prune superseded snapshots in bounded routine pages, then run the guarded
  * compaction. Compaction keeps its own thresholds, locks and zero-wait deferral: it does not VACUUM while a
- * build, a maintenance task or an SQLite reader holds the database. A failure here never fails the index.
+ * build, a maintenance task or an SQLite reader holds the database. A failure here never fails the index, but
+ * every stop and failure carries a closed reason and a next step.
  */
 export const closeOutCodeGraphIndexStorage = Effect.fn('codeGraph.closeOutIndexStorage')(function* (input: {
   readonly checkoutId: string;
@@ -41,8 +96,12 @@ export const closeOutCodeGraphIndexStorage = Effect.fn('codeGraph.closeOutIndexS
   const layout = codeGraphLayout(path, input.threadnoteHome, input.checkoutId, input.worktreeId);
   let maintenancePages = 0;
   let maintenanceRemaining = false;
+  let maintenanceStop: CodeGraphIndexCloseoutMaintenanceStop = 'store-unavailable';
+  let maintenanceFailure: CodeGraphStoreFailureCode | undefined;
   let retiredSnapshots = 0;
   let rowsDeleted = 0;
+  let idlePages = 0;
+  let deferredSince: number | undefined;
   const started = yield* millisecondsNow;
   const deadline = started + CODE_GRAPH_INDEX_CLOSEOUT_MAINTENANCE_BUDGET_MILLISECONDS;
   let sliceStarted = started;
@@ -50,10 +109,12 @@ export const closeOutCodeGraphIndexStorage = Effect.fn('codeGraph.closeOutIndexS
     const now = yield* millisecondsNow;
     if (now >= deadline) {
       maintenanceRemaining = true;
+      maintenanceStop = 'time-budget';
       break;
     }
     // Pages release the writer gate between them; like other detached collectors, pause so foreground work wins.
-    if (now - sliceStarted >= CLOSEOUT_WORK_SLICE_MILLISECONDS) {
+    // A deferral streak already pauses before each attempt.
+    if (deferredSince === undefined && now - sliceStarted >= CLOSEOUT_WORK_SLICE_MILLISECONDS) {
       yield* Effect.sleep(CODE_GRAPH_CLEANUP_YIELD_MILLISECONDS);
       sliceStarted = yield* millisecondsNow;
     }
@@ -62,36 +123,136 @@ export const closeOutCodeGraphIndexStorage = Effect.fn('codeGraph.closeOutIndexS
         checkoutId: input.checkoutId,
         threadnoteHome: input.threadnoteHome,
       })
-      .pipe(recoverExceptInterruption(undefined));
-    if (page === undefined || page.state !== 'completed') break;
+      .pipe(
+        Effect.map(result => ({result, state: 'page'}) as const),
+        recoverCauseExceptInterruption(cause => ({cause, state: 'error'}) as const),
+      );
+    if (page.state === 'error') {
+      maintenanceRemaining = true;
+      maintenanceStop = 'maintenance-error';
+      maintenanceFailure = classifyCodeGraphStoreFailure('code graph index closeout', Cause.squash(page.cause)).code;
+      break;
+    }
+    const result = page.result;
+    if (result.state === 'skipped') {
+      // Only a missing database means there is nothing to clean; other skips leave the work unknown.
+      maintenanceRemaining = result.reason !== 'database-missing';
+      maintenanceStop = result.reason;
+      break;
+    }
+    if (result.state === 'deferred') {
+      const deferredAt = yield* millisecondsNow;
+      deferredSince ??= deferredAt;
+      if (
+        !RETRYABLE_DEFERRALS.has(result.reason) ||
+        deferredAt - deferredSince >= CODE_GRAPH_INDEX_CLOSEOUT_DEFERRAL_WAIT_MILLISECONDS
+      ) {
+        maintenanceRemaining = true;
+        maintenanceStop = result.reason;
+        break;
+      }
+      yield* Effect.sleep(CODE_GRAPH_CLEANUP_YIELD_MILLISECONDS);
+      continue;
+    }
+    deferredSince = undefined;
     maintenancePages += 1;
-    retiredSnapshots += page.retiredSnapshots;
-    rowsDeleted += page.rowsDeleted;
-    maintenanceRemaining = page.remaining;
-    // A unit can report remaining work with no progress (for example, a protected snapshot); stop there.
-    if (!page.remaining || page.expiredLeases + page.retiredSnapshots + page.rowsDeleted === 0) break;
+    retiredSnapshots += result.retiredSnapshots;
+    rowsDeleted += result.rowsDeleted;
+    maintenanceRemaining = result.remaining;
+    if (!result.remaining) {
+      maintenanceStop = 'complete';
+      break;
+    }
+    idlePages =
+      result.expiredLeases + result.retiredSnapshots + result.rowsDeleted + (result.scannedRows ?? 0) === 0
+        ? idlePages + 1
+        : 0;
+    if (idlePages >= CODE_GRAPH_INDEX_CLOSEOUT_IDLE_PAGE_LIMIT) {
+      maintenanceStop = 'no-progress';
+      break;
+    }
   }
   const compaction = yield* compactCodeGraphStorage(input.threadnoteHome, input.checkoutId, {dryRun: false}).pipe(
-    Effect.map(summary => ({action: summary.action, reclaimedBytes: summary.reclaimedBytes})),
-    recoverExceptInterruption({action: 'failed' as const, reclaimedBytes: 0}),
+    Effect.map(summary => compactionOutcome(summary)),
+    recoverCauseExceptInterruption(cause => codeGraphIndexCloseoutCompactionFailure(Cause.squash(cause))),
   );
   return {
-    compaction: compaction.action,
+    ...compaction,
+    ...(maintenanceFailure === undefined ? {} : {maintenanceFailure}),
+    ...(maintenanceRemaining ? {maintenanceNext: maintenanceNext(maintenanceStop, maintenanceFailure)} : {}),
     maintenancePages,
     maintenanceRemaining,
-    reclaimedBytes: compaction.reclaimedBytes,
+    maintenanceStop,
     retiredSnapshots,
     rowsDeleted,
   } satisfies CodeGraphIndexStorageCloseout;
 });
 
-/** Typed failures and defects become the fallback value; interruption still propagates. */
-function recoverExceptInterruption<B>(fallback: B) {
+function maintenanceNext(
+  stop: CodeGraphIndexCloseoutMaintenanceStop,
+  failure: CodeGraphStoreFailureCode | undefined,
+): CodeGraphIndexCloseoutNext {
+  if (failure !== undefined) return failureNext(failure, 'rerun-graph-index');
+  switch (stop) {
+    case 'no-progress':
+    case 'time-budget':
+    case 'writer-busy':
+      // Cleanup cursors persist, and detached collectors and the next lease or index resume them.
+      return 'detached-maintenance-continues';
+    default:
+      return 'retry-when-idle';
+  }
+}
+
+function failureNext(
+  code: CodeGraphStoreFailureCode,
+  fallback: CodeGraphIndexCloseoutNext,
+): CodeGraphIndexCloseoutNext {
+  if (code === 'busy') return 'retry-when-idle';
+  if (code === 'no-space') return 'free-disk-space';
+  return fallback;
+}
+
+function compactionOutcome(summary: CodeGraphCompactionSummary) {
+  return summary.action === 'deferred'
+    ? {
+        compaction: summary.action,
+        compactionNext: 'retry-when-idle' as const,
+        compactionReason: summary.reason ?? ('active-maintenance' as const),
+        reclaimedBytes: summary.reclaimedBytes,
+      }
+    : {compaction: summary.action, reclaimedBytes: summary.reclaimedBytes};
+}
+
+/** Maps a compaction failure to a closed reason and next step. */
+export function codeGraphIndexCloseoutCompactionFailure(error: unknown) {
+  if (Schema.is(CodeGraphCompactionSpaceError)(error)) {
+    return {
+      compaction: 'failed' as const,
+      compactionNext:
+        error.volume === 'shared' && error.availableBytes >= error.databaseVolumeBytes
+          ? ('rerun-graph-compact-with-temp-dir-on-another-volume' as const)
+          : ('free-disk-space' as const),
+      compactionReason: 'insufficient-disk-space' as const,
+      reclaimedBytes: 0,
+    };
+  }
+  const code = classifyCodeGraphStoreFailure('code graph compaction', error).code;
+  return {
+    compaction: 'failed' as const,
+    compactionNext: failureNext(code, 'rerun-graph-compact'),
+    compactionReason: code,
+    reclaimedBytes: 0,
+  };
+}
+
+/** Typed failures and defects become a value built from the cause; interruption still propagates. */
+function recoverCauseExceptInterruption<B>(fallback: (cause: Cause.Cause<unknown>) => B) {
   return <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     effect.pipe(
       Effect.catchCauseIf(
         cause => !Cause.hasInterruptsOnly(cause),
-        () => Effect.succeed(fallback),
+        cause => Effect.succeed(fallback(cause)),
       ),
     );
 }

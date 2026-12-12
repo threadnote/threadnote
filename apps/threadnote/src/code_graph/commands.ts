@@ -966,6 +966,16 @@ export const runCodeGraphIndex = Effect.fn('codeGraph.command.index')(function* 
       `Superseded snapshots retired: ${storage.retiredSnapshots}; storage reclaimed: ${formatBytes(storage.reclaimedBytes)}.`,
     );
   }
+  if (storage.maintenanceRemaining) {
+    yield* Console.log(
+      `Snapshot cleanup stopped (${storage.maintenanceFailure ?? storage.maintenanceStop}); next: ${storage.maintenanceNext}.`,
+    );
+  }
+  if (storage.compactionReason !== undefined) {
+    yield* Console.log(
+      `Storage compaction ${storage.compaction} (${storage.compactionReason}); next: ${storage.compactionNext}.`,
+    );
+  }
 });
 
 const pendingVectorStates: ReadonlySet<string> = new Set(['queued', 'embedding', 'deferred']);

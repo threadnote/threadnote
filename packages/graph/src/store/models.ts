@@ -372,6 +372,8 @@ export type CodeGraphRoutineMaintenanceResult =
       readonly remaining: boolean;
       readonly retiredSnapshots: number;
       readonly rowsDeleted: number;
+      /** Cache rows a keyset scan inspected without deleting; the scan cursor advanced. */
+      readonly scannedRows?: number;
       readonly state: 'completed';
     }
   | {
