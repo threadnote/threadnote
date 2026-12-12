@@ -149,7 +149,7 @@ effectIt.layer(citationPlatformLayer)(it => {
   );
   it.effect('reports live ownership and bounded attempts, then deferred after lease expiry', () =>
     Effect.gen(function* () {
-      const {demand, observe} = yield* fixture();
+      const {demand, observe, fs, home} = yield* fixture();
       const active = {
         worktreeId: snapshot.worktreeId,
         scopeId: 'full-repository',
@@ -171,6 +171,24 @@ effectIt.layer(citationPlatformLayer)(it => {
         completedSymbols: 5,
         totalSymbols: 9,
         lastProgressAt: 777,
+      });
+      // Refused background turns leave a trace only in the admission state; status reports it with the start time.
+      const admission = `${home}/locks/inference-idle-v1`;
+      yield* fs.makeDirectory(admission, {recursive: true});
+      yield* fs.writeFileString(
+        `${admission}/state.json`,
+        JSON.stringify({
+          version: 1,
+          foreground: [],
+          pending: [],
+          quietUntil: 0,
+          turns: {graph: {refusedSince: 100, refusals: 12, reason: 'cpu-busy', lastRefusedAt: 700}},
+        }),
+      );
+      expect(yield* observe({...progress, building: {...progress.building, startedAt: 50}})).toMatchObject({
+        state: 'embedding',
+        startedAt: 50,
+        turns: {refusals: 12, refusedSince: 100, reason: 'cpu-busy'},
       });
       yield* demand('building', {active: {...active, expiresAt: 0}});
       expect(yield* observe()).toMatchObject({state: 'deferred', reason: 'worker-lease-expired'});

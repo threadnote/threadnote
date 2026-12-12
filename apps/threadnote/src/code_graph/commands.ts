@@ -1027,15 +1027,44 @@ export function formatCompilerSemantics(status: CodeGraphStatusCompilerSemantics
   return `Compiler semantics (threadnote semantic setup and queries): ${status.state}${status.ready ? '' : `. ${status.nextAction}`}`;
 }
 
-/** One bounded line: progress and the last claim renewal make a stalled embedding build visible. */
+const BACKGROUND_TURN_REFUSALS: Record<string, string> = {
+  'cpu-busy': 'CPU busy',
+  'cpu-unknown': 'CPU load unknown',
+  foreground: 'foreground inference running',
+  'foreground-quiet': 'foreground inference just finished',
+  'inference-active': 'another background inference running',
+  'fair-turn': 'memory recall has the turn',
+  'identity-unavailable': 'process identity unavailable',
+  'admission-unavailable': 'admission state unavailable',
+};
+
+/**
+ * One bounded line: progress and the last claim renewal make a stalled embedding build visible; the admission
+ * record says why background turns wait and when the progress floor ran.
+ */
 export function formatSemanticVectors(semantic: NonNullable<CodeGraphStatus['semantic']>): string {
-  const progress =
-    semantic.completedSymbols !== undefined && semantic.totalSymbols !== undefined
-      ? ` ${semantic.completedSymbols}/${semantic.totalSymbols} symbols`
-      : '';
-  const at =
-    semantic.lastProgressAt === undefined ? '' : `, last progress ${new Date(semantic.lastProgressAt).toISOString()}`;
-  return `Semantic vectors: ${semantic.state}${progress}${progress ? at : ''}`;
+  const iso = (at: number) => new Date(at).toISOString();
+  const {completedSymbols: completed, totalSymbols: total, lastProgressAt, startedAt} = semantic;
+  const parts = [`Semantic vectors: ${semantic.state}`];
+  if (completed !== undefined && total !== undefined) {
+    parts[0] += ` ${completed}/${total} symbols`;
+    if (lastProgressAt !== undefined) parts.push(`last progress ${iso(lastProgressAt)}`);
+    // The average rate since the generation started; a rough figure while admission refuses turns.
+    if (startedAt !== undefined && lastProgressAt !== undefined && completed > 0 && lastProgressAt > startedAt)
+      parts.push(
+        `about ${formatStatusDuration(((total - completed) * (lastProgressAt - startedAt)) / completed)} left at the average rate`,
+      );
+  }
+  if (semantic.state !== 'ready' && semantic.reason !== undefined) parts.push(`reason ${semantic.reason}`);
+  const turns = semantic.state === 'ready' ? undefined : semantic.turns;
+  if (turns !== undefined && turns.refusals > 0 && turns.reason !== undefined)
+    parts.push(
+      `background graph turns (all repositories) refused: ${BACKGROUND_TURN_REFUSALS[turns.reason] ?? turns.reason}` +
+        `${turns.refusedSince === undefined ? '' : ` since ${iso(turns.refusedSince)}`} (${turns.refusals} refused)`,
+    );
+  if (turns?.lastGrantFloor === true && turns.lastGrantedAt !== undefined)
+    parts.push(`last turn ran on the progress floor at ${iso(turns.lastGrantedAt)}`);
+  return EffectArray.join(parts, ', ');
 }
 
 export const runCodeGraphWorksetPrepare = Effect.fn('codeGraph.command.worksetPrepare')(function* (

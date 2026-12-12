@@ -16,6 +16,7 @@ import {
   LocalModelRuntime,
 } from '@threadnote/inference/engine/local-model-runtime';
 import {BUILTIN_MODEL_MANIFESTS} from '@threadnote/inference/models/builtin';
+import {CurrentBackgroundBatchAuthority} from '@threadnote/inference/background/admission';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
 
@@ -300,6 +301,66 @@ describe('Effect AI native harness', () => {
         },
       ]);
       expect(events).toEqual(['context:dispose', 'model:dispose', 'llama:dispose']);
+    }),
+  );
+
+  it.effect('creates extra background contexts only up to the parallelism a turn was granted', () =>
+    Effect.gen(function* () {
+      const contextThreads: unknown[] = [];
+      const layer = nodeLlamaCppEngineLayer({
+        background: true,
+        embeddingGpuLayers: 0,
+        loadModule: () =>
+          Promise.resolve({
+            getLlama: () =>
+              Promise.resolve({
+                buildType: 'prebuilt' as const,
+                cpuMathCores: 8,
+                disposed: false,
+                dispose: () => Promise.resolve(),
+                gpu: false as const,
+                loadModel: () =>
+                  Promise.resolve({
+                    createEmbeddingContext: (options: {readonly threads?: number}) => {
+                      contextThreads.push(options.threads);
+                      return Promise.resolve({
+                        disposed: false,
+                        dispose: () => Promise.resolve(),
+                        getEmbeddingFor: (input: string) => Promise.resolve({vector: [input.length, 1]}),
+                      });
+                    },
+                    createRankingContext: () => Promise.reject(TestError.make({message: 'Unexpected ranking context'})),
+                    detokenize: (tokens: readonly number[]) => String.fromCodePoint(...tokens),
+                    disposed: false,
+                    dispose: () => Promise.resolve(),
+                    tokenize: (text: string) => EffectArray.map([...text], () => 1),
+                  }),
+              }),
+          }),
+      });
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const engine = yield* LlamaCppEngine;
+          const session = yield* engine.loadEmbeddingSession({dimensions: 2, modelId: 'fake', modelPath: 'fake.gguf'});
+          // Load and an ungranted request keep one single-thread context.
+          expect(yield* session.embedMany(['a', 'bb', 'ccc'])).toHaveLength(3);
+          expect(contextThreads).toEqual([1]);
+          expect(contextThreads).toEqual([1]);
+          const authority = {
+            home: '/home',
+            domain: 'graph' as const,
+            owner: {processId: 1, identityKind: 'runtime' as const, token: '00000000-0000-4000-8000-000000000001'},
+          };
+          const granted = session
+            .embedMany(['a', 'bb', 'ccc'])
+            .pipe(Effect.provideService(CurrentBackgroundBatchAuthority, {...authority, parallelism: 3}));
+          yield* granted;
+          // Eight cores plan four contexts; a grant of three creates only two more.
+          expect(contextThreads).toEqual([1, 1, 1]);
+          yield* granted;
+          expect(contextThreads).toEqual([1, 1, 1]);
+        }),
+      ).pipe(provideTestLayer(layer));
     }),
   );
 

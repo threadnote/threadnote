@@ -849,6 +849,18 @@ export const CodeGraphSemanticStatusSchema = Schema.Struct({
   lastProgressAt: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   reason: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(512))),
   retryAt: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  /** Epoch milliseconds when the unfinished generation started; with the progress it gives an estimate. */
+  startedAt: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  /** Background admission outcomes: why turns are refused, since when, and whether the progress floor ran. */
+  turns: Schema.optionalKey(
+    Schema.Struct({
+      refusals: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+      refusedSince: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+      reason: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(64))),
+      lastGrantedAt: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+      lastGrantFloor: Schema.optionalKey(Schema.Boolean),
+    }),
+  ),
 });
 export type CodeGraphSemanticStatus = typeof CodeGraphSemanticStatusSchema.Type;
 
