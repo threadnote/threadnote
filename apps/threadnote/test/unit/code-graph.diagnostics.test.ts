@@ -402,6 +402,13 @@ describe('all-code-graph diagnostics', () => {
       expect(stale.databases[0]?.views).toContainEqual(
         expect.objectContaining({localAssociation: expect.objectContaining({state: 'missing'})}),
       );
+      const scoped = yield* inspectAllCodeGraphsLocal(home, {checkoutId: mainIdentity.checkoutId});
+      expect(scoped.summary.databaseCount).toBe(1);
+      const other = yield* inspectAllCodeGraphsLocal(home, {checkoutId: EffectString.repeat(64)('0')});
+      expect(other.summary.databaseCount).toBe(0);
+      expect(renderCodeGraphDiagnostics(stale)).toContain(
+        `threadnote graph remove-view --checkout-id ${linkedIdentity.checkoutId} --worktree-id ${linkedIdentity.worktreeId} --snapshot-id ${linkedSnapshot.id}`,
+      );
 
       const activeViews = yield* store.loadActiveViewIdentities(database, 8);
       expect(activeViews).toHaveLength(1);
