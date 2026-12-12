@@ -64,6 +64,7 @@ import {
   removePathIfExists,
   shellQuote,
 } from '../utils.js';
+import {redactSensitiveText} from '@threadnote/platform/scrubber';
 import {expandPath, getInvocationCwd} from '@threadnote/platform/paths';
 import {withSetupMutationLock} from '../setup/lock.js';
 import * as EffectRecord from 'effect/Record';
@@ -509,10 +510,11 @@ function codexSetupInstruction(
   const command = formatShellCommand('threadnote', codexApplyArguments(name, options));
   let home = 'the intended Codex home';
   if (destination?.path) {
-    const formatted = formatShellCommand(destination.path, []);
+    const formatted = redactSensitiveText(formatShellCommand(destination.path, []));
     home = formatted === shellQuote(destination.path) ? formatted : `the ${destination.kind} Codex home`;
   }
-  return `Set CODEX_HOME to ${home}, then run \`${command}\``;
+  // Doctor checks carry this text into issue reports, so it keeps local paths hidden.
+  return redactSensitiveText(`Set CODEX_HOME to ${home}, then run \`${command}\``);
 }
 
 const codexConfigurationCheck = Effect.fn('mcp.codexConfigurationCheck')(function* (
