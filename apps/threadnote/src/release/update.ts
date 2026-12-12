@@ -889,7 +889,8 @@ export function streamingSubcommandFailureMessage(
   args: readonly string[],
   result: {readonly exitCode: number; readonly stderr: string; readonly stdout: string},
 ): string {
-  const command = formatShellCommand(executable, args);
+  // An update failure can reach diagnostics and issue reports, so its command text also hides local paths.
+  const command = redactSensitiveText(formatShellCommand(executable, args));
   const preferred = redactSensitiveText(
     Effect2.pipe(result.stderr, EffectString.trim) || Effect2.pipe(result.stdout, EffectString.trim),
   );
