@@ -1,5 +1,6 @@
 import {Array as EffectArray} from 'effect';
 import {Clock, Context, Effect, Layer, Option, Schema} from 'effect';
+import {isTestSourcePath} from './test_source_path.js';
 import {CodeGraphStoreBusyError} from './types.js';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import {
@@ -671,8 +672,9 @@ export const analyzeCodeGraph = Effect.fn('codeGraph.analyze')(function* (
     }
     if (degree >= hubThreshold) {
       // Test helpers and fixtures are wide by design; they crowd production hubs out of the list.
-      if (limits.hubs > 0 && isTestSourcePath(node.path)) testSourceHubCount += 1;
-      else if (limits.hubs > 0) {
+      if (limits.hubs > 0 && isTestSourcePath(node.path)) {
+        testSourceHubCount += 1;
+      } else if (limits.hubs > 0) {
         hubCandidateCount += 1;
         retainBest(
           hubs,
@@ -1023,7 +1025,7 @@ export const analyzeCodeGraph = Effect.fn('codeGraph.analyze')(function* (
     warnings.push(`Showing ${limits.hubs} of ${hubCandidateCount} hubs.`);
   }
   if (testSourceHubCount > 0) {
-    warnings.push(`Omitted ${testSourceHubCount} hubs in test sources.`);
+    warnings.push(`Omitted test-source hubs: ${testSourceHubCount}.`);
   }
   if (limits.relationshipGroups > 0 && relationshipGroupCandidateCount > limits.relationshipGroups) {
     warnings.push(
@@ -1542,16 +1544,6 @@ function nodeState(symbol: CodeGraphSymbol): NodeState {
     scope: structuralScope(symbol),
     scopeLabel: sanitizeCodeGraphPresentationText(structuralScopeLabel(symbol)),
   };
-}
-
-/**
- * Test sources by language convention: test directories (Maven `src/test/` too), `.test.` and `.spec.` names,
- * Python `test_*.py` and `*_test.py`, Go `*_test.go`, and Java or Kotlin `*Test` and `*Tests` classes.
- */
-function isTestSourcePath(path: string): boolean {
-  return /(?:^|\/)__tests__\/|(?:^|\/)tests?\/|\.(?:test|spec)\.[^/]+$|(?:^|\/)test_[^/]+\.py$|_test\.(?:py|go)$|Tests?\.(?:java|kt)$/u.test(
-    path,
-  );
 }
 
 function isCodeNode(node: NodeState): boolean {

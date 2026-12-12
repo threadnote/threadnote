@@ -407,6 +407,7 @@
     "./test/helpers/graph-share-contribution": "./test/helpers/graph-share-contribution.ts",
     "./test/helpers/native-typescript-kernel": "./test/helpers/native-typescript-kernel.ts",
     "./test/helpers/native-typescript-session": "./test/helpers/native-typescript-session.ts",
+    "./test_source_path": "./src/test_source_path.ts",
     "./threadnote_ignore": "./src/threadnote_ignore.ts",
     "./tree_sitter/extractor": "./src/tree_sitter/extractor.ts",
     "./tree_sitter/runtime": "./src/tree_sitter/runtime.ts",

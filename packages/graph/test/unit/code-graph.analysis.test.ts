@@ -296,7 +296,7 @@ describe('code graph analysis', () => {
       });
 
       expect(EffectArray.map(result.hubs, hub => hub.node.id)).toEqual(['service']);
-      expect(result.warnings).toContain('Omitted 1 hubs in test sources.');
+      expect(result.warnings).toContain('Omitted test-source hubs: 1.');
     }),
   );
 
