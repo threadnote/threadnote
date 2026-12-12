@@ -264,8 +264,8 @@ export function corpusActions(candidate: CorpusCase): readonly CorpusDecision['a
   if (candidate.category === 'citation-unknown' || candidate.category === 'handoff-completion-unverified')
     return ['keep', 'defer'];
   // A superseded release handoff is archived only by an explicit user decision; no model reviews it.
-  if (candidate.category === 'superseded-release-handoff') return ['keep', 'defer', 'archive'];
-  if (candidate.category === 'completed-handoff') return ['keep', 'defer', 'archive'];
+  if (candidate.category === 'completed-handoff' || candidate.category === 'superseded-release-handoff')
+    return ['keep', 'defer', 'archive'];
   if (candidate.category === 'completed-workflow-scaffolding') return ['keep', 'defer', 'archive'];
   switch (candidate.kind) {
     case 'duplicate':

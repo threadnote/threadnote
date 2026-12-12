@@ -10,6 +10,7 @@ import {SystemInfo} from '@threadnote/platform/system';
 import {canonicalResourceUri, parseResourceId, resourceIdWithoutAnchor} from '@threadnote/store/resource-id';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {uriSegment} from '@threadnote/workspace/manifest';
+import type {CorpusRecord, CorpusSource} from './corpus_inventory.js';
 
 const MAXIMUM_HANDOFF_PROOF_BODY_BYTES = 32 * 1024;
 const MAXIMUM_INBOUND_NAMES = 16_384;
@@ -174,52 +175,42 @@ function explicitFields(lines: readonly string[]) {
   return fields;
 }
 
-const releaseTopicVersion = /^(?:(?:patch-)?release-|beta-|v)?(0|[1-9][0-9]?)[.-](0|[1-9][0-9]?)(?=$|[.-])/u;
+const prefixedReleaseTopic = /^(?:(?:patch-)?release-|beta-|v)(0|[1-9][0-9]?)[.-](0|[1-9][0-9]?)(?=$|[.-])/u;
+const dottedReleaseTopic = /^(0|[1-9][0-9]?)\.(0|[1-9][0-9]?)(?=$|[.-])/u;
+const bareReleaseTopic = /^(0|[1-9][0-9]?)-(0|[1-9][0-9]?)(?=$|-)/u;
+const releaseWord = /(?:^|-)(?:alpha|beta|preflight|rc|release|signoff|stable)(?:$|-|[0-9])/u;
 const packageVersion = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:[-+].*)?$/u;
 
-/** The release line that a handoff topic names first, such as 4.2 for `4.2-beta2-release` or `5-0-release-gate`. */
+/**
+ * The release line that a handoff topic names first, such as 4.2 for `4.2-beta2-release` or `5-0-release-gate`.
+ * A bare `N-N` start counts only with a release word, so `1-1-sync` is not a release.
+ */
 export function corpusHandoffTopicReleaseLine(topic: string) {
-  const match = releaseTopicVersion.exec(topic);
+  const match =
+    prefixedReleaseTopic.exec(topic) ??
+    dottedReleaseTopic.exec(topic) ??
+    (releaseWord.test(topic) ? bareReleaseTopic.exec(topic) : null);
   return match ? {major: Number(match[1]), minor: Number(match[2])} : undefined;
 }
 
-interface SupersededReleaseHandoff<Record> {
-  readonly record: Record;
+interface SupersededReleaseHandoff {
+  readonly record: CorpusRecord;
   readonly fields: {readonly category: string; readonly project: string; readonly details: readonly string[]};
-}
-
-interface SupersededReleaseCandidate {
-  readonly uri: string;
-  readonly memoryId?: string;
-  readonly project: string;
-  readonly topic: string;
-  readonly kind: string;
-  readonly status: string;
-  readonly protected: boolean;
-  readonly sharedTeam?: string;
-  readonly handoffCompletionHint?: string;
-  readonly handoffPullProof?: CorpusHandoffPullProof;
-  readonly handoffLinks?: readonly string[];
 }
 
 /**
  * Active personal handoffs whose topic names a release line older than the project's package.json version.
  * Records with completion evidence, protection, or inbound links stay with their own health paths.
  */
-export const corpusSupersededReleaseHandoffs = Effect.fn('corpus.supersededReleaseHandoffs')(function* <
-  Record extends SupersededReleaseCandidate,
-  Source extends {readonly project: string},
-  E,
-  R,
->(
-  records: readonly Record[],
-  sources: readonly Source[],
-  readVersion: (source: Source) => Effect.Effect<unknown, E, R>,
+export const corpusSupersededReleaseHandoffs = Effect.fn('corpus.supersededReleaseHandoffs')(function* <R>(
+  records: readonly CorpusRecord[],
+  sources: readonly CorpusSource[],
+  readVersion: (source: CorpusSource) => Effect.Effect<unknown, never, R>,
 ) {
   const projectVersions = new Map<string, unknown>();
   for (const source of sources) projectVersions.set(source.project, yield* readVersion(source));
   const referenced = new Set(EffectArray.flatMap(records, record => record.handoffLinks ?? []));
-  return EffectArray.flatMap(records, (record): readonly SupersededReleaseHandoff<Record>[] => {
+  return EffectArray.flatMap(records, (record): readonly SupersededReleaseHandoff[] => {
     const version = projectVersions.get(record.project);
     const current = typeof version === 'string' ? packageVersion.exec(version) : null;
     const named = corpusHandoffTopicReleaseLine(record.topic);
