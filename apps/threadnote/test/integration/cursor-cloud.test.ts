@@ -558,11 +558,10 @@ describe('Cursor Cloud integration', () => {
         signal,
       );
       expect(JSON.parse(started.stdout)).toMatchObject({status: 'ok', profile: 'shared-read-write'});
-      if (process.platform === 'linux') {
-        const enrollment = await readFile(join(fixture.home, 'dev-skills', 'index.json'), 'utf8');
-        expect(enrollment).toContain('cursor-cloud-personal');
-        expect(enrollment).toContain('"enabled": true');
-      }
+      // A default bootstrap enrolls no workflows; off Linux, runCli adds --no-dev-skills, which persists a disabled record.
+      const enrollmentPath = join(fixture.home, 'dev-skills', 'index.json');
+      if (process.platform === 'linux') await expect(access(enrollmentPath)).rejects.toMatchObject({code: 'ENOENT'});
+      else expect(await readFile(enrollmentPath, 'utf8')).toContain('"enabled": false');
     } finally {
       await rm(fixture.root, {force: true, recursive: true});
     }

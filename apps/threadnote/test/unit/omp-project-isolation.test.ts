@@ -108,7 +108,7 @@ describe('OMP project isolation', () => {
       expect(yield* snapshot(user)).toEqual(before);
       expect(yield* fs.exists(path.join(project, '.omp', 'mcp.json'))).toBe(true);
       expect(yield* fs.exists(path.join(home, 'dev-skills'))).toBe(false);
-      expect(result.output).toContain('unsupported project scope');
+      expect(result.output).toContain('Development workflows: not supported for this host or scope.');
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
