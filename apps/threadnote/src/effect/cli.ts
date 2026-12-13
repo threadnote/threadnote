@@ -88,7 +88,7 @@ import {ensureUserManifestRuntimeConfig, getRuntimeConfig} from '../runtime.js';
 import {runInitManifest, runSeed, runSeedSkills} from '../seeding.js';
 import {makeWorksetCommand} from './workset_cli.js';
 import {makeProjectCommand} from './project_cli.js';
-import {makeCodeGraphScopeCommand} from './graph_scope_cli.js';
+import {makeCodeGraphContractCommand, makeCodeGraphScopeCommand} from './graph_scope_cli.js';
 import {
   runShareConflictResolve,
   runShareConflicts,
@@ -1007,6 +1007,7 @@ const graphCommand = Command.make('graph').pipe(
     graphExplain,
     graphPath,
     graphImpact,
+    makeCodeGraphContractCommand(withRuntimeEffect),
     graphTopology,
     graphAnalyze,
     graphStats,

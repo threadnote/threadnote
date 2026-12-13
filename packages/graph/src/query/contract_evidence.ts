@@ -41,6 +41,15 @@ const LINE_CHARACTER_LIMIT = 200;
 const SOURCE_BYTES_LIMIT = 16 * 1_048_576;
 const CALLER_RELATIONS = ['calls', 'constructs'] as const;
 const TEST_RELATIONS = ['calls', 'constructs', 'references', 'tests'] as const;
+const READ_RELATIONS = [...TEST_RELATIONS, 'reexports'] as const;
+
+/**
+ * Why unlinked callers may exist: the edge read reached its bound, an incoming call is not resolved, a caller file
+ * uses the name as a value, the target is re-exported, or a workspace package exports it to importers that the graph
+ * may not link.
+ */
+export type CodeGraphContractUnresolvedReason =
+  'edge-limit' | 'package-export' | 'reexported' | 'unresolved-edge' | 'value-reference';
 const AUTHORITATIVE_PROVENANCES = new Set(['declared', 'resolved']);
 const TEST_CALLEE = /^(?:it|test|describe|suite|context|specify|bench|effectIt)$/u;
 
@@ -106,7 +115,7 @@ export interface CodeGraphContractEvidence {
     readonly entries: readonly CodeGraphContractTest[];
   };
   readonly mayHaveUnresolvedCalls: boolean;
-  readonly unresolvedReasons: readonly ('edge-limit' | 'unresolved-edge' | 'value-reference')[];
+  readonly unresolvedReasons: readonly CodeGraphContractUnresolvedReason[];
   readonly symbolVectors: 'absent' | 'present';
   readonly languageNotes: readonly string[];
   readonly warnings: readonly string[];
@@ -466,11 +475,14 @@ export const readCodeGraphContractEvidence = Effect.fn('codeGraph.contract.read'
           'incoming',
           EDGE_READ_LIMIT,
           ['declared', 'resolved', 'syntactic', 'heuristic', 'model'],
-          [...TEST_RELATIONS],
+          [...READ_RELATIONS],
         );
   const incoming = EffectArray.filter(edges, edge => edge.targetId !== undefined && targetIds.has(edge.targetId));
-  const unresolvedReasons = new Set<'edge-limit' | 'unresolved-edge' | 'value-reference'>();
+  const unresolvedReasons = new Set<CodeGraphContractUnresolvedReason>();
   if (edges.length >= EDGE_READ_LIMIT) unresolvedReasons.add('edge-limit');
+  if (EffectArray.some(incoming, edge => edge.relation === 'reexports')) unresolvedReasons.add('reexported');
+  if (EffectArray.some(targets, target => target.exported && target.packageName !== undefined))
+    unresolvedReasons.add('package-export');
   const isCall = (edge: CodeGraphEdge) => (CALLER_RELATIONS as readonly string[]).includes(edge.relation);
   if (EffectArray.some(incoming, edge => isCall(edge) && !AUTHORITATIVE_PROVENANCES.has(edge.provenance)))
     unresolvedReasons.add('unresolved-edge');

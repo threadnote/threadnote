@@ -89,6 +89,7 @@ import {
   completeCodeGraphReadyReadRefresh,
 } from './code_graph/ready_read.js';
 import {compactPersonalMemoryReferences} from './common.js';
+import {codeGraphContractMcpResult} from './code_graph/contract.js';
 import {argumentError, mcpErrorResult, requiredText, type RuntimeConfig} from './common.js';
 import {
   anonymousTelemetryDiagnosticFromCodeGraphRefreshFailure,
@@ -293,7 +294,16 @@ export function registerCodeGraphTool(
           minimum: 1,
           maximum: MCP_CODE_GRAPH_MAXIMUM_NODE_LIMIT,
         }),
-        operation: McpInput.requiredLiterals(['query', 'node', 'neighbors', 'explain', 'path', 'impact', 'topology']),
+        operation: McpInput.requiredLiterals([
+          'query',
+          'node',
+          'neighbors',
+          'explain',
+          'path',
+          'impact',
+          'topology',
+          'contract',
+        ]),
         output: McpInput.literals(['mermaid'], 'Mermaid for a local query. Read parts if supplied.'),
         package: McpInput.string('Exact query package'),
         project: McpInput.string(MCP_CODE_GRAPH_PROJECT_SELECTOR_DESCRIPTION),
@@ -367,6 +377,15 @@ export function registerCodeGraphTool(
           'inspect_code_graph requires operation. Example: {"operation":"query","callerCwd":"/workspace/project","query":"exclusive file lock"}',
         );
       }
+      if (operation === 'contract')
+        return codeGraphContractMcpResult(config, {
+          budgetTokens,
+          callerCwd: checkedCwd.value,
+          query,
+          responseFormat,
+          symbol,
+          unsupported: EffectArray.some([workset, cursor, output, base], value => value !== undefined),
+        });
       const mermaid = output === 'mermaid';
       const effectiveRequest = codeGraphMcpRequestDefaults(operation, {
         budgetTokens,

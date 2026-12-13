@@ -178,6 +178,19 @@ describe('registered analyze_code_graph snapshot resolution', () => {
     );
   });
 
+  it('advertises operation=contract on inspect_code_graph without a new tool name', () => {
+    const server = new EffectMcpServerAdapter('threadnote-contract-schema-test', '1.0.0', 'Test server.');
+    registerCodeGraphTool(server, runtimeConfig('/nonexistent/manifest.json'));
+    const tools = server.advertisedTools();
+    expect(EffectArray.map(tools, tool => tool.name)).toEqual(['inspect_code_graph', 'analyze_code_graph']);
+    const inspect = EffectArray.findFirst(tools, tool => tool.name === 'inspect_code_graph');
+    expect(Option.getOrUndefined(inspect)?.inputSchema).toMatchObject({
+      properties: {
+        operation: {enum: ['query', 'node', 'neighbors', 'explain', 'path', 'impact', 'topology', 'contract']},
+      },
+    });
+  });
+
   effectIt.effect('propagates the explicit project selector to graph status', () => {
     const ready = codeGraphStatus({ready: true, stale: false});
     const harness = analyzeHandlerHarness({attachResults: [], refresh: false, statuses: [ready]});

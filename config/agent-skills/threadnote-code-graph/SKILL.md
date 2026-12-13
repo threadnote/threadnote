@@ -17,11 +17,11 @@ partial. Examples:
 - `analyze_code_graph({"callerCwd":"/abs/repo","operation":"stats","freshness":"allow-stale"})`
 
 Selectors: `query` -> `query`; `node`/`neighbors` -> `nodeId`; `explain` -> `symbol` or `query`; `path` -> `from` + `to`;
-`impact` normally -> `query`; analysis `community` also needs `communityId`. Fix the same payload when validation names
+`impact` normally -> `query`; `contract` -> `symbol`, or `query` with a file path; analysis `community` also needs `communityId`. Fix the same payload when validation names
 a missing key.
 
 `query` discovers; `node`/`neighbors` round-trip `cgs_`/`cgr_`; `explain` expands symbols; `path` connects local `cgs_` or
-qualified Workset endpoints; `impact` finds reverse dependencies; `topology` summarizes Worksets. `analyze_code_graph`
+qualified Workset endpoints; `impact` finds reverse dependencies; `contract` shows call sites with call text and structural covering tests; `topology` summarizes Worksets. `analyze_code_graph`
 supports `stats`, `communities`, `community`, `groups`, `hubs`, `surprises`, `confidence`, and `full`.
 
 Freshness defaults to `current`. `ready` can use stale evidence or refresh. `allow-stale` never indexes.

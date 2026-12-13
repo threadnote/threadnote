@@ -14,6 +14,9 @@ import {
 } from '../manager/worksets.js';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import type {CliRuntimeRunner} from './cli.js';
+
+/** Graph subcommand factories that cli.ts registers. */
+export {makeCodeGraphContractCommand} from '../code_graph/commands/contract.js';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
 

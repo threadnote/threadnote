@@ -449,6 +449,27 @@ effectIt.layer(citationPlatformLayer)(it => {
     );
 
     it.effect(
+      'flags exported workspace package symbols because package importers may be unlinked',
+      () =>
+        withIndexedFixture(
+          {
+            'package.json': '{"name": "@fixture/session", "exports": {"./session": "./src/session.ts"}}\n',
+            'src/session.ts': SESSION_TS,
+            'src/index.ts': "export {restoreSession} from './session';\n",
+            'src/callers.ts': CALLERS_TS,
+          },
+          ({contract}) =>
+            Effect.gen(function* () {
+              const evidence = yield* contract({symbol: 'src/session.ts#restoreSession'});
+              expect(evidence.callers.total).toBe(6);
+              expect(evidence.mayHaveUnresolvedCalls).toBe(true);
+              expect(evidence.unresolvedReasons).toEqual(['package-export', 'reexported']);
+            }),
+        ),
+      60_000,
+    );
+
+    it.effect(
       'names the enclosing TypeScript test callback as the test declaration',
       () =>
         withIndexedFixture(
