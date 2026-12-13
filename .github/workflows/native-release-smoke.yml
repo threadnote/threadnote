@@ -110,7 +110,9 @@ jobs:
           catch { rmSync(root,{recursive:true}); throw new Error("Native private CI temporary storage proof failed"); }'
       - name: macOS workflow prerequisites
         if: runner.os == 'macOS'
-        run: command -v rg || brew install ripgrep
+        timeout-minutes: 5
+        shell: bash
+        run: bash tools/ci/macos-ripgrep.sh
       - name: Windows workflow prerequisites
         if: runner.os == 'Windows'
         shell: pwsh
@@ -1591,7 +1593,9 @@ jobs:
           no-cache: ${{ runner.os == 'Windows' && runner.arch == 'ARM64' }}
       - run: bun install --frozen-lockfile
       - name: macOS workflow prerequisites
-        run: command -v rg || brew install ripgrep
+        timeout-minutes: 5
+        shell: bash
+        run: bash tools/ci/macos-ripgrep.sh
       - uses: actions/download-artifact@v8
         with:
           name: native-release-${{ inputs.target }}
