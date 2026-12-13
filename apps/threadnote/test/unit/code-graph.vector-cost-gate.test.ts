@@ -100,18 +100,27 @@ describe('large repository symbol vector gate', () => {
     }),
   );
 
-  effectIt.effect('reports a recorded decline at any size without asking when not interactive or flagged', () =>
-    Effect.gen(function* () {
-      const semantic = {state: 'not-requested', reason: 'vectors-declined'};
-      for (const symbolCount of [10, LARGE]) {
-        for (const input of [{interactive: false}, {interactive: true, request: 'off' as const}]) {
-          const result = yield* gate(true, {...input, symbolCount, semantic});
-          expect(result.outcome.kind).toBe('declined');
-          expect(result.events).toEqual([]);
+  effectIt.effect(
+    'reports a recorded decline without asking when not interactive, flagged or below the threshold',
+    () =>
+      Effect.gen(function* () {
+        const semantic = {state: 'not-requested', reason: 'vectors-declined'};
+        for (const symbolCount of [10, LARGE]) {
+          for (const input of [
+            {interactive: false},
+            {interactive: true, request: 'off' as const},
+            {interactive: true, request: 'background' as const},
+          ]) {
+            const result = yield* gate(true, {...input, symbolCount, semantic});
+            expect(result.outcome.kind).toBe('declined');
+            expect(result.events).toEqual([]);
+          }
         }
-      }
-      expect((yield* gate(true, {interactive: true, request: 'wait', semantic})).outcome.kind).toBe('unchanged');
-    }),
+        expect((yield* gate(true, {interactive: true, request: 'wait', semantic})).outcome.kind).toBe('unchanged');
+        const small = yield* gate(true, {interactive: true, symbolCount: 10, semantic});
+        expect(small.outcome.kind).toBe('declined');
+        expect(small.events).toEqual([]);
+      }),
   );
 
   effectIt.effect('asks again on a terminal after a recorded decline, showing the cost; a refusal keeps it', () =>

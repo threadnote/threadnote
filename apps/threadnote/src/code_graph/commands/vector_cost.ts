@@ -62,7 +62,7 @@ export type SymbolVectorGateDecision =
 
 /**
  * The gate decision after structural promotion. --wait-vectors builds the vectors, so it never gates. A recorded
- * decline is reported at any size; an unflagged run on a terminal asks again, because the decline may come from an
+ * decline is reported at any size; an unflagged run on a terminal asks again for a large repository, because the decline may come from an
  * agent without one (the cost is shown, a refusal keeps the decline, an accepted answer requests the vectors).
  * Otherwise only an unflagged large repository without vector demand asks (on a terminal) or skips; every other
  * case keeps the current behavior.
@@ -77,7 +77,7 @@ export function decideSymbolVectorGate(input: {
   if (input.request === 'wait') return {kind: 'unchanged'};
   const estimate = estimateSymbolVectorCost(input.symbolCount, input.dimensions);
   if (input.semantic?.reason === CODE_GRAPH_VECTORS_DECLINED_REASON)
-    return input.request === 'default' && input.interactive
+    return input.request === 'default' && input.interactive && input.symbolCount >= LARGE_REPOSITORY_SYMBOL_THRESHOLD
       ? {kind: 'ask', estimate}
       : {kind: 'previously-declined', estimate};
   if (
