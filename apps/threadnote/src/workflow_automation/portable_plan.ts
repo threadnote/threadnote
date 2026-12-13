@@ -211,7 +211,13 @@ export function decodePortablePlanRef(value: string): PortablePlanRef {
     pipe(value, EffectString.startsWith(candidate)),
   );
   if (EffectOption.isNone(prefix) || value.length > MAX_REF_LENGTH)
-    throw fail('portable-plan-malformed', 'Provide a current portable plan reference.');
+    throw fail(
+      'portable-plan-malformed',
+      pipe(value, EffectString.startsWith('threadnote://'))
+        ? 'sharedPlanRef takes the portableplan-v2. reference that workflow_task_author command share returns, not a ' +
+            'memory URI. To continue an approved local run, use its runId from the checkout it is bound to.'
+        : 'Provide the complete portableplan-v2. reference that workflow_task_author command share returned.',
+    );
   try {
     const encoded = pipe(
       value,
@@ -224,7 +230,10 @@ export function decodePortablePlanRef(value: string): PortablePlanRef {
     if (encodePortablePlanRef(decoded) !== value) throw new Error('Noncanonical reference');
     return decoded;
   } catch {
-    throw fail('portable-plan-malformed', 'Provide a current portable plan reference.');
+    throw fail(
+      'portable-plan-malformed',
+      'The portable plan reference is damaged. Provide the complete reference that workflow_task_author command share returned.',
+    );
   }
 }
 
