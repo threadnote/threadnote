@@ -570,7 +570,7 @@ export const requireWorkflowGraphScope = Effect.fn('workflowAutomation.requireGr
 });
 
 /** The source head a successful validation or PR delivery recorded, if the action recorded one. */
-export const recordedCloseoutSourceHead = (input: unknown, result: unknown): string | undefined => {
+const recordedCloseoutSourceHead = (input: unknown, result: unknown): string | undefined => {
   if (!Predicate.isObject(input) || !Predicate.isObject(result)) return undefined;
   if (input.command === 'record-validation' && result.status === 'recorded' && Predicate.isObject(result.validation))
     return typeof result.validation.head === 'string' ? result.validation.head : undefined;
@@ -583,20 +583,26 @@ export const recordedCloseoutSourceHead = (input: unknown, result: unknown): str
  * Closeout needs a ready graph snapshot of the delivered source, and a clean commit that cannot reuse its base snapshot
  * builds a full one (#1493). Once validation or PR delivery records that source, start the same throttled background
  * build that finish would start, so it runs while the PR is published and merged. It starts nothing when the checkout
- * has other HEAD or uncommitted changes, and it never fails the action that triggered it.
+ * has other HEAD or uncommitted changes, or while another phase still waits for delivery, because a later phase moves
+ * HEAD and that build would be stale. It never fails the action that triggered it.
  */
 export const prewarmCloseoutGraph = Effect.fn('workflowAutomation.prewarmCloseoutGraph')(
   function* (config: RuntimeConfig, input: unknown, result: unknown) {
     const head = recordedCloseoutSourceHead(input, result);
     if (!head || !Predicate.isObject(input) || typeof input.runId !== 'string' || typeof input.callerCwd !== 'string')
       return undefined;
+    const stored = yield* readNativeWorkflowState(config, input.runId);
+    const cycle = stored?.state.cycle?.state;
+    if (!cycle) return undefined;
+    // The action's own phase may still wait for delivery after a validation; after a delivery, none may.
+    const undelivered = EffectArray.filter(cycle.plan.phases, phase => !cycle.phases[phase.id]?.delivery).length;
+    if (undelivered > (input.command === 'deliver-pr' ? 0 : 1)) return undefined;
     const git = (cwd: string, args: readonly string[]) =>
       runCommandEffect('git', ['--no-optional-locks', '-C', cwd, ...args], {timeoutMs: 30_000, maxOutputBytes: 4096});
     const checkout = EffectString.trim((yield* git(input.callerCwd, ['rev-parse', '--show-toplevel'])).stdout);
     const current = EffectString.trim((yield* git(checkout, ['rev-parse', '--verify', 'HEAD'])).stdout);
     const changes = (yield* git(checkout, ['status', '--porcelain=v2', '-z', '--ignore-submodules=none'])).stdout;
     if (current !== head || !EffectString.isEmpty(changes)) return undefined;
-    const stored = yield* readNativeWorkflowState(config, input.runId);
     return yield* warmWorkflowCheckoutGraph(config, checkout, stored?.state.graphProject, head);
   },
   Effect.catchCause(() => Effect.void),
