@@ -672,7 +672,7 @@ describe('Effect CLI', () => {
     expect(report.stdout).toContain('--read-timeout-ms integer');
     expect(diagnostics.stdout).toContain('--analyze');
     expect(diagnostics.stdout).toContain('--deep');
-    expect(diagnostics.stdout).not.toContain('--cwd');
+    expect(diagnostics.stdout).toContain('--cwd string');
     expect(inventory.stdout).toContain('--cwd string');
     expect(inventory.stdout).toContain('--json');
     const community = await runCli(['graph', 'community', '--help']);

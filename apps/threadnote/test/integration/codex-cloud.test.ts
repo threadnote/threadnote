@@ -309,8 +309,10 @@ describe('Codex Cloud CLI integration', () => {
           expect(projected.evidenceState).toBe('partial');
           expect(projected.activeHandoffs).toEqual([]);
         } else {
-          // This unanchored handoff has no source commit, so selection reports unknown freshness.
-          expect(projected.coverage.gaps).toEqual(['memory-freshness-unknown']);
+          // Without a code ref, `greeting` matches one task word only and no text match supports it, so the weak
+          // search is the leading gap that the compact brief keeps. This unanchored handoff has no source commit, so
+          // its entry reports unknown freshness.
+          expect(projected.coverage.gaps).toEqual([args.length > 0 ? 'memory-freshness-unknown' : 'graph-weak-match']);
           expect(projected.evidenceState).toBe('degraded');
           expect(projected.activeHandoffs).toEqual([
             expect.objectContaining({
