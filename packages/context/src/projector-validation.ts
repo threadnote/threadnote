@@ -76,7 +76,7 @@ const CodeAnchorCoverageSchema = Schema.Struct({
 const ContextBriefGraphCardSchema: Schema.Schema<ContextBriefGraphCardV1> = Schema.Struct({
   id: Schema.String,
   rank: NonNegative,
-  reason: Schema.String,
+  reason: Schema.optionalKey(Schema.String),
   ref: Schema.String,
   repositoryKey: Schema.String,
   symbol: Schema.Struct({
@@ -393,7 +393,6 @@ const GraphCardAgentSchema = Schema.Struct({
   line: NonNegative,
   path: Schema.String,
   qualifiedName: Schema.String,
-  reason: Schema.String,
   ref: Schema.String,
   repositoryKey: Schema.String,
 });

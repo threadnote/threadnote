@@ -1,5 +1,5 @@
 import {Array as EffectArray} from 'effect';
-import {Effect, Result, Schedule, Schema} from 'effect';
+import {Effect, Option, Result, Schedule, Schema} from 'effect';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import {
   ReadDeadlineExceeded,
@@ -566,6 +566,8 @@ export function worksetImpactContracts(
   return {...evidence, contracts: EffectArray.filter(evidence.contracts, contract => contract.targetRef === target)};
 }
 
+const CONTEXT_BRIEF_COMPACT_SOURCE_READ_MILLISECONDS = 1_000;
+
 const repositoryEvidenceWithSources = Effect.fn('contextBrief.repositoryEvidenceWithSources')(function* <R = never>(
   result: CodeGraphQueryResult,
   status: CodeGraphStatus,
@@ -575,16 +577,31 @@ const repositoryEvidenceWithSources = Effect.fn('contextBrief.repositoryEvidence
   ) => Effect.Effect<ContextBriefSourceEvidenceResult, unknown, R>,
 ) {
   const evidence = fromRepositoryQuery(result);
-  if (plan.detail !== 'source') return evidence;
+  const read =
+    sourceEvidence === undefined
+      ? undefined
+      : sourceEvidence({
+          identity: status.identity,
+          maximumContentBytes: plan.sourceMaximumBytes,
+          observedStatus: status,
+          repositoryKey: result.repository.displayName,
+          result,
+        });
+  if (plan.detail !== 'source') {
+    // Compact cards show spans only when a current read is quick; otherwise they stay quiet path:line pointers.
+    if (result.freshness !== 'current' || read === undefined) return evidence;
+    const excerpts = yield* read.pipe(
+      Effect.timeoutOption(CONTEXT_BRIEF_COMPACT_SOURCE_READ_MILLISECONDS),
+      Effect.map(Option.match({onNone: () => [], onSome: source => source.excerpts})),
+      Effect.orElseSucceed(() => []),
+    );
+    return excerpts.length === 0 ? evidence : {...evidence, sourceExcerpts: excerpts};
+  }
   if (result.freshness !== 'current') return withSourceGap(evidence, 'graph-source-snapshot-not-current');
-  if (sourceEvidence === undefined) return withSourceGap(evidence, 'graph-source-reader-unavailable');
-  const source = yield* sourceEvidence({
-    identity: status.identity,
-    maximumContentBytes: plan.sourceMaximumBytes,
-    observedStatus: status,
-    repositoryKey: result.repository.displayName,
-    result,
-  }).pipe(Effect.orElseSucceed(() => ({excerpts: [], gaps: ['graph-source-read-failed']}) as const));
+  if (read === undefined) return withSourceGap(evidence, 'graph-source-reader-unavailable');
+  const source = yield* read.pipe(
+    Effect.orElseSucceed(() => ({excerpts: [], gaps: ['graph-source-read-failed']}) as const),
+  );
   return {
     ...evidence,
     gaps: stableGraphStrings([...evidence.gaps, ...source.gaps]),
@@ -707,7 +724,6 @@ export function fromRepositoryQuery(result: CodeGraphQueryResult): ContextBriefG
   const cards = EffectArray.map(result.nodes, (node, rank): ContextBriefGraphCardV1 => ({
     id: `cbgc_${Effect2.pipe(sha256HexSync(`${result.repository.repositoryId}\u0000${node.id}`), EffectString.slice(0, 24))}`,
     rank,
-    reason: `Indexed symbol match (${node.score.toFixed(3)}).`,
     ref: node.id,
     repositoryKey,
     symbol: {

@@ -20,7 +20,6 @@ import type {
 const card = (id: string, path: string, kind = 'method'): ContextBriefGraphCardV1 => ({
   id,
   rank: 0,
-  reason: 'Indexed symbol match (0.150).',
   ref: `cgs_${EffectString.padEnd(32, '0')(id)}`,
   repositoryKey: 'owner/repo',
   symbol: {kind, language: 'typescript', line: 1, name: id, path, qualifiedName: id},
@@ -56,11 +55,9 @@ describe('Context Brief lexical fusion', () => {
     // c.ts is in both lanes; x.ts is the best text match; a.ts is the best graph match; each file once first.
     expect(paths(fused)).toEqual(['c.ts', 'x.ts', 'a.ts', 'b.ts', 'a.ts']);
     expect(EffectArray.map(fused.cards, value => value.rank)).toEqual([0, 1, 2, 3, 4]);
-    // The added card is the file's module, labeled as a text match, never a symbol search score.
-    expect(fused.cards[1]).toMatchObject({
-      id: 'x',
-      reason: 'Indexed file of a task text match (editor.limit, EditorGroup).',
-    });
+    // The added card is the file's module; it carries no templated reason.
+    expect(fused.cards[1]?.id).toBe('x');
+    expect(fused.cards[1]).not.toHaveProperty('reason');
     expect(fused.contracts).toBe(graph.contracts);
     expect(fused.citationValidationFence).toBe(graph.citationValidationFence);
   });
@@ -176,7 +173,7 @@ describe('Context Brief lexical fusion', () => {
         'src/launcher.ts',
         'src/other.ts',
       ]);
-      expect(cards[1]?.reason).toBe('Direct caller of owner.');
+      expect(cards[1]).not.toHaveProperty('reason');
       expect(result.structuredContent.graph.contracts?.[0]).toMatchObject({relation: 'calls'});
     }),
   );

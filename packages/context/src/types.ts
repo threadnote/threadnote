@@ -237,7 +237,8 @@ export type ContextBriefCitationValidationFenceV2 =
 export interface ContextBriefGraphCardV1 {
   readonly id: string;
   readonly rank: number;
-  readonly reason: string;
+  /** A workset projection's own card summary; repository cards carry none. */
+  readonly reason?: string;
   readonly ref: string;
   readonly repositoryKey: string;
   readonly symbol: {
@@ -577,6 +578,8 @@ export interface ContextBriefLogicalResultV1 {
   readonly activeHandoffs: readonly ContextBriefLogicalMemoryEvidenceV1[];
   readonly stalenessAndConflicts: readonly ContextBriefContextIssueV1[];
   readonly mode: ContextBriefMode;
+  /** Set for detail=source: only then do projected source excerpts count toward a sufficient brief. */
+  readonly sourceDetail?: true;
   readonly scope: {
     readonly projectCoverage?: import('@threadnote/graph/types').CodeGraphProjectCoverage;
     readonly freshness: ContextBriefFreshness;
@@ -738,7 +741,6 @@ export interface ContextBriefAgentViewV1 {
       readonly line: number;
       readonly path: string;
       readonly qualifiedName: string;
-      readonly reason: string;
       readonly ref: string;
       readonly repositoryKey: string;
     }[];
