@@ -3,6 +3,7 @@
 // diff and the timing. An infrastructure failure runs again one time.
 import {existsSync, mkdirSync, readdirSync, writeFileSync} from 'node:fs';
 import {join, resolve} from 'node:path';
+import {loadavg} from 'node:os';
 import {
   agentArguments,
   agentEnvironment,
@@ -107,7 +108,9 @@ for (let attempt = earlier.length + 1; attempt <= 2; attempt += 1) {
   const env = {...agentEnvironment(study, repo, slot, workspace), ...credentials};
   const args = agentArguments(study, slot, prompt, study.budgets.steps, model);
   console.error(`${task.id} ${arm} rep ${repetition} attempt ${attempt}: running`);
-  let invocation: Invocation;
+  // Host load (1, 5 and 15 minute averages): other work on the machine can slow the run.
+const loadAtStart = loadavg();
+let invocation: Invocation;
   try {
     invocation = await invokeAgent({
       claude: values.claude,
@@ -171,6 +174,7 @@ for (let attempt = earlier.length + 1; attempt <= 2; attempt += 1) {
     startedAt: invocation.startedAt,
     endedAt: invocation.endedAt,
     wallMs: invocation.wallMs,
+    loadAverage: {start: loadAtStart, end: loadavg()},
     exitCode: invocation.exitCode,
     signal: invocation.signal,
     termination: invocation.termination,

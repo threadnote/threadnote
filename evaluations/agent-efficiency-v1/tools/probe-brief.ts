@@ -17,6 +17,7 @@ const {values} = parseArgs({
     task: {type: 'string'},
     text: {type: 'string', multiple: true},
     label: {type: 'string'},
+    threadnote: {type: 'string'},
   },
 });
 const studyDir = values['study-dir'] ?? fail('--study-dir is required');
@@ -31,7 +32,8 @@ const slot = slotPaths(workspace);
 
 await fillSlot(slot, 'threadnote', {base: paths.base, threadnoteHome: paths.threadnoteHome});
 const env = {...agentEnvironment(study, repo, slot, workspace), THREADNOTE_CALLER_CWD: slot.repo};
-const threadnote = join(slot.home, '.local', 'bin', 'threadnote');
+// `--threadnote` runs another build against a copy of the prepared home; the copy is discarded.
+const threadnote = values.threadnote ?? join(slot.home, '.local', 'bin', 'threadnote');
 const briefs = [];
 try {
   const version = (await run([threadnote, '--version'], {cwd: slot.repo, env, timeoutMs: 60_000})).stdout.trim();

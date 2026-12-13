@@ -1,0 +1,79 @@
+{
+  "schema": 1,
+  "taskId": "vscode#348805",
+  "model": "claude-sonnet-5-5",
+  "agent": {
+    "version": "2.1.327 (Claude Code)",
+    "sha256": "76d48205c926c8a6978cfc2171b631bcd01e20bbadd085638bb2ec57bea91c5b"
+  },
+  "credential": "oauth-token-file",
+  "prompt": "Reply with the single word OK.",
+  "arms": {
+    "bare": {
+      "medianPromptTokens": 22303,
+      "measurements": [
+        {
+          "index": 1,
+          "termination": "completed",
+          "promptTokens": 22303,
+          "totalTokens": 22307,
+          "usage": {
+            "input": 2,
+            "cacheWrite": 10908,
+            "cacheRead": 11393,
+            "output": 4
+          },
+          "usageByModel": {
+            "claude-sonnet-5-5": {
+              "input": 2,
+              "cacheWrite": 10908,
+              "cacheRead": 11393,
+              "output": 4
+            }
+          },
+          "usageSource": "result",
+          "toolCallsInReply": 0,
+          "mcpServers": [],
+          "wallMs": 5918
+        }
+      ]
+    },
+    "threadnote": {
+      "medianPromptTokens": 23583,
+      "measurements": [
+        {
+          "index": 1,
+          "termination": "completed",
+          "promptTokens": 23583,
+          "totalTokens": 23587,
+          "usage": {
+            "input": 2,
+            "cacheWrite": 23581,
+            "cacheRead": 0,
+            "output": 4
+          },
+          "usageByModel": {
+            "claude-sonnet-5-5": {
+              "input": 2,
+              "cacheWrite": 23581,
+              "cacheRead": 0,
+              "output": 4
+            }
+          },
+          "usageSource": "result",
+          "toolCallsInReply": 0,
+          "mcpServers": [
+            {
+              "name": "threadnote",
+              "status": "connected",
+              "source": "dynamic"
+            }
+          ],
+          "wallMs": 6043
+        }
+      ]
+    }
+  },
+  "measuredAt": "2026-12-13T09:26:18.456Z",
+  "toolCommit": "45c6b7465aaec0c1ce93fda29b86eee90c306513"
+}

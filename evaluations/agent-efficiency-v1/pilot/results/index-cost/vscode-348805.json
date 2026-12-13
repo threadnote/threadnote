@@ -3,55 +3,67 @@
   "taskId": "vscode#348805",
   "repository": "vscode",
   "baseCommit": "fd0ba3bb041c5a9420c5625b9a61062ad3f82ffa",
-  "threadnoteVersion": "threadnote v6.0.0-beta.2.local.g7757867aaf3cbdb5fc6de76c2f678f099a251827",
-  "seededFrom": "vscode#349930",
-  "indexWallMs": 1308172,
-  "structureReadyMs": 1000610,
-  "indexCpuMs": 1145383.168,
+  "threadnoteVersion": "threadnote v6.0.0-beta.2.local.g96248153b6bded324ca131d9a0597dc719dd7b18",
+  "seededFrom": "seed-348805",
+  "indexWallMs": 269983,
+  "loadAverage": {
+    "start": [
+      29.92724609375,
+      26.18017578125,
+      26.19580078125
+    ],
+    "end": [
+      16.947265625,
+      25.69580078125,
+      26.31005859375
+    ]
+  },
+  "structureReadyMs": 15708,
+  "indexCpuMs": 134618.22,
   "cpuNote": "CPU time of the graph index command, which waits for the embedding vectors (--wait-vectors). structureReadyMs is the time from the command start until the structure is ready for queries.",
-  "diskBytes": 30173233152,
+  "diskBytes": 30145818624,
   "steps": [
     {
       "name": "version",
       "exitCode": 0,
-      "wallMs": 2130,
-      "cpuMs": 244.951
+      "wallMs": 2101,
+      "cpuMs": 233.27
     },
     {
       "name": "install",
       "exitCode": 0,
-      "wallMs": 2020,
-      "cpuMs": 1889.923
+      "wallMs": 1979,
+      "cpuMs": 1825.37
     },
     {
       "name": "model-install",
       "exitCode": 0,
-      "wallMs": 185,
-      "cpuMs": 308.491
+      "wallMs": 192,
+      "cpuMs": 304.525
     },
     {
       "name": "model-select",
       "exitCode": 0,
-      "wallMs": 191,
-      "cpuMs": 317.14
+      "wallMs": 184,
+      "cpuMs": 306.542
     },
     {
       "name": "mcp-install",
       "exitCode": 0,
-      "wallMs": 1463,
-      "cpuMs": 1186.093
+      "wallMs": 1450,
+      "cpuMs": 1135.21
     },
     {
       "name": "graph-index",
       "exitCode": 0,
-      "wallMs": 1303589,
-      "cpuMs": 1145383.168
+      "wallMs": 265329,
+      "cpuMs": 134618.22
     },
     {
       "name": "semantic-setup",
       "exitCode": 0,
-      "wallMs": 254,
-      "cpuMs": 440.651
+      "wallMs": 388,
+      "cpuMs": 614.503
     }
   ],
   "machine": {
@@ -62,5 +74,5 @@
     "cpuModel": "Apple M1 Max",
     "memoryBytes": 68719476736
   },
-  "toolCommit": "929a80ad4bdc1473ab92ae1be0702db66cb61e24"
+  "toolCommit": "45c6b7465aaec0c1ce93fda29b86eee90c306513"
 }

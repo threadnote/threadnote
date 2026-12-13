@@ -2,6 +2,7 @@
 // Prepares one task: the agent checkout (protocol section 4.5), the qualification run of pool rules 4.2.2 and 4.2.3,
 // and for the Threadnote arm a home with a ready code graph and semantic setup, with its index cost (section 6.3).
 import {createHash} from 'node:crypto';
+import {loadavg} from 'node:os';
 import {chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync} from 'node:fs';
 import {basename, dirname, join} from 'node:path';
 import {agentEnvironment, clearSlot, probeMcpServer, resolveThreadnoteEntry, slotPaths} from './lib/agent.ts';
@@ -269,6 +270,7 @@ if (!values['skip-threadnote'] && qualified) {
     fail(`mcp-install wrote a missing MCP command: ${mcpCommand}`);
   // `--wait-vectors` keeps the full cost (structure plus embedding) in the step, comparable with earlier records.
   const indexStarted = Date.now();
+  const loadAtIndexStart = loadavg();
   const index = await step('graph-index', ['graph', 'index', '--json', '--wait-vectors', '--cwd', slot.repo]);
   // Time until queries work: the progress event of the structural-ready activation subphase.
   const structureReadyMs = (() => {
@@ -336,6 +338,7 @@ if (!values['skip-threadnote'] && qualified) {
     threadnoteVersion: version,
     seededFrom: seedTask ?? null,
     indexWallMs: indexStep.wallMs + readyWaitMs,
+    loadAverage: {start: loadAtIndexStart, end: loadavg()},
     structureReadyMs,
     indexCpuMs: indexStep.cpuMs,
     cpuNote:

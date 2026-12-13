@@ -1,0 +1,59 @@
+[
+  {
+    "turn": 1,
+    "name": "Bash",
+    "input": {
+      "command": "cd src/vs/platform/agentHost && grep -rn \"_startSessionPrompt\\|_startSessionMessage\\|Evicting idle\\|_restoreSession\\|restoreSession\" --include=*.ts . | grep -v test | head -30"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 2,
+    "name": "Bash",
+    "input": {
+      "command": "grep -rnE \"_startSessionPrompt|_startSessionMessage|Evicting idle|restoreSession\" --include='*.ts' . | grep -v test | head -30"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 3,
+    "name": "Bash",
+    "input": {
+      "command": "grep -nE \"_startSessionPrompt|_startSessionMessage\" node/agentService.ts; sed -n 2385,2440p node/agentService.ts"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 4,
+    "name": "Bash",
+    "input": {
+      "command": "sed -n 2850,2900p node/agentService.ts; grep -n \"async restoreSession\" node/agentService.ts"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 5,
+    "name": "Bash",
+    "input": {
+      "command": "grep -n \"_restoreSessionChat\" node/agentService.ts | head -4; grep -n \"private async _restoreSessionChat\" -A25 node/agentService.ts"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 6,
+    "name": "Bash",
+    "input": {
+      "command": "python3 - <<'E'\np='node/agentService.ts'\ns=open(p).read()\ns=s.replace(\"\"\"\t\tawait this._startSessionMessage(chat, message, credentials);\n\t}\n\n\tprivate async _startAutomationMessage\"\"\",\"\"\"\t\t// The target may have been evicted as idle; restore it before dispatching the turn.\n\t\tawait this._restoreSessionChat(session, chat, 'Starting a turn');\n\t\tawait this._startSessionMessage(chat, message, credentials);\n\t}\n\n\tprivate async _startAutomationMessage\"\"\",1)\nopen(p,'w').write(s)\nE\ngit diff --stat; ls test/node | grep -i agentService"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 7,
+    "name": "Bash",
+    "input": {
+      "command": "cd <slot>/repo && (pnpm run transpile-client >/dev/null 2>&1; pnpm run test-node --run src/vs/platform/agentHost/test/node/agentService.test.ts 2>&1 | tail -25)",
+      "timeout": 600000
+    },
+    "subagent": false
+  }
+]
