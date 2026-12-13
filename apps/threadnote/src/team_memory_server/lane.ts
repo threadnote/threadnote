@@ -221,13 +221,6 @@ export interface LaneDependencies {
   readonly restoredPendingPath?: (share: string, path: string) => boolean;
 }
 
-/** The version prefix of the journal digest of durable content. */
-const DIGEST_VERSION = 'sha256c1:';
-
-/**
- * The journal digest of durable content: the versioned SHA-256 of the canonical memory document content, so a store
- * copy and a worktree copy of the same memory compare equal.
- */
 /** Records the class of a push attempt. */
 export const recordPushResult = (lane: Lane, result: TeamMemoryPushResult) => {
   lane.lastPush = result;
@@ -236,8 +229,8 @@ export const recordPushResult = (lane: Lane, result: TeamMemoryPushResult) => {
 
 /**
  * Clears a push failure when the backlog became empty without a push, for example after a rebase that dropped every
- * local commit or an operator retry after an external fix. The failure then no longer applies to any commit, so the
- * share status must not show it as current (issue #1472).
+ * local commit, or a backlog reread that found no unpushed commit. The failure then no longer applies to any commit, so
+ * the share status must not show it as current (issue #1472).
  */
 export const clearStalePushFailure = (lane: Lane) => {
   if (lane.pending.length > 0 || lane.lastPush === undefined || lane.lastPush === 'ok') return;
@@ -245,6 +238,13 @@ export const clearStalePushFailure = (lane: Lane) => {
   lane.lastPushCleared = 'backlog-empty';
 };
 
+/** The version prefix of the journal digest of durable content. */
+const DIGEST_VERSION = 'sha256c1:';
+
+/**
+ * The journal digest of durable content: the versioned SHA-256 of the canonical memory document content, so a store
+ * copy and a worktree copy of the same memory compare equal.
+ */
 export const teamMemoryContentDigest = (content: string) =>
   `${DIGEST_VERSION}${sha256HexSync(canonicalMemoryDocumentContent(content))}`;
 
