@@ -276,7 +276,7 @@ const removeActiveView = Effect.fn('codeGraph.removeActiveView')(function* (
  * routine pages rewrite the same index pages on every commit, at about 1,000 rows per second on a large database;
  * large statements run many times faster. The bound keeps one statement's WAL growth limited and gives interrupt points.
  */
-export const CODE_GRAPH_RETIRED_DRAIN_STATEMENT_ROWS = 500_000;
+export const CODE_GRAPH_RETIRED_DRAIN_STATEMENT_ROWS = 2_000_000;
 
 /**
  * Reclaim at most one bounded table page. Lease acquisition and a release that
