@@ -3,18 +3,13 @@ import fc from 'fast-check';
 import {describe, expect, it} from 'vitest';
 import {CODE_GRAPH_CACHED_FACT_BYTES_MAXIMUM} from '@threadnote/graph/fact/budget';
 import {
-  CODE_GRAPH_INCREMENTAL_FOLD_FORWARD_MAX_FILES,
-  CODE_GRAPH_INCREMENTAL_REWRITE_MAX_FACT_BATCHES,
-  CODE_GRAPH_INCREMENTAL_REWRITE_MAX_FACT_BYTES,
-  CODE_GRAPH_INCREMENTAL_REWRITE_MAX_FILES,
-  CODE_GRAPH_INCREMENTAL_REWRITE_MAX_ROWS,
-  CODE_GRAPH_INCREMENTAL_REWRITE_MAX_SOURCE_BYTES,
   assessCodeGraphIncrementalFactBytes,
   codeGraphIncrementalFactBatchesFitBudget,
   codeGraphIncrementalWorkFitsBudget,
   measureCodeGraphIncrementalWork,
   planCodeGraphIncrementalFoldForwardPaths,
 } from '@threadnote/graph/incremental/work';
+import {CODE_GRAPH_INCREMENTAL_BASE_LIMITS} from '@threadnote/graph/incremental/limits';
 import {cleanFullMaterializationDiagnostic, overlayFallbackDescription} from '@threadnote/graph/indexer/incremental';
 import {PERSISTENT_MATERIALIZATION_TRANSACTION_FACT_BYTES} from '@threadnote/graph/indexer/materialization';
 import type {CodeGraphFileFacts, CodeGraphInventoryFile} from '@threadnote/graph/types';
@@ -24,9 +19,9 @@ import {Option as EffectOption} from 'effect';
 
 describe('incremental rewrite work', () => {
   it('matches one governed persistent materialization transaction', () => {
-    expect(CODE_GRAPH_INCREMENTAL_REWRITE_MAX_FACT_BYTES).toBe(PERSISTENT_MATERIALIZATION_TRANSACTION_FACT_BYTES);
-    expect(CODE_GRAPH_INCREMENTAL_REWRITE_MAX_FACT_BATCHES * CODE_GRAPH_CACHED_FACT_BYTES_MAXIMUM).toBe(
-      CODE_GRAPH_INCREMENTAL_REWRITE_MAX_FACT_BYTES,
+    expect(CODE_GRAPH_INCREMENTAL_BASE_LIMITS.rewriteFactBytes).toBe(PERSISTENT_MATERIALIZATION_TRANSACTION_FACT_BYTES);
+    expect(CODE_GRAPH_INCREMENTAL_BASE_LIMITS.rewriteFactBatches * CODE_GRAPH_CACHED_FACT_BYTES_MAXIMUM).toBe(
+      CODE_GRAPH_INCREMENTAL_BASE_LIMITS.rewriteFactBytes,
     );
   });
 
@@ -59,7 +54,7 @@ describe('incremental rewrite work', () => {
         maxLength: 4,
         minLength: 0,
       }),
-      {maxLength: CODE_GRAPH_INCREMENTAL_REWRITE_MAX_FACT_BATCHES + 1, minLength: 0},
+      {maxLength: CODE_GRAPH_INCREMENTAL_BASE_LIMITS.rewriteFactBatches + 1, minLength: 0},
     );
     fc.assert(
       fc.property(batches, value => {
@@ -69,14 +64,14 @@ describe('incremental rewrite work', () => {
         const factBytes = EffectArray.flatMap(value, batch => EffectArray.map(batch, fact => fact.bytes));
         const expected =
           value.length >= 1 &&
-          value.length <= CODE_GRAPH_INCREMENTAL_REWRITE_MAX_FACT_BATCHES &&
+          value.length <= CODE_GRAPH_INCREMENTAL_BASE_LIMITS.rewriteFactBatches &&
           EffectArray.every(value, (batch, index) => batch.length > 0 && batchBytes[index] <= maximumBatchBytes) &&
           EffectArray.every(
             factBytes,
             bytes => Number.isSafeInteger(bytes) && bytes > 0 && bytes <= maximumBatchBytes,
           ) &&
           EffectArray.reduce(batchBytes, 0, (total, bytes) => total + bytes) <=
-            CODE_GRAPH_INCREMENTAL_REWRITE_MAX_FACT_BYTES;
+            CODE_GRAPH_INCREMENTAL_BASE_LIMITS.rewriteFactBytes;
         expect(codeGraphIncrementalFactBatchesFitBudget(value)).toBe(expected);
       }),
       {numRuns: 250},
@@ -84,12 +79,12 @@ describe('incremental rewrite work', () => {
 
     expect(
       codeGraphIncrementalFactBatchesFitBudget(
-        Array.from({length: CODE_GRAPH_INCREMENTAL_REWRITE_MAX_FACT_BATCHES}, () => [{bytes: maximumBatchBytes}]),
+        Array.from({length: CODE_GRAPH_INCREMENTAL_BASE_LIMITS.rewriteFactBatches}, () => [{bytes: maximumBatchBytes}]),
       ),
     ).toBe(true);
     expect(
       codeGraphIncrementalFactBatchesFitBudget(
-        Array.from({length: CODE_GRAPH_INCREMENTAL_REWRITE_MAX_FACT_BATCHES + 1}, () => [{bytes: 1}]),
+        Array.from({length: CODE_GRAPH_INCREMENTAL_BASE_LIMITS.rewriteFactBatches + 1}, () => [{bytes: 1}]),
       ),
     ).toBe(false);
   });
@@ -98,8 +93,8 @@ describe('incremental rewrite work', () => {
     const maximumFileBytes = CODE_GRAPH_CACHED_FACT_BYTES_MAXIMUM;
     expect(
       assessCodeGraphIncrementalFactBytes({
-        aggregateBytes: CODE_GRAPH_INCREMENTAL_REWRITE_MAX_FACT_BYTES,
-        factBytes: Array.from({length: CODE_GRAPH_INCREMENTAL_REWRITE_MAX_FACT_BATCHES}, () => maximumFileBytes),
+        aggregateBytes: CODE_GRAPH_INCREMENTAL_BASE_LIMITS.rewriteFactBytes,
+        factBytes: Array.from({length: CODE_GRAPH_INCREMENTAL_BASE_LIMITS.rewriteFactBatches}, () => maximumFileBytes),
       }),
     ).toEqual({mode: 'eligible'});
     expect(
@@ -110,16 +105,16 @@ describe('incremental rewrite work', () => {
     ).toEqual({limit: maximumFileBytes, mode: 'exceeded', observedAtDecision: maximumFileBytes + 1});
     expect(
       assessCodeGraphIncrementalFactBytes({
-        aggregateBytes: CODE_GRAPH_INCREMENTAL_REWRITE_MAX_FACT_BYTES + 1,
+        aggregateBytes: CODE_GRAPH_INCREMENTAL_BASE_LIMITS.rewriteFactBytes + 1,
         factBytes: [
-          ...Array.from({length: CODE_GRAPH_INCREMENTAL_REWRITE_MAX_FACT_BATCHES}, () => maximumFileBytes),
+          ...Array.from({length: CODE_GRAPH_INCREMENTAL_BASE_LIMITS.rewriteFactBatches}, () => maximumFileBytes),
           1,
         ],
       }),
     ).toEqual({
-      limit: CODE_GRAPH_INCREMENTAL_REWRITE_MAX_FACT_BYTES,
+      limit: CODE_GRAPH_INCREMENTAL_BASE_LIMITS.rewriteFactBytes,
       mode: 'exceeded',
-      observedAtDecision: CODE_GRAPH_INCREMENTAL_REWRITE_MAX_FACT_BYTES + 1,
+      observedAtDecision: CODE_GRAPH_INCREMENTAL_BASE_LIMITS.rewriteFactBytes + 1,
     });
     expect(assessCodeGraphIncrementalFactBytes({aggregateBytes: 2, factBytes: [1]})).toEqual({mode: 'invalid'});
   });
@@ -139,9 +134,9 @@ describe('incremental rewrite work', () => {
         factBytes: [...addedFactBytes, ...deletedFactBytes],
       }),
     ).toEqual({
-      limit: CODE_GRAPH_INCREMENTAL_REWRITE_MAX_FACT_BYTES,
+      limit: CODE_GRAPH_INCREMENTAL_BASE_LIMITS.rewriteFactBytes,
       mode: 'exceeded',
-      observedAtDecision: CODE_GRAPH_INCREMENTAL_REWRITE_MAX_FACT_BYTES + 1,
+      observedAtDecision: CODE_GRAPH_INCREMENTAL_BASE_LIMITS.rewriteFactBytes + 1,
     });
   });
 
@@ -168,7 +163,7 @@ describe('incremental rewrite work', () => {
     );
     expect(
       planCodeGraphIncrementalFoldForwardPaths(
-        Array.from({length: CODE_GRAPH_INCREMENTAL_FOLD_FORWARD_MAX_FILES}, (_, index) => `src/p-${index}.ts`),
+        Array.from({length: CODE_GRAPH_INCREMENTAL_BASE_LIMITS.foldForwardFiles}, (_, index) => `src/p-${index}.ts`),
         ['src/overflow.ts'],
       ),
     ).toBeUndefined();
@@ -230,10 +225,10 @@ describe('incremental rewrite work', () => {
   it('is independent of unrelated repository size, downward closed, and fails every exact budget overflow', () => {
     fc.assert(
       fc.property(
-        fc.integer({max: CODE_GRAPH_INCREMENTAL_REWRITE_MAX_FILES, min: 1}),
-        fc.integer({max: CODE_GRAPH_INCREMENTAL_REWRITE_MAX_SOURCE_BYTES, min: 0}),
-        fc.integer({max: CODE_GRAPH_INCREMENTAL_REWRITE_MAX_FACT_BYTES, min: 0}),
-        fc.integer({max: CODE_GRAPH_INCREMENTAL_REWRITE_MAX_ROWS, min: 1}),
+        fc.integer({max: CODE_GRAPH_INCREMENTAL_BASE_LIMITS.rewriteFiles, min: 1}),
+        fc.integer({max: CODE_GRAPH_INCREMENTAL_BASE_LIMITS.rewriteSourceBytes, min: 0}),
+        fc.integer({max: CODE_GRAPH_INCREMENTAL_BASE_LIMITS.rewriteFactBytes, min: 0}),
+        fc.integer({max: CODE_GRAPH_INCREMENTAL_BASE_LIMITS.rewriteRows, min: 1}),
         fc.integer({max: 1_000_000, min: 0}),
         (changedFiles, sourceBytes, factBytes, plannedRows, unrelatedFiles) => {
           const work = {
@@ -266,15 +261,15 @@ describe('incremental rewrite work', () => {
 
     const boundary = {
       attributionContextFiles: 10_000,
-      baseFactsLoaded: CODE_GRAPH_INCREMENTAL_REWRITE_MAX_FILES,
-      changedFiles: CODE_GRAPH_INCREMENTAL_REWRITE_MAX_FILES,
+      baseFactsLoaded: CODE_GRAPH_INCREMENTAL_BASE_LIMITS.rewriteFiles,
+      changedFiles: CODE_GRAPH_INCREMENTAL_BASE_LIMITS.rewriteFiles,
       deletedFiles: 0,
-      factBytes: CODE_GRAPH_INCREMENTAL_REWRITE_MAX_FACT_BYTES,
-      plannedRows: CODE_GRAPH_INCREMENTAL_REWRITE_MAX_ROWS,
+      factBytes: CODE_GRAPH_INCREMENTAL_BASE_LIMITS.rewriteFactBytes,
+      plannedRows: CODE_GRAPH_INCREMENTAL_BASE_LIMITS.rewriteRows,
       probedDependencyPaths: 4_096,
-      sourceBytes: CODE_GRAPH_INCREMENTAL_REWRITE_MAX_SOURCE_BYTES,
-      totalFiles: CODE_GRAPH_INCREMENTAL_REWRITE_MAX_FILES,
-      inventoryFilesInspected: CODE_GRAPH_INCREMENTAL_REWRITE_MAX_FILES,
+      sourceBytes: CODE_GRAPH_INCREMENTAL_BASE_LIMITS.rewriteSourceBytes,
+      totalFiles: CODE_GRAPH_INCREMENTAL_BASE_LIMITS.rewriteFiles,
+      inventoryFilesInspected: CODE_GRAPH_INCREMENTAL_BASE_LIMITS.rewriteFiles,
     };
     expect(codeGraphIncrementalWorkFitsBudget({...boundary, changedFiles: boundary.changedFiles + 1})).toBe(false);
     expect(codeGraphIncrementalWorkFitsBudget({...boundary, factBytes: boundary.factBytes + 1})).toBe(false);
@@ -284,7 +279,7 @@ describe('incremental rewrite work', () => {
     expect(
       codeGraphIncrementalWorkFitsBudget({
         ...boundary,
-        baseFactsLoaded: CODE_GRAPH_INCREMENTAL_REWRITE_MAX_FILES + 1,
+        baseFactsLoaded: CODE_GRAPH_INCREMENTAL_BASE_LIMITS.rewriteFiles + 1,
       }),
     ).toBe(false);
     expect(codeGraphIncrementalWorkFitsBudget({...boundary, probedDependencyPaths: 4_097})).toBe(false);

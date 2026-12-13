@@ -929,6 +929,8 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
                           rawInventory.parsedFiles + sparseExtractedFiles,
                         ),
                       } satisfies CodeGraphInventory;
+                      // Every overlay and reuse step of this run sees limits sized by the same inventory.
+                      const withIncrementalLimits = withCodeGraphIncrementalLimitsFor(inventory.files.length);
                       yield* anonymousTelemetry.observeInventory(inventory);
                       yield* anonymousTelemetry.observeExtractedFactBytes(yield* cacheCoalescer.extractedFactBytes);
                       // Reclaim large inventory/extraction heaps before activation overlaps the writer page cache.
@@ -1101,7 +1103,7 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
                           startedAt,
                           store,
                           threadnoteHome: options.threadnoteHome,
-                        }).pipe(withCodeGraphIncrementalLimitsFor(inventory.files.length));
+                        }).pipe(withIncrementalLimits);
                       }
                       yield* reclaimBeforeWrite;
                       const scopeResolutionChanged =
@@ -1210,7 +1212,7 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
                             store,
                           },
                           workspace,
-                        ).pipe(withCodeGraphIncrementalLimitsFor(inventory.files.length));
+                        ).pipe(withIncrementalLimits);
                         let preassessment: IncrementalOverlayPreassessment;
                         let incrementalBuilding: CodeGraphSnapshot | undefined;
                         if (Option.isSome(reusableDirtyBase)) {
@@ -1253,7 +1255,7 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
                               store,
                             },
                             workspace,
-                          ).pipe(withCodeGraphIncrementalLimitsFor(inventory.files.length));
+                          ).pipe(withIncrementalLimits);
                           if (preassessment.mode === 'compatible') {
                             committedBase = yield* ensureCommittedBase({
                               buildOwner: reporter.ownerIdentity,
@@ -1277,7 +1279,7 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
                               startedAt,
                               store,
                               threadnoteHome: options.threadnoteHome,
-                            }).pipe(withCodeGraphIncrementalLimitsFor(inventory.files.length));
+                            }).pipe(withIncrementalLimits);
                             if ((yield* observeCodeGraphAdmissionEnvironment(identity)) !== admissionEnvironment) {
                               return yield* WorktreeChangedDuringIndex.make({});
                             }
@@ -1346,7 +1348,7 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
                               },
                               workspace,
                               preassessment,
-                            ).pipe(withCodeGraphIncrementalLimitsFor(inventory.files.length)),
+                            ).pipe(withIncrementalLimits),
                           );
                         }
                         if (incrementalAssessment.mode === 'eligible') {
@@ -1402,7 +1404,7 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
                                     incrementalCapacityProtector,
                                   ),
                             )
-                            .pipe(withCodeGraphIncrementalLimitsFor(inventory.files.length));
+                            .pipe(withIncrementalLimits);
                           if (!incrementalPrepared) {
                             incrementalAssessment = {mode: 'fallback', reason: 'staging-identity-mismatch'};
                           }
@@ -1501,7 +1503,7 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
                             .markFailed(layout.databasePath, building.id, messageOf(cause), persistentOwnerToken)
                             .pipe(Effect.andThen(Effect.fail(cause))),
                         ),
-                        withCodeGraphIncrementalLimitsFor(inventory.files.length),
+                        withIncrementalLimits,
                       );
                     }),
                     writerSessionOptions(

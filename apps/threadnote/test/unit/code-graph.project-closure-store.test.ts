@@ -10,6 +10,7 @@ import {Effect} from 'effect';
 import * as FC from 'fast-check';
 import * as SqlClient from 'effect/sql/SqlClient';
 import {CodeGraphStore, type CodeGraphStoreShape} from '@threadnote/graph/store';
+import {withCodeGraphIncrementalLimitsFor} from '@threadnote/graph/incremental/limits';
 import {persistedIncrementalSurfaceMatches} from '@threadnote/graph/store/incremental/surface';
 import type {
   CodeGraphFileFacts,
@@ -416,6 +417,29 @@ describe('project-closure persisted store', () => {
         expect((yield* Effect.exit(store.activateStaged(databasePath, identity, mismatchedReady)))._tag).toBe(
           'Failure',
         );
+      }),
+    ).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  it.effect('sizes the sparse project closure query by the current incremental limits', () =>
+    withStoreFixture(({databasePath, file, identity, store}) =>
+      Effect.gen(function* () {
+        const files = Array.from({length: 200}, (_, index) =>
+          index === 0 ? file : {...file, blobId: `blob-${index}`, path: `packages/barrel/file-${index}.ts`},
+        );
+        const base = {...snapshot(identity, 'base', 1), fileCount: files.length};
+        yield* store.prepareActivation(databasePath, files);
+        yield* store.stageActivationFacts(databasePath, [symbol(1)], []);
+        yield* store.activateStaged(databasePath, identity, base, {
+          fileSetFingerprint: 'same-files',
+          packProvenance: [],
+          workspaceFingerprint: 'same-workspace',
+        });
+        const closure = store.snapshotProjectClosureFiles!(databasePath, base.id, ['packages/barrel']);
+
+        // The base limit is 128 files; limits for 2,000 graph files allow 500.
+        expect(yield* closure).toBeUndefined();
+        expect(yield* closure.pipe(withCodeGraphIncrementalLimitsFor(2_000))).toHaveLength(files.length);
       }),
     ).pipe(provideTestLayer(ApplicationLayer)),
   );

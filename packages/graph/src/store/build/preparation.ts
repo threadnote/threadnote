@@ -5,7 +5,7 @@ import { Array as EffectArray } from "effect"
 import {Clock, DateTime, Effect} from 'effect';
 import * as SqlClient from 'effect/sql/SqlClient';
 import {
-  codeGraphUtf8ByteLength,
+  codeGraphJsonUtf8ByteLength,
   saturatingCapacityAdd,
   saturatingCapacityMultiply,
   type CodeGraphDirectPersistentCapacityBoundary,
@@ -569,7 +569,7 @@ const preparePersistedIncrementalActivation = Effect.fn('codeGraph.preparePersis
   const freshPayloadBytes = options.foldForward
     ? yield* Effect.try({
         catch: () => undefined,
-        try: () => codeGraphUtf8ByteLength(JSON.stringify([files, facts, deletedPaths])),
+        try: () => codeGraphJsonUtf8ByteLength([files, facts, deletedPaths]),
       }).pipe(Effect.orElseSucceed(() => undefined))
     : 0;
   if (freshPayloadBytes === undefined) return false;
