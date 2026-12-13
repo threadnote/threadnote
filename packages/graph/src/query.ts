@@ -23,7 +23,7 @@ import {
 } from './local_provenance.js';
 import {compareCodeUnits} from './ordering.js';
 import {querySeedStrength, selectQuerySeeds} from './query/seed_selection.js';
-import {queryFocusFolder, queryFocusLimit, queryFocusPages} from './query/caller_focus.js';
+import {queryFocusFolder, queryFocusPages} from './query/caller_focus.js';
 import {sanitizeCodeGraphPresentationText as sanitizeText} from './presentation_text.js';
 import {resolveRepositoryIdentity} from './repository.js';
 import {
@@ -1063,9 +1063,7 @@ export const traversalQuery = Effect.fn('codeGraph.traversalQuery')(function* (
         ? undefined
         : Effect2.pipe(effectOptionalString, EffectString.toLocaleLowerCase('en-US')),
   );
-  const lexicalCandidateLimit = normalizedPackageName
-    ? Math.min(500, Math.max(200, perSeedLimit * 20))
-    : queryFocusLimit(perSeedLimit, focusFolder);
+  const lexicalCandidateLimit = normalizedPackageName ? Math.min(500, Math.max(200, perSeedLimit * 20)) : perSeedLimit;
   // An ordinary query may give its last seed to documentation that its own search cut (see selectQuerySeeds).
   const docs = impact || normalizedPackageName ? undefined : perSeedLimit;
   const searchedCandidateGroups = impactSelector?.path
@@ -1080,7 +1078,8 @@ export const traversalQuery = Effect.fn('codeGraph.traversalQuery')(function* (
       : impact && seedQueries?.length
         ? yield* store.searchSymbolsByPaths(databasePath, snapshotId, requestedSeedQueries, lexicalCandidateLimit)
         : yield* store.searchSymbolsMany(databasePath, snapshotId, requestedSeedQueries, lexicalCandidateLimit, docs);
-  const lexicalCandidateGroups = queryFocusPages(searchedCandidateGroups, docs, focusFolder);
+  const wideSearch = (limit: number) => store.searchSymbolsMany(databasePath, snapshotId, requestedSeedQueries, limit);
+  const lexicalCandidateGroups = yield* queryFocusPages(searchedCandidateGroups, docs, focusFolder, wideSearch);
   // The elapsed budget governs graph traversal, not an already-completed
   // lexical seed lookup that SQLite cannot interrupt. Impact keeps one
   // absolute budget across path recovery and traversal; ordinary queries get

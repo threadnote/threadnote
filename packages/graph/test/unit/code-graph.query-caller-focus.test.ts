@@ -5,7 +5,7 @@ import {it as effectIt} from '@effect/vitest';
 import {describe, expect, it} from 'vitest';
 import type {CodeGraphLayout} from '../../src/layout.js';
 import {traversalQuery, type CodeGraphTraversalQueryStore} from '../../src/query.js';
-import {queryFocusPages, repositoryFocusFolder} from '../../src/query/caller_focus.js';
+import {admitFocusRows, repositoryFocusFolder} from '../../src/query/caller_focus.js';
 import {querySeedStrength, selectQuerySeeds} from '../../src/query/seed_selection.js';
 import type {CodeGraphQueryNode} from '../../src/types.js';
 
@@ -22,9 +22,10 @@ const node = (id: string, path: string, score: number): CodeGraphQueryNode => ({
   score,
   span: {line: 1, column: 1, endLine: 1, endColumn: 2},
 });
-/** The seeds of one store page: the narrow page without a folder, the widened page with one. */
+/** The seeds of one ranked store page: its first rows, with caller-folder rows of the whole page admitted. */
 const seeds = (page: readonly CodeGraphQueryNode[], seedLimit: number, focusFolder?: string) => {
-  const pages = focusFolder ? queryFocusPages([page], seedLimit, focusFolder) : [page.slice(0, seedLimit)];
+  const primary = page.slice(0, seedLimit);
+  const pages = [focusFolder ? admitFocusRows(primary, page, seedLimit, focusFolder) : primary];
   const selected = selectQuerySeeds((pages[0] ?? []).slice(0, seedLimit), 'model', seedLimit, pages, seedLimit);
   return {ids: EffectArray.map(selected, seed => seed.id), strength: querySeedStrength(selected, 'model')};
 };
@@ -89,9 +90,11 @@ describe('caller folder in query seed selection', () => {
     worktreeLockRoot: '/home/worktree-locks',
     worktreeId: 'worktree',
   };
-  const searchedPage = EffectArray.makeBy(48, index =>
+  const widePage = EffectArray.makeBy(48, index =>
     node(`n${index}`, index === 30 ? `${focus}/src/model.ts` : `packages/other${index}/model.ts`, 0.6 - index / 1000),
   );
+  // The search reserves an exact match in its narrow page, so the first rows of the wide page differ from it.
+  const primaryPage = [node('exact', 'packages/other/test/model.test.ts', 0.9), ...widePage.slice(0, 11)];
   const run = (focusFolder: string | undefined) =>
     Effect.gen(function* () {
       const searches: (readonly [number, number | undefined])[] = [];
@@ -108,7 +111,7 @@ describe('caller folder in query seed selection', () => {
         ) =>
           Effect.sync(() => {
             searches.push([limit, docs]);
-            return [searchedPage.slice(0, limit)];
+            return [limit === 12 ? primaryPage : widePage.slice(0, limit)];
           }),
         symbolsByIds: () => Effect.succeed([]),
         traversalEdgesForNodes: () => Effect.succeed([]),
@@ -137,14 +140,19 @@ describe('caller folder in query seed selection', () => {
       return {ids: EffectArray.map(result.nodes, entry => entry.id), searches};
     });
 
-  effectIt.effect('widens the lexical page only with a caller folder and admits its match', () =>
+  effectIt.effect('keeps the primary search and admits caller-folder rows from one wider search', () =>
     Effect.gen(function* () {
       const plain = yield* run(undefined);
       expect(plain.searches).toEqual([[12, 12]]);
-      expect(plain.ids).toEqual(EffectArray.makeBy(12, index => `n${index}`));
+      expect(plain.ids).toEqual(['exact', ...EffectArray.makeBy(11, index => `n${index}`)]);
+      const unmatched = yield* run('packages/none');
+      expect(unmatched.searches).toEqual([
+        [12, 12],
+        [48, undefined],
+      ]);
+      expect(unmatched.ids).toEqual(plain.ids);
       const focused = yield* run(focus);
-      expect(focused.searches).toEqual([[48, 12]]);
-      expect(focused.ids).toEqual([...EffectArray.makeBy(11, index => `n${index}`), 'n30']);
+      expect(focused.ids).toEqual(['exact', ...EffectArray.makeBy(10, index => `n${index}`), 'n30']);
     }),
   );
 });
