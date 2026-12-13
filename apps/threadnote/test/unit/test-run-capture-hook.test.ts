@@ -196,6 +196,7 @@ effectIt.layer(layer)(it => {
 
       const [record] = EffectArray.filter(yield* listFiles(store), file => EffectString.endsWith('.run.json')(file));
       const partition = path.dirname(record);
+      const recordContent = yield* fs.readFileString(record);
       const elsewhere = path.join(path.dirname(home), 'elsewhere');
       yield* fs.makeDirectory(elsewhere);
       yield* fs.remove(partition, {recursive: true});
@@ -203,6 +204,8 @@ effectIt.layer(layer)(it => {
       const refusedPartition = yield* captureTestRunFromPayload(home, success).pipe(Effect.result);
       expect(refusedPartition._tag).toBe('Failure');
       expect(yield* fs.readDirectory(elsewhere)).toEqual([]);
+      yield* fs.writeFileString(path.join(elsewhere, path.basename(record)), recordContent);
+      expect(yield* listTestRuns(home, repo)).toEqual([]);
     }),
   );
 

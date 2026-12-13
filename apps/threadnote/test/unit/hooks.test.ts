@@ -270,8 +270,20 @@ effectIt.layer(Layer.mergeAll(BunFileSystem.layer, BunPath.layer, TestSystemInfo
           matcher: '',
           hooks: [{type: 'command', command: 'threadnote session-start-hook'}],
         };
+        const bareTestRunEntry = {
+          _threadnote: 'managed',
+          matcher: 'Bash',
+          hooks: [{type: 'command', command: 'threadnote test-run-hook'}],
+        };
+        const stale = {hooks: {...original.hooks, PostToolUseFailure: [bareTestRunEntry], SessionStart: [previous]}};
+        const current = withThreadnoteHooks(stale);
+        if (!isJsonObject(current.hooks)) throw new Error('Expected installed hook settings.');
+        expect(threadnoteHooksAreCurrent(current)).toBe(true);
+        expect(
+          threadnoteHooksAreCurrent({...current, hooks: {...current.hooks, PostToolUseFailure: [bareTestRunEntry]}}),
+        ).toBe(false);
         yield* fs.makeDirectory(path.dirname(settingsPath), {recursive: true});
-        yield* fs.writeFileString(settingsPath, JSON.stringify({hooks: {...original.hooks, SessionStart: [previous]}}));
+        yield* fs.writeFileString(settingsPath, JSON.stringify(stale));
         const install = (remove: boolean) =>
           captureConsole(
             runHooksInstall(config, 'claude', {apply: true, remove, setupLockHeld: true}).pipe(
@@ -282,7 +294,7 @@ effectIt.layer(Layer.mergeAll(BunFileSystem.layer, BunPath.layer, TestSystemInfo
         const testRunEntry = {
           _threadnote: 'managed',
           matcher: 'Bash',
-          hooks: [{type: 'command', command: 'threadnote test-run-hook'}],
+          hooks: [{type: 'command', command: 'threadnote test-run-hook >/dev/null 2>&1 || true'}],
         };
 
         yield* install(false);

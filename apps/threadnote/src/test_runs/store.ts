@@ -11,9 +11,10 @@ import {isTestRunner, type TestRunner} from './recognizer.js';
  * Local, disposable store of recognized test runs. Records live under `<home>/test-runs/<worktree>/<session>/`, where
  * both partition names are HMAC-SHA256 digests keyed by a random per-home salt, or the literal `unknown` session. A
  * record holds exactly the five recognized fields; no command line, environment value or output is stored. Records,
- * session boundary markers and leftover temporary files older than seven days are pruned on every write and read;
- * directories are removed only by a non-recursive rmdir, which keeps any directory that is not empty. The store
- * refuses a symbolic link at the root, the salt and each partition directory.
+ * session boundary markers and leftover temporary files in partitions older than seven days are pruned on every write
+ * and read; directories are removed only by a non-recursive rmdir, which keeps any directory that is not empty. The
+ * store refuses a symbolic link at the root, the salt and each partition directory, and reads a linked partition as
+ * empty.
  */
 
 /** `0` is the only passing status; `nonzero` means the host signalled failure without an exit code. */
@@ -139,6 +140,7 @@ export const listTestRuns = Effect.fn('testRuns.list')(function* (
   const store = opened.value;
   yield* pruneStore(store.root, now);
   const worktree = path.join(store.root, partitionName(store.salt, 'worktree', worktreeRoot));
+  if (yield* isSymbolicLink(worktree)) return [] satisfies readonly TestRunCapture[];
   const captures: TestRunCapture[] = [];
   if (hostSessionId !== undefined) {
     const session = partitionName(store.salt, 'session', hostSessionId);
@@ -195,8 +197,12 @@ const openStore = Effect.fn('testRuns.openStore')(function* (home: string, mode:
 });
 
 const refuseSymbolicLink = Effect.fn('testRuns.refuseSymbolicLink')(function* (file: string) {
+  if (yield* isSymbolicLink(file)) return yield* unavailable('symbolic link');
+});
+
+const isSymbolicLink = Effect.fn('testRuns.isSymbolicLink')(function* (file: string) {
   const fs = yield* FileSystem.FileSystem;
-  if (Option.isSome(yield* fs.readLink(file).pipe(Effect.option))) return yield* unavailable('symbolic link');
+  return Option.isSome(yield* fs.readLink(file).pipe(Effect.option));
 });
 
 function unavailable(message: string) {
@@ -308,7 +314,9 @@ const boundaryTime = Effect.fn('testRuns.boundaryTime')(function* (file: string)
 const readPartition = Effect.fn('testRuns.readPartition')(function* (directory: string) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  if (!(yield* fs.exists(directory))) return [] satisfies readonly TestRunRecord[];
+  if (!(yield* fs.exists(directory)) || (yield* isSymbolicLink(directory))) {
+    return [] satisfies readonly TestRunRecord[];
+  }
   const records: TestRunRecord[] = [];
   for (const entry of yield* fs.readDirectory(directory)) {
     if (!EffectString.endsWith(RECORD_SUFFIX)(entry)) continue;

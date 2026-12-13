@@ -10,7 +10,9 @@
  *   Pipes, `||`, background jobs, subshells, command substitution, heredocs and unresolved variables yield no
  *   recognition.
  * - A name or selection filter yields no recognition, because a record cannot say that only part of a target ran.
- * - A word after an unknown flag may be that flag's value, so it is dropped and the run counts as narrowed.
+ * - Flags match by normalized name, so `--name=value`, attached short values, kebab-case aliases and Go's `--name` and
+ *   `-test.name` spellings are filters too.
+ * - An unknown flag counts as narrowing the run. A word after it may be its value, so that word is dropped.
  * - Every stored target must consist of conservative path, pattern, pytest node or Bazel label characters, or the run
  *   yields no recognition.
  * - A run is whole-suite only from the worktree root, without targets or scope-changing flags.
@@ -96,10 +98,11 @@ interface RecognizedInvocation {
   readonly words: readonly Word[];
   /** A name or selection filter ran only part of the selected targets. */
   readonly filtered: boolean;
-  /** An unknown flag's possible value or an extra script argument may have narrowed the run. */
+  /**
+   * An unknown flag, an extra script argument or a flag that changed the root, configuration, project or package may
+   * have narrowed the run, so no target-free run is the whole suite.
+   */
   readonly narrowed: boolean;
-  /** A flag changed the root, configuration, project or package, so no target-free run is the whole suite. */
-  readonly scoped: boolean;
   readonly targetKind: 'bazel-label' | 'go-package' | 'path';
 }
 
@@ -134,11 +137,10 @@ function shapeRun(invocation: RecognizedInvocation, cwd: string, root: string): 
     if (target === WHOLE_WORKTREE) whole = true;
     else if (target !== undefined && !EffectArray.contains(targets, target)) targets.push(target);
   }
-  const narrowed = invocation.narrowed || invocation.scoped;
   if (invocation.words.length > 0) {
     // Every candidate was dropped: the run is about something this record cannot name.
     if (targets.length === 0 && !whole) return undefined;
-    return {runner: invocation.runner, targets, wholeSuite: targets.length === 0 && !narrowed};
+    return {runner: invocation.runner, targets, wholeSuite: targets.length === 0 && !invocation.narrowed};
   }
   if (invocation.targetKind === 'bazel-label') return undefined;
   if (invocation.targetKind === 'go-package') {
@@ -146,7 +148,7 @@ function shapeRun(invocation: RecognizedInvocation, cwd: string, root: string): 
     return {runner: invocation.runner, targets: [directory === '' ? '.' : directory], wholeSuite: false};
   }
   if (directory !== '') return {runner: invocation.runner, targets: [directory], wholeSuite: false};
-  return {runner: invocation.runner, targets: [], wholeSuite: !narrowed};
+  return {runner: invocation.runner, targets: [], wholeSuite: !invocation.narrowed};
 }
 
 const WHOLE_WORKTREE = '\u0000whole-worktree';
@@ -296,11 +298,11 @@ function skipOptions(words: readonly Word[], valued: readonly string[]): readonl
 }
 
 interface FlagGrammar {
-  /** Flags whose value follows as a separate word. */
+  /** Flags whose value follows as a separate word, attached to a single-letter flag or after `=`. */
   readonly valued: readonly string[];
   /** Flags known to take no separate value. */
   readonly booleans: readonly string[];
-  /** Flags that narrow the run by name, tag, shard, change set or failure history. */
+  /** Flags that narrow the run by name, tag, shard, change set or failure history; any value form refuses the run. */
   readonly filters: readonly string[];
   /** Flags that change the root, configuration, project or package. */
   readonly scopes: readonly string[];
@@ -318,18 +320,13 @@ const VITEST_FLAGS: FlagGrammar = {
     '--pool',
     '--environment',
     '--project',
-    '--shard',
-    '-t',
-    '--testNamePattern',
     '--mode',
     '--maxWorkers',
     '--minWorkers',
     '--testTimeout',
     '--hookTimeout',
-    '--exclude',
     '--bail',
     '--retry',
-    '--changed',
     '--sequence.seed',
     '--coverage.provider',
     '--coverage.reporter',
@@ -353,7 +350,6 @@ const VITEST_FLAGS: FlagGrammar = {
     '--logHeapUsage',
     '--isolate',
     '--no-isolate',
-    '--related',
   ],
   filters: ['-t', '--testNamePattern', '--shard', '--changed', '--related', '--exclude'],
   scopes: ['-c', '--config', '-r', '--root', '--dir', '--project', '--workspace', '--mode'],
@@ -362,12 +358,7 @@ const JEST_FLAGS: FlagGrammar = {
   valued: [
     '-c',
     '--config',
-    '-t',
-    '--testNamePattern',
     '--selectProjects',
-    '--shard',
-    '--testPathPattern',
-    '--testPathIgnorePatterns',
     '--reporters',
     '-w',
     '--maxWorkers',
@@ -376,7 +367,6 @@ const JEST_FLAGS: FlagGrammar = {
     '--testTimeout',
     '--bail',
     '-b',
-    '--changedSince',
     '--coverageDirectory',
     '--coverageReporters',
     '--outputFile',
@@ -401,12 +391,6 @@ const JEST_FLAGS: FlagGrammar = {
     '--updateSnapshot',
     '--colors',
     '--logHeapUsage',
-    '-o',
-    '--onlyChanged',
-    '--lastCommit',
-    '--findRelatedTests',
-    '--onlyFailures',
-    '-f',
   ],
   filters: [
     '-t',
@@ -426,8 +410,6 @@ const JEST_FLAGS: FlagGrammar = {
 };
 const BUN_TEST_FLAGS: FlagGrammar = {
   valued: [
-    '-t',
-    '--test-name-pattern',
     '--timeout',
     '--preload',
     '--reporter',
@@ -439,14 +421,12 @@ const BUN_TEST_FLAGS: FlagGrammar = {
     '--config',
     '-c',
   ],
-  booleans: ['--coverage', '--bail', '--only', '--todo', '--update-snapshots', '-u', '--silent', '--concurrent'],
+  booleans: ['--coverage', '--bail', '--todo', '--update-snapshots', '-u', '--silent', '--concurrent'],
   filters: ['-t', '--test-name-pattern', '--only'],
   scopes: ['--cwd', '--config', '-c'],
 };
 const PYTEST_FLAGS: FlagGrammar = {
   valued: [
-    '-k',
-    '-m',
     '-c',
     '-p',
     '-o',
@@ -454,9 +434,6 @@ const PYTEST_FLAGS: FlagGrammar = {
     '-W',
     '--rootdir',
     '--maxfail',
-    '--deselect',
-    '--ignore',
-    '--ignore-glob',
     '--junitxml',
     '--confcutdir',
     '--basetemp',
@@ -486,14 +463,6 @@ const PYTEST_FLAGS: FlagGrammar = {
     '--disable-warnings',
     '--strict-markers',
     '--showlocals',
-    '--lf',
-    '--last-failed',
-    '--sw',
-    '--stepwise',
-    '--sw-skip',
-    '--stepwise-skip',
-    '--co',
-    '--collect-only',
   ],
   filters: [
     '-k',
@@ -514,9 +483,6 @@ const PYTEST_FLAGS: FlagGrammar = {
 };
 const GO_TEST_FLAGS: FlagGrammar = {
   valued: [
-    '-run',
-    '-skip',
-    '-bench',
     '-benchtime',
     '-count',
     '-cpu',
@@ -535,7 +501,6 @@ const GO_TEST_FLAGS: FlagGrammar = {
     '-ldflags',
     '-gcflags',
     '-mod',
-    '-list',
   ],
   booleans: ['-v', '-race', '-cover', '-short', '-json', '-failfast', '-x', '-benchmem', '-trimpath'],
   filters: ['-run', '-skip', '-bench', '-list'],
@@ -551,15 +516,10 @@ const CARGO_TEST_FLAGS: FlagGrammar = {
     '--manifest-path',
     '-j',
     '--jobs',
-    '--test',
-    '--bin',
-    '--example',
-    '--bench',
     '--profile',
     '--target-dir',
     '--color',
     '--message-format',
-    '--exclude',
     '-Z',
     '--config',
   ],
@@ -577,10 +537,6 @@ const CARGO_TEST_FLAGS: FlagGrammar = {
     '--locked',
     '--frozen',
     '--offline',
-    '--lib',
-    '--doc',
-    '--bins',
-    '--tests',
   ],
   filters: ['--test', '--bin', '--example', '--bench', '--lib', '--doc', '--bins', '--tests', '--exclude'],
   scopes: ['-p', '--package', '--manifest-path'],
@@ -589,13 +545,8 @@ const BAZEL_TEST_FLAGS: FlagGrammar = {
   valued: [
     '--config',
     '--define',
-    '--test_filter',
-    '--test_arg',
     '--test_env',
     '--test_output',
-    '--test_tag_filters',
-    '--test_size_filters',
-    '--test_lang_filters',
     '--test_timeout',
     '--runs_per_test',
     '--remote_header',
@@ -673,9 +624,10 @@ function positional(
   targetKind: RecognizedInvocation['targetKind'],
 ): RecognizedInvocation {
   const targets: Word[] = [];
-  let filtered = false;
+  const refused = (): RecognizedInvocation => ({runner, words: targets, filtered: true, narrowed: true, targetKind});
+  const matches = (list: readonly string[], name: string) =>
+    EffectArray.some(list, flag => flagKey(runner, flag) === flagKey(runner, name));
   let narrowed = false;
-  let scoped = false;
   let index = 0;
   let optionsEnded = false;
   while (index < words.length) {
@@ -686,36 +638,47 @@ function positional(
       optionsEnded = true;
       continue;
     }
-    if (runner === 'go-test' && value === '-args') {
-      filtered = true;
-      break;
-    }
-    if (targetKind === 'bazel-label' && (startsWith(value, '-/') || startsWith(value, '-:'))) {
-      // A negative target pattern excludes part of the run.
-      filtered = true;
-      continue;
-    }
+    if (runner === 'go-test' && value === '-args') return refused();
+    // A negative target pattern excludes part of the run.
+    if (targetKind === 'bazel-label' && (startsWith(value, '-/') || startsWith(value, '-:'))) return refused();
     if (optionsEnded || !startsWith(value, '-') || value === '-') {
       targets.push(word);
       continue;
     }
     const equals = indexOfText(value, '=');
     const name = equals >= 0 ? sliceText(value, 0, equals) : value;
-    if (EffectArray.contains(grammar.filters, name)) filtered = true;
-    if (EffectArray.contains(grammar.scopes, name)) scoped = true;
-    if (equals >= 0 || EffectArray.contains(grammar.booleans, name)) continue;
-    if (EffectArray.contains(grammar.valued, name)) {
-      index += 1;
+    if (matches(grammar.filters, name)) return refused();
+    // Go flags have no attached short values.
+    const short = runner !== 'go-test' && equals < 0 && name.length > 2 && name[1] !== '-' ? sliceText(name, 0, 2) : '';
+    const attached =
+      short !== '' &&
+      !matches(grammar.booleans, name) &&
+      !matches(grammar.valued, name) &&
+      (matches(grammar.filters, short) || matches(grammar.valued, short) || matches(grammar.scopes, short));
+    if (attached && matches(grammar.filters, short)) return refused();
+    if (matches(grammar.scopes, attached ? short : name)) narrowed = true;
+    if (attached || matches(grammar.booleans, name)) continue;
+    if (matches(grammar.valued, name)) {
+      if (equals < 0) index += 1;
       continue;
     }
+    narrowed = true;
     // An unknown flag may take the next word as its value: drop that word rather than store it.
     const next = words[index]?.value;
-    if (next !== undefined && !startsWith(next, '-')) {
-      index += 1;
-      narrowed = true;
-    }
+    if (equals < 0 && next !== undefined && !startsWith(next, '-')) index += 1;
   }
-  return {runner, words: targets, filtered, narrowed, scoped, targetKind};
+  return {runner, words: targets, filtered: false, narrowed, targetKind};
+}
+
+/** Go accepts `--name` and `-test.name`; long flags also match their kebab-case or differently cased aliases. */
+function flagKey(runner: TestRunner, flag: string): string {
+  let name = flag;
+  if (runner === 'go-test') {
+    if (startsWith(name, '--')) name = sliceText(name, 1);
+    if (startsWith(name, '-test.')) name = `-${sliceText(name, 6)}`;
+  }
+  if (!startsWith(name, '--')) return name;
+  return `--${EffectString.toLowerCase(EffectString.replaceAll('-', '')(sliceText(name, 2)))}`;
 }
 
 const CARGO_HARNESS_FILTERS = ['--skip', '--exact', '--ignored', '--list'];
@@ -732,13 +695,15 @@ function cargoTest(words: readonly Word[]): RecognizedInvocation {
   const workspace = EffectArray.some(own, word => word.value === '--workspace' || word.value === '--all');
   const harnessFilter = EffectArray.some(
     harness,
-    word => !startsWith(word.value, '-') || EffectArray.contains(CARGO_HARNESS_FILTERS, word.value),
+    word =>
+      !startsWith(word.value, '-') ||
+      EffectArray.contains(CARGO_HARNESS_FILTERS, EffectString.split('=')(word.value)[0]),
   );
   return {
     ...parsed,
     words: [],
     filtered: parsed.filtered || parsed.words.length > 0 || harnessFilter,
-    scoped: parsed.scoped || !workspace,
+    narrowed: parsed.narrowed || !workspace,
   };
 }
 
@@ -749,7 +714,7 @@ function bazelTest(words: readonly Word[]): RecognizedInvocation | undefined {
   if (words[index]?.value !== 'test') return undefined;
   const startup = index > 0;
   const parsed = positional('bazel-test', words.slice(index + 1), BAZEL_TEST_FLAGS, 'bazel-label');
-  return startup ? {...parsed, scoped: true} : parsed;
+  return startup ? {...parsed, narrowed: true} : parsed;
 }
 
 function packageScript(
@@ -773,8 +738,7 @@ function packageScript(
     runner: `${manager}-test-script`,
     words: [],
     filtered: false,
-    narrowed: extra.length > 0,
-    scoped,
+    narrowed: scoped || extra.length > 0,
     targetKind: 'path',
   };
 }

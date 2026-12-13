@@ -121,6 +121,17 @@ describe('test-run recognizer', () => {
     'cargo test --workspace --lib',
     'bazel test //... -//slow:test',
     'bazel test //x --test_filter=Case',
+    'pytest -kslow',
+    'pytest -mslow',
+    'vitest run --test-name-pattern=foo',
+    'vitest run -tfoo',
+    'jest --test-name-pattern=foo',
+    'jest --test-path-pattern=foo',
+    'jest --only-changed',
+    'bun test -tfoo',
+    'go test --run=TestX ./...',
+    'go test -test.run=TestX ./...',
+    'cargo test --workspace -- --skip=slow',
   ])('refuses a name or selection filter: %s', command => {
     expect(recognize(command)).toBeUndefined();
   });
@@ -139,6 +150,10 @@ describe('test-run recognizer', () => {
     ['go test -C sub ./...', '/repo', run('go-test', [], false)],
     ['pytest --rootdir sub', '/repo', run('pytest', [], false)],
     ['pytest -c other.ini', '/repo', run('pytest', [], false)],
+    ['pytest -n4', '/repo', run('pytest')],
+    ['vitest run --unknown-flag=value', '/repo', run('vitest', [], false)],
+    ['pytest -Zvalue', '/repo', run('pytest', [], false)],
+    ['cargo test --workspace -- --test-threads=1', '/repo', run('cargo-test')],
     ['bazel --output_base=/tmp/b test //...', '/repo', run('bazel-test', [], false)],
     ['bazel test //...', '/repo/packages', run('bazel-test')],
     ['bunx vitest run', '/elsewhere', undefined],

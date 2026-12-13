@@ -25,7 +25,8 @@ export const HOOK_CLAUDE_SESSION_START_FLAG = 'claude-payload';
 export const HOOK_CLAUDE_SESSION_START_COMMAND = `${HOOK_SESSION_START_COMMAND} --${HOOK_CLAUDE_SESSION_START_FLAG}`;
 export const HOOK_CODE_BRIEF_COMMAND = 'threadnote code-brief-hook';
 export const HOOK_CODEX_RESUME_COMMAND = 'threadnote codex-resume-hook';
-export const HOOK_TEST_RUN_COMMAND = 'threadnote test-run-hook';
+/** Fails open: an older binary keeps these entries after a downgrade but rejects `test-run-hook`. */
+export const HOOK_TEST_RUN_COMMAND = 'threadnote test-run-hook >/dev/null 2>&1 || true';
 export const THREADNOTE_CODEX_RESUME_PRELOAD_ENV = 'THREADNOTE_CODEX_RESUME_PRELOAD';
 export const HOOK_AUTO_PRECOMPACT_TOPIC = 'auto-precompact';
 export const DEFAULT_SEED_PATTERNS = [
