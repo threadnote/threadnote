@@ -316,9 +316,13 @@ export function validateCorpusDecision(
     if (edits.length && !needsEdit && decision.action !== 'propose-publication') return undefined;
     if (new Set(EffectArray.map(edits, edit => edit.selector)).size !== edits.length) return undefined;
     if (!EffectArray.every(decision.support, id => supportIds.has(id))) return undefined;
-    // A superseded release handoff archive rests on the inventory evidence and the user's decision, not on body text.
-    const userArchive = decision.action === 'archive' && candidate.category === 'superseded-release-handoff';
-    if (decision.action !== 'keep' && decision.action !== 'defer' && !userArchive && !decision.support.length)
+    // The user's decision archives a superseded release handoff; it needs no body support.
+    if (
+      decision.action !== 'keep' &&
+      decision.action !== 'defer' &&
+      !(decision.action === 'archive' && candidate.category === 'superseded-release-handoff') &&
+      !decision.support.length
+    )
       return undefined;
     if (
       !EffectArray.every(

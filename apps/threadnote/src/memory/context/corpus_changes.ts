@@ -803,7 +803,7 @@ function planWithFreshSources(
           removes: inputs,
         },
       };
-    // A superseded release handoff has no successor; the user's archive decision on the inventory is the authority.
+    // A superseded release handoff has no successor.
     if (input.case.category === 'completed-handoff' || input.case.category === 'superseded-release-handoff')
       return {
         plan: {
