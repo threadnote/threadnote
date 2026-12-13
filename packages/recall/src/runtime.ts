@@ -474,7 +474,7 @@ const prepareRecallSectionsAttempt = Effect.fn('recall.prepareSectionsAttempt')(
       loadRecallFeedback(config.agentContextHome, {
         now,
         project: input.project,
-        ...(input.feedbackProjects === undefined ? {} : {projects: input.feedbackProjects}),
+        projects: input.feedbackProjects,
         query: input.feedbackQuery,
       }),
       readRecallIndexDataBatch(config, {

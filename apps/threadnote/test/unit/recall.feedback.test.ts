@@ -126,6 +126,32 @@ describe('recall feedback', () => {
     }),
   );
 
+  effectIt.effect('matches feedback project names by their recorded case', () =>
+    Effect.gen(function* () {
+      const query = 'current query';
+      const queryFingerprint = yield* recallQueryFingerprint(query);
+      const events: RecallFeedbackEvent[] = [
+        {
+          action: 'useful',
+          project: 'Team-Repo',
+          queryFingerprint,
+          rankerVersion: 'hybrid-v1',
+          timestamp: '2026-07-23T00:00:00.000Z',
+          uri: 'threadnote://user/me/mixed.md',
+          version: 1,
+        },
+      ];
+      const now = DateTime.toDate(DateTime.makeUnsafe('2026-07-23T00:00:00.000Z'));
+      const scores = yield* aggregateRecallFeedback(events, {
+        now,
+        project: 'Team-Repo',
+        projects: ['Team-Repo', 'scope'],
+        query,
+      });
+      expect(scores.get('threadnote://user/me/mixed.md')).toBeCloseTo(0.15);
+    }),
+  );
+
   effectIt.effect('keeps unscoped ranking limited to projectless non-pin feedback', () =>
     Effect.gen(function* () {
       const query = 'current query';
