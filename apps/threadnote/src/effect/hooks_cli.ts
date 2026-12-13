@@ -3,6 +3,9 @@ import {Argument, Command} from 'effect/cli';
 import type {AgentClient, HookRunnerOptions, HooksInstallOptions} from '../types.js';
 import type {CursorHookEvent} from '../cursor/hooks.js';
 import {boolean, optionalChoice, optionalString} from './cli/flags.js';
+import type {CliRuntimeRunner} from './cli_runtime_contract.js';
+import {readHookJson} from '../hooks.js';
+import {runTestRunHook} from '../test_runs/hook.js';
 
 export function makeInstallHooksCommand<E, R>(
   handler: (agent: AgentClient, options: HooksInstallOptions) => Effect.Effect<void, E, R>,
@@ -72,4 +75,11 @@ export const makeCodexResumeHookCommand = <E, R>(
     'codex-resume-hook',
     'Inject one bounded current continuation before a Codex turn',
     handler,
+  );
+
+/** The PostToolUse Bash observer; it reads the hook payload itself and prints nothing. */
+export const makeTestRunHookCommand = (withRuntime: CliRuntimeRunner) =>
+  Command.make('test-run-hook', {}, () => withRuntime(config => runTestRunHook(config, readHookJson()))).pipe(
+    Command.withDescription('Record a recognized test run after a Bash tool call'),
+    Command.unlisted,
   );

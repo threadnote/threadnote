@@ -13,7 +13,7 @@ export const runCursorHook = Effect.fn('hooks.runCursor')(function* (
 ) {
   yield* runCursorHookWith(event, readHookPayload(), sessionId =>
     Effect.gen(function* () {
-      if (event === 'sessionStart') yield* runSessionStartHook(config, options);
+      if (event === 'sessionStart') yield* runSessionStartHook(config, {...options, readSessionBoundary: false});
       else yield* runPreCompactHook(config, {...options, sourceAgentClient: 'cursor', sessionId});
     }),
   );

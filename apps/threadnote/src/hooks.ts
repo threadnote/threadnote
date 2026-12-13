@@ -6,6 +6,7 @@ import {
   HOOK_AUTO_PRECOMPACT_TOPIC,
   HOOK_PRE_COMPACT_COMMAND,
   HOOK_SESSION_START_COMMAND,
+  HOOK_TEST_RUN_COMMAND,
   THREADNOTE_HOOK_MARKER,
   THREADNOTE_HOOK_MARKER_VALUE,
 } from './constants.js';
@@ -28,11 +29,12 @@ import {exists, isJsonObject, parseJsonConfigObject, resolveRepoName} from './ut
 import {getThreadnoteVersion} from '@threadnote/workspace/runtime-version';
 import {withSetupMutationLock} from './setup/lock.js';
 import {readAutoUpdateStatus, triggerAutoUpdateIfEnabled} from './release/auto_update.js';
+import {markTestRunSessionBoundary} from './test_runs/hook.js';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
 
-type HookEvent = 'PreCompact' | 'PreToolUse' | 'SessionStart';
+type HookEvent = 'PostToolUse' | 'PostToolUseFailure' | 'PreCompact' | 'PreToolUse' | 'SessionStart';
 
 interface ManagedHookEntry {
   readonly event: HookEvent;
@@ -57,6 +59,18 @@ const MANAGED_HOOKS: readonly ManagedHookEntry[] = [
     event: 'SessionStart',
     command: HOOK_SESSION_START_COMMAND,
     description: 'Pre-load the latest handoff for the current repo into the new session context.',
+  },
+  {
+    event: 'PostToolUse',
+    command: HOOK_TEST_RUN_COMMAND,
+    description: 'Record a recognized test run and its exit status locally; prints nothing.',
+    matcher: 'Bash',
+  },
+  {
+    event: 'PostToolUseFailure',
+    command: HOOK_TEST_RUN_COMMAND,
+    description: 'Record a failed recognized test run locally; prints nothing.',
+    matcher: 'Bash',
   },
 ];
 
@@ -141,7 +155,7 @@ export function threadnoteHooksAreCurrent(input: JsonObject): boolean {
   return JSON.stringify(input) === JSON.stringify(withThreadnoteHooks(input));
 }
 
-function withoutThreadnoteHooks(input: JsonObject): JsonObject {
+export function withoutThreadnoteHooks(input: JsonObject): JsonObject {
   if (!isJsonObject(input.hooks)) {
     return input;
   }
@@ -263,10 +277,21 @@ export function runPreCompactHook(
   );
 }
 
-export function runSessionStartHook(config: RuntimeConfig, options: HookRunnerOptions = {}) {
+export function runSessionStartHook(
+  config: RuntimeConfig,
+  options: HookRunnerOptions & {
+    /** Claude passes its SessionStart payload on stdin; a host whose runner already consumed stdin passes `false`. */
+    readonly readSessionBoundary?: boolean;
+  } = {},
+) {
   // Hooks must never block session start. Failures fall through quietly so the
   // user just gets a normal session without injected context.
   return Effect.gen(function* () {
+    if (options.readSessionBoundary !== false && options.dryRun !== true) {
+      // The test-run session boundary prints nothing and never fails the hook.
+      const payload = yield* readHookPayload().pipe(Effect.orElseSucceed(() => undefined));
+      if (payload !== undefined) yield* markTestRunSessionBoundary(config.agentContextHome, payload);
+    }
     const banner = yield* sessionStartUpdateBanner(config);
     const queue = yield* sessionStartRecallQueue(config, options).pipe(
       Effect.catch(error =>
@@ -438,7 +463,8 @@ function scrubTrace(trace: string): string | undefined {
   return result.blocker ? undefined : result.cleaned;
 }
 
-export const readHookPayload = Effect.fn('hooks.readPayload')(function* () {
+/** The raw hook JSON object from stdin, within the hook read bounds; `undefined` when absent or invalid. */
+export const readHookJson = Effect.fn('hooks.readJson')(function* () {
   const system = yield* SystemInfo;
   if (system.stdinIsTTY) {
     return undefined;
@@ -452,7 +478,12 @@ export const readHookPayload = Effect.fn('hooks.readPayload')(function* () {
     return undefined;
   }
   const parsed = parsedResult.success;
-  if (!isJsonObject(parsed)) {
+  return isJsonObject(parsed) ? parsed : undefined;
+});
+
+export const readHookPayload = Effect.fn('hooks.readPayload')(function* () {
+  const parsed = yield* readHookJson();
+  if (parsed === undefined) {
     return undefined;
   }
   return {

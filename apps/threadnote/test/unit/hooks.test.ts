@@ -8,6 +8,7 @@ import {
   renderSessionStartRecallQueue,
   renderSessionStartUpdateBanner,
   threadnoteHooksAreCurrent,
+  withoutThreadnoteHooks,
   withThreadnoteHooks,
 } from '@threadnote/threadnote/hooks';
 import {codexHooksAreCurrent, withCodexHooks} from '@threadnote/threadnote/codex/hooks';
@@ -237,6 +238,23 @@ describe('Claude code-brief hook install', () => {
   });
 });
 
+describe('Claude test-run hook install', () => {
+  it('adds managed PostToolUse and PostToolUseFailure Bash entries idempotently and removes only those', () => {
+    const other = {matcher: 'Bash', hooks: [{type: 'command', command: 'other-post'}]};
+    const input = {hooks: {PostToolUse: [other]}};
+    const installed = withThreadnoteHooks(input);
+    const testRunEntry = {
+      _threadnote: 'managed',
+      matcher: 'Bash',
+      hooks: [{type: 'command', command: 'threadnote test-run-hook'}],
+    };
+
+    expect(withThreadnoteHooks(installed)).toEqual(installed);
+    expect(installed).toMatchObject({hooks: {PostToolUse: [other, testRunEntry], PostToolUseFailure: [testRunEntry]}});
+    expect(withoutThreadnoteHooks(installed)).toEqual(input);
+  });
+});
+
 describe('Codex resume hook install', () => {
   it('adds one bounded UserPromptSubmit command and removes only that exact command', () => {
     const other = {hooks: [{type: 'command', command: 'other-hook', timeout: 3}], matcher: 'preserve-me'};
@@ -265,6 +283,7 @@ describe('Codex resume hook install', () => {
             ],
           },
         ],
+        PostToolUse: [{matcher: 'Bash', hooks: [{command: 'threadnote test-run-hook', timeout: 5, type: 'command'}]}],
       },
     });
     expect(withCodexHooks(installed, true)).toEqual(input);
