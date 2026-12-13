@@ -323,7 +323,8 @@ Claude Code users who run `threadnote install-hooks claude --apply` get a select
 with any available action card and verification hint. Unlinked files and unavailable lookups pass through without
 injection. `threadnote code-brief-hook --diagnostic` reports only a closed delivery status on stderr for troubleshooting;
 it never logs file paths or memory content. This hook does not run for shell-based edits or in hosts without an
-equivalent pre-edit hook.
+equivalent pre-edit hook. The same command also installs local test-run capture after Bash calls; see
+[Test-run capture](test-run-capture.md).
 The public task is limited to 4,096 UTF-8 bytes, repository `callerCwd` to 4,096 bytes, and project and Workset names
 to 256 bytes each; MCP schema descriptions, CLI help, and validation failures expose the same exact bounds.
 The v3 projection summarizes direct-link coverage as `coverage.memory.codeAnchors` with `requested`, `resolved`,

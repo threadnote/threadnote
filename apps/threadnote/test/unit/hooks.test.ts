@@ -1,12 +1,21 @@
 import {Array as EffectArray} from 'effect';
 import fc from 'fast-check';
 import {describe, expect, it} from 'vitest';
+import {it as effectIt} from '@effect/vitest';
+import {BunFileSystem, BunPath} from '@effect/platform-bun';
+import {Effect as EffectCore, FileSystem, Layer, Path} from 'effect';
+import {SystemInfo} from '@threadnote/platform/system';
+import {captureConsole} from '@threadnote/threadnote/effect/console';
+import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {TestSystemInfoLayer} from '../helpers/system-layer.js';
+import {cryptoLayer} from '@threadnote/platform/crypto';
 import {
   SESSION_START_OUTPUT_MAXIMUM_BYTES,
   SESSION_START_RECALL_QUEUE_MAXIMUM_BYTES,
   renderSessionStartOutput,
   renderSessionStartRecallQueue,
   renderSessionStartUpdateBanner,
+  runHooksInstall,
   threadnoteHooksAreCurrent,
   withThreadnoteHooks,
 } from '@threadnote/threadnote/hooks';
@@ -235,6 +244,76 @@ describe('Claude code-brief hook install', () => {
       },
     });
   });
+});
+
+effectIt.layer(Layer.mergeAll(BunFileSystem.layer, BunPath.layer, TestSystemInfoLayer, cryptoLayer))(it => {
+  it.effect(
+    'installs PostToolUse/PostToolUseFailure Bash capture, migrates SessionStart and removes only its own',
+    () =>
+      EffectCore.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const home = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-claude-hooks-'});
+        const settingsPath = path.join(home, '.claude', 'settings.json');
+        const system = SystemInfo.of({...(yield* SystemInfo), homeDirectory: home, environment: () => ({})});
+        const config: RuntimeConfig = {
+          account: 'local',
+          agentContextHome: path.join(home, '.threadnote'),
+          agentId: 'threadnote',
+          manifestPath: path.join(home, 'manifest.yaml'),
+          user: 'tester',
+        };
+        const other = {matcher: 'Bash', hooks: [{type: 'command', command: 'other-post'}]};
+        const original = {hooks: {PostToolUse: [other]}};
+        const previous = {
+          _threadnote: 'managed',
+          matcher: '',
+          hooks: [{type: 'command', command: 'threadnote session-start-hook'}],
+        };
+        const bareTestRunEntry = {
+          _threadnote: 'managed',
+          matcher: 'Bash',
+          hooks: [{type: 'command', command: 'threadnote test-run-hook'}],
+        };
+        const stale = {hooks: {...original.hooks, PostToolUseFailure: [bareTestRunEntry], SessionStart: [previous]}};
+        const current = withThreadnoteHooks(stale);
+        if (!isJsonObject(current.hooks)) throw new Error('Expected installed hook settings.');
+        expect(threadnoteHooksAreCurrent(current)).toBe(true);
+        expect(
+          threadnoteHooksAreCurrent({...current, hooks: {...current.hooks, PostToolUseFailure: [bareTestRunEntry]}}),
+        ).toBe(false);
+        yield* fs.makeDirectory(path.dirname(settingsPath), {recursive: true});
+        yield* fs.writeFileString(settingsPath, JSON.stringify(stale));
+        const install = (remove: boolean) =>
+          captureConsole(
+            runHooksInstall(config, 'claude', {apply: true, remove, setupLockHeld: true}).pipe(
+              EffectCore.provideService(SystemInfo, system),
+            ),
+          );
+        const read = EffectCore.map(fs.readFileString(settingsPath), (raw): unknown => JSON.parse(raw));
+        const testRunEntry = {
+          _threadnote: 'managed',
+          matcher: 'Bash',
+          hooks: [{type: 'command', command: 'threadnote test-run-hook >/dev/null 2>&1 || true'}],
+        };
+
+        yield* install(false);
+        const installed = yield* read;
+        expect(installed).toMatchObject({
+          hooks: {
+            PostToolUse: [other, testRunEntry],
+            PostToolUseFailure: [testRunEntry],
+            SessionStart: [{hooks: [{type: 'command', command: 'threadnote session-start-hook --claude-payload'}]}],
+          },
+        });
+        expect(isJsonObject(installed) && isJsonObject(installed.hooks) && installed.hooks.SessionStart).toHaveLength(
+          1,
+        );
+        expect((yield* install(false)).output).toContain('already managed');
+        yield* install(true);
+        expect(yield* read).toEqual(original);
+      }),
+  );
 });
 
 describe('Codex resume hook install', () => {
