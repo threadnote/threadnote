@@ -355,7 +355,7 @@ export const compactCodeGraphStorage = Effect.fn('codeGraph.compactStorage')(fun
       phase: 'compacting' | 'draining-retired' | 'inspecting' | 'waiting-builders',
     ) => Effect.Effect<void, unknown>;
     /**
-     * Delete the rows of every retired snapshot first, in 500k-row statements with a WAL checkpoint after each, under
+     * Delete the rows of every retired snapshot first, in 2M-row statements with a WAL checkpoint at 1 GiB, under
      * the exclusive compaction locks. Small cleanup pages rewrite the same index pages on every commit, so a large
      * retired snapshot takes hours in pages but minutes in large statements. The space check and VACUUM then size from
      * the live pages only.
@@ -910,28 +910,44 @@ function readCompactionReceipt(databasePath: string): Effect.Effect<CodeGraphCom
 const RETIRED_DRAIN_CACHE_KIB = 512 * 1024;
 
 /**
+ * WAL size at which the drain checkpoints. A checkpoint after every statement writes the same index pages back many
+ * times; checkpointing by WAL size keeps the disk overhead bounded on a nearly full volume with fewer rewrites.
+ */
+export const CODE_GRAPH_RETIRED_DRAIN_CHECKPOINT_WAL_BYTES = 1_024 * 1_048_576;
+
+/**
  * Deletes every retired snapshot in bounded large statements; the caller holds the writer lock. A TRUNCATE checkpoint
- * after each statement keeps the WAL near one statement's pages on a nearly full volume, and leaves the space check that
- * follows with the live pages only.
+ * runs when the WAL passes CODE_GRAPH_RETIRED_DRAIN_CHECKPOINT_WAL_BYTES and once at the end, so the space check that
+ * follows sees the live pages only.
  */
 const drainRetiredSnapshotRows = (databasePath: string) =>
-  useDatabaseDirect(
-    databasePath,
-    Effect.gen(function* () {
-      const sql = yield* SqlClient.SqlClient;
-      yield* configureConnection(sql);
-      yield* sql.unsafe(`PRAGMA cache_size = -${RETIRED_DRAIN_CACHE_KIB}`);
-      let deleted = 0;
-      for (;;) {
-        const page = yield* pruneRetiredSnapshotRowsPage(sql, undefined, CODE_GRAPH_RETIRED_DRAIN_STATEMENT_ROWS);
-        deleted += page.deleted;
-        // A busy checkpoint (a reader holds an old mark) only leaves the WAL larger; the next one retries.
-        yield* sql.unsafe('PRAGMA wal_checkpoint(TRUNCATE)');
-        // A retired snapshot that cannot be removed (no rows deleted) stays for routine maintenance.
-        if (!page.remaining || page.deleted === 0) return deleted;
-      }
-    }),
-  ).pipe(
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const walBytes = fs.stat(`${databasePath}-wal`).pipe(
+      Effect.map(info => Number(info.size)),
+      Effect.orElseSucceed(() => 0),
+    );
+    return yield* useDatabaseDirect(
+      databasePath,
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* configureConnection(sql);
+        yield* sql.unsafe(`PRAGMA cache_size = -${RETIRED_DRAIN_CACHE_KIB}`);
+        let deleted = 0;
+        for (;;) {
+          const page = yield* pruneRetiredSnapshotRowsPage(sql, undefined, CODE_GRAPH_RETIRED_DRAIN_STATEMENT_ROWS);
+          deleted += page.deleted;
+          // A retired snapshot that cannot be removed (no rows deleted) stays for routine maintenance.
+          const finished = !page.remaining || page.deleted === 0;
+          // A busy checkpoint (a reader holds an old mark) only leaves the WAL larger; the next one retries.
+          if (finished || (yield* walBytes) >= CODE_GRAPH_RETIRED_DRAIN_CHECKPOINT_WAL_BYTES) {
+            yield* sql.unsafe('PRAGMA wal_checkpoint(TRUNCATE)');
+          }
+          if (finished) return deleted;
+        }
+      }),
+    );
+  }).pipe(
     Effect.mapError(cause =>
       CodeGraphStorageOperationError.make({message: `Retired snapshot cleanup failed: ${errorText(cause)}`}),
     ),
