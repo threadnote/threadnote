@@ -4,14 +4,14 @@ Quick try 4 on task `vscode#348805`, with 1 run per arm. This is not an effect e
 
 ## Set-up
 
-| Item       | Value                                                                                                                          |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| Task       | `vscode#348805`: "send_message to a session evicted as idle fails with 'Unknown chat owner' instead of restoring it"           |
-| Model      | `claude-sonnet-5-5`, headless `-p`, `bypassPermissions`                                                                        |
+| Item       | Value                                                                                                                                       |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| Task       | `vscode#348805`: "send_message to a session evicted as idle fails with 'Unknown chat owner' instead of restoring it"                        |
+| Model      | `claude-sonnet-5-5`, headless `-p`, `bypassPermissions`                                                                                     |
 | Threadnote | `v6.0.0-beta.2.local.g96248153b6bded324ca131d9a0597dc719dd7b18`, SHA-256 `02a464164e72c2c50a524fac86e34cd03fb114de5e17d8b93cf4de3130ab6ae3` |
-| Index      | Updated from the g8027ebff home: 4.5 min wall, structure ready at 16 s. Load average about 26 on 10 cores                       |
-| Prompt     | Requires the test run, and names `pnpm run test-node --run <file>` (H11). The same text in both arms                           |
-| Records    | `runs/vscode-348805/`, `results/`. The run stopped by the user's pause is in `iterations/4-paused/`                            |
+| Index      | Updated from the g8027ebff home: 4.5 min wall, structure ready at 16 s. Load average about 26 on 10 cores                                   |
+| Prompt     | Requires the test run, and names `pnpm run test-node --run <file>` (H11). The same text in both arms                                        |
+| Records    | `runs/vscode-348805/`, `results/`. The run stopped by the user's pause is in `iterations/4-paused/`                                         |
 
 Spend: 594,162 tokens for the two runs, 45,886 for the fixed-cost turns, and up to about 0.53M for the paused run
 and its fixed-cost turns on g8027ebff. The pilot total is at most about 4.7M of the 25M cap.
@@ -22,10 +22,10 @@ on an idle machine, and about equally slower in both arms.
 
 ## Results
 
-| Arm        | Verified                             | Turns | Tool calls                             | Tokens | Wall s | Tests run                                           |
-| ---------- | ------------------------------------ | ----: | -------------------------------------- | -----: | -----: | --------------------------------------------------- |
-| bare       | no: 2 of 2 restoration tests fail    |     8 | 7 Bash                                 | 219.0k |     76 | `agentService.test.ts`: pass                        |
-| threadnote | no: 1 of 2 restoration tests fails   |     8 | 1 `context_brief`, 6 Bash, Read, Edit  | 236.8k |     81 | `sessionServerTools.test.ts`, `agentService.test.ts`: pass |
+| Arm        | Verified                           | Turns | Tool calls                            | Tokens | Wall s | Tests run                                                  |
+| ---------- | ---------------------------------- | ----: | ------------------------------------- | -----: | -----: | ---------------------------------------------------------- |
+| bare       | no: 2 of 2 restoration tests fail  |     8 | 7 Bash                                | 219.0k |     76 | `agentService.test.ts`: pass                               |
+| threadnote | no: 1 of 2 restoration tests fails |     8 | 1 `context_brief`, 6 Bash, Read, Edit | 236.8k |     81 | `sessionServerTools.test.ts`, `agentService.test.ts`: pass |
 
 - Both arms found the right place at once (`AgentService._startSessionPrompt` in `agentService.ts`), from names in
   the issue text (`_startSessionPrompt`, `_startSessionMessage`, `startPrompt`). Both added a restore call before the
@@ -57,12 +57,12 @@ on an idle machine, and about equally slower in both arms.
 
 ## Probe deltas (`results/brief-probe/`)
 
-| Task, text                                 | g7757867a (before P10)                          | g8027ebff (P10)                                           | g96248153b |
-| ------------------------------------------ | ----------------------------------------------- | --------------------------------------------------------- | ---------- |
-| vscode#349930, issue title                 | `McpServer._removePotentialSandboxBlocks` 0.13   | the same                                                  | not run    |
-| vscode#349930, the iteration-3 agent text  | `LocalExtensionsProvider.updateExtensionState` 0.19 | **`getExtensionSandboxDefaults` 0.60** (`sandboxConfigForSdk.ts:266`), and the `extension-data` text hit | not run |
-| vscode#348805, issue title                 | `applySendMessageTool` 0.235                     | the same                                                  | the same   |
-| vscode#348805, restore text                | `AgentService._startSessionPrompt` 0.23          | the same                                                  | the same   |
+| Task, text                                | g7757867a (before P10)                              | g8027ebff (P10)                                                                                          | g96248153b |
+| ----------------------------------------- | --------------------------------------------------- | -------------------------------------------------------------------------------------------------------- | ---------- |
+| vscode#349930, issue title                | `McpServer._removePotentialSandboxBlocks` 0.13      | the same                                                                                                 | not run    |
+| vscode#349930, the iteration-3 agent text | `LocalExtensionsProvider.updateExtensionState` 0.19 | **`getExtensionSandboxDefaults` 0.60** (`sandboxConfigForSdk.ts:266`), and the `extension-data` text hit | not run    |
+| vscode#348805, issue title                | `applySendMessageTool` 0.235                        | the same                                                                                                 | the same   |
+| vscode#348805, restore text               | `AgentService._startSessionPrompt` 0.23             | the same                                                                                                 | the same   |
 
 - P10 works when the task text has a distinctive literal (`extension-data`). It does not change briefs for texts
   without one.

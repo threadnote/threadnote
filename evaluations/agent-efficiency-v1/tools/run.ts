@@ -109,8 +109,8 @@ for (let attempt = earlier.length + 1; attempt <= 2; attempt += 1) {
   const args = agentArguments(study, slot, prompt, study.budgets.steps, model);
   console.error(`${task.id} ${arm} rep ${repetition} attempt ${attempt}: running`);
   // Host load (1, 5 and 15 minute averages): other work on the machine can slow the run.
-const loadAtStart = loadavg();
-let invocation: Invocation;
+  const loadAtStart = loadavg();
+  let invocation: Invocation;
   try {
     invocation = await invokeAgent({
       claude: values.claude,
