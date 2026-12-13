@@ -45,8 +45,9 @@ export const resolveRecallScope = Effect.fn('memory.resolveRecallScope')(functio
     input.pinnedUri === undefined &&
     Effect2.pipe(input.query, EffectString.trim).length > 0;
   const explicitProject = normalizeRecallProject(input.project);
+  const manifestExists = yield* fs.exists(config.manifestPath);
   const manifest =
-    (infer || input.workset !== undefined) && (yield* fs.exists(config.manifestPath))
+    (infer || input.workset !== undefined) && manifestExists
       ? yield* readSeedManifest(config.manifestPath).pipe(
           Effect.mapError(cause =>
             RecallScopeError.make({
@@ -55,7 +56,10 @@ export const resolveRecallScope = Effect.fn('memory.resolveRecallScope')(functio
             }),
           ),
         )
-      : undefined;
+      : explicitProject !== undefined && manifestExists
+        ? // Only to tell a graph scope from a memory project; an unreadable manifest keeps the explicit project.
+          EffectOption.getOrUndefined(yield* readSeedManifest(config.manifestPath).pipe(Effect.option))
+        : undefined;
   const selectedWorkset =
     input.workset === undefined
       ? undefined
@@ -69,6 +73,25 @@ export const resolveRecallScope = Effect.fn('memory.resolveRecallScope')(functio
         });
   const workset = input.pinnedUri === undefined ? selectedWorkset : undefined;
   const callerCwd = input.callerCwd && path.isAbsolute(input.callerCwd) ? input.callerCwd : undefined;
+  // A graph scope (a configured project with a graph block) selects code, not memories. As in the context brief,
+  // its name recalls the repository's memories and the memories stored under the scope name.
+  const graphScope =
+    explicitProject === undefined || workset !== undefined || input.pinnedUri !== undefined
+      ? undefined
+      : EffectOption.getOrUndefined(
+          EffectArray.findFirst(
+            manifest?.projects ?? [],
+            project => project.graph !== undefined && normalizeRecallProject(project.name) === explicitProject,
+          ),
+        );
+  const graphScopeRepository =
+    graphScope !== undefined && callerCwd !== undefined
+      ? yield* resolveWorkspaceRepoName({cwd: callerCwd, includeProcessCwd: false}).pipe(
+          Effect.option,
+          Effect.map(EffectOption.getOrUndefined),
+        )
+      : undefined;
+  const memoryProject = graphScopeRepository === undefined ? explicitProject : undefined;
   const repoName =
     infer && callerCwd ? yield* resolveWorkspaceRepoName({cwd: callerCwd, includeProcessCwd: false}) : undefined;
   const workspaceProjects =
@@ -93,10 +116,13 @@ export const resolveRecallScope = Effect.fn('memory.resolveRecallScope')(functio
   const preferredProject =
     input.pinnedUri !== undefined ? undefined : (explicitProject ?? preferredManifestProject?.name ?? repoName);
   const eligibility = deriveRecallEligibilityPolicy({
-    explicitProject,
+    explicitProject: memoryProject,
     originalQuery: input.query,
     pinnedHardUri: input.pinnedUri !== undefined,
-    workspaceProjects,
+    workspaceProjects:
+      graphScope !== undefined && graphScopeRepository !== undefined
+        ? [graphScopeRepository, graphScope.name]
+        : workspaceProjects,
     worksetProjectNames: Effect2.Option.getOrUndefined(
       Effect2.Option.map(Effect2.Option.fromNullishOr(workset?.projects), projects =>
         EffectArray.map(projects, project => project.name),

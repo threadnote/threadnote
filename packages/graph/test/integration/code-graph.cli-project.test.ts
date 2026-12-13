@@ -89,8 +89,10 @@ describe('code graph CLI project selection', () => {
       const ambiguous = await runCli(['graph', 'index', ...base, '--no-vectors']).catch(asProcessError);
       expect(ambiguous).toMatchObject({code: 1});
       expect(String(ambiguous.stderr)).toContain('Graph scope is ambiguous');
-      expect(String(ambiguous.stderr)).toContain('2 configured scopes match');
-      expect(String(ambiguous.stderr)).toContain('Set project (or CLI --project)');
+      // The count and the list agree: two scopes plus the full-repository project.
+      expect(String(ambiguous.stderr)).toContain(
+        '2 configured scopes match, and a full-repository project covers it too. Set project (or CLI --project) to one of these 3:',
+      );
       expect(String(ambiguous.stderr)).toContain('- a: apps/a');
       expect(String(ambiguous.stderr)).toContain('- b: apps/b');
       expect(String(ambiguous.stderr)).toContain('- full: full repository');

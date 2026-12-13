@@ -176,25 +176,44 @@ describe('graph scope manifest revision fencing', () => {
       expect(yield* policyFor({backgroundVectors: true})).toBe('background');
       expect(yield* policyFor({waitVectors: true})).toBe('wait');
       expect(yield* policyFor({noVectors: true})).toBe('off');
-      expect(codeGraphIndexVectors('background', {state: 'queued'})).toMatchObject({
+      expect(codeGraphIndexVectors('background', {state: 'queued'}, undefined)).toMatchObject({
         policy: 'background',
         state: 'queued',
         nextAction: expect.stringContaining('--wait-vectors'),
       });
-      expect(codeGraphIndexVectors('background', {state: 'ready'})).toEqual({
+      expect(codeGraphIndexVectors('background', {state: 'ready'}, undefined)).toEqual({
         policy: 'background',
         state: 'ready',
       });
-      expect(codeGraphIndexVectors('off', undefined)).toEqual({policy: 'off', state: 'not-requested'});
+      expect(codeGraphIndexVectors('off', undefined, undefined)).toEqual({policy: 'off', state: 'not-requested'});
       // Without a graph embedding model no vectors are requested: name the reason and the repair step.
-      expect(codeGraphIndexVectors('wait', {state: 'not-requested'}, false)).toMatchObject({
+      expect(
+        codeGraphIndexVectors('wait', {state: 'not-requested'}, {reason: 'no-graph-embedding-model'}),
+      ).toMatchObject({
         policy: 'wait',
         state: 'not-requested',
         reason: 'no-graph-embedding-model',
         nextAction: expect.stringContaining('threadnote repair'),
       });
-      expect(codeGraphIndexVectors('off', undefined, false)).toEqual({policy: 'off', state: 'not-requested'});
-      expect(codeGraphIndexVectors('wait', {state: 'ready'}, false)).toEqual({policy: 'wait', state: 'ready'});
+      expect(codeGraphIndexVectors('off', undefined, {reason: 'no-graph-embedding-model'})).toEqual({
+        policy: 'off',
+        state: 'not-requested',
+      });
+      expect(codeGraphIndexVectors('wait', {state: 'ready'}, {reason: 'no-graph-embedding-model'})).toEqual({
+        policy: 'wait',
+        state: 'ready',
+      });
+      // A selected model that is not installed names that model and its install command.
+      expect(
+        codeGraphIndexVectors(
+          'background',
+          {state: 'not-requested'},
+          {reason: 'graph-embedding-model-missing', modelId: 'bge-small-en-v1.5-q8'},
+        ),
+      ).toMatchObject({
+        reason: 'graph-embedding-model-missing',
+        nextAction: expect.stringContaining('threadnote models install bge-small-en-v1.5-q8'),
+      });
     }).pipe(TestClock.withLive, provideTestLayer(layer)),
   );
 
