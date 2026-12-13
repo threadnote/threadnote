@@ -61,9 +61,11 @@ export type SymbolVectorGateDecision =
   | {readonly kind: 'previously-declined' | 'ask' | 'skip'; readonly estimate: SymbolVectorCostEstimate};
 
 /**
- * The gate decision after structural promotion. A recorded decline is reported at any size, except for
- * --wait-vectors, which builds the vectors. Otherwise only an unflagged large repository without vector demand asks
- * (on a terminal) or skips; every other case keeps the current behavior.
+ * The gate decision after structural promotion. --wait-vectors builds the vectors, so it never gates. A recorded
+ * decline is reported at any size; an unflagged run on a terminal asks again, because the decline may come from an
+ * agent without one (the cost is shown, a refusal keeps the decline, an accepted answer requests the vectors).
+ * Otherwise only an unflagged large repository without vector demand asks (on a terminal) or skips; every other
+ * case keeps the current behavior.
  */
 export function decideSymbolVectorGate(input: {
   readonly request: SymbolVectorRequest;
@@ -74,7 +76,10 @@ export function decideSymbolVectorGate(input: {
 }): SymbolVectorGateDecision {
   if (input.request === 'wait') return {kind: 'unchanged'};
   const estimate = estimateSymbolVectorCost(input.symbolCount, input.dimensions);
-  if (input.semantic?.reason === CODE_GRAPH_VECTORS_DECLINED_REASON) return {kind: 'previously-declined', estimate};
+  if (input.semantic?.reason === CODE_GRAPH_VECTORS_DECLINED_REASON)
+    return input.request === 'default' && input.interactive
+      ? {kind: 'ask', estimate}
+      : {kind: 'previously-declined', estimate};
   if (
     input.request !== 'default' ||
     input.symbolCount < LARGE_REPOSITORY_SYMBOL_THRESHOLD ||
