@@ -1,6 +1,6 @@
 import {Array as EffectArray} from 'effect';
 import {
-  codeGraphUtf8ByteLength,
+  codeGraphJsonUtf8ByteLength,
   saturatingCapacityAdd,
   saturatingCapacityMultiply,
   type CodeGraphDirectPersistentCapacityBoundary,
@@ -176,7 +176,7 @@ function temporaryBoundary(
 
 function encodedBytes(value: unknown): number {
   try {
-    return codeGraphUtf8ByteLength(JSON.stringify(value));
+    return codeGraphJsonUtf8ByteLength(value);
   } catch {
     return Number.NaN;
   }

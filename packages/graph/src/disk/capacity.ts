@@ -758,6 +758,27 @@ export function codeGraphUtf8ByteLength(value: string): number {
   return bytes;
 }
 
+/**
+ * UTF-8 bytes of `JSON.stringify(value)`, counted per array element. The result
+ * equals the whole-string count, but no payload-sized string is built for arrays.
+ * Like JSON.stringify, it throws on cyclic or BigInt values.
+ */
+export function codeGraphJsonUtf8ByteLength(value: unknown): number {
+  if (!EffectArray.isArray(value)) return codeGraphUtf8ByteLength(JSON.stringify(value) ?? 'null');
+  // Brackets plus one comma between elements.
+  let bytes = 2 + Math.max(0, value.length - 1);
+  for (let index = 0; index < value.length; index += 1) {
+    const element: unknown = value[index];
+    bytes = saturatingCapacityAdd(
+      bytes,
+      EffectArray.isArray(element)
+        ? codeGraphJsonUtf8ByteLength(element)
+        : codeGraphUtf8ByteLength(JSON.stringify(element) ?? 'null'),
+    );
+  }
+  return bytes;
+}
+
 function capacityBytes(value: number): number {
   if (!Number.isFinite(value) || value <= 0) return 0;
   return Math.min(Number.MAX_SAFE_INTEGER, Math.floor(value));

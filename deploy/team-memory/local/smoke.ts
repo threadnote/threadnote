@@ -1020,7 +1020,16 @@ const single = async () => {
       await composeMust(['up', '-d', '--no-deps', 'writer']);
       writer = await portOf('writer', 8080);
       await waitReady(writer, 300_000);
-      const handoff = await tool('read_context', {uri: receipt.handoffUri});
+      // A recreated container has a new address, and the gateway finds it only after its next DNS lookup.
+      const handoff = await eventually(
+        'a gateway read after the recovery',
+        async () => {
+          const value = await tool('read_context', {uri: receipt.handoffUri});
+          return value.status === 502 ? undefined : value;
+        },
+        60_000,
+        1000,
+      );
       const durable = await tool('read_context', {uri: receipt.memoryUri});
       const pushed = await eventually(
         'the feed-only write in Git',

@@ -109,7 +109,7 @@ const fixture = Effect.gen(function* () {
       }),
   });
   const installation = {
-    bytes: 1,
+    bytes: manifest.size,
     installed: true,
     modelId: manifest.id,
     partialBytes: 0,
@@ -464,14 +464,24 @@ describe('foreground index rebuild', () => {
     ),
   );
 
-  effectIt.effect('fails missing and non-embedding selections without claiming readiness', () =>
+  effectIt.effect('prepares only the lexical index without a selected model and names the repair step', () =>
     test(
       Effect.gen(function* () {
         const f = yield* fixture;
         yield* writeModelSelection(f.home, {version: 1, roles: {}});
-        const missing = yield* f.run().pipe(Effect.result);
+        yield* f.run();
+        expect(EffectArray.some(f.output, EffectString.startsWith('Lexical recall prepared:'))).toBe(true);
+        expect(EffectArray.some(f.output, EffectString.includes('indexes are ready'))).toBe(false);
+        expect(f.embeddedInputs()).toBe(0);
+      }),
+    ),
+  );
+
+  effectIt.effect('fails an explicit non-embedding model without claiming readiness', () =>
+    test(
+      Effect.gen(function* () {
+        const f = yield* fixture;
         const wrong = yield* f.run({model: generation.id}).pipe(Effect.result);
-        expect(Result.isFailure(missing)).toBe(true);
         expect(Result.isFailure(wrong)).toBe(true);
         expect(f.embeddedInputs()).toBe(0);
         expect(f.output).toEqual([]);

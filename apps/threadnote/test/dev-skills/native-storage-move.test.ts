@@ -76,6 +76,13 @@ describe('native run storage moves', () => {
           const otherRepo = f.path.join(f.root, 'other-repo');
           yield* runCommandEffect('git', ['clone', '--quiet', movedRepo, otherRepo]);
           expect(yield* view(otherRepo).pipe(Effect.result)).toMatchObject({failure: {code: 'binding-drift'}});
+          // A linked worktree of the bound checkout is refused with the bound checkout and the parallel-phase route.
+          const linked = f.path.join(f.root, 'linked');
+          yield* runCommandEffect('git', ['-C', movedRepo, 'worktree', 'add', '--quiet', '--detach', linked]);
+          const sibling = yield* view(linked).pipe(Effect.flip);
+          expect(sibling).toMatchObject({code: 'binding-drift'});
+          expect(sibling.message).toContain(f.repo);
+          expect(sibling.message).toContain('workflow_task_compact_start');
           const copiedHome = f.path.join(f.root, 'copied-home');
           yield* f.fs.copy(movedHome, copiedHome);
           expect(yield* view(f.repo, {...f.config, agentContextHome: copiedHome}).pipe(Effect.result)).toMatchObject({

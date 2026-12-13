@@ -340,6 +340,31 @@ export function repairForcesLexicalRebuild(status: RecallIndexStatus): boolean {
   );
 }
 
+/** Runs one lexical pass over the canonical documents with progress and prints the prepared document count. */
+export const prepareLexicalRecallIndex = Effect.fn('lifecycle.prepareLexicalRecallIndex')(function* (
+  config: RuntimeConfig,
+  options: {readonly forceRefresh: boolean; readonly scanSources: boolean},
+) {
+  yield* Console.log(
+    options.forceRefresh
+      ? 'Preparing lexical recall from canonical documents.'
+      : 'Catching up lexical recall with changed canonical documents.',
+  );
+  const index = yield* Effect.acquireUseRelease(
+    startProgress('Rebuilding lexical recall index from canonical documents.'),
+    progress =>
+      loadRecallIndexData(config, {
+        forceRefresh: options.forceRefresh,
+        includeInactive: false,
+        scanSources: options.scanSources,
+        onProgress: state => progress.update(recallProgressMessage(state)).pipe(Effect.ignore),
+      }),
+    progress => progress.stop,
+  );
+  yield* Console.log(`Lexical recall prepared: ${index.corpusStatistics.documentCount} canonical document(s).`);
+  return index;
+});
+
 /** Foreground preparation shared by explicit repair and index rebuild. */
 export const prepareRecallIndexes = Effect.fn('lifecycle.prepareRecallIndexes')(function* <E, R>(
   config: RuntimeConfig,
@@ -358,26 +383,13 @@ export const prepareRecallIndexes = Effect.fn('lifecycle.prepareRecallIndexes')(
   let lexicalPublished = Option.exists(initialLexical, status => !repairForcesLexicalRebuild(status));
   for (let completedRetries = 0; ; completedRetries += 1) {
     const attempt = yield* Effect.gen(function* () {
-      yield* Console.log(
-        !lexicalPublished
-          ? 'Preparing lexical recall from canonical documents.'
-          : 'Catching up lexical recall with changed canonical documents.',
-      );
-      const index = yield* Effect.acquireUseRelease(
-        startProgress('Rebuilding lexical recall index from canonical documents.'),
-        progress =>
-          loadRecallIndexData(config, {
-            forceRefresh: !lexicalPublished,
-            includeInactive: false,
-            // Repair always scans every source, so a reused index still picks up files edited outside Threadnote.
-            scanSources: options.repair === true,
-            onProgress: state => progress.update(recallProgressMessage(state)).pipe(Effect.ignore),
-          }),
-        progress => progress.stop,
-      );
+      const index = yield* prepareLexicalRecallIndex(config, {
+        forceRefresh: !lexicalPublished,
+        // Repair always scans every source, so a reused index still picks up files edited outside Threadnote.
+        scanSources: options.repair === true,
+      });
       lexicalPublished = true;
       yield* verifyInputs;
-      yield* Console.log(`Lexical recall prepared: ${index.corpusStatistics.documentCount} canonical document(s).`);
       yield* Console.log(`Embedding ${index.candidates.length} canonical document(s) with ${manifest.id}.`);
       const result = yield* Effect.acquireUseRelease(
         startProgress('Embedding recall chunks.'),
@@ -1297,6 +1309,22 @@ export function recallIndexCheck(status: RecallIndexStatus, catchUp: RecallLexic
   };
 }
 
+/**
+ * The manifest and installation of a model that recall or graph can use, or undefined for the definitive unusable
+ * states: unknown to the catalog, not an embedding model, not installed, or an unexpected size. Store I/O errors
+ * propagate, so doctor reports them as failures.
+ */
+export const usableEmbeddingModel = Effect.fn('lifecycle.usableEmbeddingModel')(function* (
+  config: RuntimeConfig,
+  modelId: string,
+) {
+  const catalog = yield* LocalModelCatalog;
+  const manifest = yield* catalog.get(modelId).pipe(Effect.catchTag('ModelManifestInvalid', () => Effect.undefined));
+  if (manifest === undefined || manifest.role !== 'embedding') return undefined;
+  const installed = yield* (yield* LocalModelStore).status(config.agentContextHome, manifest);
+  return installed.installed && installed.bytes === manifest.size ? {installed, manifest} : undefined;
+});
+
 function embeddingModelCheck(config: RuntimeConfig) {
   return Effect.gen(function* () {
     const selection = yield* readModelSelection(config.agentContextHome);
@@ -1305,28 +1333,23 @@ function embeddingModelCheck(config: RuntimeConfig) {
       return {
         detail: 'missing; run `threadnote repair` to install the core embedding model',
         name: 'embedding model',
-        status: 'fail' as const,
+        status: 'warn' as const,
       };
     }
-    const catalog = yield* LocalModelCatalog;
-    const manifest = yield* catalog.get(modelId);
-    if (manifest.role !== 'embedding') {
-      return {detail: `${modelId} is not an embedding model`, name: 'embedding model', status: 'fail' as const};
-    }
-    const store = yield* LocalModelStore;
-    const installed = yield* store.status(config.agentContextHome, manifest);
-    if (!installed.installed || installed.bytes !== manifest.size) {
+    const usable = yield* usableEmbeddingModel(config, modelId);
+    if (usable === undefined) {
       return {
-        detail: `${manifest.id} is not installed or has an unexpected size; run \`threadnote repair\``,
+        detail: `${modelId} is unknown, not an embedding model, not installed, or has an unexpected size; run \`threadnote repair\``,
         name: 'embedding model',
-        status: 'fail' as const,
+        status: 'warn' as const,
       };
     }
+    const {installed, manifest} = usable;
     if ((yield* sha256FileHex(installed.path)) !== manifest.sha256) {
       return {
         detail: `${manifest.id} failed verification; run \`threadnote repair\``,
         name: 'embedding model',
-        status: 'fail' as const,
+        status: 'warn' as const,
       };
     }
     return {
@@ -1380,16 +1403,23 @@ function vectorRecallIndexCheck(
     if (!modelId) {
       const detail =
         lexicalStatus.ready && lexicalStatus.generation
-          ? 'unavailable until the core embedding model is installed'
-          : 'unavailable until the lexical recall index is ready';
+          ? 'unavailable until the core embedding model is installed; run `threadnote repair`; lexical recall available'
+          : 'unavailable until the lexical recall index is ready; run `threadnote repair`';
       return {
         detail: `${detail}\n  ${formatRecallVectorStatusDetails({state: 'structurally-unavailable', reason: 'no embedding model selected'})}`,
         name: 'vector recall index',
-        status: 'fail' as const,
+        status: 'warn' as const,
       };
     }
-    const catalog = yield* LocalModelCatalog;
-    const manifest = yield* catalog.get(modelId);
+    const usable = yield* usableEmbeddingModel(config, modelId);
+    if (usable === undefined) {
+      return {
+        detail: `unavailable until the selected embedding model ${modelId} is installed; run \`threadnote repair\`; lexical recall available\n  ${formatRecallVectorStatusDetails({state: 'structurally-unavailable', reason: 'embedding model unusable'})}`,
+        name: 'vector recall index',
+        status: 'warn' as const,
+      };
+    }
+    const manifest = usable.manifest;
     const status = yield* vectorIndexStatus(config.agentContextHome, manifest);
     const read = yield* readRecallVectorStatusDetails(config, manifest, lexicalStatus, status);
     // Keep the primary check line stable for the development installer's failure classifier.
