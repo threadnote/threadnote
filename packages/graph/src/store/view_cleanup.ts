@@ -282,6 +282,8 @@ const removeActiveView = Effect.fn('codeGraph.removeActiveView')(function* (
 const pruneRetiredSnapshotRowsPage = Effect.fn('codeGraph.pruneRetiredSnapshotRowsPage')(function* (
   providedSql?: SqlClient.SqlClient,
   snapshotId?: string,
+  /** Rows per table statement; explicit compaction drains a whole table range in one statement. */
+  batchRowsOverride?: number,
 ) {
   const sql = providedSql ?? (yield* SqlClient.SqlClient);
   const targetSnapshotId = snapshotId ?? null;
@@ -322,7 +324,7 @@ const pruneRetiredSnapshotRowsPage = Effect.fn('codeGraph.pruneRetiredSnapshotRo
           const statement = compactLexicalCleanupPageStatement(
             spec,
             compactSnapshotKey,
-            spec.batchRows,
+            batchRowsOverride ?? spec.batchRows,
             Option.some(compactTarget.snapshot_id),
           );
           yield* sql.unsafe(statement.text, statement.parameters);
@@ -389,7 +391,7 @@ const pruneRetiredSnapshotRowsPage = Effect.fn('codeGraph.pruneRetiredSnapshotRo
              )}
              LIMIT ?
            )`,
-          [targetSnapshotId, targetSnapshotId, spec.batchRows],
+          [targetSnapshotId, targetSnapshotId, batchRowsOverride ?? spec.batchRows],
         );
         return yield* lastStatementChangeCount(sql);
       }),

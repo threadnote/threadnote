@@ -10,8 +10,9 @@ import {CODE_GRAPH_CLEANUP_YIELD_MILLISECONDS} from '../store/session.js';
 /**
  * Time budget for the routine drain that one index closeout runs before compaction. A retired snapshot of a large
  * repository holds millions of rows (pages delete about 5,000 rows each), so a page count limit left most of it in
- * place and its pages never became free. Deletion runs at hundreds of thousands of rows per second, so this budget
- * drains a typical retired snapshot; detached maintenance continues any rest.
+ * place and its pages never became free. On a large database each small page rewrites index pages of the whole range,
+ * at about 1,000 rows per second, so this budget drains a small snapshot only. When a retired backlog remains, the
+ * result names `graph compact`, which deletes each table range in one statement and then runs VACUUM.
  */
 export const CODE_GRAPH_INDEX_CLOSEOUT_MAINTENANCE_BUDGET_MILLISECONDS = 120_000;
 /** Work time between pauses; a pause lets a foreground writer that polls the writer gate take it. */
@@ -56,6 +57,7 @@ export type CodeGraphIndexCloseoutNext =
   | 'free-disk-space'
   | 'rerun-graph-compact'
   | 'rerun-graph-compact-with-temp-dir-on-another-volume'
+  | 'run-graph-compact'
   | 'rerun-graph-index'
   | 'retry-when-idle';
 
@@ -101,6 +103,8 @@ export const closeOutCodeGraphIndexStorage = Effect.fn('codeGraph.closeOutIndexS
   let retiredSnapshots = 0;
   let rowsDeleted = 0;
   let idlePages = 0;
+  // True while the last page deleted retired-snapshot rows; such a backlog drains far faster in `graph compact`.
+  let retiredBacklog = false;
   let deferredSince: number | undefined;
   const started = yield* millisecondsNow;
   const deadline = started + CODE_GRAPH_INDEX_CLOSEOUT_MAINTENANCE_BUDGET_MILLISECONDS;
@@ -155,6 +159,7 @@ export const closeOutCodeGraphIndexStorage = Effect.fn('codeGraph.closeOutIndexS
       continue;
     }
     deferredSince = undefined;
+    retiredBacklog = result.cleanup === 'retired-snapshot';
     maintenancePages += 1;
     retiredSnapshots += result.retiredSnapshots;
     rowsDeleted += result.rowsDeleted;
@@ -172,14 +177,27 @@ export const closeOutCodeGraphIndexStorage = Effect.fn('codeGraph.closeOutIndexS
       break;
     }
   }
-  const compaction = yield* compactCodeGraphStorage(input.threadnoteHome, input.checkoutId, {dryRun: false}).pipe(
+  const outcome = yield* compactCodeGraphStorage(input.threadnoteHome, input.checkoutId, {dryRun: false}).pipe(
     Effect.map(summary => compactionOutcome(summary)),
     recoverCauseExceptInterruption(cause => codeGraphIndexCloseoutCompactionFailure(Cause.squash(cause))),
   );
+  const backlogRemains = maintenanceRemaining && retiredBacklog;
+  // The space check sized VACUUM with the retired rows still in place; `graph compact` deletes them first.
+  const compaction =
+    backlogRemains && outcome.compactionReason === 'insufficient-disk-space'
+      ? {...outcome, compactionNext: 'run-graph-compact' as const}
+      : outcome;
   return {
     ...compaction,
     ...(maintenanceFailure === undefined ? {} : {maintenanceFailure}),
-    ...(maintenanceRemaining ? {maintenanceNext: maintenanceNext(maintenanceStop, maintenanceFailure)} : {}),
+    ...(maintenanceRemaining
+      ? {
+          maintenanceNext:
+            backlogRemains && maintenanceStop === 'time-budget'
+              ? ('run-graph-compact' as const)
+              : maintenanceNext(maintenanceStop, maintenanceFailure),
+        }
+      : {}),
     maintenancePages,
     maintenanceRemaining,
     maintenanceStop,

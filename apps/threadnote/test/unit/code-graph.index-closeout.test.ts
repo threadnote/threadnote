@@ -8,6 +8,7 @@ import {
   closeOutCodeGraphIndexStorage,
   codeGraphIndexCloseoutCompactionFailure,
   CODE_GRAPH_INDEX_CLOSEOUT_DEFERRAL_WAIT_MILLISECONDS,
+  CODE_GRAPH_INDEX_CLOSEOUT_MAINTENANCE_BUDGET_MILLISECONDS,
 } from '@threadnote/graph/maintenance/index_closeout';
 import {CodeGraphCompactionSpaceError} from '@threadnote/graph/storage';
 import {type CodeGraphRoutineMaintenanceResult} from '@threadnote/graph/store/models';
@@ -88,6 +89,7 @@ describe('index closeout stop reasons', () => {
 
   const closeOutWith = (
     pages: ReadonlyArray<Effect.Effect<CodeGraphRoutineMaintenanceResult, CodeGraphStoreBusyError>>,
+    advanceMilliseconds = CODE_GRAPH_INDEX_CLOSEOUT_DEFERRAL_WAIT_MILLISECONDS + 1_000,
   ) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -104,7 +106,7 @@ describe('index closeout stop reasons', () => {
         worktreeId: WORKTREE_ID,
       }).pipe(Effect.provideService(CodeGraphStore, scripted), Effect.forkChild);
       // Deferrals pause between attempts; move the test clock past the deferral wait in one step.
-      yield* TestClock.adjust(CODE_GRAPH_INDEX_CLOSEOUT_DEFERRAL_WAIT_MILLISECONDS + 1_000);
+      yield* TestClock.adjust(advanceMilliseconds);
       return {closeout: yield* Fiber.join(fiber), calls: call};
     }).pipe(Effect.scoped, provideTestLayer(ApplicationLayer));
 
@@ -167,6 +169,23 @@ describe('index closeout stop reasons', () => {
         maintenanceRemaining: true,
         maintenanceStop: 'maintenance-error',
         rowsDeleted: 5_000,
+      });
+    }),
+  );
+
+  effectIt.effect('names graph compact when the time budget ends with retired rows left', () =>
+    Effect.gen(function* () {
+      const slowPage = Effect.sleep(CODE_GRAPH_INDEX_CLOSEOUT_MAINTENANCE_BUDGET_MILLISECONDS).pipe(
+        Effect.as(completed(5_000, true)),
+      );
+      const {closeout} = yield* closeOutWith(
+        [slowPage, slowPage],
+        2 * CODE_GRAPH_INDEX_CLOSEOUT_MAINTENANCE_BUDGET_MILLISECONDS,
+      );
+      expect(closeout).toMatchObject({
+        maintenanceNext: 'run-graph-compact',
+        maintenanceRemaining: true,
+        maintenanceStop: 'time-budget',
       });
     }),
   );

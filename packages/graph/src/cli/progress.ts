@@ -139,8 +139,12 @@ export function formatCodeGraphPurgeProgressLine(progress: CodeGraphCliPurgeProg
   return `${prefix} · ${purgePhaseLabel(progress.phase)}${checkout}${files}`;
 }
 
-export function formatCodeGraphCompactProgressLine(phase: 'inspecting' | 'waiting-builders' | 'compacting'): string {
+export function formatCodeGraphCompactProgressLine(
+  phase: 'inspecting' | 'waiting-builders' | 'draining-retired' | 'compacting',
+): string {
   switch (phase) {
+    case 'draining-retired':
+      return 'Compacting · deleting retired snapshots';
     case 'inspecting':
       return 'Compacting · inspecting storage';
     case 'waiting-builders':
