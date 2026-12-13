@@ -19,7 +19,6 @@ import {codeGraphLayout} from '@threadnote/graph/layout';
 import {
   CODE_GRAPH_CONTRACT_BYTES_PER_TOKEN,
   CODE_GRAPH_CONTRACT_MAXIMUM_TOKENS,
-  locateCodeGraphCallExpression,
   readCodeGraphContractEvidence,
   type CodeGraphContractEvidence,
   renderCodeGraphContractEvidence,
@@ -79,8 +78,8 @@ const dependencies = Layer.mergeAll(
 type Files = Readonly<Record<string, string>>;
 type ContractOptions = Omit<
   Parameters<typeof readCodeGraphContractEvidence>[0],
-  'databasePath' | 'identity' | 'layout' | 'snapshot' | 'store' | 'threadnoteHome'
->;
+  'databasePath' | 'identity' | 'layout' | 'selector' | 'snapshot' | 'store' | 'threadnoteHome'
+> & {readonly path?: string; readonly query?: string; readonly symbol?: string};
 
 /** Index a committed fixture repository with vectors off, then run `use` with a contract reader over it. */
 const withIndexedFixture = <A, E>(
@@ -128,9 +127,15 @@ const withIndexedFixture = <A, E>(
             const summary = yield* indexer.index({cwd, threadnoteHome: home, sourceOnly: true, vectorPolicy: 'off'});
             const layout = codeGraphLayout(path, home, summary.identity.checkoutId, summary.identity.worktreeId);
             return yield* use({
-              contract: options =>
+              contract: ({path: file, query, symbol, ...options}) =>
                 readCodeGraphContractEvidence({
                   ...options,
+                  selector:
+                    file !== undefined
+                      ? {kind: 'file', value: file}
+                      : query !== undefined
+                        ? {kind: 'query', value: query}
+                        : {kind: 'symbol', value: symbol ?? ''},
                   databasePath: layout.databasePath,
                   identity: summary.identity,
                   layout,
@@ -223,36 +228,6 @@ const argumentScenarios = (items: readonly (Scenario & {readonly argument: RegEx
   items;
 const languageScenarios = (items: readonly (Scenario & {readonly text: string})[]) => items;
 
-const locateEveryLanguage = Effect.gen(function* () {
-  const cases = [
-    {path: 'a.ts', content: 'const x = run(first, {b: 2});\n', span: [1, 11, 1, 29], text: 'run(first, {b: 2})'},
-    {path: 'a.js', content: 'const x = new Session(token);\n', span: [1, 11, 1, 29], text: 'new Session(token)'},
-    {path: 'a.py', content: 'x = run(first,\n  b=2)\n', span: [1, 5, 1, 8], text: 'run(first,\n  b=2)'},
-    {
-      path: 'a.go',
-      content: 'package a\n\nfunc f() { Run(first, 2) }\n',
-      span: [3, 12, 3, 15],
-      text: 'Run(first, 2)',
-    },
-    {
-      path: 'a.rs',
-      content: 'fn f() { store::run(&first, 2); }\n',
-      span: [1, 10, 1, 20],
-      text: 'store::run(&first, 2)',
-    },
-  ] as const;
-  for (const testCase of cases) {
-    const [line, column, endLine, endColumn] = testCase.span;
-    const text = yield* locateCodeGraphCallExpression(testCase.path, testCase.content, {
-      line,
-      column,
-      endLine,
-      endColumn,
-    });
-    expect(text, testCase.path).toBe(testCase.text);
-  }
-});
-
 effectIt.layer(citationPlatformLayer)(it => {
   describe('contract evidence', () => {
     for (const fixture of argumentScenarios([
@@ -298,20 +273,13 @@ effectIt.layer(citationPlatformLayer)(it => {
               expect(multiLine?.endLine).toBe((multiLine?.startLine ?? 0) + 3);
               expect(evidence.symbolVectors).toBe('absent');
               expect(evidence.mayHaveUnresolvedCalls).toBe(false);
-              expect(renderCodeGraphContractEvidence(evidence)).toContain('Callers: 6 resolved call sites');
+              const rendered = renderCodeGraphContractEvidence(evidence);
+              expect(rendered).toContain('Callers: 6 resolved call sites');
+              expect(rendered).toContain('symbolVectors: absent');
             }),
           ),
         60_000,
       );
-
-    it.effect('returns the whole call expression in every qualified language, also for callee-only spans', () =>
-      Effect.scoped(
-        Effect.gen(function* () {
-          const treeSitter = yield* Layer.build(TreeSitterRuntime.layer);
-          return yield* locateEveryLanguage.pipe(Effect.provideContext(treeSitter));
-        }),
-      ),
-    );
 
     for (const fixture of languageScenarios([
       {
@@ -388,6 +356,23 @@ effectIt.layer(citationPlatformLayer)(it => {
             );
             expect(rendered).toContain('Callers: 300 resolved call sites');
             expect(rendered).toContain('40 referencing sites');
+            const json = yield* contract({symbol: 'restore_session', output: 'json', maximumTokens: 600});
+            expect(new TextEncoder().encode(JSON.stringify(json)).byteLength).toBeLessThanOrEqual(
+              600 * CODE_GRAPH_CONTRACT_BYTES_PER_TOKEN,
+            );
+            expect(json.callers.omitted).toBe(300 - json.callers.sites.length);
+            const long = yield* contract({
+              symbol: EffectString.repeat(5_000)('x'),
+              maximumTokens: 800,
+              notes: ['Graph snapshot is not HEAD.'],
+              output: 'text-and-json',
+            });
+            const longBytes =
+              new TextEncoder().encode(renderCodeGraphContractEvidence(long)).byteLength +
+              new TextEncoder().encode(JSON.stringify(long)).byteLength;
+            expect(longBytes).toBeLessThanOrEqual(800 * CODE_GRAPH_CONTRACT_BYTES_PER_TOKEN);
+            expect(long.selector.value.length).toBeLessThan(300);
+            expect(long.warnings[0]).toBe('Graph snapshot is not HEAD.');
           }),
         );
       },
@@ -449,21 +434,27 @@ effectIt.layer(citationPlatformLayer)(it => {
     );
 
     it.effect(
-      'flags exported workspace package symbols because package importers may be unlinked',
+      'flags indirect importers only for a re-exported target or a package entry file',
       () =>
         withIndexedFixture(
           {
-            'package.json': '{"name": "@fixture/session", "exports": {"./session": "./src/session.ts"}}\n',
+            'package.json': '{"name": "@fixture/session", "exports": {".": "./src/index.ts"}}\n',
             'src/session.ts': SESSION_TS,
-            'src/index.ts': "export {restoreSession} from './session';\n",
-            'src/callers.ts': CALLERS_TS,
+            'src/index.ts':
+              "export {restoreSession} from './session';\nexport function entryPoint(): string {\n  return 'e';\n}\n",
+            'src/internal.ts': 'export function internalHelper(): number {\n  return 1;\n}\n',
+            'src/callers.ts': `${CALLERS_TS}import {internalHelper} from './internal';\nexport const h = internalHelper();\n`,
           },
           ({contract}) =>
             Effect.gen(function* () {
-              const evidence = yield* contract({symbol: 'src/session.ts#restoreSession'});
-              expect(evidence.callers.total).toBe(6);
-              expect(evidence.mayHaveUnresolvedCalls).toBe(true);
-              expect(evidence.unresolvedReasons).toEqual(['package-export', 'reexported']);
+              const reexported = yield* contract({symbol: 'src/session.ts#restoreSession'});
+              expect(reexported.callers.total).toBe(6);
+              expect(reexported.unresolvedReasons).toEqual(['indirect-import']);
+              const entry = yield* contract({symbol: 'src/index.ts#entryPoint'});
+              expect(entry.unresolvedReasons).toEqual(['indirect-import']);
+              const internal = yield* contract({symbol: 'src/internal.ts#internalHelper'});
+              expect(internal.callers.total).toBe(1);
+              expect(internal.mayHaveUnresolvedCalls).toBe(false);
             }),
         ),
       60_000,
@@ -477,12 +468,21 @@ effectIt.layer(citationPlatformLayer)(it => {
             'src/session.ts': SESSION_TS,
             'src/session.test.ts':
               "import {restoreSession} from './session';\n\ndescribe('session', () => {\n  it('restores a session', () => {\n    expect(restoreSession('t')).toBe('t');\n  });\n});\n",
+            'src/each.test.ts':
+              "import {restoreSession} from './session';\n\nit.each([['u']])('restores each', token => {\n  expect(restoreSession(token)).toBe(token);\n});\n",
           },
           ({contract}) =>
             Effect.gen(function* () {
               const evidence = yield* contract({symbol: 'restoreSession'});
               expect(evidence.callers.total).toBe(0);
               expect(evidence.tests.entries).toEqual([
+                {
+                  path: 'src/each.test.ts',
+                  line: 4,
+                  declaration: `it.each([['u']])("restores each")`,
+                  text: 'expect(restoreSession(token)).toBe(token);',
+                  label: 'structural',
+                },
                 {
                   path: 'src/session.test.ts',
                   line: 5,
@@ -497,22 +497,7 @@ effectIt.layer(citationPlatformLayer)(it => {
     );
 
     it.effect(
-      'returns complete evidence without symbol vectors and states that they are absent',
-      () =>
-        withIndexedFixture({'session.py': SESSION_PY, 'callers.py': CALLERS_PY}, ({contract}) =>
-          Effect.gen(function* () {
-            const evidence = yield* contract({symbol: 'restore_session'});
-            expect(evidence.symbolVectors).toBe('absent');
-            expect(evidence.callers.total).toBe(6);
-            expect(EffectArray.every(evidence.callers.sites, site => site.text !== undefined)).toBe(true);
-            expect(renderCodeGraphContractEvidence(evidence)).toContain('symbolVectors: absent');
-          }),
-        ),
-      60_000,
-    );
-
-    it.effect(
-      'reads call sites of the declarations in a file and flags a dynamic call',
+      'reads call sites of the declarations in a file and flags a value use in a file with no direct call',
       () =>
         withIndexedFixture(
           {
@@ -520,7 +505,7 @@ effectIt.layer(citationPlatformLayer)(it => {
             'app.py':
               'from session import end_session, restore_session\n\ndef run(token):\n    end_session(token)\n    return restore_session(token)\n',
             'dynamic.py':
-              'from session import restore_session\n\nHANDLERS = {"restore": restore_session}\n\ndef dispatch(name, token):\n    restore_session(token)\n    return HANDLERS[name](token)\n',
+              'from session import restore_session\n\nHANDLERS = {"restore": restore_session}\n\ndef dispatch(name, token):\n    return HANDLERS[name](token)\n',
           },
           ({contract}) =>
             Effect.gen(function* () {
@@ -537,9 +522,16 @@ effectIt.layer(citationPlatformLayer)(it => {
                   EffectArray.map(evidence.callers.sites, site => site.text ?? ''),
                   Order.String,
                 ),
-              ).toEqual(['end_session(token)', 'restore_session(token)', 'restore_session(token)']);
+              ).toEqual(['end_session(token)', 'restore_session(token)']);
               expect(evidence.mayHaveUnresolvedCalls).toBe(true);
-              expect(evidence.unresolvedReasons).toContain('value-reference');
+              expect(evidence.unresolvedReasons).toEqual(['value-reference']);
+              const asQuery = yield* contract({query: 'session.py'});
+              expect(asQuery.selector).toEqual({kind: 'file', value: 'session.py'});
+              const dotted = yield* contract({query: 'end_session'});
+              expect(dotted.selector.kind).toBe('symbol');
+              expect(dotted.unresolvedReasons).toEqual([]);
+              const unindexed = yield* contract({query: 'session.restore'});
+              expect(unindexed.selector).toEqual({kind: 'symbol', value: 'session.restore'});
             }),
         ),
       60_000,

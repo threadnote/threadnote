@@ -287,6 +287,9 @@ describe('registered analyze_code_graph snapshot resolution', () => {
         [{operation: 'node', nodeId: ' '}, 'operation=node requires nodeId'],
         [{operation: 'path', from: 'value'}, 'operation=path requires from and to'],
         [{operation: 'explain'}, 'operation=explain requires symbol or query'],
+        [{operation: 'contract', symbol: 'run', nodeId: 'cgr_x', edgeLimit: 3}, 'omit edgeLimit, nodeId'],
+        [{operation: 'contract'}, 'operation=contract requires symbol, or query'],
+        [{operation: 'contract', symbol: 'run', budgetTokens: 100}, 'budgetTokens must be an integer from'],
       ] as const) {
         const result = yield* harness.invokeInspect({callerCwd: ready.identity.repoRoot, ...input});
         expect(result.isError).toBe(true);

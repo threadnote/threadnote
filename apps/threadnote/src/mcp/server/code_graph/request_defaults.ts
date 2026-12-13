@@ -3,7 +3,7 @@ import {CODE_GRAPH_BOUNDED_TOPOLOGY_BUDGET} from '@threadnote/graph/analysis/con
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
 
-type CodeGraphMcpOperation = 'explain' | 'impact' | 'neighbors' | 'node' | 'path' | 'query' | 'topology';
+type CodeGraphMcpOperation = 'contract' | 'explain' | 'impact' | 'neighbors' | 'node' | 'path' | 'query' | 'topology';
 
 const MCP_CODE_GRAPH_DEFAULT_NODE_LIMIT = 20;
 const MCP_CODE_GRAPH_DEFAULT_EDGE_LIMIT = 40;

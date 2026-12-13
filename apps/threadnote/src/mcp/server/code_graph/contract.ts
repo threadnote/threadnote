@@ -1,59 +1,109 @@
-import {Effect, Path} from 'effect';
+import {Array as EffectArray, Effect, Option, Path} from 'effect';
 import * as EffectString from 'effect/String';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {CODE_GRAPH_CONTRACT_MAXIMUM_TOKENS} from '@threadnote/graph/query/contract_evidence';
+import {resolveCodeGraphScopeRoute} from '@threadnote/graph/scope/routing';
+import {CodeGraphWatcher} from '@threadnote/graph/watcher';
 import {readCodeGraphContract} from '../../../code_graph/commands/contract.js';
+import {MCP_CODE_GRAPH_MINIMUM_ESTIMATED_TOKENS} from '../../code_graph_projection.js';
 import {argumentError, mcpErrorResult} from '../common.js';
+import {codeGraphRefreshBlocksReadyInspection} from './ready_read.js';
 
 const trimmed = (value: string | undefined) => (value === undefined ? '' : EffectString.trim(value));
 
 /**
- * inspect_code_graph operation=contract: `symbol` names a symbol or path#symbol; `query` names a repository file, or a
- * symbol when it has no file extension. The read uses the ready local graph and never starts indexing.
+ * inspect_code_graph operation=contract: `symbol` names a symbol or path#symbol; `query` names an indexed repository
+ * file or a symbol. The read uses a compatible ready local graph in the project scope and never starts indexing.
  */
 export function codeGraphContractMcpResult(
   config: RuntimeConfig,
   input: {
     readonly callerCwd: string;
     readonly budgetTokens?: number;
+    readonly executionBudgetMilliseconds: number;
+    readonly project?: string;
     readonly query?: string;
     readonly responseFormat?: 'agent' | 'dual' | 'text';
     readonly symbol?: string;
-    readonly unsupported: boolean;
+    /** Names of the given parameters that operation=contract does not use. */
+    readonly unsupported: readonly string[];
   },
 ) {
-  if (input.unsupported)
+  if (input.unsupported.length > 0)
     return Effect.succeed(
       argumentError(
-        'inspect_code_graph operation=contract reads the local checkout: give callerCwd with symbol or query (a file path); omit workset, cursor, output and base.',
+        `inspect_code_graph operation=contract uses callerCwd, symbol or query, project, budgetTokens and responseFormat; omit ${EffectArray.join(input.unsupported, ', ')}.`,
       ),
     );
   const symbol = trimmed(input.symbol);
   const query = trimmed(input.query);
-  const fileQuery = query !== '' && !EffectString.includes('#')(query) && /\.[A-Za-z0-9]+$/u.test(query);
   if (symbol === '' && query === '')
     return Effect.succeed(
       argumentError('inspect_code_graph operation=contract requires symbol, or query with a repository file path.'),
     );
+  if (
+    input.budgetTokens !== undefined &&
+    (input.budgetTokens < MCP_CODE_GRAPH_MINIMUM_ESTIMATED_TOKENS ||
+      input.budgetTokens > CODE_GRAPH_CONTRACT_MAXIMUM_TOKENS)
+  )
+    return Effect.succeed(
+      argumentError(
+        `Local inspect_code_graph budgetTokens must be an integer from ${MCP_CODE_GRAPH_MINIMUM_ESTIMATED_TOKENS} to ${CODE_GRAPH_CONTRACT_MAXIMUM_TOKENS}.`,
+      ),
+    );
+  const output = input.responseFormat === 'text' ? 'json' : input.responseFormat === 'dual' ? 'text-and-json' : 'text';
   return Effect.gen(function* () {
     const path = yield* Path.Path;
     if (!path.isAbsolute(input.callerCwd))
       return argumentError('inspect_code_graph callerCwd must be an absolute workspace path.');
-    return yield* readCodeGraphContract(config, {
+    const project = trimmed(input.project) || undefined;
+    const route = yield* resolveCodeGraphScopeRoute(config.manifestPath, input.callerCwd, project);
+    const watcher = yield* CodeGraphWatcher;
+    const read = yield* readCodeGraphContract(config, {
       cwd: input.callerCwd,
+      output,
+      selector: symbol === '' ? {kind: 'query', value: query} : {kind: 'symbol', value: symbol},
       ...(input.budgetTokens === undefined ? {} : {maximumTokens: input.budgetTokens}),
-      ...(symbol !== '' ? {symbol} : fileQuery ? {path: query} : {symbol: query}),
-    }).pipe(
-      Effect.map(read => {
-        if ('unavailable' in read) return {content: [{type: 'text' as const, text: read.unavailable}]};
-        if (input.responseFormat === 'text')
-          return {content: [{type: 'text' as const, text: JSON.stringify(read.evidence)}]};
-        if (input.responseFormat === 'dual')
-          return {
-            content: [{type: 'text' as const, text: read.text}],
-            structuredContent: {...read.evidence},
-          };
-        return {content: [{type: 'text' as const, text: read.text}]};
-      }),
-    );
-  }).pipe(Effect.catch(error => Effect.succeed(mcpErrorResult(error))));
+      ...(project === undefined ? {} : {project}),
+      // A refresh that must reconnect the runtime blocks every ready read, as it does for the other operations.
+      beforeRead: identity =>
+        watcher
+          .cachedStatus(identity.worktreeId, {
+            cwd: identity.repoRoot,
+            threadnoteHome: config.agentContextHome,
+            ...(route.state === 'selected' ? {project: route.project} : {}),
+          })
+          .pipe(
+            Effect.map(status =>
+              codeGraphRefreshBlocksReadyInspection(
+                {readySnapshot: true, stale: false},
+                Option.getOrUndefined(status),
+                true,
+              )
+                ? 'The code graph refresh needs the Threadnote runtime to reconnect before contract evidence can be read. Restart the MCP client, then retry.'
+                : undefined,
+            ),
+          ),
+    });
+    if ('unavailable' in read) return {content: [{type: 'text' as const, text: read.unavailable}]};
+    if (output === 'json') return {content: [{type: 'text' as const, text: JSON.stringify(read.evidence)}]};
+    if (output === 'text-and-json')
+      return {content: [{type: 'text' as const, text: read.text}], structuredContent: {...read.evidence}};
+    return {content: [{type: 'text' as const, text: read.text}]};
+  }).pipe(
+    Effect.timeoutOrElse({
+      duration: input.executionBudgetMilliseconds,
+      orElse: () =>
+        Effect.succeed({
+          content: [
+            {
+              type: 'text' as const,
+              text: 'Contract evidence did not finish within the request deadline. Retry, or name one symbol with path#symbol.',
+            },
+          ],
+          isError: true,
+        }),
+    }),
+    Effect.catch(error => Effect.succeed(mcpErrorResult(error))),
+  );
 }

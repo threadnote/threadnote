@@ -1,4 +1,4 @@
-import {Array as EffectArray} from 'effect';
+import {Array as EffectArray, Record as EffectRecord} from 'effect';
 import {
   codeGraphAnalysisReadMetadata,
   codeGraphAnalysisReadStateResponse,
@@ -377,15 +377,6 @@ export function registerCodeGraphTool(
           'inspect_code_graph requires operation. Example: {"operation":"query","callerCwd":"/workspace/project","query":"exclusive file lock"}',
         );
       }
-      if (operation === 'contract')
-        return codeGraphContractMcpResult(config, {
-          budgetTokens,
-          callerCwd: checkedCwd.value,
-          query,
-          responseFormat,
-          symbol,
-          unsupported: EffectArray.some([workset, cursor, output, base], value => value !== undefined),
-        });
       const mermaid = output === 'mermaid';
       const effectiveRequest = codeGraphMcpRequestDefaults(operation, {
         budgetTokens,
@@ -393,6 +384,36 @@ export function registerCodeGraphTool(
         nodeLimit,
         workset,
       });
+      if (operation === 'contract') {
+        const unsupported = {
+          base,
+          cursor,
+          depth,
+          diagramType,
+          direction,
+          edgeLimit,
+          from,
+          includeHeuristic,
+          includeModelAssociations,
+          nodeId,
+          nodeLimit,
+          output,
+          package: packageName,
+          relationTypes,
+          to,
+          workset,
+        };
+        return codeGraphContractMcpResult(config, {
+          budgetTokens: effectiveRequest.budgetTokens,
+          callerCwd: checkedCwd.value,
+          executionBudgetMilliseconds: requestExecutionBudget,
+          project,
+          query,
+          responseFormat,
+          symbol,
+          unsupported: EffectArray.filter(EffectRecord.keys(unsupported), key => unsupported[key] !== undefined),
+        });
+      }
       const queryTelemetry = makeCodeGraphQueryAnonymousTelemetryReporter({
         requestKind: codeGraphInspectAnonymousTelemetryRequestKind(operation),
         requestScope: Effect2.pipe(workset, effectOptionalString =>
