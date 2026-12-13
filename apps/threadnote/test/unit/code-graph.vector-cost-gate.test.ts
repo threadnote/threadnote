@@ -1,6 +1,19 @@
 import {it as effectIt} from '@effect/vitest';
-import {Effect} from 'effect';
+import {Effect, FileSystem, Path} from 'effect';
+import * as EffectString from 'effect/String';
+import * as SqlClient from 'effect/sql/SqlClient';
+import {TestClock} from 'effect/testing';
 import {describe, expect, it} from 'vitest';
+import {codeGraphLayout} from '@threadnote/graph/layout';
+import {CodeGraphStore} from '@threadnote/graph/store';
+import type {CodeGraphIndexSummary, CodeGraphSnapshot, RepositoryIdentity} from '@threadnote/graph/types';
+import {CODE_GRAPH_VECTORS_DECLINED_REASON, readCodeGraphEmbeddingDemandLane} from '@threadnote/graph/vector/demand';
+import {applyCodeGraphVectorChoice} from '@threadnote/graph/vector/worker';
+import {SystemInfo} from '@threadnote/platform/system';
+import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {codeGraphIndexVectorOutcome} from '@threadnote/threadnote/code_graph/commands/index_vectors';
+import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
+import {provideTestLayer} from '../helpers/effect-layer.js';
 import {
   decideSymbolVectorGate,
   estimateSymbolVectorCost,
@@ -97,5 +110,85 @@ describe('large repository symbol vector gate', () => {
       }
       expect((yield* gate(true, {interactive: true, request: 'wait', semantic})).outcome.kind).toBe('unchanged');
     }),
+  );
+});
+
+describe('--wait-vectors and a recorded decline', () => {
+  effectIt.effect('an isolated builder child keeps the decline; a plain CLI run clears it', () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const store = yield* CodeGraphStore;
+        const baseSystem = yield* SystemInfo;
+        const home = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-wait-vectors-decline-'});
+        const identity: RepositoryIdentity = {
+          caseMode: 'sensitive',
+          checkoutId: EffectString.repeat(64)('d'),
+          displayName: 'fixture',
+          gitCommonDirectory: path.join(home, '.git'),
+          headCommit: EffectString.repeat(40)('b'),
+          objectFormat: 'sha1',
+          repoRoot: home,
+          repositoryId: EffectString.repeat(64)('a'),
+          worktreeId: EffectString.repeat(64)('c'),
+        };
+        const snapshot: CodeGraphSnapshot = {
+          id: 'cgsn_' + EffectString.repeat(40)('e'),
+          repositoryId: identity.repositoryId,
+          worktreeId: identity.worktreeId,
+          commit: identity.headCommit,
+          extractorSet: 'fixture',
+          dirty: false,
+          fileCount: 0,
+          symbolCount: 0,
+          edgeCount: 0,
+          state: 'ready',
+          completedAt: '2026-11-01T00:00:00.000Z',
+        };
+        const layout = codeGraphLayout(path, home, identity.checkoutId, identity.worktreeId);
+        yield* store.activate(layout.databasePath, identity, snapshot, [], [], [], []);
+        yield* store.promote(layout.databasePath, identity, snapshot.id);
+        expect(yield* applyCodeGraphVectorChoice({threadnoteHome: home, layout, choice: 'decline'})).toBe(true);
+        const config: RuntimeConfig = {
+          account: 'local',
+          agentContextHome: home,
+          agentId: 'threadnote',
+          manifestPath: path.join(home, 'manifest.yaml'),
+          user: 'tester',
+        };
+        const indexed: CodeGraphIndexSummary = {
+          diagnostics: [],
+          durationMs: 1,
+          identity,
+          reusedFiles: 0,
+          skippedFiles: 0,
+          semantic: {state: 'ready', snapshotId: snapshot.id},
+          snapshot,
+        };
+        const waitVectors = (environment: Record<string, string>) =>
+          codeGraphIndexVectorOutcome(config, {
+            indexed,
+            vectorRequest: 'wait',
+            vectorPolicy: 'wait',
+            json: true,
+            log: () => Effect.void,
+          }).pipe(Effect.provideService(SystemInfo, SystemInfo.of({...baseSystem, environment: () => environment})));
+        const lane = store.withSession(
+          layout.databasePath,
+          Effect.gen(function* () {
+            return yield* readCodeGraphEmbeddingDemandLane(yield* SqlClient.SqlClient, {
+              worktreeId: identity.worktreeId,
+            });
+          }),
+          {readOnly: true},
+        );
+
+        yield* waitVectors({THREADNOTE_CODE_GRAPH_ISOLATED_BUILDER: '1'});
+        expect((yield* lane)?.reason).toBe(CODE_GRAPH_VECTORS_DECLINED_REASON);
+        yield* waitVectors({});
+        expect(yield* lane).toBeUndefined();
+      }),
+    ).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
   );
 });

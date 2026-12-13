@@ -205,7 +205,8 @@ export const codeGraphIndexVectorOutcome = Effect.fn('codeGraph.command.indexVec
       ...(indexed.semantic === undefined ? {} : {semantic: indexed.semantic}),
       interactive: !input.json && system.stdinIsTTY && system.stdoutIsTTY,
       dimensions:
-        indexed.snapshot.symbolCount >= LARGE_REPOSITORY_SYMBOL_THRESHOLD
+        indexed.snapshot.symbolCount >= LARGE_REPOSITORY_SYMBOL_THRESHOLD ||
+        indexed.semantic?.reason === CODE_GRAPH_VECTORS_DECLINED_REASON
           ? yield* selectedGraphEmbeddingDimensions(config)
           : undefined,
     }),

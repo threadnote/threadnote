@@ -99,7 +99,7 @@ export const runSymbolVectorGate = <RAsk, RChoose, RLog>(
     /** Asks the person; true builds symbol vectors. Called only on an interactive terminal. */
     readonly ask: (question: string) => Effect.Effect<boolean, unknown, RAsk>;
     /** Persists the choice for the view; false when it could not be recorded. */
-    readonly choose: (choice: 'decline' | 'request') => Effect.Effect<boolean, unknown, RChoose>;
+    readonly choose: (choice: 'decline' | 'request') => Effect.Effect<boolean, never, RChoose>;
     readonly log: (line: string) => Effect.Effect<void, never, RLog>;
   },
 ): Effect.Effect<SymbolVectorGateOutcome, never, RAsk | RChoose | RLog> =>
@@ -113,9 +113,9 @@ export const runSymbolVectorGate = <RAsk, RChoose, RLog>(
       decision.kind === 'ask' &&
       (yield* dependencies.ask(SYMBOL_VECTOR_GATE_QUESTION).pipe(Effect.orElseSucceed(() => false)));
     if (accepted) {
-      const requested = yield* dependencies.choose('request').pipe(Effect.orElseSucceed(() => false));
+      const requested = yield* dependencies.choose('request');
       return {kind: 'accepted', estimate, requested};
     }
-    yield* dependencies.choose('decline').pipe(Effect.ignore);
+    yield* dependencies.choose('decline');
     return {kind: 'declined', estimate};
   });

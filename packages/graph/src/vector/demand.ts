@@ -351,10 +351,17 @@ export const requestCodeGraphEmbeddingDemandSql = Effect.fn('codeGraph.requestEm
   sql: SqlClient.SqlClient,
   lane: CodeGraphEmbeddingDemandLaneIdentity,
 ) {
+  yield* requireDemandSchema(sql, true);
   const target = yield* activeTarget(sql, lane);
   if (target === undefined) return false;
-  yield* clearCodeGraphEmbeddingDemandDeclineSql(sql, lane);
-  yield* enqueueCodeGraphEmbeddingDemandSql(sql, {...lane, ...target});
+  const previous = yield* readLane(sql, lane);
+  // A cancelled lane (declined or cancelled for another reason) counts as absent, so the request revives it.
+  const next = enqueueCodeGraphEmbeddingDemandLane(previous?.state === 'cancelled' ? undefined : previous, {
+    ...target,
+    worktreeId: lane.worktreeId,
+    scopeId: scopeOf(lane),
+  });
+  if (next !== previous) yield* writeLane(sql, next);
   return true;
 });
 export const readCodeGraphEmbeddingDemandPage = Effect.fn('codeGraph.readEmbeddingDemandPage')(function* (

@@ -127,6 +127,24 @@ effectIt.layer(declineDependencies)(it => {
       yield* write(sql => declineCodeGraphEmbeddingDemandSql(sql, lane));
       expect(yield* write(sql => requestCodeGraphEmbeddingDemandSql(sql, lane))).toBe(true);
       expect(yield* readLane).toMatchObject({state: 'queued', snapshotId: rebuilt.id});
+
+      // A lane cancelled for another reason on the active target is revived and claimable too.
+      yield* write(sql =>
+        sql.unsafe(`UPDATE embedding_demand SET state='cancelled', reason='superseded' WHERE worktree_id=?`, [
+          identity.worktreeId,
+        ]),
+      );
+      expect(yield* write(sql => requestCodeGraphEmbeddingDemandSql(sql, lane))).toBe(true);
+      expect(yield* readLane).toMatchObject({state: 'queued', snapshotId: rebuilt.id});
+      const revived = yield* write(sql =>
+        claimCodeGraphEmbeddingDemand(sql, {
+          ...lane,
+          now: 1,
+          owner: {token: 'worker', processId: 123, processStartIdentity: 'instance'},
+          model: {id: 'test', sha256: EffectString.repeat(64)('f'), dimensions: 2, templateVersion: 1},
+        }),
+      );
+      expect(revived?.snapshotId).toBe(rebuilt.id);
     }).pipe(TestClock.withLive),
   );
 });
