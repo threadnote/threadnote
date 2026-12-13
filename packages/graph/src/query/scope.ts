@@ -73,6 +73,41 @@ export function codeGraphProjectScopeDisclosure(project: string): string {
   return `Results cover the selected project graph (${project}); absence does not establish repository-wide absence.`;
 }
 
+const OUTSIDE_SCOPE_WARNING_PREFIX = 'Code ref outside graph scope ';
+
+/** Names code refs that the selected scope does not cover and how to widen the scope. */
+export function codeGraphOutsideScopeWarning(
+  paths: readonly string[],
+  project: string,
+  roots: readonly string[],
+): string {
+  return `${OUTSIDE_SCOPE_WARNING_PREFIX}${project}: ${Effect2.pipe(paths, EffectArray.join(', '))}; ${codeGraphProjectWidenHint(project, roots)}.`;
+}
+
+/** Quotes a root for a copied shell command when it holds characters outside a plain path. */
+function shellWord(value: string): string {
+  return /^[A-Za-z0-9._/@+-]+$/u.test(value)
+    ? value
+    : `'${Effect2.pipe(value, EffectString.replaceAll("'", "'\\''"))}'`;
+}
+
+/** True for codeGraphOutsideScopeWarning, also after a consumer shortens it. */
+export function isCodeGraphOutsideScopeWarning(warning: string): boolean {
+  return Effect2.pipe(warning, EffectString.startsWith(OUTSIDE_SCOPE_WARNING_PREFIX));
+}
+
+/**
+ * The commands that add a folder to a graph scope. `graph scope set` replaces the roots, so the command repeats the
+ * current roots.
+ */
+export function codeGraphProjectWidenHint(project: string, roots: readonly string[]): string {
+  const current = Effect2.pipe(
+    EffectArray.map(roots, root => `--root ${shellWord(root)}`),
+    EffectArray.join(' '),
+  );
+  return `widen with \`threadnote graph scope set ${project} ${current === '' ? '' : `${current} `}--root <folder>\` and \`threadnote graph index --project ${project}\`, or select a full-repository project`;
+}
+
 /** True for the warning of codeGraphProjectScopeDisclosure, also after a consumer shortens it. */
 export function isCodeGraphProjectScopeDisclosure(warning: string): boolean {
   return Effect2.pipe(warning, EffectString.startsWith('Results cover the selected project graph ('));
@@ -323,8 +358,8 @@ export function discloseCodeGraphProjectCoverage(
             state: 'outside-project-graph' as const,
             paths: outsidePaths,
             suggestedActions: [
+              `The paths are outside graph scope ${coverage.project}; ${codeGraphProjectWidenHint(coverage.project, coverage.configuredRoots)}.`,
               'Select a project whose graph includes the requested paths.',
-              'Select a configured project with full-repository coverage.',
             ],
           },
         }),

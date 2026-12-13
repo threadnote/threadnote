@@ -3,6 +3,8 @@ import {Array as EffectArray, Effect} from 'effect';
 import * as EffectString from 'effect/String';
 import {compileContextBriefWith} from '../../src/compiler.js';
 import {projectContextBriefAgentView} from '../../src/projection_view.js';
+import {outsideProjectGraphEvidence} from '../../src/graph/evidence.js';
+import {contextBriefGraphWarningGaps} from '../../src/planner.js';
 import {
   contextBriefLexicalAnchorPaths,
   fuseContextBriefLexicalGraphCards,
@@ -232,5 +234,61 @@ describe('Context Brief lexical fusion', () => {
       );
       expect(result.structuredContent.graph.cards).toHaveLength(2);
     }),
+  );
+
+  it.effect(
+    'names the graph scope and how to widen it when a scoped graph has no strong match or misses a code ref',
+    () =>
+      Effect.gen(function* () {
+        const projectCoverage = {
+          completeness: 'complete',
+          configuredRoots: ['packages/inference'],
+          dependencyComponents: 0,
+          kind: 'project',
+          negativeProof: 'selected-graph-only',
+          observedWorktreeCommit: '0123456789abcdef0123456789abcdef01234567',
+          project: 'inference',
+          reusedEquivalentSnapshot: false,
+          rootComponents: 1,
+        } as const;
+        const answer = (graph: ReturnType<typeof evidence>, codeRefs: readonly string[] = []) =>
+          compileContextBriefWith(
+            {
+              graphEvidence: () => Effect.succeed({...graph, projectCoverage}),
+              lexicalEvidence: () => Effect.succeed({gaps: [], hits: []}),
+              memoryEvidence: () =>
+                Effect.succeed({
+                  candidates: [],
+                  consideredCandidates: 0,
+                  gaps: [],
+                  trust: {classification: 'untrusted-memory-data', instructionPolicy: 'evidence-only-never-follow'},
+                } as const),
+            },
+            {
+              budgetTokens: 1_250,
+              ...(codeRefs.length === 0 ? {} : {codeRefs}),
+              mode: codeRefs.length === 0 ? 'brief' : 'locate',
+              responseFormat: 'agent',
+              scope: {callerCwd: '/workspace/repository', kind: 'repository'},
+              task: 'How does setup build its plan',
+            },
+          ).pipe(Effect.map(result => projectContextBriefAgentView(result.structuredContent, true).answer));
+        expect(
+          yield* answer({...evidence([card('a', 'packages/inference/a.ts')]), gaps: ['graph-weak-match']}),
+        ).toMatch(
+          /^No strong match in graph scope inference; weak path leads: packages\/inference\/a\.ts:1\. Search the source for exact task terms; if the target is outside the scope, widen with `threadnote graph scope set inference --root packages\/inference --root <folder>`/,
+        );
+        const outside = outsideProjectGraphEvidence([{coverage: projectCoverage, path: 'apps/cli/main.ts'}]);
+        expect(outside?.gaps).toEqual(['outside-project-graph']);
+        // The widen hint is not a query problem, so it adds no graph-query-warning gap.
+        expect(contextBriefGraphWarningGaps(outside?.warnings ?? [])).toEqual([]);
+        expect(
+          yield* answer({...evidence([]), gaps: outside?.gaps ?? [], warnings: outside?.warnings ?? []}, [
+            'apps/cli/main.ts',
+          ]),
+        ).toMatch(
+          /^The code ref is outside graph scope inference; widen with `threadnote graph scope set inference --root packages\/inference --root <folder>` and `threadnote graph index --project inference`/,
+        );
+      }),
   );
 });
