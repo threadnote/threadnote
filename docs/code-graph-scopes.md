@@ -3,14 +3,30 @@
 In a large monorepo you usually work in one part of the repository. A scoped graph indexes only that part and the
 components it depends on. It builds faster, uses less disk, and keeps agent results in that part of the repository.
 
-## Configure a scope before setup
+## Set up with a scope
 
 `threadnote setup` builds the code graph for the working directory. If the repository has no configured scope, setup
-indexes the full repository. To index only one part, configure the scope first, then run setup or `graph index` from a
-folder in that scope:
+indexes the full repository. To index only one part, give setup the scope:
 
 ```sh
 cd /path/to/monorepo
+threadnote setup claude --graph-root src/vs/editor          # preview
+threadnote setup claude --graph-root src/vs/editor --apply
+```
+
+- `--graph-root` saves a scope and indexes only that scope. The scope name is the last folder of the first root
+  (`editor` here); give another name with `--graph-project <name>`. Repeat `--graph-root` for more roots.
+- If a project with that name already has other roots, setup stops. To replace its roots, name it with
+  `--graph-project`.
+- `--graph-project <name>` alone selects a scope that is already configured.
+- Without these flags, setup uses the scope that covers the working directory. At the repository root of a repository
+  with several scopes, setup stops before it changes anything and lists the scopes; pass `--graph-project <name>`.
+- `setup --undo` removes the manifest only if setup created it. A scope that setup added to an existing manifest
+  stays; remove it with `threadnote project delete <name> --confirm`.
+
+You can also configure a scope without setup, then index it:
+
+```sh
 threadnote graph scope set editor --root src/vs/editor
 threadnote graph scope preview editor
 threadnote graph index --project editor

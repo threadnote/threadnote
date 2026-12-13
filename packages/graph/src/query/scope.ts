@@ -65,6 +65,19 @@ export function codeGraphQueryScopeReceipt(
   };
 }
 
+/**
+ * The warning that every result of a scoped project graph carries. It repeats `projectCoverage` as text for
+ * surfaces that print warnings; consumers that read `projectCoverage` can drop it.
+ */
+export function codeGraphProjectScopeDisclosure(project: string): string {
+  return `Results cover the selected project graph (${project}); absence does not establish repository-wide absence.`;
+}
+
+/** True for the warning of codeGraphProjectScopeDisclosure, also after a consumer shortens it. */
+export function isCodeGraphProjectScopeDisclosure(warning: string): boolean {
+  return Effect2.pipe(warning, EffectString.startsWith('Results cover the selected project graph ('));
+}
+
 export function discloseCodeGraphAnalysisProjectCoverage(
   result: CodeGraphAnalysisResult,
   projectCoverage: CodeGraphProjectCoverage | undefined,
@@ -320,11 +333,7 @@ export function discloseCodeGraphProjectCoverage(
       : {}),
     warnings: [
       ...result.warnings,
-      ...(coverage.kind === 'project'
-        ? [
-            `Results cover the selected project graph (${coverage.project}); absence does not establish repository-wide absence.`,
-          ]
-        : []),
+      ...(coverage.kind === 'project' ? [codeGraphProjectScopeDisclosure(coverage.project)] : []),
       ...(partial
         ? [
             'The selected project graph has partial dependency coverage and cannot provide authoritative negative proof.',
