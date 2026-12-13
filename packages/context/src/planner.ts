@@ -73,14 +73,13 @@ export function planContextBrief(input: ContextBriefRequestV1 | unknown): Contex
       mode: request.mode,
       query: request.task,
       scope: request.scope,
-      sourceMaximumBytes:
-        detail === 'source'
-          ? Math.floor(
-              request.budgetTokens *
-                AGENT_RESPONSE_ESTIMATED_BYTES_PER_TOKEN *
-                (request.responseFormat === 'dual' ? 0.2 : 0.4),
-            )
-          : 0,
+      // A compact brief shows exact source spans under its cards within half of the detail=source allowance.
+      sourceMaximumBytes: Math.floor(
+        request.budgetTokens *
+          AGENT_RESPONSE_ESTIMATED_BYTES_PER_TOKEN *
+          (request.responseFormat === 'dual' ? 0.2 : 0.4) *
+          (detail === 'source' ? 1 : 0.5),
+      ),
     },
     detail,
     memory: {

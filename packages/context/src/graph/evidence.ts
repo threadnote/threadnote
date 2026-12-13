@@ -575,9 +575,13 @@ const repositoryEvidenceWithSources = Effect.fn('contextBrief.repositoryEvidence
   ) => Effect.Effect<ContextBriefSourceEvidenceResult, unknown, R>,
 ) {
   const evidence = fromRepositoryQuery(result);
-  if (plan.detail !== 'source') return evidence;
-  if (result.freshness !== 'current') return withSourceGap(evidence, 'graph-source-snapshot-not-current');
-  if (sourceEvidence === undefined) return withSourceGap(evidence, 'graph-source-reader-unavailable');
+  const requested = plan.detail === 'source';
+  // Compact cards fall back to path:line pointers quietly; only detail=source reports source gaps.
+  if (result.freshness !== 'current')
+    return requested ? withSourceGap(evidence, 'graph-source-snapshot-not-current') : evidence;
+  if (sourceEvidence === undefined)
+    return requested ? withSourceGap(evidence, 'graph-source-reader-unavailable') : evidence;
+  if (plan.sourceMaximumBytes <= 0) return evidence;
   const source = yield* sourceEvidence({
     identity: status.identity,
     maximumContentBytes: plan.sourceMaximumBytes,
@@ -587,7 +591,7 @@ const repositoryEvidenceWithSources = Effect.fn('contextBrief.repositoryEvidence
   }).pipe(Effect.orElseSucceed(() => ({excerpts: [], gaps: ['graph-source-read-failed']}) as const));
   return {
     ...evidence,
-    gaps: stableGraphStrings([...evidence.gaps, ...source.gaps]),
+    gaps: requested ? stableGraphStrings([...evidence.gaps, ...source.gaps]) : evidence.gaps,
     ...(source.excerpts.length === 0 ? {} : {sourceExcerpts: source.excerpts}),
   };
 });
@@ -707,7 +711,6 @@ export function fromRepositoryQuery(result: CodeGraphQueryResult): ContextBriefG
   const cards = EffectArray.map(result.nodes, (node, rank): ContextBriefGraphCardV1 => ({
     id: `cbgc_${Effect2.pipe(sha256HexSync(`${result.repository.repositoryId}\u0000${node.id}`), EffectString.slice(0, 24))}`,
     rank,
-    reason: `Indexed symbol match (${node.score.toFixed(3)}).`,
     ref: node.id,
     repositoryKey,
     symbol: {

@@ -601,21 +601,9 @@ function resumeAlignmentTerms(value: string): {
   };
 }
 
+/** The stored body text as written, bounded by a UTF-8 prefix that ends with the `…` truncation marker. */
 export function memoryEvidenceExcerpt(body: string): string {
-  const evidence = Effect.pipe(
-    EffectArray.join(
-      EffectArray.filter(
-        EffectArray.map(Effect.pipe(body, EffectString.split(/\r?\n/gu)), line =>
-          Effect.pipe(line, EffectString.replace(/^\s{0,3}(?:#{1,6}\s+|[-*+]\s+|\d+[.)]\s+)/u, ''), EffectString.trim),
-        ),
-        line => Boolean(line) && !Effect.pipe(line, EffectString.startsWith('```')),
-      ).slice(0, 3),
-      ' ',
-    ),
-    EffectString.replace(/\s+/gu, ' '),
-    EffectString.trim,
-  );
-  return utf8Prefix(evidence, MEMORY_EXCERPT_BYTES);
+  return utf8Prefix(Effect.pipe(body, EffectString.trim), MEMORY_EXCERPT_BYTES);
 }
 
 /** Select only explicit handoff workflow fields; local paths and raw diffs stay out of the brief. */

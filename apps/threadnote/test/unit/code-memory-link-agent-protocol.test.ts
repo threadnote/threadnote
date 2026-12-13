@@ -1212,7 +1212,6 @@ function contextBriefStructuredContent(): Record<string, unknown> {
         {
           id: 'cbgc_test',
           rank: 0,
-          reason: 'Indexed symbol match.',
           ref: `cgs_${Effect.pipe('2', EffectString.repeat(32))}`,
           repositoryKey: 'threadnote',
           symbol: {

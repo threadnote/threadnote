@@ -64,7 +64,6 @@ function graphEvidence(): ContextBriefGraphEvidenceV1 {
       {
         id: 'cbgc_0',
         rank: 0,
-        reason: 'Indexed symbol match (0.990).',
         ref: `cgs_${EffectString.repeat(32)('a')}`,
         repositoryKey: 'owner/repo',
         symbol: {

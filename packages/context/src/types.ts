@@ -237,7 +237,8 @@ export type ContextBriefCitationValidationFenceV2 =
 export interface ContextBriefGraphCardV1 {
   readonly id: string;
   readonly rank: number;
-  readonly reason: string;
+  /** A workset projection's own card summary; repository cards carry none. */
+  readonly reason?: string;
   readonly ref: string;
   readonly repositoryKey: string;
   readonly symbol: {
@@ -738,7 +739,6 @@ export interface ContextBriefAgentViewV1 {
       readonly line: number;
       readonly path: string;
       readonly qualifiedName: string;
-      readonly reason: string;
       readonly ref: string;
       readonly repositoryKey: string;
     }[];

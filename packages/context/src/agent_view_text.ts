@@ -6,6 +6,7 @@ import {
   CONTEXT_BRIEF_VERSION,
   type ContextBriefAgentViewV1,
   type ContextBriefEvidenceState,
+  type ContextBriefSourceExcerptV1,
   type ContextBriefV1,
 } from './types.js';
 import * as EffectRecord from 'effect/Record';
@@ -78,12 +79,24 @@ export function renderContextBriefAgentViewText(view: ContextBriefAgentViewV1): 
   ];
   renderAgentViewMemories(lines, 'Handoffs', view.activeHandoffs);
   renderAgentViewMemories(lines, 'Decisions', view.durableDecisions);
+  const sources = view.graph?.sources ?? [];
+  const attachedSourceIds = new Set<string>();
   if (view.graph?.cards !== undefined && view.graph.cards.length > 0) {
     lines.push('Graph');
     for (const [index, card] of view.graph.cards.entries()) {
       lines.push(
-        `${index + 1}. ${card.ref} — ${inlineContextBriefText(card.kind)} ${inlineContextBriefText(card.qualifiedName)} — ${inlineContextBriefText(card.path)}:${card.line} — ${inlineContextBriefText(card.repositoryKey)} — ${inlineContextBriefText(card.reason)}`,
+        `${index + 1}. ${card.ref} — ${inlineContextBriefText(card.kind)} ${inlineContextBriefText(card.qualifiedName)} — ${inlineContextBriefText(card.path)}:${card.line} — ${inlineContextBriefText(card.repositoryKey)}`,
       );
+      // A card shows its exact indexed source span when one is included; otherwise its path:line is the pointer.
+      const source = EffectOption.getOrUndefined(
+        EffectArray.findFirst(
+          sources,
+          candidate => !attachedSourceIds.has(candidate.id) && candidate.coveredGraphRefs.includes(card.ref),
+        ),
+      );
+      if (source === undefined) continue;
+      attachedSourceIds.add(source.id);
+      lines.push(...contextBriefSourceLines(source));
     }
   }
   if (view.graph?.contracts !== undefined && view.graph.contracts.length > 0) {
@@ -93,15 +106,13 @@ export function renderContextBriefAgentViewText(view: ContextBriefAgentViewV1): 
       );
     }
   }
-  if (view.graph?.sources !== undefined && view.graph.sources.length > 0) {
+  const unattachedSources = EffectArray.filter(sources, source => !attachedSourceIds.has(source.id));
+  if (unattachedSources.length > 0) {
     lines.push('Sources');
-    for (const [index, source] of view.graph.sources.entries()) {
+    for (const [index, source] of unattachedSources.entries()) {
       lines.push(
         `${index + 1}. ${inlineContextBriefText(source.path)}:${source.startLine}-${source.endLine} — ${source.evidenceKind}${source.truncated ? '; truncated' : ''} — ${EffectArray.join(source.coveredGraphRefs, ', ')}`,
-        ...EffectArray.map(
-          Effect.pipe(source.content, EffectString.split('\n')),
-          line => `   ${inlineContextBriefText(line)}`,
-        ),
+        ...contextBriefSourceLines(source),
       );
     }
   }
@@ -166,6 +177,33 @@ export function renderContextBriefAgentViewText(view: ContextBriefAgentViewV1): 
     );
   }
   return `${EffectArray.join(lines, '\n')}\n`;
+}
+
+/** Exact source lines, indented, then one truncation marker that points at the next unread line. */
+function contextBriefSourceLines(source: ContextBriefSourceExcerptV1): readonly string[] {
+  return [
+    ...EffectArray.map(Effect.pipe(source.content, EffectString.split('\n')), line => `   ${verbatimSourceLine(line)}`),
+    ...(source.truncated ? [`   … truncated; read ${inlineContextBriefText(source.path)}:${source.endLine + 1}`] : []),
+  ];
+}
+
+/** Keeps source bytes, indentation and tabs included; only other control characters become spaces. */
+function verbatimSourceLine(line: string): string {
+  let output = '';
+  for (const character of line) {
+    const codePoint = Effect.pipe(
+      character,
+      EffectString.codePointAt(0),
+      EffectOption.getOrElse(() => 0),
+    );
+    const control =
+      (codePoint <= 0x1f && codePoint !== 0x09) ||
+      (codePoint >= 0x7f && codePoint <= 0x9f) ||
+      codePoint === 0x2028 ||
+      codePoint === 0x2029;
+    output += control ? ' ' : character;
+  }
+  return output;
 }
 
 export function renderAgentViewMemories(
