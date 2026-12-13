@@ -1,14 +1,56 @@
 import {describe, expect, it} from 'vitest';
+import {it as effectIt} from '@effect/vitest';
+import {Effect, FileSystem, Layer} from 'effect';
+import {TestCommandExecutorLayer, TestSystemInfoLayer} from '../helpers/system-layer.js';
+import {provideTestLayer} from '../helpers/effect-layer.js';
+import * as BunServices from '@effect/platform-bun/BunServices';
+import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {
+  contextBriefMemoryEligibility,
   contextBriefMemoryEligibilityPolicy,
   memoryCitesOnlyOtherRepositories,
   memoryLacksRepositoryCitation,
 } from '../../src/context_brief/memory_evidence.js';
 
+const testLayer = Layer.mergeAll(
+  BunServices.layer,
+  TestSystemInfoLayer,
+  TestCommandExecutorLayer.pipe(Layer.provideMerge(BunServices.layer), Layer.provide(TestSystemInfoLayer)),
+);
+
 const here = 'repository-here';
 const cite = (repositoryId: string) => ({repositoryId, repositoryIdentityKind: 'remote'});
 
 describe('context brief memory repository scope', () => {
+  effectIt.effect('recalls repository memories for a graph scope name but keeps a named full project', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const home = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-brief-scope-memory-'});
+      const repository = yield* fs.realPath(home);
+      const config: RuntimeConfig = {
+        account: 'local',
+        agentContextHome: home,
+        agentId: 'threadnote',
+        manifestPath: `${home}/seed-manifest.yaml`,
+        user: 'tester',
+      };
+      yield* fs.writeFileString(
+        config.manifestPath,
+        `version: 1\nprojects:\n` +
+          `  - name: vscode\n    path: ${repository}\n    uri: threadnote://resources/repos/vscode\n    seed: []\n` +
+          `  - name: editor\n    path: ${repository}\n    uri: threadnote://resources/repos/editor\n    seed: []\n` +
+          `    graph:\n      closure: dependencies\n      include: []\n      roots: [src/vs/editor]\n`,
+      );
+      const scope = {callerCwd: repository, kind: 'repository'} as const;
+      const eligibility = (project?: string) =>
+        contextBriefMemoryEligibility(config, project === undefined ? scope : {...scope, project}, 'limit editor tabs');
+      // A graph scope selects code, not memories: it recalls like an unnamed repository brief.
+      expect(yield* eligibility('editor')).toEqual(yield* eligibility());
+      // A configured project without a graph block is still an explicit memory project.
+      expect(yield* eligibility('vscode')).not.toEqual(yield* eligibility());
+    }).pipe(provideTestLayer(testLayer)),
+  );
+
   it('drops a projectless memory only when every citation names another repository', () => {
     expect(memoryCitesOnlyOtherRepositories({kind: 'durable', codeCitations: [cite('elsewhere')]}, here)).toBe(true);
     expect(

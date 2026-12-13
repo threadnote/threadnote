@@ -41,6 +41,7 @@ import {
 import {classifyMemoryIdentityCandidates} from '@threadnote/recall/memory/identity';
 import {resolveWorkspaceRepoName} from '../utils.js';
 import {resolveConfiguredCheckoutProjects} from '../memory/recall_scope.js';
+import {readManagerManifestProject} from '../manager/worksets.js';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import type {
   ContextBriefMemoryCandidateV1,
@@ -120,26 +121,8 @@ export const contextBriefMemoryEligibility = Effect.fn('contextBrief.resolveMemo
   query: string,
 ) {
   if (scope.kind === 'repository') {
-    const project =
-      scope.project ??
-      (yield* resolveWorkspaceRepoName({cwd: scope.callerCwd, includeProcessCwd: false}).pipe(
-        Effect.option,
-        Effect.map(Option.getOrUndefined),
-      ));
-    const configured =
-      scope.project === undefined
-        ? Option.getOrUndefined(
-            yield* resolveConfiguredCheckoutProjects(config.manifestPath, scope.callerCwd).pipe(
-              Effect.map(projects => projects.length > 0),
-              Effect.option,
-            ),
-          )
-        : true;
-    return contextBriefMemoryEligibilityPolicy(scope, query, {
-      kind: 'repository',
-      project,
-      ...(configured === undefined ? {} : {configured}),
-    });
+    const memoryScope = yield* memoryScopeOfGraphScope(config, scope);
+    return yield* repositoryMemoryEligibility(config, memoryScope, query);
   }
   const resolved = yield* resolveWorkset(config.manifestPath, scope.name).pipe(Effect.option);
   const projects =
@@ -147,6 +130,51 @@ export const contextBriefMemoryEligibility = Effect.fn('contextBrief.resolveMemo
       ? EffectArray.map(resolved.value.projects, project => project.name)
       : undefined;
   return contextBriefMemoryEligibilityPolicy(scope, query, {kind: 'workset', projects});
+});
+
+/**
+ * A graph scope (a configured project with a graph block) selects a part of the repository's code graph, not a
+ * memory namespace: memories of this repository are stored under its repository project. So a scope name recalls the
+ * repository's memories, as if no project was named.
+ */
+const memoryScopeOfGraphScope = Effect.fn('contextBrief.memoryScopeOfGraphScope')(function* (
+  config: RuntimeConfig,
+  scope: RepositoryScope,
+) {
+  if (scope.project === undefined) return scope;
+  const named = yield* readManagerManifestProject(config, scope.project).pipe(Effect.option);
+  if (named._tag === 'None' || named.value.graph === undefined) return scope;
+  const {project: _graphProject, ...repositoryScope} = scope;
+  return repositoryScope;
+});
+
+type RepositoryScope = Extract<ContextBriefScopeV1, {readonly kind: 'repository'}>;
+
+const repositoryMemoryEligibility = Effect.fn('contextBrief.repositoryMemoryEligibility')(function* (
+  config: RuntimeConfig,
+  scope: RepositoryScope,
+  query: string,
+) {
+  const project =
+    scope.project ??
+    (yield* resolveWorkspaceRepoName({cwd: scope.callerCwd, includeProcessCwd: false}).pipe(
+      Effect.option,
+      Effect.map(Option.getOrUndefined),
+    ));
+  const configured =
+    scope.project === undefined
+      ? Option.getOrUndefined(
+          yield* resolveConfiguredCheckoutProjects(config.manifestPath, scope.callerCwd).pipe(
+            Effect.map(projects => projects.length > 0),
+            Effect.option,
+          ),
+        )
+      : true;
+  return contextBriefMemoryEligibilityPolicy(scope, query, {
+    kind: 'repository',
+    project,
+    ...(configured === undefined ? {} : {configured}),
+  });
 });
 
 /**
