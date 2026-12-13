@@ -332,6 +332,7 @@ effectIt.layer(citationPlatformLayer)(it => {
               const evidence = yield* contract({symbol: fixture.symbol});
               expect(EffectArray.map(evidence.callers.sites, site => site.text)).toEqual([fixture.text]);
               expect(evidence.callers.total).toBe(1);
+              expect(renderCodeGraphContractEvidence(evidence)).toContain('Callers: 1 resolved call site;');
             }),
           ),
         60_000,
@@ -493,6 +494,9 @@ effectIt.layer(citationPlatformLayer)(it => {
               expect(evidence.mayHaveUnresolvedCalls).toBe(true);
               expect(evidence.unresolvedReasons).toEqual(['unresolved-edge']);
               expect(yield* scanUnresolved(['drain'])).toEqual({found: true, bounded: false});
+              const manyNames = EffectArray.makeBy(65, index => `absentName${index}`);
+              expect(yield* scanUnresolved(manyNames)).toEqual({found: false, bounded: true});
+              expect(yield* scanUnresolved(manyNames.slice(0, 64))).toEqual({found: false, bounded: false});
               const bounded = yield* contract({
                 symbol: 'src/callers.ts#loadCredentials',
                 wrapStore: store => ({
@@ -502,6 +506,7 @@ effectIt.layer(citationPlatformLayer)(it => {
                 }),
               });
               expect(bounded.unresolvedReasons).toEqual(['scan-limit']);
+              expect(renderCodeGraphContractEvidence(bounded)).toContain('scan-limit: the unresolved-call check read');
               const unbounded = yield* contract({symbol: 'src/callers.ts#loadCredentials'});
               expect(unbounded.mayHaveUnresolvedCalls).toBe(false);
             }),

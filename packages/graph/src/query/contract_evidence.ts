@@ -913,7 +913,7 @@ export function renderCodeGraphContractEvidence(evidence: CodeGraphContractEvide
   }
   const {callers, tests} = evidence;
   lines.push(
-    `Callers: ${evidence.unresolvedReasons.includes('edge-limit') ? 'at least ' : ''}${callers.total} resolved call sites; shown ${callers.sites.length}; omitted ${callers.omitted}.`,
+    `Callers: ${evidence.unresolvedReasons.includes('edge-limit') ? 'at least ' : ''}${callers.total} resolved call ${callers.total === 1 ? 'site' : 'sites'}; shown ${callers.sites.length}; omitted ${callers.omitted}.`,
   );
   for (const site of callers.sites) {
     const location = `${site.path}:${site.startLine}${site.endLine === site.startLine ? '' : `-${site.endLine}`}`;
@@ -923,7 +923,7 @@ export function renderCodeGraphContractEvidence(evidence: CodeGraphContractEvide
     else lines.push(`- ${location}${caller}`, indent(site.text ?? ''));
   }
   lines.push(
-    `Tests (structural reference, not proof of execution or assertion): ${tests.total} referencing sites; shown ${tests.entries.length}; omitted ${tests.omitted}.`,
+    `Tests (structural reference, not proof of execution or assertion): ${tests.total} referencing ${tests.total === 1 ? 'site' : 'sites'}; shown ${tests.entries.length}; omitted ${tests.omitted}.`,
   );
   for (const test of tests.entries) {
     const declaration = test.declaration === undefined ? '' : ` ${test.declaration}`;
@@ -938,6 +938,11 @@ export function renderCodeGraphContractEvidence(evidence: CodeGraphContractEvide
     evidence.mayHaveUnresolvedCalls
       ? `mayHaveUnresolvedCalls: true (${EffectArray.join(evidence.unresolvedReasons, ', ')})`
       : 'mayHaveUnresolvedCalls: false',
+    ...(evidence.unresolvedReasons.includes('scan-limit')
+      ? [
+          'scan-limit: the unresolved-call check read only part of the graph; treat the caller list as possibly incomplete and search text for the name.',
+        ]
+      : []),
     `symbolVectors: ${evidence.symbolVectors}${evidence.symbolVectors === 'absent' ? ' (the read does not depend on them)' : ''}`,
     ...evidence.languageNotes,
     ...evidence.warnings,

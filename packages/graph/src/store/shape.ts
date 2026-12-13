@@ -520,7 +520,7 @@ export interface CodeGraphStoreShape {
   ) => Effect.Effect<readonly CodeGraphEdge[], CodeGraphStoreFailure>;
   /**
    * Whether an unresolved edge of one of the relations names one of the simple names in its last segment. `bounded`
-   * is true when the scan reached its row or name bound, so a miss is not proof that no such edge exists.
+   * is true for a miss that reached the row or name bound; such a miss is not proof that no such edge exists.
    */
   readonly scanUnresolvedEdgesToNames: (
     databasePath: string,

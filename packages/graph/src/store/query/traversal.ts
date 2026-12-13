@@ -62,15 +62,11 @@ export function codeGraphEdgesByIdsQueryStatement(
   };
 }
 
-/** Names checked in one unresolved-edge scan; a longer list makes the scan bounded. */
-export const CODE_GRAPH_UNRESOLVED_EDGE_NAME_LIMIT = 64;
-/** Edge rows that one unresolved-edge scan reads from a snapshot and from its base. */
-export const CODE_GRAPH_UNRESOLVED_EDGE_SCAN_ROW_LIMIT = 300_000;
-
 /**
- * Whether an unresolved edge of one relation names one of the simple names: its whole target name, or a suffix after
+ * Whether an unresolved edge of one relation names one of the simple names: the last segment of its target name after
  * `.`, `:` or `#`, so that `obj.restore`, `Type::restore` and `this.#restore` match `restore`. Each snapshot reads at
- * most `rowLimit + 1` rows, so the scanned counts show whether the bound was reached.
+ * most `rowLimit` rows and stops at the first match; `bounded` is 1 when there was no match and a snapshot has more
+ * rows than that.
  */
 export function codeGraphUnresolvedEdgesToNamesQueryStatement(
   snapshotId: string,
@@ -79,64 +75,54 @@ export function codeGraphUnresolvedEdgesToNamesQueryStatement(
   relations: readonly CodeGraphRelation[],
   rowLimit: number,
 ): CodeGraphSqlQueryStatement {
-  const nameList = [...new Set(names)].slice(0, CODE_GRAPH_UNRESOLVED_EDGE_NAME_LIMIT);
-  const relationList = [...new Set(relations)];
-  const relationPlaceholders = EffectArray.join(
-    EffectArray.map(relationList, () => '?'),
-    ', ',
-  );
-  const predicate = (alias: string) =>
-    `${alias}.target_id IS NULL
-        AND ${alias}.relation IN (${relationPlaceholders})
-        AND (${EffectArray.join(
-          EffectArray.map(
-            nameList,
-            () =>
-              `${alias}.target_name = ? OR substr(${alias}.target_name, -(length(?) + 1)) IN ('.' || ?, ':' || ?, '#' || ?)`,
-          ),
-          ' OR ',
-        )})`;
-  const predicateParameters = [
-    ...relationList,
-    ...EffectArray.flatMap(nameList, name => EffectArray.replicate(name, 5)),
-  ];
-  const scanLimit = Math.max(1, Math.floor(rowLimit)) + 1;
+  const placeholders = (values: readonly string[]) =>
+    EffectArray.join(
+      EffectArray.map(values, () => '?'),
+      ', ',
+    );
+  const segments = "replace(replace(scanned.target_name, ':', '.'), '#', '.')";
+  const predicate = `scanned.target_id IS NULL
+          AND scanned.relation IN (${placeholders(relations)})
+          AND substr(${segments}, length(rtrim(${segments}, replace(${segments}, '.', ''))) + 1) IN (${placeholders(names)})`;
+  const scan = (snapshotAlias: string) => `SELECT id, target_id, relation, target_name
+          FROM edges AS ${snapshotAlias} WHERE ${snapshotAlias}.snapshot_id = ? LIMIT ?`;
+  const base = baseSnapshotId ?? '';
   return {
     parameters: [
-      ...predicateParameters,
       snapshotId,
-      scanLimit,
-      ...predicateParameters,
+      rowLimit,
+      base,
+      rowLimit,
+      snapshotId,
+      rowLimit,
+      ...relations,
+      ...names,
+      base,
+      rowLimit,
+      ...relations,
+      ...names,
       snapshotId,
       snapshotId,
-      baseSnapshotId ?? '',
-      scanLimit,
     ],
-    text: `SELECT current_scan.found AS current_found, current_scan.scanned AS current_scanned,
-        base_scan.found AS base_found, base_scan.scanned AS base_scanned
+    text: `SELECT found, CASE WHEN found THEN 0 ELSE (
+        EXISTS (SELECT 1 FROM edges WHERE snapshot_id = ? LIMIT 1 OFFSET ?)
+        OR EXISTS (SELECT 1 FROM edges WHERE snapshot_id = ? LIMIT 1 OFFSET ?)
+      ) END AS bounded
       FROM (
-        SELECT coalesce(max(matched), 0) AS found, count(*) AS scanned FROM (
-          SELECT CASE WHEN ${predicate('current_edges')} THEN 1 ELSE 0 END AS matched
-          FROM edges AS current_edges
-          WHERE current_edges.snapshot_id = ?
-          LIMIT ?
-        )
-      ) AS current_scan, (
-        SELECT coalesce(max(matched), 0) AS found, count(*) AS scanned FROM (
-          SELECT CASE WHEN ${predicate('base_edges')}
-              AND NOT EXISTS (
-                SELECT 1 FROM edges AS overrides
-                WHERE overrides.snapshot_id = ? AND overrides.id = base_edges.id
-              )
-              AND NOT EXISTS (
-                SELECT 1 FROM snapshot_edge_deletions AS deletions
-                WHERE deletions.snapshot_id = ? AND deletions.edge_id = base_edges.id
-              )
-            THEN 1 ELSE 0 END AS matched
-          FROM edges AS base_edges
-          WHERE base_edges.snapshot_id = ?
-          LIMIT ?
-        )
-      ) AS base_scan`,
+        SELECT EXISTS (
+          SELECT 1 FROM (${scan('current_edges')}) AS scanned
+          WHERE ${predicate}
+        ) OR EXISTS (
+          SELECT 1 FROM (${scan('base_edges')}) AS scanned
+          WHERE ${predicate}
+            AND NOT EXISTS (
+              SELECT 1 FROM edges AS overrides WHERE overrides.snapshot_id = ? AND overrides.id = scanned.id
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM snapshot_edge_deletions AS deletions
+              WHERE deletions.snapshot_id = ? AND deletions.edge_id = scanned.id
+            )
+        ) AS found
+      )`,
   };
 }
