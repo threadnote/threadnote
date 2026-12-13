@@ -644,7 +644,7 @@ describe('native watch domain', () => {
       'invalid-watch',
     );
     const recorded = recordNativeWatchDispositions(relayed, 'consumer-1', delivery!.id, [open], 21);
-    const acked =acknowledgeNativeWatch(recorded, 'consumer-1', delivery!.id, 22);
+    const acked = acknowledgeNativeWatch(recorded, 'consumer-1', delivery!.id, 22);
     const restoredAck = decodeNativeWatchState(JSON.parse(JSON.stringify(acked)));
     expect(restoredAck.work[0]).toMatchObject({
       ...open,
