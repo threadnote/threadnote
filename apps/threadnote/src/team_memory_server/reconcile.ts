@@ -19,6 +19,7 @@ import {applySharedWorktreeFilesToCanonicalStore} from '../share/sync.js';
 import {
   catchLogged,
   classifyPushFailure,
+  clearStalePushFailure,
   type Lane,
   type LaneDependencies,
   lines,
@@ -760,7 +761,10 @@ export const makeLaneReconciler = Effect.fnUntraced(function* (dependencies: Lan
           // The backlog shrinks by the commits that the rebase dropped. An unknown count keeps the whole backlog;
           // the next push settles it.
           const ahead = parseGitCount(yield* git.run(lane.worktree, ['rev-list', '--count', `${upstream}..HEAD`]));
-          if (ahead !== undefined) lane.pending = lane.pending.slice(Math.max(0, lane.pending.length - ahead));
+          if (ahead !== undefined) {
+            lane.pending = lane.pending.slice(Math.max(0, lane.pending.length - ahead));
+            clearStalePushFailure(lane);
+          }
           const marker = lane.storeSync;
           const head = parseGitSha(yield* git.run(lane.worktree, ['rev-parse', 'HEAD']));
           if (marker !== undefined && head !== undefined)
@@ -840,6 +844,7 @@ export const makeLaneReconciler = Effect.fnUntraced(function* (dependencies: Lan
             lane.pending = [];
             // Each entry is its own object: entries are compared by identity.
             for (let index = 0; index < (count ?? 1); index += 1) lane.pending.push({at: now});
+            clearStalePushFailure(lane);
           }
           yield* commitLeftoverFiles(lane);
           return reread;
@@ -924,6 +929,7 @@ export const makeLane = Effect.fnUntraced(function* (
     backoffMilliseconds: initialBackoffMilliseconds,
     branch: undefined,
     lastPush: undefined,
+    lastPushCleared: undefined,
     lock,
     network: yield* Semaphore.make(1),
     pending: [],

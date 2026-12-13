@@ -500,6 +500,30 @@ describe('push retry by class', () => {
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
+  effectIt.effect('a rebase that drops every local commit clears the push failure from the share status', () =>
+    Effect.gen(function* () {
+      // The remote already has the content: after the rebase, no local commit remains, so no push follows.
+      let rebased = false;
+      const git = makeScriptedShareGit(
+        () => fails(' ! [rejected]        main -> main (fetch first)'),
+        call => {
+          if (call.args[0] === 'rebase') rebased = true;
+          return rebased && call.args[0] === 'rev-list' ? Effect.succeed(gitResult('0\n')) : undefined;
+        },
+      );
+      const {writer, worktrees} = yield* startWriter(git.runner);
+      const receipt = yield* write(writer, worktrees, 'docs', 'cache');
+      yield* until(
+        'the write after the rebase',
+        Effect.map(stateOf(writer, String(structured(receipt).operationId)), state => state === 'pushed'),
+      );
+      expect(git.pushes()).toBe(1);
+      const status = (yield* writer.shareStatuses)[0];
+      expect(status).toMatchObject({lastPushCleared: 'backlog-empty', state: 'healthy', unpushedCommits: 0});
+      expect(status?.lastPushResult).toBeUndefined();
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
   effectIt.effect('Git output that does not parse never pushes an empty source and never marks a write pushed', () =>
     Effect.gen(function* () {
       const broken = {head: true, count: false};

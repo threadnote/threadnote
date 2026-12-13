@@ -173,7 +173,10 @@ export interface Lane {
   /** The operator retry: it ends a backoff wait at once. */
   readonly retryNow: Queue.Queue<void>;
   branch: string | undefined;
+  /** The class of the last push attempt; `undefined` after `clearStalePushFailure` cleared a failure. */
   lastPush: TeamMemoryPushResult | undefined;
+  /** Why the last push failure no longer shows; a new push attempt clears it. */
+  lastPushCleared: 'backlog-empty' | undefined;
   pending: PendingCommit[];
   retrying: boolean;
   recovering: boolean;
@@ -225,6 +228,23 @@ const DIGEST_VERSION = 'sha256c1:';
  * The journal digest of durable content: the versioned SHA-256 of the canonical memory document content, so a store
  * copy and a worktree copy of the same memory compare equal.
  */
+/** Records the class of a push attempt. */
+export const recordPushResult = (lane: Lane, result: TeamMemoryPushResult) => {
+  lane.lastPush = result;
+  lane.lastPushCleared = undefined;
+};
+
+/**
+ * Clears a push failure when the backlog became empty without a push, for example after a rebase that dropped every
+ * local commit or an operator retry after an external fix. The failure then no longer applies to any commit, so the
+ * share status must not show it as current (issue #1472).
+ */
+export const clearStalePushFailure = (lane: Lane) => {
+  if (lane.pending.length > 0 || lane.lastPush === undefined || lane.lastPush === 'ok') return;
+  lane.lastPush = undefined;
+  lane.lastPushCleared = 'backlog-empty';
+};
+
 export const teamMemoryContentDigest = (content: string) =>
   `${DIGEST_VERSION}${sha256HexSync(canonicalMemoryDocumentContent(content))}`;
 
