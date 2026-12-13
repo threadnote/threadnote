@@ -12,10 +12,11 @@ import {
   nativeCycleReviewContext,
 } from '@threadnote/workflow-automations/cycle-runtime';
 import {validateNativeCycleReview} from '@threadnote/workflow-automations/cycle-review';
+import {nativeNext, nativeRefusal} from '@threadnote/workflow-automations/gates';
 import {decodeNativeTaskActionRef, encodeNativeTaskActionRef} from '@threadnote/workflow-automations/task';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {runCommandEffect} from '@threadnote/platform/command';
-import {Cause, Effect, Array as EffectArray, FileSystem, Option, Path, Predicate, Schema} from 'effect';
+import {Cause, DateTime, Effect, Array as EffectArray, FileSystem, Option, Path, Predicate, Schema} from 'effect';
 import * as Clock from 'effect/Clock';
 import * as EffectString from 'effect/String';
 import {sha256HexSync} from '../workflow_memory/native_digest.js';
@@ -321,6 +322,17 @@ export const runNativeTaskPrDelivery = (
         storedPr !== undefined &&
         suppliedPr !== undefined &&
         stableJson({...storedPr, baseRefBinding: undefined}) === stableJson(suppliedPr);
+      // A watch start already recorded the open PR; its merge advances through closeout, not a second delivery.
+      if (
+        storedPr?.state === 'open' &&
+        suppliedPr?.state === 'merged' &&
+        stableJson({...storedPr, state: 'merged', baseRefBinding: undefined}) === stableJson(suppliedPr)
+      )
+        return yield* nativeRefusal(
+          'delivery-conflict',
+          'This PR delivery is already recorded as open. After the merge, call workflow_task_finish; it verifies the merge with the provider.',
+          {next: nativeNext.finish({runId: request.runId, callerCwd: checkout})},
+        );
       if (
         !samePhysicalReceipt ||
         storedReceipt.delivery !== receipt.delivery ||
@@ -1016,6 +1028,16 @@ export const runNativeTaskPrWatch = (
         const canonicalTerminalEvidence =
           canonicalReceipt?.pr?.state === 'merged' ? canonicalReceipt.watch?.evidence : undefined;
         const bound = watchReady(watch, now, hasRetainedWatch, canonicalTerminalEvidence);
+        // After a merge the watch sees the merge only at its next poll, and a stopped watch never sees it. Finish
+        // verifies the merge with the provider, so it is the route that does not wait for the watch.
+        if (!bound && request.operation === 'complete' && watch.envelope.state.prState === 'open')
+          return yield* nativeRefusal(
+            'watch-not-ready',
+            watch.envelope.stopRequested || !watch.envelope.collector
+              ? 'This watch stopped before it saw a merge of the PR. If the PR merged, call workflow_task_finish; it verifies the merge with the provider.'
+              : `The watch has not seen a merge of the PR yet; its next poll is at ${DateTime.formatIso(DateTime.makeUnsafe(watch.envelope.collector.nextPollAt))}. If the PR merged, call workflow_task_finish now; it verifies the merge with the provider. Or retry complete after that poll.`,
+            {next: nativeNext.finish({runId: request.runId, callerCwd: checkout})},
+          );
         if (!bound)
           return yield* fail(
             'watch-not-ready',

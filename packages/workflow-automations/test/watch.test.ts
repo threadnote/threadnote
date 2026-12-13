@@ -624,8 +624,27 @@ describe('native watch domain', () => {
       reason: 'Needs fix',
       evidence: 'review link',
     };
+    // Closeout can settle work before the owner records its disposition; a settled disposition keeps that record.
+    const settledFirst = recordNativeWatchDispositions(
+      relayed,
+      'consumer-1',
+      delivery!.id,
+      [{...open, status: 'resolved', reason: 'Closeout', evidence: 'merged'}],
+      21,
+    );
+    const settledAgain = recordNativeWatchDispositions(
+      settledFirst,
+      'consumer-1',
+      delivery!.id,
+      [{...open, status: 'ignored'}],
+      21,
+    );
+    expect(settledAgain.work).toEqual(settledFirst.work);
+    expect(errorCode(() => recordNativeWatchDispositions(settledFirst, 'consumer-1', delivery!.id, [open], 21))).toBe(
+      'invalid-watch',
+    );
     const recorded = recordNativeWatchDispositions(relayed, 'consumer-1', delivery!.id, [open], 21);
-    const acked = acknowledgeNativeWatch(recorded, 'consumer-1', delivery!.id, 22);
+    const acked =acknowledgeNativeWatch(recorded, 'consumer-1', delivery!.id, 22);
     const restoredAck = decodeNativeWatchState(JSON.parse(JSON.stringify(acked)));
     expect(restoredAck.work[0]).toMatchObject({
       ...open,

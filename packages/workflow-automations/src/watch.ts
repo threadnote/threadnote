@@ -716,14 +716,18 @@ export function recordNativeWatchDispositions(
   if (EffectArray.some(dispositions, item => !allowed.has(item.eventId)))
     fail('Disposition refers to an event outside the pending delivery.');
   const work = new Map(EffectArray.map(state.work, item => [item.eventId, item]));
+  const settled = (status: string) => status === 'resolved' || status === 'ignored';
   for (const item of dispositions) {
     const event = allowed.get(item.eventId);
     if (!event) return fail('Disposition refers to an event outside the pending delivery.');
     const prior = work.get(item.eventId);
     if (prior && prior.status === item.status && prior.reason === item.reason && prior.evidence === item.evidence)
       continue;
-    if (prior && (prior.status === 'resolved' || prior.status === 'ignored'))
+    if (prior && settled(prior.status)) {
+      // Closeout can settle work before the owner records its disposition; a settled disposition keeps that record.
+      if (settled(item.status)) continue;
       fail('Resolved watch work requires a new event before it can change.');
+    }
     work.set(item.eventId, {...item, event: prior?.event ?? event, at: now});
   }
   const all = [...work.values()];

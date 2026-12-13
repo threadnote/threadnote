@@ -793,6 +793,15 @@ describe('native task actions', () => {
         );
         expect(inspected).toMatchObject({status: 'watch-updated'});
         const noticeRef = String(inspected.noticeRef);
+        // A notice alone names its run; the refusal routes to the view that recovers the watch references.
+        expect(
+          yield* runNativeTaskAction(f.config, {
+            command: 'watch-pr',
+            operation: 'relay',
+            callerCwd: f.repo,
+            noticeRef,
+          }).pipe(Effect.result),
+        ).toMatchObject({failure: {code: 'workflow-watch-refs-required', next: {tool: 'workflow_task_view'}}});
         const relayed = object(
           yield* runNativeTaskAction(f.config, {command: 'watch-pr', operation: 'relay', ...watchRequest, noticeRef}),
         );
@@ -4025,6 +4034,24 @@ describe('native task actions', () => {
           validationRef: published.validationRef,
           deliveryRef: published.deliveryRef,
         });
+        // Before the watch sees a merge, complete names finish, which verifies the merge with the provider.
+        expect(yield* complete.pipe(Effect.result)).toMatchObject({
+          failure: {code: 'watch-not-ready', next: {tool: 'workflow_task_finish'}},
+        });
+        const recorded = decodeNativeTaskActionRef(published.deliveryRef)?.delivery;
+        if (!recorded?.pr) throw new Error('Expected the recorded open PR receipt.');
+        const {baseRefBinding: _binding, ...recordedPr} = recorded.pr;
+        // After an admin merge, a merged delivery of the recorded PR names finish instead of a second delivery.
+        expect(
+          yield* runNativeTaskAction(f.config, {
+            command: 'deliver-pr',
+            runId: 'native-run',
+            callerCwd: f.repo,
+            validationRef: published.validationRef,
+            commitEvidence: recorded.commitEvidence,
+            pr: {...recordedPr, state: 'merged'},
+          }).pipe(Effect.result),
+        ).toMatchObject({failure: {code: 'delivery-conflict', next: {tool: 'workflow_task_finish'}}});
         const unrelated = EffectString.trim(
           (yield* f.git(['commit-tree', `${deliveredHead}^{tree}`, '-p', `${deliveredHead}^`, '-m', 'Rewritten PR']))
             .stdout,

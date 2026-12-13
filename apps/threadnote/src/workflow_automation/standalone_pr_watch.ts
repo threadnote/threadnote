@@ -1,5 +1,10 @@
 import {runCommandEffect} from '@threadnote/platform/command';
-import {NativeTaskActionRefSchema, type NativeTaskActionRef} from '@threadnote/workflow-automations/task';
+import {nativeNext, nativeRefusal} from '@threadnote/workflow-automations/gates';
+import {
+  decodeNativeTaskActionRef,
+  NativeTaskActionRefSchema,
+  type NativeTaskActionRef,
+} from '@threadnote/workflow-automations/task';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {Array as EffectArray, Effect, Predicate, Schema, String as EffectString} from 'effect';
 import {sha256HexSync} from '../workflow_memory/native_digest.js';
@@ -214,18 +219,38 @@ export const runStandalonePrWatch = (
           'The reference belongs to another checkout, PR or registered host.',
         );
     } else {
-      if (request.operation !== 'start' || !request.prUrl || !request.wakeup)
+      // A workflow notice names its run, but relay also needs the watch's validation and delivery references.
+      const noticeRunId = !request.prUrl && request.noticeRef && decodeNativeTaskActionRef(request.noticeRef)?.runId;
+      if (noticeRunId)
+        return yield* nativeRefusal(
+          'workflow-watch-refs-required',
+          'This notice belongs to a workflow-bound watch. Call workflow_task_view with runId, phaseId, callerCwd and the arrived Route as noticeRoute; then relay with the returned runId, phaseId, validationRef, deliveryRef and noticeRef.',
+          {next: nativeNext.view({runId: noticeRunId, callerCwd: checkout})},
+        );
+      if (!request.prUrl || (request.operation === 'start' && !request.wakeup))
         return yield* fail(
           'standalone-watch-input-required',
-          'Start with an explicit prUrl and actual host registration; resume with the returned watchRef.',
+          'Start with an explicit prUrl and actual host registration. Other operations take the returned watchRef, or the same prUrl.',
         );
-      const requestedWakeup = isNativeWatchSessionWakeup(request.wakeup)
-        ? yield* resolveNativeWatchSessionWakeup(request.wakeup, checkout)
-        : request.wakeup;
+      const truth = yield* observePr(request.prUrl);
+      // Without its reference, a later operation finds the watch from this checkout and PR; the identity check below
+      // still requires the exact stored consumer, so the stored host registration is the default wakeup.
+      const stored =
+        request.operation === 'start' || request.wakeup
+          ? undefined
+          : yield* readNativeWatch(config, standaloneWatchId(checkout, truth.url));
+      const registered = request.wakeup ?? stored?.envelope.notification?.target;
+      if (!registered)
+        return yield* fail(
+          'watch-not-found',
+          'No standalone watch for this PR exists in this checkout. Start one with prUrl and the host wakeup.',
+        );
+      const requestedWakeup = isNativeWatchSessionWakeup(registered)
+        ? yield* resolveNativeWatchSessionWakeup(registered, checkout)
+        : registered;
       const wakeup = yield* Schema.decodeUnknownEffect(nativeWatchWakeupSchema)(requestedWakeup).pipe(
         Effect.mapError(() => fail('invalid-request', 'Standalone start requires the actual host executable.')),
       );
-      const truth = yield* observePr(request.prUrl);
       binding = {
         version: 1,
         checkout,
