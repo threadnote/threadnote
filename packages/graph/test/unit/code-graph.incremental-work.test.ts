@@ -15,7 +15,7 @@ import {
   measureCodeGraphIncrementalWork,
   planCodeGraphIncrementalFoldForwardPaths,
 } from '@threadnote/graph/incremental/work';
-import {overlayFallbackDescription} from '@threadnote/graph/indexer/incremental';
+import {cleanFullMaterializationDiagnostic, overlayFallbackDescription} from '@threadnote/graph/indexer/incremental';
 import {PERSISTENT_MATERIALIZATION_TRANSACTION_FACT_BYTES} from '@threadnote/graph/indexer/materialization';
 import type {CodeGraphFileFacts, CodeGraphInventoryFile} from '@threadnote/graph/types';
 import * as EffectString from 'effect/String';
@@ -33,6 +33,22 @@ describe('incremental rewrite work', () => {
   it('describes the current four-batch project closure envelope', () => {
     expect(overlayFallbackDescription('project-closure-unbounded')).toBe(
       'the project dependency closure exceeded the bounded four-batch materialization envelope',
+    );
+  });
+
+  it('names the exceeded closure bound when a clean commit falls back to full materialization', () => {
+    const withBound = cleanFullMaterializationDiagnostic('project-closure-unbounded', {
+      changedFiles: 43,
+      limit: 128,
+      metric: 'affected-files',
+      observedAtDecision: 357,
+      stage: 'project-closure-selection',
+    });
+    expect(withBound).toContain(overlayFallbackDescription('project-closure-unbounded'));
+    expect(withBound).toContain('357 affected-files > 128');
+    expect(withBound).toContain('43 changed file(s)');
+    expect(cleanFullMaterializationDiagnostic('file-set-changed', undefined)).toContain(
+      overlayFallbackDescription('file-set-changed'),
     );
   });
 

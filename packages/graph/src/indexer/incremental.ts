@@ -63,6 +63,7 @@ import {
 import {
   type CodeGraphFileFacts,
   type CodeGraphInventoryFile,
+  type CodeGraphOverlayFallbackBoundary,
   type CodeGraphOverlayFallbackReason,
   type CodeGraphSnapshot,
 } from '../types.js';
@@ -1435,3 +1436,19 @@ export const completedLegacyCheckpointBase = Effect.fn('codeGraph.completedLegac
     receipt.source.graphContentId === snapshot.graphContentId
   );
 });
+
+/**
+ * A clean commit that cannot reuse its base as an overlay builds a full new snapshot and later retires the old one,
+ * so the reason and the exceeded bound are visible in the index result, not only in the JSON materialization detail.
+ */
+export function cleanFullMaterializationDiagnostic(
+  reason: CodeGraphOverlayFallbackReason,
+  boundary: CodeGraphOverlayFallbackBoundary | undefined,
+): string {
+  const bound =
+    boundary === undefined
+      ? ''
+      : ` (${boundary.observedAtDecision.toLocaleString()} ${boundary.metric} > ${boundary.limit.toLocaleString()}` +
+        ` for ${boundary.changedFiles.toLocaleString()} changed file(s))`;
+  return `Clean snapshot used full materialization: ${overlayFallbackDescription(reason)}${bound}.`;
+}
