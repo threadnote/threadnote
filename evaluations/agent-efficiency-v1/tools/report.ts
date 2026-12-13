@@ -11,6 +11,7 @@ const USAGE = `Usage: bun tools/report.ts [options]
   --out DIR           Output directory (default: results/ in the study directory)
   --resamples N       Bootstrap resamples (default 10000)
   --seed TEXT         Bootstrap seed (default: the seed of tasks/selection.json)
+  --selection FILE    Task selection (default: tasks/selection.json in the study directory)
   --allow-unverified  Count a run without verify.json as not verified (smoke tests only)`;
 
 const {values, studyDir} = cli(
@@ -19,6 +20,7 @@ const {values, studyDir} = cli(
     out: {type: 'string'},
     resamples: {type: 'string', default: '10000'},
     seed: {type: 'string'},
+    selection: {type: 'string'},
     'allow-unverified': {type: 'boolean'},
   },
   USAGE,
@@ -27,7 +29,7 @@ const study = loadStudy(studyDir);
 const pool = loadPool(studyDir);
 const runsDir = resolve(values.runs ?? join(studyDir, 'runs'));
 const outDir = resolve(values.out ?? join(studyDir, 'results'));
-const selectionPath = join(studyDir, 'tasks', 'selection.json');
+const selectionPath = resolve(values.selection ?? join(studyDir, 'tasks', 'selection.json'));
 const selection = existsSync(selectionPath) ? readJson<{seed: string; tasks: {taskId: string}[]}>(selectionPath) : null;
 const seed = values.seed ?? selection?.seed ?? fail('no tasks/selection.json; pass --seed');
 const resamples = Number(values.resamples);
@@ -74,6 +76,41 @@ function costOf(byModel: Record<string, Usage>, table: Study['pricingTable']): n
       1e6;
   }
   return cost;
+}
+
+const weights = study.tokenPriceWeights ?? {input: 1, cacheWrite: 1.25, cacheRead: 0.1, output: 5};
+
+/** Tokens weighted by relative list price, in input-token units. Cache reads cost a fraction of fresh input. */
+function priceWeighted(u: Usage): number {
+  return u.input * weights.input + u.cacheWrite * weights.cacheWrite + u.cacheRead * weights.cacheRead + u.output * weights.output;
+}
+
+/** Fixed prompt-token overhead per turn of the Threadnote arm, from results/fixed-cost/<task>.json (medians). */
+const fixedOverheadByTask = new Map<string, number>();
+function fixedOverheadPerTurn(taskId: string): number | null {
+  if (!fixedOverheadByTask.has(taskId)) {
+    const path = join(studyDir, 'results', 'fixed-cost', `${taskId.replace(/[^a-z0-9]+/gi, '-')}.json`);
+    if (!existsSync(path)) return null;
+    const arms = readJson<{arms: Partial<Record<Arm, {medianPromptTokens: number}>>}>(path).arms;
+    if (arms.bare === undefined || arms.threadnote === undefined) return null;
+    fixedOverheadByTask.set(taskId, arms.threadnote.medianPromptTokens - arms.bare.medianPromptTokens);
+  }
+  return fixedOverheadByTask.get(taskId) ?? null;
+}
+
+/**
+ * Estimated fixed overhead of one Threadnote run: the per-turn difference is sent on every turn. The first turn writes
+ * it to the cache; later turns read it from the cache.
+ */
+function fixedOverhead(record: RunRecord): {tokens: number; priceWeighted: number} | null {
+  if (record.arm !== 'threadnote') return {tokens: 0, priceWeighted: 0};
+  const perTurn = fixedOverheadPerTurn(record.taskId);
+  if (perTurn === null) return null;
+  const turns = record.stream.turns;
+  return {
+    tokens: perTurn * turns,
+    priceWeighted: turns === 0 ? 0 : perTurn * (weights.cacheWrite + (turns - 1) * weights.cacheRead),
+  };
 }
 
 function attemptDirectories(root: string): string[] {
@@ -140,6 +177,9 @@ function describe(rows: readonly Row[], arm: Arm) {
     }
   }
   const mean = (f: (r: Row) => number) => (mine.length === 0 ? null : mine.reduce((s, r) => s + f(r), 0) / mine.length);
+  const overheads = mine.map(r => fixedOverhead(r.record));
+  const known = overheads.every(o => o !== null);
+  const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
   return {
     runs: totals.runs,
     completions: totals.completions,
@@ -150,6 +190,11 @@ function describe(rows: readonly Row[], arm: Arm) {
     costUsdPerCompletion: totals.costUsd === null ? null : perCompletion(totals.costUsd, totals.completions),
     cliReportedCostUsd: mine.reduce((s, r) => s + (r.record.stream.result?.totalCostUsd ?? 0), 0),
     meanTurns: mean(r => r.record.stream.turns),
+    meanTokens: mean(r => r.tokens),
+    meanPriceWeightedTokens: mean(r => priceWeighted(r.record.stream.usage)),
+    meanFixedOverheadTokens: known && mine.length > 0 ? sum(overheads.map(o => o!.tokens)) / mine.length : null,
+    meanFixedOverheadPriceWeighted:
+      known && mine.length > 0 ? sum(overheads.map(o => o!.priceWeighted)) / mine.length : null,
     meanToolCalls: mean(r => r.record.stream.toolCalls),
     medianFirstReferenceTurn: reached.length === 0 ? null : quantile(reached, 0.5),
     runsReachingReferenceFile: reached.length,
@@ -206,6 +251,9 @@ const runs = all.map(r => ({
   verified: r.verified,
   verifyReason: r.verifyReason,
   tokens: r.tokens,
+  priceWeightedTokens: Math.round(priceWeighted(r.record.stream.usage)),
+  fixedOverheadTokens: fixedOverhead(r.record)?.tokens ?? null,
+  fixedOverheadPriceWeighted: fixedOverhead(r.record)?.priceWeighted ?? null,
   wallMs: r.wallMs,
   costUsd: r.costUsd,
   turns: r.record.stream.turns,
@@ -236,14 +284,32 @@ const lines = [
       `${fmt(a.arms.bare.completionRate)} | ${fmt(a.arms.threadnote.completionRate)} |`,
   ),
   '',
+  '## Token breakdown',
+  '',
+  `Price-weighted tokens count each token at its relative list price, in input-token units (cache write ${weights.cacheWrite}, ` +
+    `cache read ${weights.cacheRead}, output ${weights.output}). The fixed overhead is the Threadnote arm's extra prompt tokens ` +
+    'per turn (results/fixed-cost, medians) times its turns: written to the cache once, then read on each later turn.',
+  '',
+  '| Subset | Arm | Mean tokens | Mean fixed overhead | Mean price-weighted | Mean price-weighted overhead |',
+  '| --- | --- | ---: | ---: | ---: | ---: |',
+  ...analyses.flatMap(a =>
+    (['bare', 'threadnote'] as const).map(arm => {
+      const d = a.arms[arm];
+      return (
+        `| ${a.subset} | ${arm} | ${fmt(d.meanTokens, 0)} | ${fmt(d.meanFixedOverheadTokens, 0)} | ` +
+        `${fmt(d.meanPriceWeightedTokens, 0)} | ${fmt(d.meanFixedOverheadPriceWeighted, 0)} |`
+      );
+    }),
+  ),
+  '',
   '## Runs',
   '',
-  '| Run | Counted | Termination | Verified | Tokens | Wall s | Turns | Tool calls |',
-  '| --- | --- | --- | --- | ---: | ---: | ---: | ---: |',
+  '| Run | Counted | Termination | Verified | Tokens | Price-weighted | Fixed overhead | Wall s | Turns | Tool calls |',
+  '| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |',
   ...runs.map(
     r =>
-      `| ${r.path} | ${r.counted} | ${r.termination} | ${r.verified} (${r.verifyReason}) | ${r.tokens} | ` +
-      `${(r.wallMs / 1000).toFixed(1)} | ${r.turns} | ${r.toolCalls} |`,
+      `| ${r.path} | ${r.counted} | ${r.termination} | ${r.verified} (${r.verifyReason}) | ${r.tokens} | ${r.priceWeightedTokens} | ` +
+      `${r.fixedOverheadTokens ?? 'n/a'} | ${(r.wallMs / 1000).toFixed(1)} | ${r.turns} | ${r.toolCalls} |`,
   ),
   '',
 ];

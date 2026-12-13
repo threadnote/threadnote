@@ -68,7 +68,7 @@ for (const entry of schedule.runs) {
     stopped.push(`${entry.taskId} ${entry.arm} ${entry.repetition}`);
     continue;
   }
-  tool('run', [
+  const exitCode = tool('run', [
     '--task',
     entry.taskId,
     '--arm',
@@ -79,6 +79,11 @@ for (const entry of schedule.runs) {
     String(cap - used),
     ...credentialArgs,
   ]);
+  // run.ts exits non-zero only when it refuses a run or crashes; a finished run, even a failed one, exits 0.
+  if (exitCode !== 0) {
+    console.error(`stopped: run refused or crashed for ${entry.taskId} ${entry.arm} rep ${entry.repetition} (exit ${exitCode})`);
+    process.exit(1);
+  }
 }
 console.log(`\nprovider tokens spent: ${await spent()} of cap ${cap}`);
 if (stopped.length > 0) console.log(`not run because of the spend cap:\n  ${stopped.join('\n  ')}`);

@@ -4,51 +4,15 @@
   "runs": [
     {
       "index": 1,
-      "taskId": "vscode#348805",
+      "taskId": "vscode#348788",
       "repetition": 1,
       "arm": "threadnote"
     },
     {
       "index": 2,
-      "taskId": "vscode#348805",
+      "taskId": "vscode#348788",
       "repetition": 1,
       "arm": "bare"
-    },
-    {
-      "index": 3,
-      "taskId": "vscode#348805",
-      "repetition": 2,
-      "arm": "bare"
-    },
-    {
-      "index": 4,
-      "taskId": "vscode#348805",
-      "repetition": 2,
-      "arm": "threadnote"
-    },
-    {
-      "index": 5,
-      "taskId": "vscode#348805",
-      "repetition": 3,
-      "arm": "threadnote"
-    },
-    {
-      "index": 6,
-      "taskId": "vscode#348805",
-      "repetition": 3,
-      "arm": "bare"
-    },
-    {
-      "index": 7,
-      "taskId": "vscode#348805",
-      "repetition": 4,
-      "arm": "bare"
-    },
-    {
-      "index": 8,
-      "taskId": "vscode#348805",
-      "repetition": 4,
-      "arm": "threadnote"
     }
   ]
 }

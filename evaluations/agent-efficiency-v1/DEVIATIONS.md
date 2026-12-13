@@ -64,3 +64,29 @@ The protocol is not frozen yet. The entries below are pilot changes.
   Caveat: the issue also accepts a fallback, "say the target is evicted and must be reopened", if restoring is not
   possible. An arm that takes the fallback fails the test. The analysis of the run records whether an arm takes the
   fallback, and why.
+
+## 2026-12-13, section 6 (pilot): vscode#348805 results are reported on 5 fair tests as well
+
+- Change: for vscode#348805 the pilot reports two results: the full fail-to-pass result (8 tests that failed in some
+  run), and the result on the 5 tests that the issue describes (H13 of pilot iteration 4). The full result stays the
+  primary record.
+- Reason: three fail-to-pass tests check message order and queueing while a target restores ("preserves FIFO when a
+  later send finds the target restoring", "... hydrated", "queues concurrent messages after restoring a cold
+  target"). The issue does not describe that behavior, and no run passed them (0 of 8).
+- For the full study: qualification checks each fail-to-pass test against the issue, not only each test file.
+
+## 2026-12-13, section 4.4 (pilot): next task vscode#348788, an issue that names no code
+
+- Change: a further selection rule for the pilot. The issue must describe behavior and must not name the code to
+  change: no identifiers, no file names of the reference fix. A task whose issue names the function cannot show
+  navigation value (vscode#348805: both arms found `_startSessionPrompt` by grep in turn 1).
+- Checked in sampled order after vscode#348805, with the same rules (H3, H6, H13):
+  - names code: 348714, 350297, 350703, 349137, 350499, 348932;
+  - several valid designs or a feature request: 350366, 351040, 350377, 350390, 348574 (theme colors), 350350 (error
+    text), 328867;
+  - tests need new names: 350254 (`getSubmoduleRoot`, `getBranchDiffFingerprint`);
+  - other: 348433 (the issue names a setting and a code path), 350423 and 349474 (the behavior tests are browser
+    tests), 350425 and 349050 (large, mostly browser tests).
+- Selected: `vscode#348788`, "Automations: Create with Agent omits the /automate argument placeholder". The issue
+  describes one expected behavior (both entry points show the same placeholder) and names no code. The fail-to-pass
+  common test checks that resolving a slash command keeps its `argumentHint`. Qualified; verifier 13 s.

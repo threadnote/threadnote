@@ -5,11 +5,10 @@
   "toolTreeDirty": true,
   "tasks": [
     {
-      "taskId": "vscode#348805",
+      "taskId": "vscode#348788",
       "repository": "vscode",
       "category": "cross-file",
-      "rank": 31,
-      "caveat": "the issue also accepts a fallback: say that the target is evicted"
+      "rank": 39
     }
   ],
   "skipped": [
@@ -83,6 +82,12 @@
       "taskId": "vscode#349930",
       "rule": "pilot-H8",
       "reason": "invalid: vscode#348961, merged before its parent commit, fixed most of the same issue; the remaining defect is not in the issue text",
+      "replacement": false
+    },
+    {
+      "taskId": "vscode#348805",
+      "rule": "pilot-names-code",
+      "reason": "the issue names the function to change; kept as pilot iteration 4 evidence",
       "replacement": false
     }
   ]

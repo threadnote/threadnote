@@ -11,7 +11,7 @@ Quick try 4 on task `vscode#348805`, with 1 run per arm. This is not an effect e
 | Threadnote | `v6.0.0-beta.2.local.g96248153b6bded324ca131d9a0597dc719dd7b18`, SHA-256 `02a464164e72c2c50a524fac86e34cd03fb114de5e17d8b93cf4de3130ab6ae3` |
 | Index      | Updated from the g8027ebff home: 4.5 min wall, structure ready at 16 s. Load average about 26 on 10 cores                                   |
 | Prompt     | Requires the test run, and names `pnpm run test-node --run <file>` (H11). The same text in both arms                                        |
-| Records    | `runs/vscode-348805/`, `results/`. The run stopped by the user's pause is in `iterations/4-paused/`                                         |
+| Records    | `iterations/4/` (runs, report, analysis, selection). The run stopped by the user's pause is in `iterations/4-paused/`                                         |
 
 Spend: 594,162 tokens for the two runs, 45,886 for the fixed-cost turns, and up to about 0.53M for the paused run
 and its fixed-cost turns on g8027ebff. The pilot total is at most about 4.7M of the 25M cap.
@@ -149,3 +149,38 @@ On g96248153b an index run on a slot copy reported `compaction: "failed"`, `comp
 "insufficient-disk-space"`, `compactionNext: "free-disk-space"`, `rowsDeleted: 175000` and
 `maintenanceStop: "time-budget"`. The volume had 22 GB free, and the database is 25 GB. So compaction needs about the
 database size in free space, and the retired data is deleted only slowly (175,000 rows per run).
+
+### Result on the 5 fair tests (H13)
+
+The 5 tests that the issue describes: "sponsors cold default chat restoration with the caller's credentials",
+"sponsors cold peer chat restoration with the caller's credentials", "restores a cold peer chat before delivering an
+agent-originated turn", "restores a lazy peer chat before delivering an agent-originated turn", and "propagates peer
+restoration failures without starting a turn".
+
+| Rep | bare, fair passed of 5 | threadnote, fair passed of 5 |
+| --: | ---------------------: | ---------------------------: |
+|   1 |                      3 |                            1 |
+|   2 |                      3 |                            1 |
+|   3 |                      1 |                            4 |
+|   4 |                      1 |                        **5** |
+
+Threadnote rep 4 passes all 5 fair tests; it fails only the 3 order and queue tests. The full 8-test result is in the
+table above.
+
+### Token breakdown (report change)
+
+`tools/report.ts` now also reports price-weighted tokens and the fixed overhead (from `iterations/4/report.md`):
+
+| Arm        | Mean tokens | Fixed overhead | Mean price-weighted | Price-weighted overhead |
+| ---------- | ----------: | -------------: | ------------------: | ----------------------: |
+| bare       |     227,190 |              0 |              41,815 |                       0 |
+| threadnote |     261,585 |  10,880 (4.2%) |              50,600 |             2,560 (5.1%) |
+
+- Price-weighted tokens count each token at its relative list price, in input-token units (cache write 1.25, cache
+  read 0.1, output 5; `tokenPriceWeights` in `study.json`). They are about 18% of the raw count, because about 95% of
+  the prompt tokens are cache reads.
+- The fixed overhead is the per-turn difference of the fixed-cost turn (1,280 prompt tokens on g96248153b) times the
+  turns of the run. It is about 4–5% of a run in both units. It explains only about a third of the mean difference
+  (34k raw); most of the difference comes from threadnote rep 4 (14 turns).
+- The overhead grows with turns but its share falls as the context grows; it is reported apart, not removed from the
+  primary metric.

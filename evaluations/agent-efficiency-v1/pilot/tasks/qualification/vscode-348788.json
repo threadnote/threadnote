@@ -1,0 +1,215 @@
+{
+  "schema": 1,
+  "taskId": "vscode#348788",
+  "status": "qualified",
+  "baseCommit": "b3efde0409c4d22ab538e528de71b6ef25e6cc2f",
+  "snapshotCommit": "f6aeeadc708f475e1a3df7975176c659345b0f6f",
+  "referenceTestFiles": [
+    "src/vs/workbench/contrib/chat/test/browser/agentHost/agentCustomizationContentExpander.test.ts",
+    "src/vs/workbench/contrib/chat/test/browser/agentSessions/agentCustomizationItemProvider.test.ts",
+    "src/vs/workbench/contrib/chat/test/common/customizationHarnessService.test.ts"
+  ],
+  "failToPass": [
+    "src/vs/workbench/contrib/chat/test/common/customizationHarnessService.test.ts"
+  ],
+  "passToPass": [
+    "src/vs/workbench/contrib/chat/test/common/agentsWindowUsage.test.ts",
+    "src/vs/workbench/contrib/chat/test/common/aiCustomizationSearch.test.ts",
+    "src/vs/workbench/contrib/chat/test/common/attachments/chatDraft.test.ts",
+    "src/vs/workbench/contrib/chat/test/common/attachments/chatInlineAttachments.test.ts",
+    "src/vs/workbench/contrib/chat/test/common/attachments/chatVariableEntries.test.ts",
+    "src/vs/workbench/contrib/chat/test/common/automations/automationBlueprint.test.ts",
+    "src/vs/workbench/contrib/chat/test/common/automations/schedule.test.ts",
+    "src/vs/workbench/contrib/chat/test/common/chatArtifactExtraction.test.ts",
+    "src/vs/workbench/contrib/chat/test/common/chatColors.test.ts",
+    "src/vs/workbench/contrib/chat/test/common/chatDailyUsage.test.ts"
+  ],
+  "verifierMs": 13471,
+  "isolation": "sandbox-exec",
+  "steps": [
+    {
+      "name": "merge fail-to-pass build",
+      "command": "pnpm run transpile-client",
+      "exitCode": 0,
+      "durationMs": 9007,
+      "timedOut": false
+    },
+    {
+      "name": "merge fail-to-pass test",
+      "command": "pnpm run test-node --run src/vs/workbench/contrib/chat/test/common/customizationHarnessService.test.ts",
+      "exitCode": 0,
+      "durationMs": 628,
+      "timedOut": false
+    },
+    {
+      "name": "merge pass-to-pass src/vs/workbench/contrib/chat/test/common/agentsWindowUsage.test.ts test",
+      "command": "pnpm run test-node --run src/vs/workbench/contrib/chat/test/common/agentsWindowUsage.test.ts",
+      "exitCode": 0,
+      "durationMs": 364,
+      "timedOut": false
+    },
+    {
+      "name": "merge pass-to-pass src/vs/workbench/contrib/chat/test/common/aiCustomizationSearch.test.ts test",
+      "command": "pnpm run test-node --run src/vs/workbench/contrib/chat/test/common/aiCustomizationSearch.test.ts",
+      "exitCode": 0,
+      "durationMs": 307,
+      "timedOut": false
+    },
+    {
+      "name": "merge pass-to-pass src/vs/workbench/contrib/chat/test/common/attachments/chatDraft.test.ts test",
+      "command": "pnpm run test-node --run src/vs/workbench/contrib/chat/test/common/attachments/chatDraft.test.ts",
+      "exitCode": 0,
+      "durationMs": 463,
+      "timedOut": false
+    },
+    {
+      "name": "merge pass-to-pass src/vs/workbench/contrib/chat/test/common/attachments/chatInlineAttachments.test.ts test",
+      "command": "pnpm run test-node --run src/vs/workbench/contrib/chat/test/common/attachments/chatInlineAttachments.test.ts",
+      "exitCode": 0,
+      "durationMs": 399,
+      "timedOut": false
+    },
+    {
+      "name": "merge pass-to-pass src/vs/workbench/contrib/chat/test/common/attachments/chatVariableEntries.test.ts test",
+      "command": "pnpm run test-node --run src/vs/workbench/contrib/chat/test/common/attachments/chatVariableEntries.test.ts",
+      "exitCode": 0,
+      "durationMs": 373,
+      "timedOut": false
+    },
+    {
+      "name": "merge pass-to-pass src/vs/workbench/contrib/chat/test/common/automations/automationBlueprint.test.ts test",
+      "command": "pnpm run test-node --run src/vs/workbench/contrib/chat/test/common/automations/automationBlueprint.test.ts",
+      "exitCode": 0,
+      "durationMs": 329,
+      "timedOut": false
+    },
+    {
+      "name": "merge pass-to-pass src/vs/workbench/contrib/chat/test/common/automations/schedule.test.ts test",
+      "command": "pnpm run test-node --run src/vs/workbench/contrib/chat/test/common/automations/schedule.test.ts",
+      "exitCode": 0,
+      "durationMs": 397,
+      "timedOut": false
+    },
+    {
+      "name": "merge pass-to-pass src/vs/workbench/contrib/chat/test/common/chatArtifactExtraction.test.ts test",
+      "command": "pnpm run test-node --run src/vs/workbench/contrib/chat/test/common/chatArtifactExtraction.test.ts",
+      "exitCode": 0,
+      "durationMs": 471,
+      "timedOut": false
+    },
+    {
+      "name": "merge pass-to-pass src/vs/workbench/contrib/chat/test/common/chatColors.test.ts test",
+      "command": "pnpm run test-node --run src/vs/workbench/contrib/chat/test/common/chatColors.test.ts",
+      "exitCode": 0,
+      "durationMs": 393,
+      "timedOut": false
+    },
+    {
+      "name": "merge pass-to-pass src/vs/workbench/contrib/chat/test/common/chatDailyUsage.test.ts test",
+      "command": "pnpm run test-node --run src/vs/workbench/contrib/chat/test/common/chatDailyUsage.test.ts",
+      "exitCode": 0,
+      "durationMs": 340,
+      "timedOut": false
+    },
+    {
+      "name": "parent build",
+      "command": "pnpm run transpile-client",
+      "exitCode": 0,
+      "durationMs": 6665,
+      "timedOut": false
+    },
+    {
+      "name": "parent pass-to-pass src/vs/workbench/contrib/chat/test/common/agentsWindowUsage.test.ts test",
+      "command": "pnpm run test-node --run src/vs/workbench/contrib/chat/test/common/agentsWindowUsage.test.ts",
+      "exitCode": 0,
+      "durationMs": 550,
+      "timedOut": false
+    },
+    {
+      "name": "parent pass-to-pass src/vs/workbench/contrib/chat/test/common/aiCustomizationSearch.test.ts test",
+      "command": "pnpm run test-node --run src/vs/workbench/contrib/chat/test/common/aiCustomizationSearch.test.ts",
+      "exitCode": 0,
+      "durationMs": 316,
+      "timedOut": false
+    },
+    {
+      "name": "parent pass-to-pass src/vs/workbench/contrib/chat/test/common/attachments/chatDraft.test.ts test",
+      "command": "pnpm run test-node --run src/vs/workbench/contrib/chat/test/common/attachments/chatDraft.test.ts",
+      "exitCode": 0,
+      "durationMs": 507,
+      "timedOut": false
+    },
+    {
+      "name": "parent pass-to-pass src/vs/workbench/contrib/chat/test/common/attachments/chatInlineAttachments.test.ts test",
+      "command": "pnpm run test-node --run src/vs/workbench/contrib/chat/test/common/attachments/chatInlineAttachments.test.ts",
+      "exitCode": 0,
+      "durationMs": 438,
+      "timedOut": false
+    },
+    {
+      "name": "parent pass-to-pass src/vs/workbench/contrib/chat/test/common/attachments/chatVariableEntries.test.ts test",
+      "command": "pnpm run test-node --run src/vs/workbench/contrib/chat/test/common/attachments/chatVariableEntries.test.ts",
+      "exitCode": 0,
+      "durationMs": 344,
+      "timedOut": false
+    },
+    {
+      "name": "parent pass-to-pass src/vs/workbench/contrib/chat/test/common/automations/automationBlueprint.test.ts test",
+      "command": "pnpm run test-node --run src/vs/workbench/contrib/chat/test/common/automations/automationBlueprint.test.ts",
+      "exitCode": 0,
+      "durationMs": 340,
+      "timedOut": false
+    },
+    {
+      "name": "parent pass-to-pass src/vs/workbench/contrib/chat/test/common/automations/schedule.test.ts test",
+      "command": "pnpm run test-node --run src/vs/workbench/contrib/chat/test/common/automations/schedule.test.ts",
+      "exitCode": 0,
+      "durationMs": 401,
+      "timedOut": false
+    },
+    {
+      "name": "parent pass-to-pass src/vs/workbench/contrib/chat/test/common/chatArtifactExtraction.test.ts test",
+      "command": "pnpm run test-node --run src/vs/workbench/contrib/chat/test/common/chatArtifactExtraction.test.ts",
+      "exitCode": 0,
+      "durationMs": 478,
+      "timedOut": false
+    },
+    {
+      "name": "parent pass-to-pass src/vs/workbench/contrib/chat/test/common/chatColors.test.ts test",
+      "command": "pnpm run test-node --run src/vs/workbench/contrib/chat/test/common/chatColors.test.ts",
+      "exitCode": 0,
+      "durationMs": 357,
+      "timedOut": false
+    },
+    {
+      "name": "parent pass-to-pass src/vs/workbench/contrib/chat/test/common/chatDailyUsage.test.ts test",
+      "command": "pnpm run test-node --run src/vs/workbench/contrib/chat/test/common/chatDailyUsage.test.ts",
+      "exitCode": 0,
+      "durationMs": 357,
+      "timedOut": false
+    },
+    {
+      "name": "parent fail-to-pass build",
+      "command": "pnpm run transpile-client",
+      "exitCode": 0,
+      "durationMs": 7058,
+      "timedOut": false
+    },
+    {
+      "name": "parent fail-to-pass test",
+      "command": "pnpm run test-node --run src/vs/workbench/contrib/chat/test/common/customizationHarnessService.test.ts",
+      "exitCode": 1,
+      "durationMs": 441,
+      "timedOut": false
+    }
+  ],
+  "machine": {
+    "platform": "darwin",
+    "arch": "arm64",
+    "release": "27.3.0",
+    "cpus": 10,
+    "cpuModel": "Apple M1 Max",
+    "memoryBytes": 68719476736
+  },
+  "toolCommit": "973167631272b25135599dccd7f1d3afb59d41f0"
+}

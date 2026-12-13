@@ -72,6 +72,13 @@ export interface Study {
   };
   readonly threadnote: {readonly embeddingModel: string; readonly readyTimeoutMinutes: number};
   readonly pricingTable: {readonly models: Readonly<Record<string, PriceRow>>} | null;
+  /** Relative token weights, input = 1, for price-weighted tokens; the model's list-price ratios. */
+  readonly tokenPriceWeights?: {
+    readonly input: number;
+    readonly cacheWrite: number;
+    readonly cacheRead: number;
+    readonly output: number;
+  };
 }
 
 /** One candidate task in `tasks/pool.json`. */
