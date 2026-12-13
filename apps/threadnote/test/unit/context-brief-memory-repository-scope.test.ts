@@ -1,6 +1,6 @@
 import {describe, expect, it} from 'vitest';
 import {it as effectIt} from '@effect/vitest';
-import {Effect, FileSystem, Layer} from 'effect';
+import {Array as EffectArray, Effect, FileSystem, Layer} from 'effect';
 import {TestCommandExecutorLayer, TestSystemInfoLayer} from '../helpers/system-layer.js';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 import * as BunServices from '@effect/platform-bun/BunServices';
@@ -41,7 +41,6 @@ describe('context brief memory repository scope', () => {
           `  - name: editor\n    path: ${repository}\n    uri: threadnote://resources/repos/editor\n    seed: []\n` +
           `    graph:\n      closure: dependencies\n      include: []\n      roots: [src/vs/editor]\n`,
       );
-      // A checkout whose repository project resolves to `vscode`.
       // A named graph scope vouches for the checkout: no repository citation is required, even outside Git.
       expect(
         contextBriefMemoryEligibilityPolicy({callerCwd: repository, kind: 'repository'}, 'limit editor tabs', {
@@ -50,13 +49,15 @@ describe('context brief memory repository scope', () => {
           graphScope: 'editor',
         }).repositoryCitationRequired,
       ).toBeUndefined();
+      // A checkout whose repository project resolves to `vscode`.
       yield* Effect.sync(() => {
         for (const command of [
           ['git', 'init', '-q', repository],
           ['git', '-C', repository, 'remote', 'add', 'origin', 'https://example.com/acme/vscode.git'],
         ]) {
           const result = Bun.spawnSync(command);
-          if (result.exitCode !== 0) throw new Error(`git ${command[1]} failed: ${result.stderr.toString()}`);
+          if (result.exitCode !== 0)
+            throw new Error(`${EffectArray.join(command, ' ')} failed: ${result.stderr.toString()}`);
         }
       });
       const scope = {callerCwd: repository, kind: 'repository'} as const;
