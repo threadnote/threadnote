@@ -151,8 +151,10 @@ export interface TeamMemoryShareStatus {
   readonly unpushedCommits: number;
   /** The age of the oldest unpushed commit, in whole seconds, counted from the writer start at most. */
   readonly oldestUnpushedAgeSeconds?: number;
-  /** The class of the last push attempt. */
+  /** The class of the last push attempt. A failure is cleared when the backlog empties without a push. */
   readonly lastPushResult?: TeamMemoryPushResult;
+  /** Why the last push failure no longer shows: the backlog became empty without a push. */
+  readonly lastPushCleared?: 'backlog-empty';
   /** When the backoff wait after a failed push ends, in epoch milliseconds. */
   readonly retryAt?: number;
   /** Memory files that a crash left uncommitted and that the operator must check, at most 20; empty when unchecked. */
@@ -841,6 +843,7 @@ export const makeTeamMemoryWriter = Effect.fnUntraced(function* (options: TeamMe
         ...(health.reason === undefined ? {} : {reason: health.reason}),
         ...(oldest === undefined ? {} : {oldestUnpushedAgeSeconds: Math.max(0, Math.floor((now - oldest) / 1000))}),
         ...(lane.lastPush === undefined ? {} : {lastPushResult: lane.lastPush}),
+        ...(lane.lastPushCleared === undefined ? {} : {lastPushCleared: lane.lastPushCleared}),
         ...(lane.retryAt === undefined ? {} : {retryAt: lane.retryAt}),
         ...(lane.unresolvedFiles === undefined || lane.unresolvedFiles.length > 0
           ? {unresolvedFiles: lane.unresolvedFiles ?? [], unresolvedFilesTotal: lane.unresolvedTotal}
