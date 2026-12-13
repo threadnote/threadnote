@@ -1,0 +1,13 @@
+diff --git a/src/vs/platform/agentHost/node/agentService.ts b/src/vs/platform/agentHost/node/agentService.ts
+index 495c3572..d079f081 100644
+--- a/src/vs/platform/agentHost/node/agentService.ts
++++ b/src/vs/platform/agentHost/node/agentService.ts
+@@ -2858,6 +2858,8 @@ export class AgentService extends Disposable implements IAgentService {
+ 	 * client-initiated turn takes (which sends the message to the provider).
+ 	 */
+ 	private async _startSessionPrompt(session: URI, chat: URI, prompt: string, delegation?: IAgentMessageDelegationMeta, credentials?: IAgentHostCredentialSource): Promise<void> {
++		// The target may have been evicted as idle; its chat state must be resident before a turn starts.
++		await this.restoreSession(session, undefined, credentials);
+ 		// The calling agent authored this prompt, not the user.
+ 		const message: Message = {
+ 			text: prompt,

@@ -1,0 +1,49 @@
+{
+  "schema": 1,
+  "taskId": "vscode#348805",
+  "verified": false,
+  "reason": "fail-to-pass tests fail",
+  "steps": [
+    {
+      "name": "verify build",
+      "command": "pnpm run transpile-client",
+      "exitCode": 0,
+      "durationMs": 8228,
+      "timedOut": false
+    },
+    {
+      "name": "fail-to-pass test",
+      "command": "pnpm run test-node --run src/vs/platform/agentHost/test/node/agentService.test.ts --run src/vs/platform/agentHost/test/node/sessionServerTools.test.ts",
+      "exitCode": 1,
+      "durationMs": 49682,
+      "timedOut": false
+    }
+  ],
+  "failToPass": [
+    "src/vs/platform/agentHost/test/node/agentService.test.ts",
+    "src/vs/platform/agentHost/test/node/sessionServerTools.test.ts"
+  ],
+  "passToPass": [
+    "src/vs/platform/agentHost/test/common/agentCanvasIconMeta.test.ts",
+    "src/vs/platform/agentHost/test/common/agentChatUsageMeta.test.ts",
+    "src/vs/platform/agentHost/test/common/agentClientUri.test.ts",
+    "src/vs/platform/agentHost/test/common/agentEntitlementHintMeta.test.ts",
+    "src/vs/platform/agentHost/test/common/agentHostAuthenticationEncryption.test.ts",
+    "src/vs/platform/agentHost/test/common/agentHostAutomationsMeta.test.ts",
+    "src/vs/platform/agentHost/test/common/agentHostByokLm.test.ts",
+    "src/vs/platform/agentHost/test/common/agentHostChannel.test.ts",
+    "src/vs/platform/agentHost/test/common/agentHostChannelDelivery.test.ts",
+    "src/vs/platform/agentHost/test/common/agentHostChatMinting.test.ts"
+  ],
+  "isolation": "sandbox-exec",
+  "machine": {
+    "platform": "darwin",
+    "arch": "arm64",
+    "release": "27.3.0",
+    "cpus": 10,
+    "cpuModel": "Apple M1 Max",
+    "memoryBytes": 68719476736
+  },
+  "verifiedAt": "2026-12-13T10:07:45.214Z",
+  "toolCommit": "1339541f1a5348f7169c829ad7dcc4f07e629d60"
+}

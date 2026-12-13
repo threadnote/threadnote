@@ -1,0 +1,16 @@
+diff --git a/src/vs/platform/agentHost/node/agentService.ts b/src/vs/platform/agentHost/node/agentService.ts
+index 495c3572..54256330 100644
+--- a/src/vs/platform/agentHost/node/agentService.ts
++++ b/src/vs/platform/agentHost/node/agentService.ts
+@@ -2864,6 +2864,11 @@ export class AgentService extends Disposable implements IAgentService {
+ 			origin: { kind: MessageKind.Agent },
+ 			...(delegation ? { _meta: toAgentMessageDelegationMeta(delegation) } : {}),
+ 		};
++		if (!this._isSessionRestored(session.toString()) || !this._stateManager.getChatState(chat.toString())) {
++			// The target may have been evicted as idle; restore it so the chat has an owner.
++			await this.restoreSession(session, undefined, credentials);
++			await this._stateManager.resolveChatState(chat.toString(), credentials);
++		}
+ 		await this._startSessionMessage(chat, message, credentials);
+ 	}
+ 

@@ -97,3 +97,56 @@ without a reason.
 1. This is the first task where the result differs between the arms. A few more runs on vscode#348805 would show
    whether the difference repeats. That costs about 0.3M tokens per run pair.
 2. P7, P12 and P13 are product items.
+
+## Repetitions 2 to 4 (same pin g96248153b)
+
+3 more clean pairs, in alternating arm order (rep 2 bare first, rep 3 threadnote first, rep 4 bare first). The pilot
+`repetitions` setting is now 4.
+
+Hidden tests: the reference tests that failed in any run are 8 `send_message` tests. "Passed" below counts how many of
+these 8 a run passes.
+
+| Rep | Arm        | Passed of 8 | Credentials in the restore | Turns | Tokens | Wall s | Load (1 min) at start |
+| --: | ---------- | ----------: | -------------------------- | ----: | -----: | -----: | --------------------: |
+|   1 | bare       |           3 | no                         |     8 | 219.0k |     76 |                    34 |
+|   1 | threadnote |           1 | yes                        |     8 | 236.8k |     81 |                    39 |
+|   2 | bare       |           3 | no                         |     8 | 224.3k |     94 |                    32 |
+|   2 | threadnote |           1 | yes                        |     6 | 170.4k |     81 |                    21 |
+|   3 | bare       |           1 | yes                        |     9 | 247.5k |     82 |                    16 |
+|   3 | threadnote |           4 | yes                        |     6 | 177.9k |     76 |                    23 |
+|   4 | bare       |           1 | yes                        |     8 | 217.9k |     32 |                    11 |
+|   4 | threadnote |           5 | yes                        |    14 | 461.2k |    110 |                    19 |
+
+- No run is verified. Three tests fail in all 8 runs: "preserves FIFO when a later send finds the target restoring",
+  "... hydrated", and "queues concurrent messages after restoring a cold target". They check message order and
+  queueing during a restore, which the issue does not describe (H13).
+- The credentials difference does not repeat as a clean split: the threadnote arm restored with the caller's
+  credentials in 4 of 4 runs, the bare arm in 2 of 4 (reps 3 and 4). The "passed" counts mix two fixes: bare reps 1
+  and 2 restore the peer chat (`_restoreSessionChat`) without credentials, and threadnote reps 1 and 2 restore the
+  session with credentials but not the peer chat. Threadnote reps 3 and 4 did both and passed the most tests (4 and 5).
+- `context_brief` was the first call in all 4 threadnote runs. Its top card was `AgentService._restoreChatOwnerSession`
+  in 3 runs and `applySendMessageTool` in 1. Both are relevant.
+- Tokens, mean (median): bare 227.2k (221.7k), threadnote 261.6k (207.4k). Turns: bare 8, 8, 9, 8; threadnote 8, 6, 6,
+  14. Threadnote rep 4 explored the most (14 turns, 461k tokens) and passed the most tests.
+- Spend for reps 2 to 4: 1,499,200 tokens. The pilot total is at most about 6.2M of the 25M cap.
+
+### H12. The pilot runner ignored refused runs (fixed in the setting, not in the runner)
+
+- Evidence: the first try of reps 2 to 4 ended at once. `run.ts` refused `--repetition 2` ("bad --repetition", the
+  study allowed 1), and `run-pilot.ts` did not check the exit code, so it went on to verify and report.
+- Fix: `repetitions` is 4 in `pilot/study.json`. The runner still does not stop on a refused run; it is a small
+  harness item for the full study.
+
+### H13. The reference tests check more than the issue asks
+
+- The three order and queue tests cannot pass with a fix that the issue describes. Per the H6 rule this task is not
+  fully fair either, but the other 5 tests are, and they show differences between runs.
+- Proposal: for the pilot, report the 5 fair tests separately. For the full study, check in qualification that each
+  fail-to-pass test matches the issue, not only the test file.
+
+### P7: the cause is now reported
+
+On g96248153b an index run on a slot copy reported `compaction: "failed"`, `compactionReason:
+"insufficient-disk-space"`, `compactionNext: "free-disk-space"`, `rowsDeleted: 175000` and
+`maintenanceStop: "time-budget"`. The volume had 22 GB free, and the database is 25 GB. So compaction needs about the
+database size in free space, and the retired data is deleted only slowly (175,000 rows per run).

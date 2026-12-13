@@ -1,0 +1,116 @@
+[
+  {
+    "turn": 1,
+    "name": "mcp__threadnote__context_brief",
+    "input": {
+      "task": "Agent host startPrompt for evicted session fails Unknown chat owner; restore evicted session before starting turn",
+      "callerCwd": "<slot>/repo"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 1,
+    "name": "Bash",
+    "input": {
+      "command": "grep -rn \"_startSessionPrompt\\|_startSessionMessage\\|Evicting idle\\|restoreSession\" src/vs/platform/agentHost --include=*.ts | grep -v test | head -30"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 2,
+    "name": "Bash",
+    "input": {
+      "command": "cd src/vs/platform/agentHost; grep -rn \"_startSessionPrompt\\|_startSessionMessage\\|_restoreChatOwnerSession\\|Evicting idle\" . | grep -v \"/test/\""
+    },
+    "subagent": false
+  },
+  {
+    "turn": 3,
+    "name": "Bash",
+    "input": {
+      "command": "cd <slot>/repo/src/vs/platform/agentHost/node; sed -n 2850,2900p agentService.ts; sed -n 11790,11820p agentService.ts; sed -n 11960,11995p agentService.ts; sed -n 12360,12400p agentService.ts"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 4,
+    "name": "Bash",
+    "input": {
+      "command": "cd <slot>/repo/src/vs/platform/agentHost/node; grep -n \"async restoreSession\\|restorationSource\\b.*=\\|_restorationCredentialSource\\|private.*_sessionRestoreSource\\|async _restoreSession\" agentService.ts | head -20; sed -n 2320,2340p agentService.ts"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 5,
+    "name": "Bash",
+    "input": {
+      "command": "cd <slot>/repo/src/vs/platform/agentHost/node; sed -n 6965,7010p agentService.ts"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 6,
+    "name": "Bash",
+    "input": {
+      "command": "cd <slot>/repo/src/vs/platform/agentHost/node; python3 - <<'E'\np='agentService.ts'\ns=open(p).read()\na=\"\"\"\t\tawait this._startSessionMessage(chat, message, credentials);\n\t}\n\n\tprivate async _startAutomationMessage\"\"\"\nb=\"\"\"\t\tif (!this._isSessionRestored(session.toString()) || !this._stateManager.getChatState(chat.toString())) {\n\t\t\t// The target may have been evicted as idle; restore it so the chat has an owner.\n\t\t\tawait this.restoreSession(session, undefined, credentials);\n\t\t\tawait this._stateManager.resolveChatState(chat.toString(), credentials);\n\t\t}\n\t\tawait this._startSessionMessage(chat, message, credentials);\n\t}\n\n\tprivate async _startAutomationMessage\"\"\"\nassert a in s\nopen(p,'w').write(s.replace(a,b))\nE\ngrep -n \"startPrompt\\|evict\" test/*.test.ts ../test/node/*.test.ts 2>/dev/null | head"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 7,
+    "name": "Bash",
+    "input": {
+      "command": "cd <slot>/repo; grep -rln \"send_message\" src/vs/platform/agentHost --include=*.test.ts; grep -rn \"resolveChatState\" src/vs/platform/agentHost/node/agentHostStateManager.ts | head -3"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 8,
+    "name": "Bash",
+    "input": {
+      "command": "cd <slot>/repo; grep -rln \"evict\" src/vs/platform/agentHost/test/node | head; grep -n \"async resolveChatState\" -A3 src/vs/platform/agentHost/node/agentHostStateManager.ts"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 9,
+    "name": "Bash",
+    "input": {
+      "command": "cd <slot>/repo; grep -n \"resolveChatState\" src/vs/platform/agentHost/node/agentHostStateManager.ts | head -3; grep -ln \"startPrompt\" src/vs/platform/agentHost/test/node/*.ts; grep -n \"Evict\\|evict\" src/vs/platform/agentHost/test/node/agentService.test.ts | head"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 10,
+    "name": "Bash",
+    "input": {
+      "command": "cd <slot>/repo; sed -n 955,962p src/vs/platform/agentHost/node/agentHostStateManager.ts; grep -n \"getChatState(\" src/vs/platform/agentHost/node/agentHostStateManager.ts | head -2"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 11,
+    "name": "Bash",
+    "input": {
+      "command": "cd <slot>/repo; grep -n \"^\\s*getChatState(\\|^import.*\\bURI\\b\" src/vs/platform/agentHost/node/agentHostStateManager.ts; grep -n \"_chatEntries =\" src/vs/platform/agentHost/node/agentHostStateManager.ts"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 12,
+    "name": "Bash",
+    "input": {
+      "command": "cd <slot>/repo; sed -n 22920,22960p src/vs/platform/agentHost/test/node/agentService.test.ts; grep -n \"startPrompt\" src/vs/platform/agentHost/test/node/agentService.test.ts | head"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 13,
+    "name": "Bash",
+    "input": {
+      "command": "cd <slot>/repo; (pnpm run transpile-client >/dev/null 2>&1; pnpm run test-node --run src/vs/platform/agentHost/test/node/agentService.test.ts 2>&1 | tail -15)",
+      "timeout": 600000
+    },
+    "subagent": false
+  }
+]

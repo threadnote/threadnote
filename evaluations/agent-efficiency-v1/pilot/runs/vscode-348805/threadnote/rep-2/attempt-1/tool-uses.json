@@ -1,0 +1,75 @@
+[
+  {
+    "turn": 1,
+    "name": "mcp__threadnote__context_brief",
+    "input": {
+      "task": "Agent host startPrompt for evicted session fails Unknown chat owner; restore session before starting turn",
+      "callerCwd": "<slot>/repo"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 1,
+    "name": "Bash",
+    "input": {
+      "command": "grep -rn \"_startSessionPrompt\\|_startSessionMessage\\|Evicting idle\\|restoreSession\" src/vs/platform/agentHost --include=*.ts | grep -v test | head -30"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 2,
+    "name": "Bash",
+    "input": {
+      "command": "cd src/vs/platform/agentHost/node; grep -n \"_startSessionPrompt\\|_startSessionMessage\\|_restoreChatOwnerSession\\|Evicting idle\\|startPrompt\\|restoreSession(\" agentService.ts | head -40"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 3,
+    "name": "Read",
+    "input": {
+      "file_path": "<slot>/repo/src/vs/platform/agentHost/node/agentService.ts",
+      "offset": 2855,
+      "limit": 40
+    },
+    "subagent": false
+  },
+  {
+    "turn": 3,
+    "name": "Read",
+    "input": {
+      "file_path": "<slot>/repo/src/vs/platform/agentHost/node/agentService.ts",
+      "offset": 12360,
+      "limit": 30
+    },
+    "subagent": false
+  },
+  {
+    "turn": 4,
+    "name": "Edit",
+    "input": {
+      "replace_all": false,
+      "file_path": "<slot>/repo/src/vs/platform/agentHost/node/agentService.ts",
+      "old_string": "\t\t};\n\t\tawait this._startSessionMessage(chat, message, credentials);\n\t}\n\n\tprivate async _startAutomationMessage",
+      "new_string": "\t\t};\n\t\t// The target may have been evicted as idle; restore it so its chat has an owner.\n\t\tawait this.restoreSession(session, undefined, credentials);\n\t\tawait this._startSessionMessage(chat, message, credentials);\n\t}\n\n\tprivate async _startAutomationMessage"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 4,
+    "name": "Bash",
+    "input": {
+      "command": "cd <slot>/repo; grep -rln \"startPrompt\" src/vs/platform/agentHost/test | head"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 5,
+    "name": "Bash",
+    "input": {
+      "command": "cd <slot>/repo; (pnpm run transpile-client >/dev/null 2>&1; ls src/vs/platform/agentHost/test/node | grep -i \"agentService\"; for f in $(ls src/vs/platform/agentHost/test/node/agentService*.test.ts); do pnpm run test-node --run $f 2>&1 | tail -15; done)",
+      "timeout": 600000
+    },
+    "subagent": false
+  }
+]

@@ -1,0 +1,1843 @@
+### git apply
+
+### verify build: pnpm run transpile-client
+[clean] out
+[transpile] src → out
+[transpile] Found 11731 files
+[resources] Copying all non-TS files to out...
+[resources] Copied 2415 files
+[transpile] Done in 5200ms
+
+✓ Total: 5220ms
+$ node build/next/index.ts transpile
+
+### exit 0
+
+### fail-to-pass test: pnpm run test-node --run src/vs/platform/agentHost/test/node/agentService.test.ts --run src/vs/platform/agentHost/test/node/sessionServerTools.test.ts
+
+
+  AgentService (node dispatcher)
+    ✔ the default chat format follows the creating client capability (252ms)
+    ✔ host sandbox certificate management routes without creating or restoring a chat
+    ✔ sandbox certificate installSandboxCertificate uses the registered chat owner without restoring a session
+    ✔ sandbox certificate rotateSandboxCertificate uses the registered chat owner without restoring a session
+    ✔ sandbox certificate removeSandboxCertificate uses the registered chat owner without restoring a session
+    ✔ sandbox certificate refreshSandboxCertificate uses the registered chat owner without restoring a session
+    ✔ canvas subscriptions only read live state and never restore a provider
+    ✔ subscribing checks writer ownership and Retry refreshes shared input state without a turn
+    ✔ closing the last view invalidates a pending writer check
+    ✔ writer checks for sibling chats preserve independent restrictions and metadata
+    ✔ archiving a peer invalidates its writer check and skips preparation until restored
+    ✔ a writer conflict during a turn blocks further sends through shared state
+    ✔ observes background work only after chat hydration and shares the observer across subscribers
+    ✔ observes canvases after chat hydration and resolves foreground execution context
+    ✔ starts catalog reconciliation after host startup and the first listing settle
+    ✔ reconciles present default provenance before activating an unopened legacy catalog
+    ✔ reconciles missing default provenance before activating an unopened legacy catalog
+    ✔ reconciles cleared default provenance before activating an unopened legacy catalog
+    ✔ a trailing listing refresh does not pin a settled computation
+    ✔ surfaces explicitly requested SDK download progress without a session
+    ✔ resolveSessionConfig resolves provider and worktree configuration concurrently
+    ✔ createSession resolves provider and worktree configuration concurrently (42ms)
+    ✔ resolveSessionConfig echoes host-owned worktree values across isolation modes
+    ✔ session config keeps host-owned values outside provider calls
+    ✔ registers workspace and isolation tools during provider creation before the session becomes ready (51ms)
+    ✔ marks worktree isolation pending before a provisional provider can prewarm
+    ✔ createSession rejects virtual working directories without the provider opt-in
+    ✔ createSession validates, exposes, and persists multi-root metadata (40ms)
+    ✔ createSession fails open (shows the picker) when the folder-picker decision rejects
+    ✔ createSession seeds the harness-pinned folder-picker decision into session metadata
+    ✔ persists the folder-picker decision at create and restores it on reopen (shown and pinned) (49ms)
+    ✔ defers folder-picker persistence to materialization for a provisional session, then restores on reopen
+    ✔ materialization preserves the chat modified time and publishes readiness only once
+    ✔ publishes a materialized worktree with its generated branch
+    ✔ provisional materialization preserves and persists multi-root metadata
+    ✔ reconciles pending worktree isolation when creating session config changes
+    ✔ provisional workspace session advertises Uncommitted Changes only on its chat before materialization
+    credential sponsorship
+      ✔ creation carries its source and persists only the non-secret owner
+      ✔ unsupported providers reject scoped creation before provider work
+      ✔ scheduled conversations restore persisted client ownership before autonomous dispatch
+      ✔ optional alternatives do not authorize a scoped operation or bypass another required resource
+      ✔ warm local control and drafts do not request fresh credentials for an isolated session
+      ✔ warm scoped control uses the offline principal check without reading a disposed grant
+      ✔ same-owner steering uses the running sponsor while queued work retains the sending source
+      ✔ a sponsored chat moved to another session keeps resolving its credentials after the previous session is removed
+      ✔ cold isolated history and canvas discovery share a restore without authenticating (subscription first)
+      ✔ cold isolated history and canvas discovery share a restore without authenticating (canvas first)
+      ✔ fresh authentication reaches cold default-chat history before restore tries to read it
+      ✔ send_message sponsors cold default chat restoration with the caller's credentials
+      1) send_message sponsors cold peer chat restoration with the caller's credentials
+      ✔ merge enabled at creation retains an explicit operation capture after its connection closes
+      ✔ cold peer history uses the observing credential without establishing a background sponsor
+      ✔ native scoped admission persists isolation independently of any repair turn
+      ✔ GitHub scoped creation and cold continuation honor optional alternatives (microsoft=false)
+      ✔ GitHub scoped creation and cold continuation honor optional alternatives (microsoft=true)
+      ✔ Agent Merge enablement retains its admitted sponsor when the connection closes during principal persistence
+      ✔ cold MC observation of an untouched legacy provider does not require scoped execution support
+      ✔ closed connection sources cannot create work using desktop authentication
+    catalog summary synchronization
+      ✔ repairs an unopened legacy archive through catalog verification (normalized: false, local storage: false)
+      ✔ repairs an unopened legacy archive through catalog verification (normalized: false, local storage: true)
+      ✔ repairs an unopened legacy archive through catalog verification (normalized: true, local storage: false)
+      ✔ repairs an unopened legacy archive through catalog verification (normalized: true, local storage: true)
+      ✔ legacy synchronization and live listing preserve the stable canonical default after routing to an archived peer
+      ✔ legacy synchronization and live listing preserve the stable advertised default after routing to an archived peer
+      ✔ live session title writes use normalized chats instead of stale legacy metadata (121ms)
+      ✔ the first chat title write activates a clean catalog with its mutation atomically
+      ✔ a provisional Codex session seeds its provider-qualified model into live metadata
+      ✔ live Codex catalog writes retain the current model through turn and read-state transitions (329ms)
+      ✔ restricted pull-request associations replace the central payload without restoring removed links (223ms)
+      ✔ artifact tools let agents ask how the chat shows a file while chat resources are enabled
+      ✔ batched artifact tools persist centrally and list after restart without local database reads
+      ✔ artifact removals persist centrally and list after restart without local database reads
+      ✔ automation origin survives restart, list and restore (legacy database: false)
+      ✔ automation origin survives restart, list and restore (legacy database: true)
+      ✔ pending V2 older-writer metadata remains recoverable without erasing central Automation origin
+      ✔ malformed persisted automation origin does not block a known origin
+      ✔ surfaced sessions retain automation origin through initial announcements and partial refreshes
+      ✔ legacy automation provenance lookup failure degrades only that catalog row
+      ✔ session catalog reports listing metrics
+      ✔ session catalog serves the list centrally
+      ✔ activity changes and clearing do not open session databases (325ms)
+      ✔ only queues catalog work for projected summary changes
+    resolveAgentChatContext
+      ✔ keeps the recorded storage, including a session database that is not the chat's current owner
+      ✔ rejects another chat as the storage of the addressed chat
+    registerProvider
+      ✔ registers a provider successfully
+      ✔ a chat catalog conversion that waits for the session's re-projection asks the reconciliation to convert it right after
+      ✔ an older build's peer rename imported while its session is loaded reaches live state and its subscribers
+      ✔ an older build's archive and delete of peers imported while their session is loaded reach live state and its subscribers
+      ✔ a chat catalog migration that ends without converting is logged at warn once per reason; a wait for re-projection only after repeated attempts, never for a provisional session
+      ✔ forwards the exact chat URI encoded in an MCP channel
+      ✔ throws on duplicate provider registration
+      ✔ aggregates and deduplicates network diagnostics endpoints
+      ✔ aggregates managed-settings diagnostics from capable providers
+      ✔ forwards managed-settings diagnostics through the local management service
+      ✔ refreshes Connector sessions through capable providers
+      ✔ installs, toggles, and uninstalls plugins through the owning provider
+      ✔ manages plugin marketplaces through the owning provider
+      ✔ lists, opens and closes canvases through the owning provider
+      ✔ closes canvases without restoring a cold session or resolving a cold chat
+      ✔ rejects a foreign canvas chat before resolving it
+      ✔ rejects disabled canvas requests before restoring a cold chat
+      ✔ maps progress events to protocol actions via onDidAction (90ms)
+      per-session peer-store barriers
+        ✔ a session-level write waits for its own session's peer-store writes only
+        ✔ restoring a session waits for its own in-flight metadata writes, such as a rename persisted just before its release (225ms)
+        ✔ restoring a session does not wait for another session's peer-store writes
+      restore from central session state
+        ✔ aggregate billing reported during cold restore survives final metadata hydration (complete)
+        ✔ aggregate billing reported during cold restore survives final metadata hydration (partial)
+        ✔ aggregate billing reported during cold restore survives final metadata hydration (unavailable)
+        ✔ restoring an unimported session imports its state and applies it
+        ✔ restoring an identity-mapped session by its storage spelling restores the runtime session once
+        ✔ listing reads imported state from the central store, not the session.db
+        ✔ listing never opens a session.db and never imports
+      failed turn resume
+        ✔ rejects resumable state when the provider cannot continue
+        ✔ rejects resume after restoring durable workspace quarantine
+        ✔ rejects a non-resumable error without calling the provider
+        ✔ rejects resume after the session is archived
+        ✔ accepts only one racing resume before provider side effects
+        ✔ preserves cumulative logical-turn duration and usage
+        ✔ accumulates duration and usage across repeated failed continuations
+        ✔ finalizes the same turn with another resumable error when continuation fails immediately
+    terminal subscriptions
+      ✔ reconstructs exited root and peer terminals from their exact storage scopes
+      ✔ resolves a retained terminal link through its chat: current owner and recorded storage, not the session or storage it embeds
+      ✔ reconstructs short output from the persisted preview and rejects a missing truncated BLOB
+    resourceRead
+      ✔ reads stored MCP text resources as utf-8 independently of the display path
+      ✔ reads stored MCP blob resources as utf-8 independently of the display path
+      ✔ reads stored MCP text resources as base64 independently of the display path
+      ✔ reads stored MCP blob resources as base64 independently of the display path
+      ✔ maps missing database resource content to NotFound
+      ✔ reads MCP text resources as utf-8 through the originating channel (99ms)
+      ✔ reads MCP blob resources as utf-8 through the originating channel
+      ✔ reads MCP text resources as base64 through the originating channel
+      ✔ reads MCP blob resources as base64 through the originating channel
+      ✔ restores and materializes an unopened persisted peer chat before an MCP resource read
+      ✔ reads the URI-equal MCP resource after an unrelated response entry
+      ✔ maps empty MCP resources to NotFound
+      ✔ maps unmatched MCP resources to NotFound
+      ✔ returns binary resources as Base64 when requested
+      ✔ maps missing files to NotFound
+      ✔ does not map all read failures to NotFound
+      ✔ git-blob resolves against the containing repo root of a NON-primary folder (multi-root) (50ms)
+      ✔ git-blob whose absolute path is under no session repo root maps to NotFound (no wrong-primary fallback)
+      ✔ git-blob resolves against the sole repo root in a single-folder session (unchanged behavior)
+      ✔ git-blob owned by a peer chat resolves against the peer working directory
+      ✔ git-blob owned by a folder changeset resolves against that folder scope
+      ✔ git-blob owned by a stale folder scope does not fall back to the session directory
+      ✔ saved git-blob reads trusted chat and folder roots without restoring the source (provider registered: false, opaque: false)
+      ✔ saved git-blob reads trusted chat and folder roots without restoring the source (provider registered: true, opaque: false)
+      ✔ saved git-blob reads trusted chat and folder roots without restoring the source (provider registered: false, opaque: true)
+      ✔ saved git-blob reads trusted chat and folder roots without restoring the source (provider registered: true, opaque: true)
+      ✔ git-blob restores the session before resolving its working directory
+      ✔ git-blob releases a transiently restored conversation with only annotation subscribers
+      ✔ git-blob restores the owning session for nested subagents and retains it in the MRU
+      ✔ single-folder git-blob uses the primary directory even for a path outside the root (AC-1.1 unchanged)
+      ✔ git-blob runs showBlob in a server-derived repo root, never a directory read from the URI
+    dispatchAction
+      ✔ stale and duplicate Stop requests do not abort another turn
+      ✔ rejects independent archive actions for the default chat
+      ✔ keeps the session unread when another chat is unread
+      ✔ promotes and persists the session when the last unread chat becomes read
+      ✔ rejects independent read actions for an unknown chat
+      ✔ a chat read toggle on an unloaded session applies without restoring it or holding later actions
+      ✔ a chat read toggle on a session listed cold by a fresh host applies without restoring it (legacy)
+      ✔ a chat read toggle on a session listed cold by a fresh host applies without restoring it (normalized)
+      ✔ passive chat read toggles keep the session read aggregate and survive a restore (legacy)
+      ✔ passive chat read toggles keep the session read aggregate and survive a restore (normalized) (43ms)
+      ✔ a chat read toggle on a restored peer applies without resolving its history
+      ✔ an unmaterialized peer keeps a read toggle when it later materializes
+      ✔ a passive chat read survives restore and restart (legacy): reading the last unread peer makes the session read
+      ✔ a passive chat read survives restore and restart (legacy): an unread peer makes the session unread
+      ✔ a passive chat read survives restore and restart (normalized): reading the last unread peer makes the session read (45ms)
+      ✔ a passive chat read survives restore and restart (normalized): an unread peer makes the session unread (46ms)
+      ✔ an archived read chat keeps its read state across restore and restart (legacy)
+      ✔ an archived unread chat keeps its read state across restore and restart (legacy)
+      ✔ an archived read chat keeps its read state across restore and restart (legacy, cached membership)
+      ✔ an archived unread chat keeps its read state across restore and restart (legacy, cached membership)
+      ✔ an archived read chat keeps its read state across restore and restart (normalized) (44ms)
+      ✔ an archived unread chat keeps its read state across restore and restart (normalized) (41ms)
+      ✔ an archived unread chat restores its session unread even when the session flag says read (normalized)
+      ✔ a passive chat unread racing a restore of its session settles once (legacy, restore first)
+      ✔ a passive chat read racing a restore of its session settles once (legacy, restore first)
+      ✔ a passive chat unread racing a restore of its session settles once (legacy, restore starts mid-write) (72ms)
+      ✔ a passive chat read racing a restore of its session settles once (legacy, restore starts mid-write) (73ms)
+      ✔ a passive chat unread racing a restore of its session settles once (normalized, restore first)
+      ✔ a passive chat read racing a restore of its session settles once (normalized, restore first) (40ms)
+      ✔ a passive chat unread racing a restore of its session settles once (normalized, restore starts mid-write) (83ms)
+      ✔ a passive chat read racing a restore of its session settles once (normalized, restore starts mid-write) (90ms)
+      ✔ concurrent passive read toggles from two clients keep the session read aggregate consistent (42ms)
+      ✔ a chat read toggle is rejected without writing while its unloaded session is being deleted (disposing)
+      ✔ a chat read toggle is rejected without writing while its unloaded session is being deleted (catalog fence)
+      ✔ a passive session read update keeps a concurrent change to the surfaced summary
+      ✔ a chat read toggle treats a listed chat without status as having its session status
+      ✔ a chat read toggle on a hidden chat of an unloaded session leaves the session read aggregate untouched
+      ✔ a redundant read of the sole chat of an unloaded session repairs a session left unread
+      ✔ a chat read toggle falls back to restoring a subagent
+      ✔ a chat read toggle falls back to restoring a session whose summary does not list the chat (46ms)
+      ✔ archive_chat archives a nested chat and the session of an unloaded session without restoring them, survives restart, and reports refusals (50ms)
+      ✔ a chat archive toggle on an unloaded session applies without restoring it or holding later actions
+      ✔ a passive chat archive marks the last unread chat read and survives restore and restart (legacy)
+      ✔ a passive chat archive marks the last unread chat read and survives restore and restart (normalized) (44ms)
+      ✔ a passive chat unarchive clears the archived flag and leaves the read state alone
+      ✔ a chat archive toggle on an unloaded session rejects default, tool and unknown chats without restoring
+      ✔ a chat archive toggle on a restored peer applies without resolving its history
+      ✔ a passive chat archive racing a restore of its session settles once (legacy, restore first)
+      ✔ a passive chat archive racing a restore of its session settles once (legacy, restore starts mid-write) (73ms)
+      ✔ a passive chat archive racing a restore of its session settles once (normalized, restore first)
+      ✔ a passive chat archive racing a restore of its session settles once (normalized, restore starts mid-write) (83ms)
+      ✔ a chat unarchive is rejected while its session is being deleted (41ms)
+      ✔ a chat archive toggle applies passively on a quarantined workspace-conversion session
+      ✔ a chat archive toggle falls back to restoring a subagent or an adoptable legacy session
+      ✔ rejects independent archive actions for tool chats
+      ✔ accepts independent archive and restore actions for side chats
+      ✔ sends to a default chat without resolving other restored chats
+      ✔ sends to a restored peer chat without resolving other restored chats
+      ✔ rejects working-directory mutations from non-Editor clients
+      ✔ validates approval requests against host-advertised modes and preserves them on replacement
+      ✔ rejects runtime writes to immutable approval configuration {"sessionMutable":false}
+      ✔ rejects runtime writes to immutable approval configuration {"sessionMutable":true,"readOnly":true}
+      ✔ validates standard approvalMode runtime writes (unavailable)
+      ✔ validates standard approvalMode runtime writes (readOnly)
+      ✔ validates standard approvalMode runtime writes (immutable)
+      ✔ validates standard approvalMode runtime writes (allowed)
+      ✔ validates client changes of a chat's own config
+      ✔ a client choosing other approvals for a chat drops the approval mode reported for the previous ones
+      ✔ with the real schema, a chat's own approvals and mode are validated, persisted and read through its chain, and an older client's session edit stays under them
+      ✔ rejects client writes to host-owned Agent Merge controller state
+      ✔ preserves host-owned Agent Merge controller state across a client config replacement
+      ✔ protects host model reports from client replacement
+      ✔ protects host model reports from client stale echo
+      ✔ protects host model reports from client forged patch
+      ✔ protects host model reports from client disposed chat
+      ✔ keeps Agent Merge settings across a client config replacement that omits them
+      ✔ accepts client writes to the client-owned Agent Merge enablement value
+      ✔ merges a client's Agent Merge folder write into the other folders, keyed on the host
+      ✔ pins the default chat before expanding the session working directories
+      ✔ publishes the P3 session expansion with main's dispatch sequence
+      ✔ rejects removing a working directory still owned by a pinned chat
+      ✔ restores the default chat working directories after session expansion
+      ✔ routes review updates for a workspace-owned branch changeset through its session
+      ✔ rejects a failed review update and clears the client dispatch queue
+      ✔ queues a working-directory mutation behind an earlier attachment rewrite from the same client
+      ✔ reduces queued working-directory mutations in dispatch order
+      ✔ canonicalizes equivalent and absent idempotent working-directory actions
+      ✔ rejects removal of the immutable primary
+      ✔ allows removal of index zero for equal-peer working directories
+      ✔ applies and persists root config changes from clients
+      ✔ an older client can change the title strategy after a newer client persisted one
+      ✔ generates and persists an AI title after first-turn fallback title (52ms)
+      ✔ title strategy stays aligned with provider tools during creation (failure: false)
+      ✔ title strategy stays aligned with provider tools during creation (failure: true)
+      ✔ deferred title utility does not hold foreground answer or completion delivery
+      ✔ explicit rename_chat wins before deferred title generation
+      ✔ explicit rename_chat wins during deferred title generation
+      ✔ explicit rename_chat wins after deferred title generation
+      ✔ deferred naming preserves local /rename without starting utility work
+      ✔ leaves fallback title when AI title generation fails
+      ✔ does not overwrite a manual rename with delayed AI title
+      ✔ aborts pending AI title generation when session is disposed
+      ✔ keeps the deferred fallback for imported conversations
+      ✔ preserves a supplied imported conversation title as a durable user title (39ms)
+      ✔ fails imported creation when the retained user title cannot be persisted
+      ✔ uses the existing fallback for a blank imported title
+      ✔ starts the imported default chat on the imported session model, live and after a restart
+    user-message attachment rewriting
+      ✔ keeps skill resource identity when rewriting neighboring attachments
+      ✔ snapshots EmbeddedResource attachments to disk and rewrites to a Resource URI under the session attachments folder
+      ✔ independent steering preserves attachment snapshots and rejects in-flight edits
+      ✔ a user can remove a steering message mid-turn when the provider can withdraw it
+      ✔ snapshots embedded text attachments as text files without retaining the payload in state
+      ✔ preserves existing displayKind / range / selection / _meta on rewrite
+      ✔ snapshots Resource attachments by reading the original file and rewriting to a local snapshot
+      ✔ passes through existing file:// Resource attachments unchanged (#319314)
+      ✔ preserves selection range on Resource rewrite
+      ✔ passes directory Resource attachments through unchanged
+      ✔ does not re-snapshot attachments already under the attachments folder, but tags them read-only (#331154)
+      ✔ preserves the original attachment when the source cannot be read
+      ✔ resolves provider-owned session state files through the local management service
+    createSession
+      ✔ records the default branch upstream diff base on folder session send, not draft creation (provisional: false) (38ms)
+      ✔ records the default branch upstream diff base on folder session send, not draft creation (provisional: true)
+      ✔ records the remote default branch diff base on folder session send, not draft creation (provisional: false)
+      ✔ records the remote default branch diff base on folder session send, not draft creation (provisional: true)
+      ✔ records the local default branch diff base on folder session send, not draft creation (provisional: false)
+      ✔ records the local default branch diff base on folder session send, not draft creation (provisional: true)
+      ✔ records the selected branch fallback diff base on folder session send, not draft creation (provisional: false)
+      ✔ records the selected branch fallback diff base on folder session send, not draft creation (provisional: true)
+      ✔ records the non-Git folder diff base on folder session send, not draft creation (provisional: false)
+      ✔ records the non-Git folder diff base on folder session send, not draft creation (provisional: true)
+      ✔ an ephemeral folder session sends without persisting a diff base
+      ✔ folder send uses the folder and branch selected after draft creation
+      ✔ folder send resolves the default branch at send time rather than draft time
+      ✔ folder peer sends preserve the base pinned by another chat in the same folder
+      ✔ non-native providers retain allocation without native storage probes
+      ✔ orphaned backing markers cannot infer a provider from a standard resource
+      ✔ a backing marker shared by raw storage ID is scoped to its explicit provider
+      ✔ filtering many discovered backings looks up legacy marker owners without rereading the session inventory per marker
+      ✔ registered standard identities route through their provider before restoration
+      ✔ copilotcli standard default and forked peer chats retain addresses and provenance across restart (66ms)
+      ✔ codex standard default and forked peer chats retain addresses and provenance across restart
+      ✔ claude standard default and forked peer chats retain addresses and provenance across restart
+      ✔ a chat's own config is persisted, restored per chat, and copied into a fork
+      ✔ with chats with their own agents on, restoring a session whose default chat's and peer's configs were completed before writes nothing, and publishes only what the default chat takes from its session
+      ✔ with chats with their own agents on, a subscriber of the default chat while its session is restoring ends with its complete config values
+      ✔ a new chat starts from the default chat's current values, a fork from its source's own, also after a restart
+      ✔ copilotcli host-generated allocations respect the initiating client's legacy addressing (false)
+      ✔ copilotcli source-turn initiator controls allocation addressing (false, explicit chat false)
+      ✔ copilotcli source-turn initiator controls allocation addressing (false, explicit chat true)
+      ✔ copilotcli host-generated allocations respect the initiating client's legacy addressing (true)
+      ✔ copilotcli source-turn initiator controls allocation addressing (true, explicit chat false)
+      ✔ copilotcli source-turn initiator controls allocation addressing (true, explicit chat true)
+      ✔ codex host-generated allocations respect the initiating client's legacy addressing (false)
+      ✔ codex source-turn initiator controls allocation addressing (false, explicit chat false)
+      ✔ codex source-turn initiator controls allocation addressing (false, explicit chat true)
+      ✔ codex host-generated allocations respect the initiating client's legacy addressing (true)
+      ✔ codex source-turn initiator controls allocation addressing (true, explicit chat false)
+      ✔ codex source-turn initiator controls allocation addressing (true, explicit chat true)
+      ✔ claude host-generated allocations respect the initiating client's legacy addressing (false)
+      ✔ claude source-turn initiator controls allocation addressing (false, explicit chat false)
+      ✔ claude source-turn initiator controls allocation addressing (false, explicit chat true)
+      ✔ claude host-generated allocations respect the initiating client's legacy addressing (true)
+      ✔ claude source-turn initiator controls allocation addressing (true, explicit chat false)
+      ✔ claude source-turn initiator controls allocation addressing (true, explicit chat true)
+      ✔ new standard resources cannot reuse an existing provider raw-ID storage identity
+      ✔ new standard allocations skip tombstones and occupied raw-ID directories
+      ✔ an explicitly requested standard resource cannot reuse a directory
+      ✔ an explicitly requested standard resource cannot reuse a tombstone
+      ✔ concurrent native allocations reserve distinct host-wide raw storage IDs (52ms)
+      ✔ concurrent explicit standard creation cannot transfer provider ownership or backing data
+      ✔ concurrent mixed-scheme creation protects one raw storage identity (false)
+      ✔ concurrent mixed-scheme creation protects one raw storage identity (true)
+      ✔ a same-provider explicit standard retry retains its registered identity
+      ✔ copilotcli standard allocations do not rediscover their SDK backing before or after deletion (40ms)
+      ✔ codex standard allocations do not rediscover their SDK backing before or after deletion
+      ✔ claude standard allocations do not rediscover their SDK backing before or after deletion
+      ✔ copilotcli preserves mixed immutable resources across listing and restart
+      ✔ codex preserves mixed immutable resources across listing and restart
+      ✔ claude preserves mixed immutable resources across listing and restart
+      ✔ remote session origin and cumulative depth survive creation, listing and host restoration
+      ✔ remote session origin persistence failure rolls back creation
+      ✔ creates session via specified provider
+      ✔ accepts customization updates while creating a provisional session
+      ✔ publishes initial customizations to a client subscribed during discovery
+      ✔ truncates working directories for a provider without multipleWorkingDirectories
+      ✔ honors requested session URI
+      ✔ scripted mock agent honors requested session URI
+      ✔ scripted mock agent does not advertise unsupported multiple chats
+      ✔ uses default provider when none specified
+      ✔ persists and lists the exact initiating client
+      ✔ a mirror-only failure while recording creation markers neither throws nor rolls the session back, and is retried
+      ✔ throws when no providers are registered at all
+      ✔ retries a transient registry registration failure before reporting creation success
+      ✔ creates a session that the provider's startup import records between its catalog check and its registration as when the import records it first
+      ✔ returns an already-published session when initial catalog persistence fails and schedules repair
+      ✔ a native backing alias sharing the standard owner storage does not mark the owner database
+      ✔ marks the backing and rolls back creation when default-chat provider data cannot be persisted
+    session prewarming
+      ✔ warms a trusted folder draft unless the setting is off, and reports the trigger in every case (42ms)
+      ✔ waits for the active client and holds the trigger until the assignment context arrives
+      ✔ a draft disposed before its active client arrives stops waiting and is never warmed
+      ✔ a draft disposed while it is still being created is never warmed, and its provisional chat is disposed (42ms)
+      ✔ does not warm an untrusted folder or report its trigger
+      ✔ warms a multi-root draft only when every root is trusted, not just the primary one (43ms)
+      ✔ warms a workspace-less draft without workspace trust, reporting the trigger in both arms, but never an ephemeral one (43ms)
+      ✔ does not warm a worktree draft whose worktree is pending, or report its trigger
+      ✔ warms a folder draft in a repository, and a worktree picked at Send still defers to a first-send worktree
+    additional chat working directories
+      ✔ workspace tool change preserves chat lifecycle and queued requests: recreated (62ms)
+      ✔ workspace tool change preserves chat lifecycle and queued requests: queued (57ms)
+      ✔ workspace tool change preserves chat lifecycle and queued requests: interrupted (184ms)
+      ✔ workspace tool change preserves chat lifecycle and queued requests: failed (103ms)
+      ✔ workspace tool change preserves chat lifecycle and queued requests: quarantined (66ms)
+      ✔ set_workspace on a session that already has a workspace: single (138ms)
+      ✔ set_workspace on a session that already has a workspace: sibling (41ms)
+      ✔ set_workspace on a session that already has a workspace: unchanged
+      ✔ set_workspace on a single-chat workspace-less session clears the durable marker (47ms)
+      ✔ set_workspace stays loaded after converting a workspace-less session (41ms)
+      ✔ set_workspace uses the sole connected active client for a provider-started turn
+      ✔ workspace finalization serializes peer disposal across metadata persistence
+      ✔ normalized workspace finalization serializes disposal across central metadata persistence (59ms)
+      ✔ single-chat workspace replacement waits for an in-flight chat creation and refuses to move its workspace
+      ✔ replaces a single-chat workspace without multi-root support and persists the chat scope
+      ✔ persists and publishes only the peer chat's replacement workspace (44ms)
+      ✔ persists and publishes only the main chat's replacement workspace (47ms)
+      ✔ publishes the P2 and P4 folder changes with main's dispatch sequences (173ms)
+      ✔ restores copilot aggregate primary independently of the main chat (exclusive: false) (45ms)
+      ✔ restores copilot aggregate primary independently of the main chat (exclusive: true)
+      ✔ restores codex aggregate primary independently of the main chat (exclusive: false) (42ms)
+      ✔ restores codex aggregate primary independently of the main chat (exclusive: true)
+      ✔ adds a folder to the session before assigning it to a new chat
+      ✔ pins inherited multi-root chats without invalidating their effective scopes (311ms)
+      ✔ forked chats snapshot the source working directories
+      ✔ peer chats inherit the owning session ephemeral state
+      ✔ forked chats keep inheriting the session folders when the source inherits them or the provider has no per-chat folders (43ms)
+      ✔ create_session with currentSession gives the new chat its requested folder
+      ✔ create_session with currentSession removes the folder it added when the chat cannot be created
+      ✔ releasing a prepared chat worktree deletes it unless a chat reused it
+      ✔ archiving a peer chat detaches its folder from the session and unarchiving attaches it back (45ms)
+      ✔ archiving a side chat detaches its private folder without completing its parent or sibling (122ms)
+      ✔ restoring nested archived chats parent-first attaches only folders of chats in use (45ms)
+      ✔ restoring nested archived chats child-first attaches only folders of chats in use (49ms)
+      ✔ subagents of unarchived chats keep only their spawning chat's folders attached when a peer chat is archived
+      ✔ archiving a peer chat of a session that is not loaded detaches its unused folders without restoring it
+      ✔ archiving a chat also detaches the folders of the subagents and side chats it spawned
+      ✔ deleting a peer chat detaches its folders that no remaining chat uses
+      ✔ a chat being created keeps its folder attached while a chat deletion detaches folders
+      ✔ a folder prepared for a new chat stays attached until the chat is created
+      ✔ deleting a peer chat of a session that is not loaded detaches its unused folders (43ms)
+      ✔ archiving a peer chat in its own worktree detaches the worktree without deleting it
+      ✔ restores a folder added for a peer chat as a session folder
+      ✔ creates, reuses, and explicitly duplicates additional repository worktrees
+      ✔ additional worktree creation refreshes a cached non-repository after external git init
+      ✔ rolls back an additional worktree when it cannot be claimed
+      ✔ retains additional worktree ownership when rollback deletion fails
+    deferred worktree clean-up
+      ✔ archive and delete do no Git work, and the clean-up opens no session database and keeps a worktree another session or chat still uses (80ms)
+      ✔ clean-up waits until startup settled and the first listing was served (47ms)
+      ✔ automatic deletion records synced removals
+    session lifecycle candidates
+      ✔ automatic archival reaches the central catalog before immediate shutdown
+      ✔ automatic archive records synced worktree removals without Git or clean-up before startup settles
+      ✔ additional worktrees participate in automatic deletion safety
+      ✔ manual archive records commit removals and unarchive drops them and recreates the worktrees
+      ✔ filters the registry before reading only lifecycle metadata
+      ✔ a sweep reads central state once for all sessions and each session.db at most once, without importing
+      ✔ enumerates only automatically archived sessions past the delete cutoff
+      ✔ enumerates sessions whose pull requests belong to any folder
+    disposeSession
+      ✔ traces the pending disposal stage before awaiting metadata (success)
+      ✔ traces the pending disposal stage before awaiting metadata (failure)
+      ✔ identity operations preserve unresolved legacy provenance (retry, true)
+      ✔ identity operations preserve unresolved legacy provenance (delete, true)
+      ✔ identity operations preserve unresolved legacy provenance (delete, false)
+      ✔ copilotcli cold deletion resolves persisted ownership and preserves data when unavailable (false, none) (38ms)
+      ✔ copilotcli cold deletion resolves persisted ownership and preserves data when unavailable (true, none)
+      ✔ copilotcli cold deletion resolves persisted ownership and preserves data when unavailable (true, peer)
+      ✔ copilotcli cold deletion resolves persisted ownership and preserves data when unavailable (true, default)
+      ✔ codex cold deletion resolves persisted ownership and preserves data when unavailable (false, none)
+      ✔ codex cold deletion resolves persisted ownership and preserves data when unavailable (true, none)
+      ✔ codex cold deletion resolves persisted ownership and preserves data when unavailable (true, peer)
+      ✔ codex cold deletion resolves persisted ownership and preserves data when unavailable (true, default)
+      ✔ claude cold deletion resolves persisted ownership and preserves data when unavailable (false, none)
+      ✔ claude cold deletion resolves persisted ownership and preserves data when unavailable (true, none)
+      ✔ claude cold deletion resolves persisted ownership and preserves data when unavailable (true, peer)
+      ✔ claude cold deletion resolves persisted ownership and preserves data when unavailable (true, default)
+      ✔ a created session records its minted default chat, so its turns are checkpointed in the session database
+      ✔ a peer created after its session was imported is its own chat to the row store, and a late write after its delete recreates nothing
+      ✔ dispatches to the correct provider and cleans up tracking
+      ✔ drains and fences peer-chat writes before deleting session data
+      ✔ drains catalog synchronization and drops newly queued work before deleting session data
+      ✔ coalesces bursty catalog synchronization into one trailing write
+      ✔ retains the newest source for a trailing catalog write after state eviction (85ms)
+      ✔ retains an ordered catalog mutation while background writes drain after state eviction
+      ✔ sequences newer queued state after an ordered catalog mutation (208ms)
+      ✔ is a no-op for unknown sessions
+      ✔ records the worktree removals with the tombstone and does no Git work
+      ✔ removes the worktree the predecessor recorded for an un-adopted legacy session once no sibling uses it
+      ✔ deletes refs from peer-only working directories
+      ✔ uses persisted repository roots when additional checkouts are missing from live state
+      ✔ preserves session data when worktree metadata cannot be read
+      ✔ reports failed unregistration and allows deletion to retry durably
+      delete by recorded storage
+        ✔ a session delete releases and deletes its private chats, deletes each chat's recorded storage and keeps storage another live session records
+        ✔ a peer delete removes the storage of its private descendants with its own, which a later session delete can no longer find
+        ✔ a legacy-catalog session records its spawned chats' storage centrally and its delete removes it
+        ✔ deleting a legacy-catalog session's peer deletes its title, title source and changes summary keys from the session database
+        ✔ deleting a peer in its own folder removes its central rows, its row copies in the session database and its storage
+    aggregation
+      ✔ restores a failed first turn from host storage without replaying it after restart
+      ✔ restores an initial message rejected by admission without resending it
+      ✔ an ordinary rejected turn stays in the session it was refused in
+      ✔ startup telemetry measures queued copilotcli registration separately from scanning and publication
+      ✔ startup telemetry measures queued claude registration separately from scanning and publication
+      ✔ startup telemetry measures queued codex registration separately from scanning and publication
+      ✔ startup telemetry records an observed empty registration batch once, not an absent discovery
+      ✔ startup telemetry reports partial registration and takes first-success counts from its own later batch
+      ✔ startup telemetry reports pending catalog synchronization after an accepted registration as partial
+      ✔ startup telemetry keeps a first registration completion after errors exhaust the operation cap
+      ✔ startup telemetry reports caught discovery post-processing failures as partial, not per-candidate failures
+      ✔ startup telemetry starts registration after the existing forced migration, without adding enumeration
+      ✔ startup telemetry preserves queued batch order and cancellation without using a later scan as predecessor
+      ✔ startup telemetry does not mark late registration completion after host disposal
+      ✔ startup telemetry does not aggregate disabled discovery or replay it after opt-in
+      ✔ startup telemetry counts registrations before visibility filtering and does not add database work (98ms)
+      ✔ startup context snapshots reflect provider registration at each milestone
+      ✔ startup telemetry reports migration totals with storage counters
+      ✔ startup telemetry reports migration totals without storage counters
+      ✔ startup telemetry records the first served mode when the sampled listing fails later and host readiness is first
+      ✔ startup telemetry records the first served mode when the sampled listing succeeds later and host readiness is first
+      ✔ startup telemetry records the first served mode when the sampled listing fails later and host readiness is last
+      ✔ startup telemetry records the first served mode when the sampled listing succeeds later and host readiness is last
+      ✔ startup telemetry still records first success after the sampled listing retry limit
+      ✔ startup telemetry reuses the backfilled migration decision with force true
+      ✔ startup telemetry reuses the backfilled migration decision with force false
+      ✔ startup telemetry reuses the required migration decision with force true
+      ✔ startup telemetry reuses the required migration decision with force false
+      ✔ startup telemetry reports unknown migration state when the existing backfill read fails
+      ✔ startup telemetry distinguishes a deferred provider migration from an empty scan
+      ✔ discovery publishes creation, recency and metadata changes through root notifications (211ms)
+      ✔ rediscovery updates a restored idle external session without replacing its history or custom title (62ms)
+      ✔ external turns added after opening a session update its subscribed transcript and survive reselection
+      ✔ a replacing history change replaces the turns before the running turn once it ends without duplicating live turns
+      ✔ a replacing history change replaces the turns before the running turn, which ends before the change applies, without duplicating live turns
+      ✔ hydrated discovery refreshes surfaced titles without changing recency or custom titles (40ms)
+      ✔ external discovery waits for startup settlement after the setting enables it
+      ✔ enabling external sessions after startup settlement starts discovery
+      ✔ a provider registered after startup starts external discovery immediately
+      ✔ legacy migration can start discovery while external sessions are hidden
+      ✔ legacy migration starts discovery after startup settles when the provider registry is already backfilled
+      ✔ a deferred migration does not request discovery while external sessions are hidden
+      ✔ listSessions aggregates sessions from all providers
+      ✔ getSessionCount reads registry identities without provider or session database access
+      ✔ central list uses eligible catalogs and suppresses chat backing with zero legacy reads
+      ✔ normalized external import preserves its catalog revision without local storage
+      ✔ normalized external import preserves its catalog revision with local storage
+      ✔ recency discovery invalidates an overlapping central list
+      ✔ central list surfaces adoptable sessions without provider or session database reads
+      ✔ central fallback accesses provider and session database only for the ineligible session
+      ✔ prewarm counts include only fallback sessions and are grouped by provider
+      ✔ central list drops an ineligible row whose fallback has no provider and lists eligible rows without a session database
+      ✔ central list applies the same live state overlay as legacy listing
+      ✔ central list preserves registry ordering and recent external-session limits
+      ✔ central fallback returns without waiting for scheduled reconciliation
+      ✔ central fallback listing reads the legacy session.db without importing it
+      ✔ central fallback listing prefers the imported central value over a later session.db edit
+      ✔ central list coalesces repeated lists onto one in-flight catalog read
+      ✔ central list reports a bulk read failure after recovering rows individually
+      ✔ listSessions discovers provider-native sessions as external and restore preserves provenance
+      ✔ imports an external session without sending a message (unopened)
+      ✔ imports an external session without sending a message (opened)
+      ✔ importing a deleted external session fails without reviving it
+      ✔ imports an external session that discovery has not registered
+      ✔ an imported chat offers the selection its runtime continues with as its draft
+      ✔ importing a session the host has loaded replaces its turns only when the provider reloaded the chat
+      ✔ a turn that starts while an imported chat reloads defers replacing its turns until the turn ends
+      ✔ a provider that refuses an import leaves the session external
+      ✔ adopts an external session before provider send and stays owned after complete
+      ✔ adopts an external session before provider send and stays owned after error
+      ✔ adopts an external session before provider send and stays owned after cancelled
+      ✔ adopts an external session before provider send and stays owned after complete while hidden
+      ✔ does not adopt an external session for a rejected turn
+      ✔ does not adopt an external session for a localCommand turn
+      ✔ does not adopt an external session for a system turn
+      ✔ discovery keeps a host-created session internal when the provider reports it as external
+      ✔ discovery keeps a workspace-less external session external across rediscovery
+      ✔ rediscovery advances recency without overwriting durable unread state for an existing external session
+      ✔ a failed recency batch does not skip independent discovery post-processing
+      ✔ discovery does not ingest external sessions older than 30 days
+      ✔ defers titling the two most recently updated untitled external sessions until startup settled
+      ✔ external activity during reconciliation queues one trailing pass (119ms)
+      ✔ prune removes stale external sessions but keeps adoptable-legacy sessions
+      ✔ external session mode time boundaries are inclusive
+      ✔ recent keeps its startup snapshot while recording local session updates for the next restart
+      ✔ recent local session activity follows summary updates outside Recent mode (260ms)
+      ✔ recent restores local session updates after restart without listing local sessions
+      ✔ filters external sessions in every mode (61ms)
+      ✔ clean catalog rows avoid session DB opens in every visibility mode
+      ✔ external visibility reconciliation continues when cache verification fails
+      ✔ a mode change reconciles with a single catalog pass
+      ✔ coalesces a burst of storm-driven reconciliations into a single trailing pass
+      ✔ recent replaces the oldest visible external session when a newer session is discovered
+      ✔ recent re-adds a registry-known external session after restart list visibility rotates
+      ✔ external discovery reconciles against a mode change that completes while registration is in flight
+      ✔ recent listing selects a restored external session after it becomes more recent
+      ✔ configuration changes add and remove non-live external sessions immediately
+      ✔ unpublishes and republishes a restored external session as the configured mode changes
+      ✔ publishes an external session restored while hidden when the configured mode includes it
+      ✔ discovery registration preserves provider-supplied internal provenance
+      ✔ rediscovering a registered chat with different provenance performs no per-session database I/O
+      ✔ discovering new sessions reads central state once for the batch and never imports them
+      ✔ the known-sessions filter reports registered sessions only, leaving tombstones to registration
+      ✔ native discovery preserves registered identities and defaults new backings to standard URIs
+      ✔ native discovery respects legacy tombstones when defaulting to standard URIs
+      ✔ explicit legacy adoption and non-native discovery keep provider-specific identities
+      ✔ discovery registers a delivered batch after two migration failures
+      ✔ concurrent listSessions calls share one computation and never share their result array
+      ✔ callers after registry mutations share one trailing computation
+      ✔ invalidation during a self-refresh queues a trailing computation
+      ✔ provider registration queues a trailing list computation without overlap
+      ✔ explicitly created sessions are registered as non-external
+      ✔ restoring an unregistered session does not re-announce existing sessions from a completed legacy migration
+      ✔ legacy migration and external discovery use separate provider catalogs and signals
+      ✔ a failed discovered-chat database lookup is skipped and can be retried
+      ✔ failed discovery announcement releases its deduplication reservation
+      ✔ migration candidates derive provenance from the workspaceless marker
+      ✔ legacy registry rows without provenance are classified and persisted
+      ✔ classifying legacy registry rows reads central state once for the batch and each session.db once
+      ✔ restoring Agent-Merge-monitored sessions reads central state once for the pass
+      ✔ real v1 registry rows retain undefined provenance until service migration
+      ✔ list refreshes do not rescan a provider catalog or prune a discovered session
+      ✔ concurrent first listings serve registered fallback data while sharing background migration
+      ✔ first listing recomputes when background migration changes the registry before fallback returns
+      ✔ a readiness signal retries provider-native discovery after a transient provider failure
+      ✔ a late-registered provider gets its own native discovery pass
+      ✔ waits for initial provider migration before refreshing Automations
+      ✔ a provider whose native catalog gains a chat is discovered on its chat-list-changed signal
+      ✔ surfaces adoptable legacy sessions
+      ✔ does not surface a discovered session that was already deleted
+      ✔ registry discovery retains one provider despite another provider failing
+      ✔ a provider that cannot enumerate yet (undefined) retries on its readiness signal
+      ✔ a deferred provider does not block healthy listings and migrates when discovery signals readiness
+      ✔ legacy import preserves an excluded standard identity
+      ✔ discovery awaits the replacement for a failed initial migration
+      ✔ a failed deferred migration remains retryable on the next list refresh
+      ✔ listSessions rejects an unavailable catalog and retries it on the next call
+      ✔ a failed listing does not settle startup, so deferred work waits for a served one
+      ✔ overlapping mode computations share ownership of a replacement migration retry
+      ✔ concurrent aggregate listings retry only the unavailable provider
+      ✔ a discovery payload arriving while the initial sweep is in flight is registered without re-enumeration
+      ✔ legacy migration markers are never written by current provider imports
+      ✔ a forced re-sweep cannot resurrect a session that was explicitly deleted (tombstone)
+      ✔ an explicit create at a previously-deleted session URI clears its tombstone and allows reuse
+      ✔ a forced discovery sweep cannot re-register a session concurrently, explicitly deleted mid-sweep
+      ✔ a legacy global marker does not gate registration-time native discovery
+      ✔ repeated discovery payloads are idempotent and do not re-enumerate
+      ✔ repeated discovery payloads are accepted while the initial sweep is running
+      ✔ listSessions keeps a registered session the provider transiently drops
+      ✔ listSessions preserves the last live modified time when a lazy provider becomes inactive (123ms)
+      ✔ lazy provider fallback filters external sessions by their last modified time
+      ✔ listSessions serves a registered session from the catalog when provider metadata is unavailable
+      ✔ session registry stays in parity with listSessions across create/delete
+      ✔ listSessions overlays custom title from session database
+      ✔ first fallback listing uses the default chat title before background migration completes
+      ✔ listSessions overlays the AH-owned workspaceless marker for any agent
+      ✔ listing discovered sessions that have no central state and no session directory opens no database for them
+      ✔ a steady-state listing reads no central session state per session and never imports
+      ✔ listSessions overlays the adopted-legacy marker so a migrated session keeps its legacy listing
+      ✔ listSessions restores persisted multi-root metadata
+      ✔ listSessions restores persisted source-control provenance
+      ✔ listSessions strips provider multi-root metadata when no session database exists
+      ✔ listSessions surfaces the persisted worktree repository root without resolving it
+      ✔ listSessions reports the repository root once opening the session heals it
+      ✔ restoreSession recognizes an external linked worktree without persisted metadata
+      ✔ listSessions uses SDK title when no custom title exists
+      ✔ listSessions reads the durable changes summary for an unopened folder session
+      ✔ listSessions reads the durable changes summary for an unopened worktree session
+      ✔ listSessions never returns subagent sessions
+      ✔ registered subagents do not collide with their parent or block new sessions
+      ✔ listSessions overlay excludes idle provisional sessions but keeps ones with an active turn (#321269)
+      ✔ idle provisional create and dispose do not invalidate the session list
+      ✔ listSessions overlays live workspace metadata over a stale catalog snapshot
+      - listSessions does not expose persisted diffs as session changesets
+      - listSessions silently ignores malformed persisted diffs
+      - listSessions does not advertise persisted session changesets or seed their state
+      - listSessions does not expose ready live changeset state
+      - listSessions does not request the diffs metadata key when a live source can answer
+      - listSessions does not expose computing or persisted changeset state
+      - listSessions overlays live state manager title over SDK title
+      ✔ createSession attaches git state into state _meta when working directory is present
+      - createSession refreshes branch and uncommitted changesets after git state attaches
+      ✔ createSession infers workspace-less (and skips git overlay) when no working directory
+      - createSession strips git-only catalogue entries for non-git working directory
+      - createSession keeps git-only catalogue entries for a git working directory
+      - createSession sets Branch Changes description from worktree branch info
+      ✔ subscribe lazily attaches git state when an existing session has no _meta.git
+      ✔ subscribe to a registered session changeset URI returns a changeset snapshot
+      ✔ subscribe to a default-chat turn changeset routes through the containing session
+      ✔ superseding a turn changeset subscription during cold restore keeps the latest changeset available
+      ✔ subscribe to an uncommitted changeset returns uncached empty files before its refresh finishes
+      ✔ subscribe to an uncommitted changeset returns cached empty files before its refresh finishes
+      ✔ subscribe to an uncommitted changeset returns cached files before its refresh finishes
+      ✔ cold uncommitted subscription returns cached files as recomputing after session restore
+      ✔ subscribe to a turn changeset returns uncached empty files before computing its diff
+      ✔ subscribe to a turn changeset returns cached empty files before computing its diff
+      ✔ subscribe to a turn changeset returns cached files before computing its diff
+      ✔ annotations reject a missing session without creating persisted data
+      ✔ annotations reject a missing subagent parent without creating persisted data
+      ✔ annotations reject a deleted session without creating persisted data
+      ✔ annotations reject a deleted subagent parent without creating persisted data
+      ✔ annotations survive session state restoration
+      ✔ a restore right after an annotation change waits for its write (220ms)
+      ✔ annotations persisted before the origin migration are restored
+      ✔ annotations subscribe concurrent with session restore returns persisted feedback
+      ✔ subagent annotations persist in the parent session database
+      ✔ subscribe to an unknown changeset id fails without restoring the parent session
+      ✔ createSession stores live session config
+      ✔ seeds activeClient into the initial session state when provided
+      ✔ omits activeClient from the initial session state when not provided
+      crash-orphaned provisional sessions
+        ✔ hides a crash-orphaned provisional session and reports it as never created (#321269)
+        ✔ normalizing provisional metadata preserves crash-orphan visibility and restoration behavior
+        ✔ retroactively marks and hides a catalog-served unmarked crash orphan with empty local storage
+        ✔ does not mark a session that gained conversation turns during source resolution
+        ✔ keeps a catalog-served unmarked provider miss when local storage contains conversation turns
+        ✔ legacy sessions their provider cannot vouch for are not retried by conversion, which opens no session database for them
+        ✔ a parked legacy session that restores through its own lookup is released, so it converts and its chats can move
+        ✔ legacy sessions their provider cannot read its catalog for are parked, then woken and converted when it becomes readable (322ms)
+        ✔ migrates an outdated catalog row its provider cannot vouch for from the stored payload, keeping it hidden and provisional (#345377)
+        ✔ keeps stored title sources when the session database lacks them (#345377)
+        ✔ a listing does not wake a parked repair: an outdated row waiting for its provider catalog is marked dirty once (#345377)
+        ✔ confirms an unmaterialized provisional session with its provider once, until a restore shows it materialized (#345377)
+        ✔ rediscovering a provisional session forgets its recorded provider miss (#345377)
+        ✔ does not remember a provider miss answered while its catalog became readable (#345377)
+        ✔ keeps a provisional session the provider can still describe
+        ✔ deleting a crash-orphaned provisional session succeeds and clears its marker
+        ✔ keeps the marked-orphan fast path independent of local turn storage
+        ✔ waits for provisional markers before publishing a first listing (54ms)
+        ✔ hides an unconfirmed provisional row while its provider catalog is unreadable without changing restore behavior
+        ✔ retracts a previously published provisional orphan when its provider catalog becomes readable
+        ✔ retracts a previously published orphan after loading its provisional marker (55ms)
+        ✔ already-readable provider re-import does not queue a published-list refresh
+        ✔ retroactively marks an empty orphan after an already-backfilled import with incomplete candidates
+        ✔ retroactively marks an empty orphan after an enumerated import with incomplete candidates
+        ✔ keeps an unmarked provider miss when the provider is unavailable
+        ✔ keeps an unmarked provider miss when provider metadata throws
+        ✔ hides a marked provisional row when its provider is unavailable without deleting its registration
+        ✔ hides a marked provisional row when provider metadata throws
+        ✔ registry fallback is not backing confirmation (provisional: false)
+        ✔ registry fallback is not backing confirmation (provisional: true)
+        ✔ keeps active provisional sessions in the live overlay when metadata cannot be confirmed
+        ✔ hides provisional rows after an interrupted initial scan and shows them when their backing is confirmed
+      sessions_v2 direct importer
+        ✔ does not lose progressively imported legacy sessions across open, Back, completion, and restart (44ms)
+        ✔ preserves provider, generated, default, and custom titles through migration and restart
+        ✔ imports provider-only sessions directly without creating legacy rows
+        ✔ ordinary Codex discovery backfills a missing catalog model without a recency change
+        ✔ fulfilled incomplete initial import retries provider-only candidates without another provider event
+        ✔ bounds oversized provider summaries and completes the provider migration marker
+        ✔ runtime discovery after the current marker mirrors both registries
+        ✔ publishes an adopted legacy session as read when its catalog was normalized before adoption, whichever action adopts it (64ms)
+        ✔ lists legacy sessions once across repeated discovery and restart (44ms)
+        ✔ runtime discovery does not claim unopened legacy sessions
+        ✔ discovery exclusion persistence failure does not suppress successful registrations
+        ✔ discovery deduplicates legacy-only identities until the importer runs
+        ✔ discovery racing import preserves effective legacy identity and importer remains idempotent
+        ✔ unions legacy rows and provider-only metadata directly into verified v2 rows
+        ✔ legacy-only external import preserves unread state
+        ✔ import ignores a legacy changeset blob: no aggregate is derived from it (61ms)
+        ✔ import reuses a persisted aggregate without reading the large diff blobs
+        ✔ known external import without a local database preserves cached flags and titles
+        ✔ external import with a local database gives local flags and titles precedence
+        ✔ full reconciliation without a local database preserves central host-owned status
+        ✔ full reconciliation without a local database keeps cached non-empty aggregate roots
+        ✔ cached peer stays listed while restore enriches its backing (40ms)
+        ✔ cached peer imports keep an archived chat's recorded read state
+        ✔ no-local peer import prefers cached membership and only enriches matching provider data
+        ✔ Copilot no-local cached peer import retries after provider backing enumeration recovers
+        ✔ Claude and Codex persist cached peers when enumeration is unavailable or lacks the URI
+        ✔ transient peer backing enrichment failure does not block cached session restore (76ms)
+        ✔ authoritative empty cached membership accepts a later older-build addition
+        ✔ resolves legacy NULL provenance before its single v2 registration
+        ✔ resolving import candidates reads central state once for the provider pass
+        ✔ resumes partial current migration and is idempotent
+        ✔ all-terminal repeated import keeps a stable revision without reconciliation writes
+        ✔ reconciles old to new to intermediate to new cycles without duplicates
+        ✔ current marker skips complete rows without enumeration or session DB opens but imports later legacy rows
+        ✔ marker-fast pass reconciles newer legacy provenance without changing the catalog revision
+        ✔ marker-fast pass merges downgrade recency and restores Recent visibility without provider discovery
+        ✔ marker-fast pass ignores unresolved legacy provenance across repeated starts
+        ✔ marker-fast pass preserves a later explicit current incarnation with a matching receipt
+        ✔ marker-fast pass keeps current rows when legacy is absent
+        ✔ intermediate explicit recreation after tombstone imports one new current incarnation (57ms)
+        ✔ marker rerun upgrades an outdated payload without forcing an existing external row read
+        ✔ restores import side effects and surfaces adoptable sessions without titling or adopting them
+        ✔ keeps independent progress across provider and session failures before marking complete
+        ✔ provider-absent historical incomplete v2 rows are terminal, fast-skipped, and revived by discovery
+        ✔ provider-absent stale exclusion withholds migration completion
+        ✔ provider-absent exclusion uses the post-reconciliation identity
+        ✔ verified current rows with matching receipts remain authoritative when enumeration omits them
+        ✔ stale external exclusions are durable and revived by fresh discovery
+        ✔ permanently excludes tombstones, chat backings, and subagents without adopting lazy sessions
+    authenticate
+      ✔ waits for provider completion after canonical acceptance and isolates completion failure
+      ✔ validates MCP authentication targets against top-level and child customizations
+      ✔ forwards optional authentication metadata to matching providers
+      ✔ routes token to provider matching the resource
+      ✔ returns not authenticated for unknown resource
+      ✔ stores GitHub Copilot token for operation handlers
+      ✔ removes a stored token when authentication is revoked
+      ✔ does not replay a stored token after a failed revocation
+      ✔ stores tokens for the same resource by scopes
+      ✔ accepts an already handled MCP token after retrying session handlers
+      ✔ does not hide a session handler rejection with an accepted token
+      ✔ fans out to every provider that owns the resource
+      ✔ replays stored authentication to a provider registered later
+      ✔ isolates a provider that throws — others still authenticate
+      ✔ reports not authenticated when every matching provider rejects
+    management
+      ✔ routes detached worktree lifecycle operations outside the local data-plane protocol
+      ✔ forwards system wake and network reports to scheduled work readiness
+    shutdown
+      ✔ replays pending passive metadata writes before shutdown closes the catalog (122ms)
+      ✔ cancels general maintenance and shuts down providers before targeted pending replay
+      ✔ makes one shutdown replay attempt when the catalog remains unavailable
+      ✔ bounds stalled shutdown replay and does not write after cancellation
+      ✔ drains published passive metadata updates before closing the central catalog
+      ✔ drains published passive metadata updates before closing the central catalog when global storage fails
+      ✔ shuts down all providers
+      ✔ preserves worktrees owned by persistent sessions
+      ✔ waits for every provider shutdown when one fails
+      ✔ coalesces management shutdown and flushes session data after provider timeout
+      ✔ bounds stalled drains and reserves time to flush session data
+      ✔ flushes telemetry once providers stop, without waiting past its cap
+      ✔ lets chat contributions report before providers shut down
+      ✔ drains management mutations and rejects new ones during shutdown
+    restoreSession
+      ✔ surviving cold subscriber installs summary interest when the restoring subscriber is cancelled
+      ✔ session selection replaces cached counts from the selected source for a cold folder session
+      ✔ session selection replaces cached counts from the selected source for a warm folder session
+      ✔ session selection replaces cached counts from the selected source for a cold worktree session
+      ✔ session selection replaces cached counts from the selected source for a warm worktree session
+      ✔ refuses to restore a workspace-conversion quarantine before materializing the provider
+      ✔ loads workspace transitions alongside provider history from the existing restore database (43ms)
+      ✔ marks only an explicit restore as an activating metadata read
+      ✔ waits for initial provider migration before restoring a session
+      ✔ restores a registered session whose URI scheme differs from its provider
+      ✔ rejects restoring a session that has been explicitly deleted (tombstoned) without resurrecting it (38ms)
+      ✔ restores the AH-owned workspaceless marker onto the summary _meta for any agent
+      ✔ restores persisted multi-root metadata
+      ✔ restores persisted session creation metadata
+      ✔ restores the creating client rather than the current provider client
+      ✔ restores persisted source-control provenance
+      ✔ migrates the original single-folder GitHub state to the session folder on restore
+      ✔ restores a session with message history
+      ✔ advertises server tools after restoring the session state
+      ✔ re-attaches persisted turn usage on restore
+      ✔ re-attaches usage over an Auto-model stub, preserving the routing metadata
+      ✔ interleaves persisted host-injected local turns after their anchor on restore
+      ✔ restores the default chat's independently-renamed title
+      ✔ persists chat drafts to session metadata
+      ✔ restores chat drafts from session metadata
+      ✔ restores a session with tool calls
+      ✔ interleaves reasoning, markdown, and tool calls in stream order on resume
+      ✔ flushes interrupted turns
+      ✔ throws when session is not found on backend
+      ✔ adopts a surfaced legacy session on open
+      ✔ legacy migration diagnostics: declined
+      ✔ legacy migration diagnostics: adoptionFailed
+      ✔ legacy migration diagnostics: restoreFailed
+      ✔ legacy migration diagnostics: eligibleRestoreFailed
+      ✔ legacy migration diagnostics: skipped
+      ✔ legacy migration diagnostics: migrated
+      ✔ legacy migration diagnostics record what restored the session (40ms)
+      ✔ legacy migration decline evidence: no evidence
+      ✔ legacy migration decline evidence: explicit external origin
+      ✔ legacy migration decline evidence: cached external origin
+      ✔ legacy migration decline evidence: missing marker
+      ✔ legacy migration decline evidence: ambiguous origin
+      ✔ legacy migration decline evidence: invalid marker
+      ✔ legacy migration decline evidence: unreadable marker
+      ✔ legacy migration decline evidence: advertised legacy marker disappeared
+      ✔ legacy migration decline evidence: external origin contradicts advertisement
+      ✔ legacy migration decline evidence: session state root missing with environment home
+      ✔ legacy migration decline evidence: session state root missing with userHome
+      ✔ legacy migration decline evidence: session directory missing
+      ✔ legacy migration decline evidence: advertised session directory missing
+      ✔ legacy migration decline evidence: marker missing with events
+      ✔ legacy migration decline evidence: marker missing without events
+      ✔ legacy migration decline evidence: malformed identity
+      ✔ legacy migration decline evidence: storage probe failed
+      ✔ legacy migration decline evidence: invalid storage layout
+      ✔ legacy migration decline evidence: missing origin
+      ✔ legacy migration decline evidence: unrecognized origin
+      ✔ legacy migration decline evidence: invalid origin type
+      ✔ legacy migration decline evidence: escaped invalid marker path
+      ✔ legacy migration decline evidence: last client vscode does not establish creator without marker
+      ✔ legacy migration decline evidence: non-extension-host last client vscode-agent-host without marker is expected exclusion
+      ✔ legacy migration decline evidence: non-extension-host last client github-cli without marker is expected exclusion
+      ✔ legacy migration decline evidence: non-extension-host last client github-autopilot without marker is expected exclusion
+      ✔ legacy migration decline evidence: external last client contradicts adoptable advertisement
+      ✔ legacy migration decline evidence: workspace metadata unreadable
+      ✔ surfaces an adopted legacy session on open so it is never absent from both lists
+      ✔ an adopted legacy session keeps its own timestamps instead of the adoption time
+      ✔ rejects restore of a backing session whose default chat is owned by another session with SessionNotFound without emitting failed migration telemetry
+      ✔ an adopted chat whose restore fails is still registered, not lost from every list
+      ✔ an adopted chat whose registration cannot be made durable fails the migration
+      ✔ does not materialize state for an unregistered chat that is not adoptable
+      ✔ a passive read/archive action does not adopt a surfaced legacy session (listing must not migrate)
+      ✔ an adopted surfaced session continues syncing mutations and survives restart (43ms)
+      ✔ catalog suppression defers explicit metadata overrides without dropping them
+      ✔ a read/archive toggle on an un-loaded session persists and publishes without restoring it (133ms)
+      ✔ a passive read toggle synchronizes a sole default chat and clamps an unread normal peer
+      ✔ passive metadata publishes before central catalog synchronization completes
+      ✔ a passive read update preserves an archive update whose central write failed
+      ✔ passive metadata ignores pending state superseded by a newer central revision
+      ✔ passive metadata ignores pending state from a superseded generation
+      ✔ passive metadata falls back to the central payload when pending data is malformed
+      ✔ passive metadata falls back to the central payload when the pending hash does not match
+      ✔ archiving an un-loaded session succeeds even when its working directory is gone
+      ✔ unarchiving an un-loaded session clears the persisted flag
+      ✔ conditional session deletion checks the commit guard after asynchronous validation
+      ✔ unarchiving is rejected after conditional session deletion begins
+      ✔ a read/archive toggle for a session the host does not know creates no session database (45ms)
+      ✔ a queued archive toggle still lands when an earlier action restored and residency evicted the session
+      ✔ archiving a session that was opened and then idle-evicted still persists and publishes
+      ✔ archiving an unloaded saved session clears provider canvas continuity
+      ✔ archiving an unloaded peer chat clears provider canvas continuity
+      ✔ deleting a session drops its announced summary so a later toggle cannot revive it
+      ✔ a queued toggle still publishes when the session was evicted while it waited
+      ✔ lists active and archived adoptable-legacy sessions and adopts on unarchive
+      ✔ restores known session without listing all provider sessions
+      ✔ falls back to listing sessions when direct metadata restore fails
+      ✔ coalesces concurrent restores for the same session
+      ✔ hydrates session customizations when restoring an existing session
+      ✔ clears failed restore attempts so sessions can be retried
+      ✔ restores a session with subagent tool calls
+      ✔ inner assistant messages from subagent do not create extra turns (fixture)
+      ✔ registers subagent summaries without loading child transcripts until subscription
+      ✔ restores historical subagents into normalized private rows before title hydration (299ms)
+      ✔ restored historical subagents retain an advertised physical default parent
+      ✔ persists a materialized historical subagent before workspace metadata updates
+      ✔ retries historical subagent admission after legacy authority activation
+      ✔ retries failed restored subagent admission on each workspace pin attempt
+      ✔ does not admit a restored subagent retry after the owner session is reloaded
+      ✔ does not persist a restored subagent after its owner is reloaded during private metadata hydration
+      ✔ does not commit a restored subagent after its owner is reloaded during catalog revision update
+      ✔ does not persist or replay a restored subagent receipt after its owner is reloaded during local receipt commit (38ms)
+      ✔ does not activate restored subagents after its legacy owner is reloaded during source hydration
+      ✔ does not activate restored subagents after its owner is reloaded during legacy projection
+      ✔ does not admit a restored historical subagent for a tombstoned owner
+      ✔ does not admit a restored historical subagent for a retired owner
+      ✔ legacy subagent reconstruction replaces only a generic restored title
+      ✔ legacy subagent reconstruction restores a persisted custom title
+      ✔ subscribing to a canonical subagent chat of a restored parent reconstructs it on demand
+      ✔ subscribing to a canonical subagent chat waits for its parent restore already in flight
+      ✔ subscribing to a canonical subagent chat with no recorded owner and no restore in flight is not found
+      ✔ a restored subagent identifies the peer chat that actually spawned it
+      ✔ a subagent spawned by an unhydrated peer chat is not found when each chat has its own transcript
+      ✔ restores a normalized chat with the storage its row records, not storage derived from its owner or URI
+      ✔ restoring a normalized session with peers and a restored subagent reads its catalog snapshot no more often than before recorded storage
+      ✔ a restored subagent reads its transcript from the storage its private row records
+      ✔ a registered legacy subagent session reads its transcript from its recorded storage
+      ✔ a restored peer chat without recorded storage follows the creation-time rule, not a live entry of another session
+      ✔ a restored peer chat resolves with the storage its row records
+      ✔ mismatch oracle: a chat whose URI encodes another session is owned, routed and stored by its records
+      ✔ cold-subscribing to a chat restores the session whose record contains it, never the session its URI encodes
+      ✔ a legacy session whose private chat activation is not ready still restores its subagent on subscribe
+      ✔ inner assistant messages from subagent route via envelope agentId (fixture)
+      ✔ coalesces concurrent restores for the same subagent session
+      ✔ restores an evicted subagent before applying a dispatched chat action
+      initial provider migration race (#331648)
+        ✔ a session the catalog migration will register is not reported missing while that migration is in flight
+        ✔ waits for initial provider migration instead of a false SESSION_NOT_FOUND
+        ✔ re-checks the tombstone after the wait and does not resurrect a deleted session
+        ✔ restores a session the provider can describe without waiting for the catalogue
+        ✔ reports a genuinely missing session as not found once migration completes
+        ✔ reports an unavailable catalog as an internal error, never a false not found
+        ✔ reports a deferred catalog as an internal error, never a false not found
+        ✔ probes a deferred catalog after persisted backfill before reporting a session missing
+        ✔ reports a known (registered) session whose provider is currently unavailable as internal error, not not-found
+        ✔ a stalled provider migration does not block restoring a ready provider
+    stopBackgroundWork
+      ✔ routes to the provider that owns the chat
+    createChat
+      ✔ routes to the provider for a restored session not tracked in the provider map
+      ✔ stamps the exhaustive host chat context on the provisioning boundaries
+      ✔ routes a tracked session and registers the chat with its title in the catalog
+      ✔ persists and restores an explicit chat working-directory subset
+      ✔ rejects chat working directories outside the session
+      ✔ creating the same chat twice keeps a single catalog membership entry
+      ✔ creates the backing chat before registering the chat in the catalog
+      ✔ throws when the provider does not support multiple chats
+      ✔ disposeChat removes the chat from the catalog and tears down the chat
+      ✔ restoreSession preserves peer chat catalog order regardless of load timing
+      ✔ fork seeds the new chat with remapped source turns and forwards fork to the provider
+      ✔ fork initial message is published after inherited history and sent once as the submitting user
+      ✔ fork initial message only requires ordinary fork support
+      ✔ fork initial message admission failure remains an error on the created turn
+      ✔ initial fork rejects existing default and catalog peer targets without sending
+      ✔ concurrent initial forks persist local turns and send only for the winner
+      ✔ fork initial attachment preparation failure creates an errored turn without rejecting chat creation
+      ✔ initial attachment failure preserves its cause with an existing active turn
+      ✔ initial attachment failure preserves its cause with an existing cancelled deferred turn
+      ✔ fork publishes an explicit normalized title without automatic refinement
+      ✔ bare fork keeps its automatic placeholder and refinement scheduling
+      ✔ fork records a Fork origin naming the exact source chat and host-visible turn
+      ✔ a fork copies its source chat's own config without Agent Merge's elevation
+      ✔ a fork's copied config is persisted before creation resolves, and a failed write fails the creation
+      ✔ fork with an unknown turn id drops the fork and seeds no turns
+      ✔ fork at a host-injected local turn redirects the SDK boundary to the concrete anchor and carries the local turn into the new chat
+      ✔ a peer chat backing session is filtered out of listSessions and stays filtered across a restart
+      ✔ keeps a persisted backing suppressed until its central catalog acknowledges backing state
+      ✔ createSession carries client-owned _meta slots and drops unknown ones
+      ✔ createSession marks editor and terminal inline chat surfaces for the provider (43ms)
+      ✔ ephemeral sessions accept central state writes and teardown deletes their hidden state
+      ✔ ephemeral sessions accept default-chat title snapshots
+      ✔ provider registration sweeps hidden sessions left by a previous host with their cold backings
+      ✔ ephemeral session teardown clears its hidden marker
+      ✔ ephemeral sessions never appear in direct or overlay listSessions paths
+      ✔ createChat succeeds and persists the backing-session marker after one transient write failure
+      ✔ createChat succeeds and in-process-suppresses the backing session when the marker write keeps failing
+    createChat scratch folders
+      ✔ the scratch folders of a session are published on its summary
+      ✔ a nested chat of a workspace-less session gets its own scratch folder, recorded and attached
+      ✔ after a restart a folder of a removing row stays a scratch folder, for the forks that still use it
+      ✔ sessions registered before the scratch folders load get their identities republished once they land
+      ✔ after a restart a catalog-served session lists the scratch folder a moved chat brought, even when listed before the scratch load lands
+      ✔ after a restart a provider-fallback session lists its scratch folder
+      ✔ a failed scratch load lists the sessions without their scratch folders
+      ✔ a workspace-less session publishes its primary folder as scratch: catalog, fallback and live
+      ✔ a workspace session does not publish its primary folder as scratch: catalog, fallback and live
+      ✔ chats that bring their own folder or share one are skipped
+      ✔ a session that is not workspace-less is skipped
+      ✔ a provider without per-chat folders is skipped
+      ✔ a failed creation detaches and removes the folder and its row
+      ✔ a requested scratch folder is allocated in a workspace session too, recorded and pinned to the chat
+      ✔ a requested scratch folder is refused instead of silently sharing the session workspace (55ms)
+      ✔ a requested scratch folder whose chat the provider fails to create leaves no row, folder or session folder
+      ✔ the scratch folder of a disposed eagerly created peer chat is reclaimed by the clean-up pass (74ms)
+      ✔ deleting a peer chat schedules the worktree cleanup pass
+      deleted chats whose catalog row names them in their storage spelling
+        ✔ deleting a composer-created nested chat of a workspace-less session reclaims its scratch folder (74ms)
+        ✔ deleting a chat whose scratch folder setChatWorkspace allocated reclaims it (139ms)
+        ✔ at startup the scratch folder of a chat deleted while its row named it in another spelling is released, never one a live chat owns or anything lists (92ms)
+        ✔ a deleted chat releases the scratch folders it recorded even when their row names it in another spelling, never one another chat still lists (92ms)
+    createChat requested folder workspace
+      ✔ a folder not yet in the session joins it and the new chat works in it
+      ✔ a worktree starts from the requested base branch, belongs to the chat, and is released when creation fails (44ms)
+      ✔ a worktree whose association with the new chat fails is deleted and detached again before the provider is asked
+      ✔ a requested folder whose chat the provider fails to create is detached again and no chat remains
+      ✔ a provider without per-chat folders refuses a requested folder without touching the session
+    setChatWorkspace
+      ✔ a folder joins the session and the chat is rebound to it and pinned (38ms)
+      ✔ a worktree starts from the requested base branch and belongs to the chat (40ms)
+      ✔ a base branch that does not exist is refused before a worktree is created (40ms)
+      ✔ a scratch folder is allocated in a workspace session, recorded and pinned to the chat
+      ✔ a chat that has started, the default chat and a provider without per-chat folders are refused without changes (96ms)
+      ✔ a first message sent while the workspace is applied is refused
+      ✔ a provider failing to rebind the chat leaves no folder behind and restores the previous backing
+      ✔ a provider failing to rebind the chat leaves no worktree behind and restores the previous backing
+      ✔ a provider failing to rebind the chat leaves no scratch behind and restores the previous backing
+      ✔ a worktree whose association with the chat fails is deleted and detached again without touching the backing
+      ✔ in a workspace-less session a chat created or re-created in a folder is not workspace-less, its fork neither, a scratch or folderless one is (78ms)
+      ✔ in a workspace-less session the chat's own scratch folder is kept for scratch and retired for a folder (79ms)
+      ✔ a chat-only workspace change detaches the chat's old scratch folder from the session and its deletion reclaims it (83ms)
+      ✔ a send recreates a recorded scratch folder deleted while the host runs, and no other missing folder
+      ✔ the session republishes its scratch folders and folder identities as chat workspaces are applied, created and rolled back (50ms)
+      ✔ rolling back a chat without folders of its own re-creates its backing as its creation did, outside other chats' scratch folders
+      ✔ a rolled-back chat workspace is no longer published as a scratch folder, even when a chat in all folders keeps it attached
+      ✔ a recorded scratch folder of another chat is refused as a folder workspace, and nothing is prepared or attached
+      ✔ the primary scratch folder of a workspace-less session is refused as a folder workspace, and nothing is prepared or attached
+      ✔ a folder inside a chat's own scratch folder is refused as a folder workspace, and nothing is prepared or attached
+      ✔ a folder the session publishes as a scratch folder is refused as a folder workspace
+      ✔ a second folder releases the first, and the folder the chat works in already changes nothing (39ms)
+      ✔ a worktree the chat leaves for a folder is deleted with its record when clean
+      ✔ a worktree the chat leaves for a folder is kept and logged when it has changes
+      ✔ a folder whose apply fails at gitState leaves the chat's persisted and published folders as they were and releases the folder
+      ✔ a folder whose apply fails at listState leaves the chat's persisted and published folders as they were and releases the folder
+      ✔ a folder whose apply fails at launchDirectories leaves the chat's persisted and published folders as they were and releases the folder
+      ✔ a worktree whose apply fails at gitState leaves the chat's persisted and published folders as they were and releases the worktree
+      ✔ a worktree whose apply fails at listState leaves the chat's persisted and published folders as they were and releases the worktree
+      ✔ a worktree whose apply fails at launchDirectories leaves the chat's persisted and published folders as they were and releases the worktree
+      ✔ a scratch whose apply fails at gitState leaves the chat's persisted and published folders as they were and releases the scratch
+      ✔ a scratch whose apply fails at listState leaves the chat's persisted and published folders as they were and releases the scratch
+      ✔ a scratch whose apply fails at launchDirectories leaves the chat's persisted and published folders as they were and releases the scratch
+      ✔ the re-created backing keeps the chat's title and the model of its draft (50ms)
+      ✔ a chat whose backing can't be restored after a failed apply gets one in its previous folders on its next send
+      ✔ a second apply while one runs is refused, and a failed apply lets the next one through
+      ✔ a message queued while the workspace is applied is refused
+      ✔ a chat closed while its workspace is prepared fails the apply and leaves nothing behind
+      ✔ after a restart the adopted chat resumes in its new folder (48ms)
+      ✔ a scratch folder whose ownership fails to record stays applied, and the clean-up pass keeps it for the chat
+    createChat side chats
+      ✔ rejects a side chat whose source turn does not exist
+      ✔ rejects an empty side-chat selection snapshot
+      ✔ rejects a side chat whose source chat is in a different session
+      ✔ creates a fresh side chat from a completed tool-origin chat
+      ✔ creates a fresh peer with a SideChat origin and no copied source turns
+      ✔ side chat publishes the normalized explicit title
+      ✔ isolated side chats retain their origin but no historical source context
+      ✔ isolated side chats retain their origin but no active or historical source context
+      ✔ isolated side-chat provenance and context exclusion survive a host restart (39ms)
+      ✔ a normal side chat resets context exclusion copied from an isolated side chat
+      ✔ creates a side chat with a selection larger than the catalog JSON string bound
+      ✔ creates a side chat from a completed local turn without losing its stable source turn identity
+      ✔ creates a fresh side chat from the first active turn
+      ✔ creates a side chat from a later active turn without losing the current user question
+      ✔ skips trailing local turns while anchoring an active side chat
+      ✔ persists and restores the SideChat origin
+      ✔ side chat completion survives a host restart without completing its parent (loaded=false) (43ms)
+      ✔ side chat completion survives a host restart without completing its parent (loaded=true) (44ms)
+      ✔ a host restart does not reattach folders of an unarchived side chat under an archived parent (47ms)
+      ✔ resolves a restored peer side-chat source without resolving the target chat
+      ✔ hydrates a missing peer chat when resolving a generic Chat attachment
+    chat surface routing
+      ✔ session provisioning and additional chats route through the chat surface
+      ✔ collapsed session creation persists and restores exact default-chat provider data
+      ✔ host-restore-slice: restoring a legacy default chat recovers before canonical materialization and persists additively
+      ✔ external session restore uses materialization and never invokes legacy adoption or recovery
+      ✔ host-restore-slice: a second restore reads the recovered providerData directly and never re-recovers or re-persists it
+      ✔ host-restore-slice: a canonical default-chat providerData blob is never rewritten by a recovered materializeChat result
+      ✔ host-restore-slice: a default chat with neither a persisted nor a recovered backing restores its history without binding anything
+      ✔ session disposal disposes every chat — peers first, the default chat last
+      ✔ session disposal visits every chat before throwing the first error
+      ✔ a create-time failure rolls back the exact default chat
+      ✔ fork routes to chats.fork with the resolved source chat
+      ✔ fork rejects a provider-spawned source before calling the provider
+      ✔ restore reads the default chat via chats.getMessages on the default chat URI
+    spawn channel routing
+      ✔ onDidSpawnChat adds the chat to the catalog with a Tool origin from its parent
+      ✔ onDidSpawnChat without a parent adds the chat with the plain user origin
+    subagent membership sequencing
+      ✔ reading a worker chat does not add an empty chat (legacyChatUris=true)
+      ✔ reading a worker chat does not add an empty chat (legacyChatUris=false)
+      ✔ new sessions keep one child per spawn edge with a pre-registration provider context (legacy=false)
+      ✔ new sessions keep one child per spawn edge with a pre-registration provider context (legacy=true)
+      ✔ a subagent_started signal yields exactly one catalog entry with the parent origin, title, and a started turn
+      ✔ the spawned catalog chat is resolvable from the inline pill resource via parseChatUri (the Open-Subagent contract)
+      ✔ a subagent_started signal without a taskDescription falls back to the agent display name for the tab title
+      ✔ membership stays a single entry when the agent also mirrors the subagent onto onDidSpawnChat, regardless of order
+      ✔ an inner tool call arriving before subagent_started is buffered and drained onto the subagent chat
+      ✔ a subagent chat survives subagent_completed (stays live and subscribable, its turn completed)
+      ✔ a subagent tool call awaiting user confirmation does not time out before the user responds
+      ✔ denying a subagent tool call before confirmation does not leave a dangling wait
+      ✔ permission feedback reaches only the provider, never protocol state or envelopes
+      ✔ subscribe to a subagent chat announced via _meta.subagentChatUri waits for the resource instead of failing immediately
+      ✔ subscribe to an announced subagent chat that never spawns eventually rejects instead of hanging
+    peer chat catalog persistence
+      ✔ create and delete publish complete central chat sets while retaining downgrade metadata
+      ✔ concurrent chat creation preserves every central payload membership
+      ✔ concurrent chat removal removes every disposed membership from the central payload
+      ✔ a dispose requested during provider creation runs after the chat is published
+      ✔ restart restores central peer membership without legacy enumeration and loads backing lazily
+      ✔ authoritative peer recovery does not read the cached catalog payload
+      ✔ central chat catalog excludes ordinary tool-origin peer rows
+      ✔ lossy cached peer recovery preserves provider backing data from legacy enumeration
+      ✔ restart replaces stale central peer membership with the cooling-period legacy catalog
+      ✔ failed peer creation retires normalized metadata before parent deletion
+      ✔ keeps a new peer chat when its downgrade mirror cannot be persisted
+      ✔ marks a restored peer chat backing session on first materialize, keeping it out of the registered session list
+      ✔ restores workspace transitions from a peer chat database
+      ✔ persists a replacement backing reported after peer chat materialization
+      ✔ restores the snapshotted default chat title after the session is renamed
+      ✔ restores an unread default chat with an unread session aggregate
+      ✔ restores a legacy read session with its default chat read
+      ✔ a session rename retitles the sole default chat in the live session and across restore
+      ✔ restore registers peer-chat metadata in catalog order and loads history on first access
+      ✔ restore keeps catalog session recency separate from default chat metadata
+      ✔ restore does not require peer metadata before lazy materialization
+      ✔ coalesces concurrent first access for one restored peer chat
+      ✔ get_session_context repeatedly reads a cold unarchived default chat without opening it
+      ✔ get_session_context repeatedly reads a cold unarchived peer chat without opening it
+      ✔ get_session_context repeatedly reads a cold archived default chat without opening it (42ms)
+      ✔ get_session_context repeatedly reads a cold archived peer chat without opening it (54ms)
+      ✔ get_session_context resolves a restored peer chat before reading its transcript
+      ✔ session creation tools inherit the calling chat model and permissions and isolate a different project (55ms)
+      ✔ session creation tools inherit pre-merge picker values when agent merge is enabled
+      ✔ session creation tools preserve the provider default model on the active turn
+      ✔ create_session without workspace creates a workspaceless child
+      ✔ session orchestration tools seed agent-originated turns
+      ✔ send_message restores a cold default chat before delivering an agent-originated turn
+      2) send_message restores a cold peer chat before delivering an agent-originated turn
+      3) send_message restores a lazy peer chat before delivering an agent-originated turn
+      4) send_message preserves FIFO when a later send finds the target restoring
+      5) send_message preserves FIFO when a later send finds the target hydrated
+      6) send_message propagates peer restoration failures without starting a turn
+      ✔ createChat resolves a restored peer fork source before creating the fork
+      ✔ materializes distinct restored peer chats in parallel
+      ✔ keeps a peer chat visible and retries after failed materialization
+      ✔ resolves a restored peer chat before applying a dispatched action
+      ✔ restores an evicted session before applying a dispatched default-chat action
+      ✔ restores an evicted session before applying a dispatched session action
+      ✔ invalidates a restored peer resolver when its parent session is disposed (43ms)
+      ✔ onDidChangeChatData re-persists the updated providerData blob (40ms)
+      ✔ provider-data events preserve exact canonical default and peer identities
+      ✔ provider-data events preserve exact advertised default and peer identities
+      ✔ cold delete uses the exact advertised normalized default without listing
+      ✔ cold restore and delete uses the exact advertised normalized default without listing
+      ✔ cold delete uses the exact generation normalized default without listing
+      ✔ cold restore and delete uses the exact generation normalized default without listing
+      ✔ a registered session that records no default chat restores with, and records, the legacy default chat
+      ✔ a normalized session whose default chat is not default-shaped treats a default-shaped chat as a peer
+      ✔ a provider listing or discovering the default-shaped chat keeps a registered session's recorded default
+      ✔ onDidChangeChatData does not persist tool-origin chats as peer membership
+      ✔ disposeChat removes the chat from the persisted catalog
+      ✔ disposeChat ignores a provider-data update emitted during deletion
+      ✔ disposeChat removes live contribution state after authoritative removal when ancillary cleanup fails
+      ✔ disposeChat removes live contribution state when catalog projection fails after data cleanup
+      ✔ disposeChat keeps central deletion when the downgrade mirror fails and repairs it later
+      ✔ legacy enumeration cannot overwrite a peer created while restoration is in flight
+      ✔ legacy *.chats with no peerChats catalog migrates once into the orchestrator catalog
+      ✔ an empty ([]) peerChats catalog does not resurrect legacy chats
+      ✔ malformed legacy peerChats data is rebuilt from provider enumeration
+      ✔ a valid new-format peerChats catalog restores without consulting legacy chats
+      ✔ restore removes transcript-discovered subagents from persisted peer membership
+      ✔ legacy migration persists the whole set in one write (never a subset, even across a re-restore)
+      ✔ a rejected migration mirror leaves central membership available and repairs on restore
+      chat moves (Block 4)
+        ✔ a chat moved to another session, or promoted to a new one, announces chat/moved; a reorder does not (60ms)
+        ✔ a moved chat snapshots new attachments in its own storage and keeps reading those of the session it came from (41ms)
+        ✔ moves a peer into another session in memory and in the catalog (47ms)
+        ✔ a moved peer takes the pull requests it recorded along; those of the chats staying in the source stay (44ms)
+        ✔ the GitHub state of a moved chat's folder shows in the destination right after the move, and in its own session when it is promoted (55ms)
+        ✔ adds the moved chat's folder to the target and keeps the target's other chats on their folders (47ms)
+        ✔ refuses a move that needs a folder the target's agent can't add (39ms)
+        ✔ moves in both directions between two sessions at once both apply (56ms)
+        ✔ a moved chat keeps working with its source's config (40ms)
+        ✔ neither a move nor a promotion seeds the chat's config again: it keeps its own, not its new session's default chat's (D1) (55ms)
+        ✔ refuses every unsupported move and changes nothing (247ms)
+        ✔ a move converts a new session though a write of the session dirties its aggregate right after it was staged (48ms)
+        ✔ a move converts a session that is legacy only because its re-projection is pending, at once, and moves (51ms)
+        ✔ a chat's movability follows the events of the services that hold its session's state, and a refused move keeps its reason (49ms)
+        ✔ a move that fails after adding a folder to the target removes it again (78ms)
+        ✔ checks the move again after adding folders, and refuses what changed meanwhile (65ms)
+        ✔ promotes a peer into a new session that starts from the chat's config and folders (50ms)
+        ✔ a promoted chat's new session inherits neither the Agent Merge of its source nor its elevation (41ms)
+        ✔ a chat that runs Agent Merge takes it along when it moves to another session: the same pull request, target and feedback watermark, in memory, on disk and in the index (50ms)
+        ✔ a chat that runs Agent Merge moving into a session that already runs it for the folder keeps the destination's, and its own turns off with a notice and without its elevation (83ms)
+        ✔ a chat that runs Agent Merge promoted to its own session takes it along, keeping its elevation its own (49ms)
+        ✔ a chat that runs Agent Merge moved by a host that stops right after committing has it in its new session only, after a restart (76ms)
+        ✔ a promoted chat's Agent Merge keeps the feedback watermark it advanced while the promotion committed (53ms)
+        ✔ a promoted worktree chat's session is a worktree session with its branch, base branch and isolation, its worktree recorded centrally only (Block 5) (47ms)
+        ✔ a worktree chat moved into a session with its own folder is recorded there as a worktree folder, and not when it moves back to the session whose worktree it is (Block 5) (47ms)
+        ✔ refuses promotions it does not support and creates no session
+        ✔ a chat in its session's worktree moves and shares it: both sessions co-own it, older builds lose its branch, and deleting the source commits it only once unused (Block 5) (42ms)
+        ✔ a chat in its session's additional worktree, or in another chat's own one, moves and co-owns it, with no withholding: older builds may still remove it with its original owner (accepted, Block 5) (75ms)
+        ✔ deleting a co-owner leaves a withheld session an older build deleted alone: its publish writes nothing to it and logs no error (D2, Block 5) (86ms)
+        ✔ a share keeps its source's branch withheld when the source is published while the move retries after an older build's edit (H1, Block 5) (40ms)
+        ✔ the source's next older-build publish gives its branch back to older builds once the moved chat no longer shares its worktree (L7, Block 5) (54ms)
+        ✔ a session move lists the handed-over worktree in the target's older-build copy before its record names the target; into a promoted session, which has no copy, it hands nothing over (F1, Block 5) (160ms)
+        ✔ a session that moves under another hands its own worktree to it: the target lists it for the chat, and its record names the target (Block 5) (57ms)
+        ✔ a session that moves under another with its worktree already announced does not announce it again on its next turn (114ms)
+        ✔ refuses to promote a chat without a recorded conversation of its own
+        ✔ reading where moved chats came from is retried, and while it fails older clients are told nothing may have moved
+        ✔ listing sessions doesn't wait for where moved chats came from, which loads in the background
+        ✔ a promoted session restores from its default chat's own backing (61ms)
+        ✔ a promoted session is listed read exactly when its chat is, also after a restart (88ms)
+        ✔ a promoted session keeps its chat's title and title source across a restart, in its state and in the list, not its first prompt (B4-1) (85ms)
+        ✔ a promoted session keeps a user rename of its chat that is not persisted yet as a user title (B4-1) (51ms)
+        ✔ a chat promotes only once its first turn started, like a new session becomes durable; its session opens after a restart (61ms)
+        ✔ a promoted session an older build marked provisional is not taken for a never-created one after a restart (49ms)
+        ✔ a restart restores the order a move or a reorder recorded, also with a chat before the default chat (109ms)
+        ✔ deleting a chat that never moved reads no moved-chat state; once chats moved elsewhere, it scans no moved origins (perf) (74ms)
+        ✔ a deleted session keeps its attachments while a chat that moved out of it lives, also across a restart (62ms)
+        ✔ a deleted session keeps its attachments for a chat promoted out of it until that chat's session is deleted (43ms)
+        ✔ a deleted session's kept attachments go only once no chat that moved out of it lives, and a live session's never (64ms)
+        ✔ a chat moved on again keeps the session it was created in as its origin: its attachments stay until the chat is deleted (51ms)
+        ✔ deleting a session and its last moved chat at once converges on removing its attachments (47ms)
+        ✔ republishes both sessions' customizations (51ms)
+        ✔ work deferred until a chat's turn ends is delivered when the turn ends in the session it moved to (43ms)
+        ✔ after a restart, a promoted session finds its default chat in the chat's own storage, also cold (54ms)
+        ✔ a moved chat keeps its carried config and both sessions reload when memory can't follow the move (50ms)
+        ✔ a session that can't reload after a failed in-memory move is logged and the move still succeeds (42ms)
+        ✔ the applied sandbox state moves with its chat, and a promoted chat's is its new session's (45ms)
+        ✔ a moved chat's terminal stays claimed by its new session and survives deleting the old one (44ms)
+        ✔ reorders within a session (48ms)
+        ✔ refuses moves it does not support and changes nothing (75ms)
+        read state across moves (follow-up to #344129)
+          ✔ moving the only unread chat to a read session makes the source read and the destination unread, also after a restart (84ms)
+          ✔ a session moved under a read session leaves it read only when its chat is read, also after a restart (92ms)
+          ✔ promoting the only unread chat makes the source read, also after a restart (76ms)
+          ✔ reordering the chats of a session marked unread keeps it unread, also after a restart (64ms)
+        folders of a chat in transit (#341885)
+          ✔ archiving a destination chat while a chat moves in keeps the folder the moving chat brings (58ms)
+          ✔ a moved chat's folder prepared in the destination is in use once it lands, and detached when it is archived there; the source lets go of it (47ms)
+          ✔ a retry after importing older-build edits keeps the folder state of a chat they added in the source that shares the moving chat's folder (44ms)
+          ✔ a refused move leaves the destination's folders unreserved: archiving the chat that works in one detaches it (51ms)
+          ✔ a chat's own worktree is shared, not transferred, into a session older builds read no session values of: a promotion, and a move into the promoted session (M2, Block 5) (66ms)
+          ✔ a transferred worktree joins the target's list as it is when the move commits: one another chat created meanwhile stays listed (M3, Block 5) (46ms)
+          ✔ a chat whose own worktree transfers with it is marked as having it announced already (51ms)
+          ✔ a move shares the worktree a descendant of the moved chat works in, though the chat itself doesn't (L6, Block 5) (53ms)
+          ✔ the source of a promoted chat lets go of the folders no remaining chat uses (58ms)
+        workspace-less moves (Block 9)
+          ✔ a folderless chat of a workspace session never works in another chat's scratch folder: pins, sends and launches (59ms)
+          ✔ after a restart a scratch chat and a moved-in scratch chat of a workspace session send in their own scratch folder, a folderless chat in the session's (101ms)
+          ✔ a scratch chat of a workspace session with a folderless chat moves, also after a restart: the folderless chat never inherits its scratch folder (80ms)
+          ✔ a restored session publishes the scratch folders of its chats, also for a chat that was moved in before the restart (65ms)
+          ✔ a nested chat with its own scratch folder moves to a foldered session, keeping the folder and its record (58ms)
+          ✔ deleting a moved chat, or the chat of a session moved under another, reclaims its scratch folder (storage spelling) (246ms)
+          ✔ a failure recording the folder as owned after the chat was published keeps the chat and its folder (43ms)
+          ✔ a chat sharing the session's scratch folder cannot leave it (48ms)
+          ✔ a promote never takes the session's own folder out of a session that stays (41ms)
+          ✔ after a move the target publishes the moved chat's scratch folder and the source keeps only its own (40ms)
+          ✔ after moving a workspace-less session under another session the target publishes its folder as scratch (46ms)
+          ✔ moving a workspace-less session under another session records its folder as its chat's (48ms)
+          ✔ a chat whose scratch folder is missing still moves (recreated on use), while a missing provider-managed folder refuses (49ms)
+          ✔ a promoted chat working in a scratch folder becomes a workspace-less session; one with a folder does not (49ms)
+          ✔ a chat with a real folder moves into a workspace-less session, which stays workspace-less (67ms)
+          ✔ a nested chat moves between workspace-less sessions, keeping its own folder (51ms)
+        a refused move changes nothing
+          ✔ a different provider (58ms)
+          ✔ a session whose workspace is changing (quarantined), on either side (91ms)
+          ✔ a chat whose own workspace is changing (conversion in progress) (42ms)
+          ✔ a chat without a folder (38ms)
+          ✔ a target whose legacy catalog is parked (its chats can't be verified) (52ms)
+          ✔ a target its conversion attempt finds unverifiable (parked meanwhile) is a legacy catalog (54ms)
+          ✔ a session whose legacy catalog still can't be converted is not ready, not a legacy catalog (52ms)
+        credential owners
+          ✔ refuses to move a chat into a different credential owner and changes nothing
+          ✔ refuses to move a session under a different credential owner (44ms)
+          ✔ refuses to move a chat into an unsponsored session from a sponsored one and changes nothing (38ms)
+          ✔ refuses to move a session under an unsponsored session from a sponsored one (40ms)
+          ✔ refuses to move a chat into a sponsored session from an unsponsored one and changes nothing
+          ✔ refuses to move a session under a sponsored session from an unsponsored one (38ms)
+          ✔ refuses moving a chat between sessions of different credential owners the host has not loaded, starting neither agent (C15) (57ms)
+          ✔ a chat moved between sessions of the same credential owner keeps its credentials and leaves the destination's chats alone (38ms)
+          ✔ a session moved under another of the same credential owner keeps resolving its credentials after it ends (43ms)
+          ✔ a promoted chat gets a new session sponsored by the same credential owner (39ms)
+          ✔ upgrade: an imported session whose principal only exists in session.db (written by an older build) keeps it after a restart (46ms)
+          ✔ upgrade: a session that was never imported centrally keeps the principal of its session.db after a restart (51ms)
+          ✔ a promoted session has its principal in its session.db when the promotion returns (older builds read it there) and a restarted host restores it, never the ambient token (69ms)
+          ✔ promoting a chat of a restored sponsored session, whose chat has no credential context yet, still gives the new session its principal (65ms)
+          ✔ a persisted principal is restored for a session a move holds, while binding a new one is refused (38ms)
+          ✔ a promotion whose principal cannot be saved is refused, and the chat keeps resolving under its source (44ms)
+          ✔ a malformed persisted principal fails closed: the session does not load, so nothing resolves to the ambient token (44ms)
+          ✔ a credential owner cannot be set on a session while a move into it is committing (45ms)
+          ✔ a chat that changes owner across different credential owners anyway resolves under its new owner, never the ambient token
+        moving a single-chat session under another (Block 4, VS Code-internal)
+          ✔ a moved session's chat promoted out again stores in the first session's database: deleting its session cold deletes that (85ms)
+          ✔ the session's chat becomes a peer of the destination keeping its database, and the session ends; deleting the destination deletes it (77ms)
+          ✔ a moved session's chat reads and writes its rows in the source's database, never one at its own URI
+          ✔ a session that runs Agent Merge nested under another keeps it in its chat there, across restarts, with no copy left behind; undoing the nest takes it along again (79ms)
+          ✔ a session that runs Agent Merge nested under one that already runs it for its pull request keeps no copy of it for older builds (42ms)
+          ✔ a moved session's chat promoted out again inherits none of the destination's Agent Merge, in memory or on disk (50ms)
+          ✔ the session's recorded pull request moves with its chat, and comes back with it when the move is undone by promoting the chat, across a restart (68ms)
+          ✔ a moved session's pull requests are its chat's in the destination, including one recorded before artifacts named their chat, after a restart; its own database keeps no copy (54ms)
+          ✔ the session's chat joins the destination announced as the movable peer it is now, and moves on from there (60ms)
+          ✔ refuses a session with other chats, a session moving under itself, and while moves are disabled; changes nothing (43ms)
+          ✔ a session the host has not loaded since it restarted moves: the source and destination are loaded for the move, and open with the chat moved (63ms)
+          ✔ a session the host has not loaded that has other chats is refused after it is restored, and nothing changes (54ms)
+          ✔ a source the host has not loaded and cannot restore is refused as not movable, and nothing changes (39ms)
+          ✔ a nested session whose working directory is gone is refused as not ready before anything changes, like promoting it (64ms)
+          ✔ a session that owns a worktree its chat does not work in moves, and the target owns that worktree from then on (Block 5)
+          ✔ a running turn keeps running in the destination
+        loading a session for a move without starting its agent (C15)
+          ✔ moving a chat between sessions not loaded starts neither agent and leaves neither loaded (74ms)
+          ✔ move_session checks and moves chats of sessions not loaded at the end of their destination without starting either agent, and releases them (137ms)
+          ✔ a move_session check the host refuses releases the sessions it loaded for it (66ms)
+          ✔ a move right after a restart isn't refused by a catalog write the previous host still had pending when it went idle (78ms)
+          ✔ a chat that brings its own folder into a session not loaded doesn't make that session recompute its chats' changes while the move commits (70ms)
+          ✔ reordering the chats of a session not loaded starts no agent, and the session opens in the new order (79ms)
+          ✔ the first open after such a move restores the destination in full once, and the moved chat opens in it (86ms)
+          ✔ a session not loaded moves under a loaded one: its chat joins it unopened and opens there (75ms)
+          ✔ a session not loaded whose chat records no backing of its own nests with its backing recorded, so it moves back out to its own session (#344917) (73ms)
+          ✔ a legacy session not loaded nests with its backing recorded, so it moves back out to its own session (81ms)
+          ✔ a session not loaded whose chats can't be read is refused as not movable, and nothing changes (42ms)
+          ✔ a session whose agent records no backing for its chat is refused before it nests, loaded or not, and nothing changes (48ms)
+          ✔ opening a session while a move loads it waits for the move, then restores it in full once (107ms)
+          ✔ a move while the session is being opened joins that restore, and the session stays open (95ms)
+          ✔ a turn sent while a move holds its session runs once the move ends, in the session restored in full (review MED-1) (110ms)
+          ✔ deleting a session while a move loads it for the move refuses the move; the session stays deleted and nothing stays held (review MED-2) (84ms)
+          ✔ deleting a session while it is dropped after a move deletes it with the chat moved into it, and nothing stays held (review MED-2) (96ms)
+          ✔ a session whose agent has no metadata for it without starting is restored in full for the move, and stays loaded while it runs whatever the residency limit (83ms)
+          ✔ a session whose agent reports no folders for it without starting is restored in full for the move, and stays loaded while it runs whatever the residency limit (80ms)
+          ✔ an archived session not loaded refuses the move, starts no agent and stays unloaded (83ms)
+          ✔ a session loaded for a move has the summary a full restore gives it (75ms)
+        older-build edits and moves (Block 4a)
+          ✔ an older build's edit is imported before a move, a promotion or a reorder validates, which then applies at once (125ms)
+          ✔ a move publishes the older-build copy of both its sessions, so older builds see the chat where it is now (43ms)
+          ✔ an older build's edit made after the import and before the move read its revisions is refused, imported, and the move tried once more (46ms)
+        copying moved chats' attachments (Block 4b)
+          ✔ a moved chat's pre-move attachments are copied to its own storage, and read from there once an older build deleted its source (44ms)
+          ✔ deleting the source keeps its attachments for a moved chat, also once the chat's copy is complete (83ms)
+          ✔ a copy interrupted by a restart resumes once the chat's session is restored, and copying again changes nothing (64ms)
+          ✔ deleting a moved chat removes its attachment copy record; a restart resumes no copy for it (B4-2) (103ms)
+          ✔ a promoted chat copies its pre-move attachments; a session moved with its chat copies nothing and keeps counting (93ms)
+        move_session (Block 6)
+          ✔ a chat that has sent no message is refused by every move path, and moves once its first turn started (49ms)
+          ✔ checks a move as the host would refuse it, changing nothing, and places a chat at the end of its destination (52ms)
+          ✔ a move of the calling chat is checked like the host move: an archived destination and a chat without a conversation of its own are refused (M1) (67ms)
+          ✔ a promoted single-chat session moves as a whole session into another session (F2) (57ms)
+          ✔ a promoted session not loaded since a restart moves as a whole session through the tool (F2) (75ms)
+          ✔ the host links a move_session confirmation only to sessions and chats it knows, a single-chat session included
+          ✔ the move_session check and its move run in the move sequencer, after a move in progress, never beside it (61ms)
+          ✔ a nested session listed after a restart is made its own session without its session being opened first (65ms)
+          ✔ sessions advertise move_session only while moving chats is enabled, following the setting without reconnecting
+          ✔ moves another chat while its turn waits for a confirmation: the turn, its question and the session status go along (D4) (44ms)
+    rename server tools
+      ✔ rename_chat replaces live and persisted default and peer chat titles
+      ✔ archive_chat archives a nested session, archives the session of a main session, and reports host rejections
+      ✔ rename failures preserve live state and both persisted metadata values
+      ✔ local /rename persists normalized default and peer titles across cold restoration (51ms)
+      ✔ client and local renames persist bounded normalized summaries for oversized titles (50ms)
+      ✔ normalized rename failures preserve live titles and catalog metadata
+    session residency eviction
+      ✔ idle release preserves a peer rename from a local command whose normalized write is pending (59ms)
+      ✔ idle release preserves a peer rename from a client action whose normalized write is pending (61ms)
+      ✔ idle release waits for a legacy peer rename catalog write from a local command (176ms)
+      ✔ idle release waits for a legacy peer rename catalog write from a client action (170ms)
+      ✔ a normalized session's older-build chat copy is published on release, never inline (55ms)
+      ✔ a normalized session's older-build chat copy is published on shutdown, never inline (45ms)
+      ✔ restoring an evicted normalized session imports the peer list an older build edited (71ms)
+      ✔ 1.140 archiving one peer and renaming another, imported while the session is loaded: both stick, and its open rewrite unarchives and unreads nothing (73ms)
+      ✔ 1.140 archiving one peer and renaming another, imported while the session is unloaded: both stick, and its open rewrite unarchives and unreads nothing (79ms)
+      ✔ 1.141 archiving one peer and renaming another, imported while the session is loaded: both stick, and its open rewrite unarchives and unreads nothing (65ms)
+      ✔ 1.141 archiving one peer and renaming another, imported while the session is unloaded: both stick, and its open rewrite unarchives and unreads nothing (75ms)
+      ✔ 1.140 renaming a peer without touching the chat list or its revision: restoring the session imports the rename (54ms)
+      ✔ restoring a normalized session no other build touched imports nothing (51ms)
+      ✔ deleting an evicted session disposes every persisted peer chat (45ms)
+      ✔ delete after residency eviction preserves the physical default when routing selects a peer (55ms)
+      ✔ restore after residency eviction preserves the physical default when routing selects a peer (55ms)
+      ✔ serializes deletion behind an in-flight release preflight
+      ✔ an empty session created in this lifetime stays observable until GC fires
+      ✔ a session with an active turn is NOT evicted when its last subscriber drops
+      ✔ a session with an active peer chat is NOT evicted when its last subscriber drops
+      ✔ a peer turn starting during the session data drain re-arms idle eviction (38ms)
+      ✔ a provider can defer idle release without losing cached state
+      ✔ chat subscription cancels the root release retry until the chat unsubscribes
+      ✔ annotations subscriptions neither suppress reconciliation nor cancel the root release retry
+      ✔ cold session annotations can be read and edited without restoring the conversation (43ms)
+      ✔ cold subagent annotations can be read and edited without restoring the conversation (42ms)
+      ✔ annotations remain usable while the provider release is still in flight (46ms)
+      ✔ overlapping residency reconciliations preserve the original in-flight release
+      ✔ a restored idle session is evicted when its last subscriber drops
+      ✔ idle eviction releases every catalog chat and never finalizes the session
+      ✔ re-subscribing during release preflight cancels the release
+      ✔ an evicted idle session restores losslessly on re-subscribe
+      ✔ subscription waits for provider release and restores evicted state
+      ✔ inactive subscription is not registered after provider release
+      ✔ failed subscription removes its subscriber registration
+      ✔ unsubscribe after service disposal does not schedule GC
+      ✔ initial subscriber added during release preflight keeps cached state
+      ✔ restored session is evicted after all subscribers drop
+      ✔ subagent subscriber pins the parent session against eviction
+      ✔ nested subagent subscriber pins ancestor session against eviction
+      ✔ depth-2 subagent unsubscribe evicts the root session state
+      imported older-build edits reach a restored peer that is not opened yet
+        ✔ a read change also updates the session's read aggregate (52ms)
+        ✔ a cleared draft does not come back from the restored draft when the peer is opened (49ms)
+    addSubscriber triggers uncommitted refresh
+      ✔ addSubscriber for <session>/changeset/uncommitted triggers the first git diff refresh (41ms)
+      ✔ addSubscriber for the session URI or session-changeset URI triggers a static refresh
+      ✔ restoreSession recomputes an uncommitted subscription added before restore (56ms)
+    empty-session GC
+      ✔ annotations subscribers still protect an unused draft from destructive GC
+      ✔ a default-chat subscriber pins an empty session after the root unsubscribes
+      ✔ an empty unsubscribed session is disposed after the grace period
+      ✔ a session with at least one turn is not GC-disposed
+      ✔ resubscribe within the grace period cancels GC
+      ✔ unsubscribing the last chat arms GC for the owner recorded at subscribe time, even after the chat left the registry
+      ✔ a chat subscribed before it registers gets its owner when it registers, so its last unsubscribe arms the owner's GC
+      ✔ GC is rearmed after a resubscribe-then-unsubscribe cycle
+      ✔ createSession on the same URI cancels a pending GC
+      ✔ a restored session that loaded zero turns is never GC-disposed
+      ✔ a session restored during the grace window is not GC-disposed
+      ✔ a session truncated back to zero turns is not GC-disposed
+    session config persistence
+      ✔ workspaceless Copilot sessions resolve host approval defaults without client config
+      ✔ restored sandbox off survives a config change and another restore before runtime confirmation
+      ✔ restoreSession replaces persisted off with applied on when current managed policy requires sandboxing (77ms)
+      ✔ createSession persists initial config values to the session DB (75ms)
+      ✔ createSession does not write configValues when there are no values (71ms)
+      ✔ restoreSession defaults an external folder session with persisted config to folder isolation
+      ✔ restoreSession seeds the provider model into the default chat draft
+      ✔ restoreSession overlays persisted config values onto the resolved config
+      - restoreSession seeds the session changeset from persisted diffs
+      - restoreSession silently ignores malformed persisted diffs
+      ✔ createSession + restoreSession round-trip restores initial config without any mid-session changes (77ms)
+      ✔ restoreSession ignores malformed persisted configValues
+    resourceList
+      ✔ throws when the directory does not exist
+      ✔ throws when the target is not a directory
+    worktree working directory
+      ✔ createSession uses agent-resolved working directory in state
+      ✔ createSession falls back to config working directory when agent does not resolve
+      ✔ restoreSession uses agent working directory in state
+      ✔ failed provisional worktree session stays unavailable after Agent Host restart
+      ✔ associates the pull request with a session created from it
+      ✔ pending worktree session shows source uncommitted changes but defers branch changes until materialization
+      ✔ _resolveWorkingDirectoryBeforeSend returns the full set (index 0 + tail), or undefined when unset
+      ✔ _resolveWorkingDirectoryBeforeSend resumes an additional worktree through its own record
+      ✔ _persistMigratedGitHubData writes the folder map through the store and never deletes the legacy row
+      ✔ worktree creation failure stays visible and rejects further use without sending to the provider
+      ✔ createDetachedWorktree outlives the source draft and is deleted by handle
+      ✔ createDetachedWorktree can retry after worktree creation fails
+      ✔ first-send worktree failure rejects when no repository root is resolved
+    item-2: initial changeset seeding at create time
+      - createSession seeds both halves before SessionReady
+      - provisional session materialization preserves both halves
+      - restoreSession with no persisted diffs seeds both halves in computing state
+    artifact automation transcript
+      ✔ switches integration and Agent Merge tools live without disabling basic artifact recording (60ms)
+      ✔ records enablement before sending the automatic prompt through the real host chat adapter
+      ✔ defers notices during a turn and merges them into the latest state without interrupting it or sending bookkeeping to the agent
+      ✔ replaces the latest notice of an artifact with a merged notice until another turn follows
+      ✔ notices merged while a turn runs merge into an earlier notice as a whole
+    Agent Merge durable session monitoring
+      ✔ an Agent-Merge-enabled session stays resident after its last subscriber drops and becomes MRU-eligible once disabled (64ms)
+      ✔ a session indexed with nothing on, as a host that stopped right after moving its Agent Merge away leaves it, leaves the index on its next restore
+      ✔ enabling records the session in the host index rather than in each session database
+      ✔ a disable explains itself in the transcript without telling the agent
+      ✔ a persisted Agent-Merge-enabled session begins monitoring on a fresh host and becomes MRU-eligible once disabled (64ms)
+      ✔ a notice raised mid-turn waits for the agent to finish so it survives restore
+      ✔ an archived session is dropped from the index instead of being restored
+      ✔ archiving a session drops it from the index
+      ✔ deleting a session drops it from the index
+      ✔ an archived Agent-Merge session is released like any other idle session
+
+  SessionServerTools
+    ✔ definitions and confirmation
+    ✔ set_workspace requires explicit intent for existing workspaces and preserves quick-chat setup guidance
+    ✔ set_workspace accepts only exact local workspace folders
+    ✔ set_workspace requests an update for the current chat and active turn
+    ✔ set_workspace reports an unchanged folder without instructing the agent to end its turn
+    ✔ ephemeral sessions advertise no default session-management tools
+    ✔ new sessions use the current strategy while materialized sessions keep their advertised tools
+    ✔ materialized rename tools remain executable after the strategy changes
+    ✔ deferred naming keeps explicit rename tools without automatic naming guidance
+    ✔ agent review naming keeps rename_chat deferred with judgement-based automatic renames
+    ✔ rename_chat loads eagerly only for active agent title generation
+    ✔ set_workspace deferral follows whether the session started workspaceless
+    ✔ set_workspace is not advertised or executable when the provider cannot change working directory
+    ✔ set_workspace is removed when the session can no longer be converted
+    ✔ re-advertise only publishes changed protocol definitions
+    ✔ first advertisement publishes empty tools independently for each session
+    ✔ re-advertise compares the authoritative session catalogue
+    ✔ re-advertise updates dynamic groups while materialized session tools stay fixed
+    ✔ materialized create_chat remains executable without being advertised to new sessions
+    ✔ legacy create_chat remains executable when it is no longer advertised
+    ✔ restored sessions refresh materialized tool metadata while preserving membership and legacy create_chat (issue #330138)
+    ✔ serializeSessions produces compact metadata
+    ✔ serializeSessions lists a session's main session and nested sessions in order, with their links, leaving out subagent and hidden chats
+    ✔ serializeSessions includes meaningful metadata when present
+    ✔ serializeSessions preserves remote project roots and multiple working directories
+    ✔ serializeSessions reports archived status from the IsArchived status bit
+    ✔ only sessions known to be unread report or filter as unread
+    ✔ create_session guidance bases relationship only on relatedness
+    ✔ getCreateSessionArgs resolves workspace by working directory and model by id/name
+    ✔ getCreateSessionArgs allows omitted workspace
+    ✔ getCreateSessionArgs scopes current-session models and rejects ambiguous independent names
+    ✔ getCreateSessionArgs resolves a unique project name to its configured root
+    ✔ create_session resolves file linked worktree roots only with worktree=false (value=false)
+    ✔ create_session resolves file linked worktree roots only with worktree=false (value=true)
+    ✔ create_session resolves file linked worktree roots only with worktree=false (value=undefined)
+    ✔ create_session resolves vscode-remote linked worktree roots only with worktree=false (value=false)
+    ✔ create_session resolves vscode-remote linked worktree roots only with worktree=false (value=true)
+    ✔ create_session resolves vscode-remote linked worktree roots only with worktree=false (value=undefined)
+    ✔ create_session with worktree=false preserves nested and additional workspace folders
+    ✔ create_session with worktree=false resolves linked roots without session metadata
+    ✔ create_session propagates worktree lookup failures before creating a session
+    ✔ getCreateSessionArgs preserves folders without a known project when worktree=false
+    ✔ getCreateSessionArgs reports ambiguous project names
+    ✔ getCreateSessionArgs accepts an absolute filesystem path as workspace
+    ✔ getCreateSessionArgs throws on invalid input
+    ✔ create_session builds config, starts the default chat, and returns an open link
+    ✔ create_session without workspace creates a workspaceless session
+    ✔ create_session falls back to an explicit workspace when listing sessions fails
+    ✔ create_session prefers a URI-shaped project display name from the catalog
+    ✔ create_session and send_message results are neutral, non-terminal statements (issue #330138)
+    ✔ create_session inherits the calling chat model, permission config, and isolation for the same project
+    ✔ create_session uses worktree isolation when the source project differs or is workspace-less
+    ✔ create_session inherits the calling provider when its model is the provider default
+    ✔ create_session inherits worktree isolation for the same project
+    ✔ create_session honors explicit worktree=false over inherited isolation
+    ✔ create_session honors explicit currentSession worktree=false over inherited isolation
+    ✔ create_session honors explicit worktree=true over inherited isolation
+    ✔ create_session honors explicit currentSession worktree=true over inherited isolation
+    ✔ create_session preserves unspecified isolation for the same project
+    ✔ create_session honors worktree=false for a different project
+    ✔ getCreateSessionArgs rejects non-boolean worktree values
+    ✔ create_session uses a remote project root with a model from another provider
+    ✔ list_sessions execute returns serialized sessions
+    ✔ list_sessions filters by status, workspace, changes, archived and creation time
+    ✔ list_sessions filters by project name, project URI, and secondary working directory
+    ✔ getListSessionsArgs validates filter input
+    ✔ list_sessions fetches a single session by URI or open link, bypassing other filters
+    ✔ create_session stamps spawn depth and enforces the recursion depth limit
+    ✔ create_session enforces a per-session breadth backstop
+    ✔ orchestration limits are tracked per session and recover as the window slides
+    ✔ turning agent orchestration limits off bypasses creation, recursion, and messaging backstops
+    ✔ create_session with currentSession adds a peer chat to the invoking session
+    ✔ create_session with currentSession adds and scopes a requested workspace folder
+    ✔ create_session with currentSession prepares a requested folder by the inherited isolation
+    ✔ create_session with currentSession without a workspace shares the session workspace
+    ✔ create_session offers the shared-workspace definition only while the provider lacks multi-root support
+    ✔ create_session without multi-root support keeps current-session chats in the session workspace
+    ✔ create_session with currentSession does not create a chat when its folder cannot be prepared
+    ✔ create_session with currentSession rejects a workspace from a quick chat
+    ✔ create_session with currentSession accepts a workspace from a foldered chat of a quick-chat session
+    ✔ create_session without a relationship creates a chat in the current session
+    ✔ create_session with currentSession releases a prepared folder when the chat cannot be created
+    ✔ create_session with currentSession rejects a model from another provider
+    ✔ getCreateChatArgs resolves an explicit session, model, falls back to current, and validates
+    ✔ legacy create_chat validates titles before creating a chat
+    ✔ legacy create_chat adds a chat to the session, starts the prompt, and returns an open link
+    ✔ legacy create_chat mints an opaque chat in an opaque-default session and links it by its short id
+    ✔ rename titles normalize presentation without truncating agent input
+    ✔ rename titles accept 200 Unicode code points and reject 201
+    ✔ chat targets without a chat id resolve to the recorded default chat, not the default-shaped URI
+    ✔ the recorded default chat wins over a listing that names a different default chat
+    ✔ getRenameChatArgs resolves default and peer chats from links or the current channel
+    ✔ rename_chat returns before resolving the target session
+    ✔ rename_chat gets only target sessions and forwards addressed default or peer chats
+    ✔ rename_chat reports background failures
+    ✔ rename_chat uses the invoking chat while server-tool state remains session-scoped
+    ✔ repeated rename tool calls each apply their requested title
+    ✔ create_chat inherits the calling chat model when no override is provided
+    ✔ create_chat does not inherit a model across providers
+    ✔ agent-derived sessions and prompts retain the calling chat credential source
+    ✔ send_message targets the default chat / a specific chat, refuses the current chat, and validates
+    7) send_message queues concurrent messages after restoring a cold target
+    ✔ send_message queues agent-originated messages in FIFO order while the target chat is busy
+    ✔ send_message queues behind pending messages when the target chat has no active turn
+    ✔ send_message steering checks owner 1 without requiring the target credential
+    ✔ send_message steering checks owner 2 without requiring the target credential
+    ✔ send_message steers explicitly and does not overwrite an existing steering message
+    ✔ send_message replaces and cancels owned pending messages but reports started message state
+    ✔ get_current_session returns the current session link + metadata
+    ✔ get_current_session lists the current session's main session and nested sessions
+    ✔ get_current_session does not depend on listing sessions
+    ✔ getDeleteSessionArgs validates and refuses the current session
+    ✔ delete_session deletes the target and returns a confirmation
+    ✔ archive_chat archives nested sessions, archives the session for its main session, and refuses its own conversation
+    ✔ archive_chat resolves chats of an unloaded session from the session list, and lists sessions only then
+    harness
+      ✔ a chat of a Claude chat in a Copilot session gets no Claude model on the session's agent
+      ✔ creates the chat on the requested harness with its own model
+      ✔ rejects an unavailable harness, a harness while chats can't use another agent, and an independent harness
+      ✔ offers harness in the create_session schema only while chats of the session may use another agent
+      ✔ with chats unable to use another agent, the tool definitions read as before multiple agents (gate-off parity)
+      ✔ an independent session of a chat whose agent can't start sessions asks for another agent's model
+      ✔ lists the harness of a nested session only when it differs from its session's
+    get_session_context
+      ✔ summary returns per-turn gists (message + reply snippet), no tool calls
+      ✔ digest adds assistant text and tool-call names
+      ✔ detail=full targeting a specific chat carries the chat link and tool inputs
+      ✔ transcriptLimit drops older turns and flags truncated
+      ✔ pages complete replies with identical introductions and different conclusions
+      ✔ response paging rejects missing turns, unavailable history, and out-of-range offsets
+      ✔ returns only pending messages sent by the calling chat
+      ✔ truncates pending message text using the selected detail cap
+      ✔ execute distinguishes an unavailable transcript from an empty conversation
+      ✔ getSessionContextArgs validates input
+    move_session
+      ✔ maps each operation to the host move, resolving links against the sessions' recorded chats
+      ✔ a move of the calling chat takes its session from recorded ownership, never its URI, and waits for the end of the turn
+      ✔ refuses invalid arguments before moving anything
+      ✔ turns every host refusal into one actionable sentence
+      ✔ a move of the calling chat the host would refuse is refused when requested, not scheduled
+      ✔ is offered only while moving chats is enabled, for an agent with nested sessions; otherwise every tool list is unchanged
+      ✔ list_sessions and get_current_session mention move_session only while it is offered; their chats are listed either way
+      ✔ every call asks for confirmation, with a display for its operation that links what moves when the host knows it
+      ✔ the host builds the confirmation providers show with its state
+      ✔ a whole session the host can't move is explained as such, not as a nested session that stays
+      ✔ refuses more than 50 moves in a process unless orchestration limits are off
+      ✔ concurrent calls can't pass the 50-move limit together; a move that doesn't happen frees its place
+      ✔ the description states the cross-field rules, limits it to moves the user asks for and makes a move of the calling chat the final tool call
+
+  Errors
+    ✔ should not have unexpected errors in tests
+
+
+  1548 passing (50s)
+  16 pending
+  7 failing
+
+  1) AgentService (node dispatcher)
+       credential sponsorship
+         send_message sponsors cold peer chat restoration with the caller's credentials:
+
+      AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
+    historyCredentials: [
+      'caller',
+-     'caller'
+    ],
+    sendCredential: 'caller'
+  }
+
+      + expected - actual
+
+       {
+         "historyCredentials": [
+           "caller"
+      +    "caller"
+         ]
+         "sendCredential": "caller"
+       }
+      
+      at Context.<anonymous> (file://<workspace>/verify/vscode-348805/out/vs/platform/agentHost/test/node/agentService.test.js:1473:16)
+
+  2) AgentService (node dispatcher)
+       peer chat catalog persistence
+         send_message restores a cold peer chat before delivering an agent-originated turn:
+
+      AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
+    deliveredChat: 'ahp-chat:/446de6dd-794e-47bc-b91a-8341ec697ab1',
++   materializedAtSend: false,
++   origin: undefined,
++   text: undefined
+-   materializedAtSend: true,
+-   origin: 'agent',
+-   text: 'please take over'
+  }
+
+      + expected - actual
+
+       {
+         "deliveredChat": "ahp-chat:/446de6dd-794e-47bc-b91a-8341ec697ab1"
+      -  "materializedAtSend": false
+      -  "origin": [undefined]
+      -  "text": [undefined]
+      +  "materializedAtSend": true
+      +  "origin": "agent"
+      +  "text": "please take over"
+       }
+      
+      at Context.<anonymous> (file://<workspace>/verify/vscode-348805/out/vs/platform/agentHost/test/node/agentService.test.js:34712:16)
+
+  3) AgentService (node dispatcher)
+       peer chat catalog persistence
+         send_message restores a lazy peer chat before delivering an agent-originated turn:
+
+      AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
+    deliveredChat: 'ahp-chat:/65966501-c308-4449-b8e4-070bcaabf89b',
++   materializedAtSend: false,
++   origin: undefined,
++   text: undefined
+-   materializedAtSend: true,
+-   origin: 'agent',
+-   text: 'please take over'
+  }
+
+      + expected - actual
+
+       {
+         "deliveredChat": "ahp-chat:/65966501-c308-4449-b8e4-070bcaabf89b"
+      -  "materializedAtSend": false
+      -  "origin": [undefined]
+      -  "text": [undefined]
+      +  "materializedAtSend": true
+      +  "origin": "agent"
+      +  "text": "please take over"
+       }
+      
+      at Context.<anonymous> (file://<workspace>/verify/vscode-348805/out/vs/platform/agentHost/test/node/agentService.test.js:34712:16)
+
+  4) AgentService (node dispatcher)
+       peer chat catalog persistence
+         send_message preserves FIFO when a later send finds the target restoring:
+
+      AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
+    actions: [
+      'started',
++     'started'
+-     'queued'
+    ],
+    active: 'first',
++   queued: undefined
+-   queued: [
+-     'second'
+-   ]
+  }
+
+      + expected - actual
+
+       {
+         "actions": [
+           "started"
+      -    "started"
+      +    "queued"
+         ]
+         "active": "first"
+      -  "queued": [undefined]
+      +  "queued": [
+      +    "second"
+      +  ]
+       }
+      
+      at Context.<anonymous> (file://<workspace>/verify/vscode-348805/out/vs/platform/agentHost/test/node/agentService.test.js:34790:16)
+
+  5) AgentService (node dispatcher)
+       peer chat catalog persistence
+         send_message preserves FIFO when a later send finds the target hydrated:
+
+      AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
+  {
+    actions: [
+      'started',
++     'started'
+-     'queued'
+    ],
+    active: 'first',
++   queued: undefined
+-   queued: [
+-     'second'
+-   ]
+  }
+
+      + expected - actual
+
+       {
+         "actions": [
+           "started"
+      -    "started"
+      +    "queued"
+         ]
+         "active": "first"
+      -  "queued": [undefined]
+      +  "queued": [
+      +    "second"
+      +  ]
+       }
+      
+      at Context.<anonymous> (file://<workspace>/verify/vscode-348805/out/vs/platform/agentHost/test/node/agentService.test.js:34790:16)
+
+  6) AgentService (node dispatcher)
+       peer chat catalog persistence
+         send_message propagates peer restoration failures without starting a turn:
+     AssertionError [ERR_ASSERTION]: Missing expected rejection.
+      at async Context.<anonymous> (file://<workspace>/verify/vscode-348805/out/vs/platform/agentHost/test/node/agentService.test.js:34826:7)
+
+  7) SessionServerTools
+       send_message queues concurrent messages after restoring a cold target:
+     Error: Timeout of 5000ms exceeded. For async tests and hooks, ensure "done()" is called; if returning a Promise, ensure it resolves. (vs/platform/agentHost/test/node/sessionServerTools.test)
+      at listOnTimeout (node:internal/timers:685:17)
+      at process.processTimers (node:internal/timers:618:7)
+
+
+
+$ mocha test/unit/node/index.js --delay --ui=tdd --exit --run src/vs/platform/agentHost/test/node/agentService.test.ts --run src/vs/platform/agentHost/test/node/sessionServerTools.test.ts
+[ELIFECYCLE] Command failed with exit code 1.
+
+### exit 1

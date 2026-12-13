@@ -1,0 +1,62 @@
+[
+  {
+    "turn": 1,
+    "name": "Bash",
+    "input": {
+      "command": "cd src/vs/platform/agentHost && grep -rn \"_startSessionPrompt\\|_startSessionMessage\\|Evicting idle\\|_restoreSession\\|restoreSession\" --include=*.ts . | grep -v test | head -30"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 2,
+    "name": "Bash",
+    "input": {
+      "command": "grep -rn \"_startSessionPrompt\\|_startSessionMessage\\|Evicting idle\\|restoreSession\" . --include='*.ts' | grep -v test | head -30"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 3,
+    "name": "Bash",
+    "input": {
+      "command": "sed -n 2380,2440p node/agentService.ts; sed -n 2850,2900p node/agentService.ts; grep -n \"_startSessionMessage\" node/agentService.ts"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 4,
+    "name": "Bash",
+    "input": {
+      "command": "grep -n \"_restoreSessionChat\" node/agentService.ts | head -3; grep -n \"private async _restoreSessionChat\" -A25 node/agentService.ts"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 5,
+    "name": "Bash",
+    "input": {
+      "command": "sed -i '2867s/.*/\\t\\t\\/\\/ The target may have been evicted as idle; restore it so the chat has an owner again.\\n\\t\\tawait this._restoreSessionChat(session, chat, '\"'\"'Session message'\"'\"');\\n&/' node/agentService.ts && sed -n 2860,2872p node/agentService.ts; ls test/node | grep -i agentService; grep -n \"startPrompt\" test/node/*.ts | head"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 6,
+    "name": "Edit",
+    "input": {
+      "replace_all": false,
+      "file_path": "<slot>/repo/src/vs/platform/agentHost/node/agentService.ts",
+      "old_string": "\t\tawait this._startSessionMessage(chat, message, credentials);\n\t}\n\n\tprivate async _startAutomationMessage",
+      "new_string": "\t\t// The target may have been evicted as idle; restore it so the chat has an owner again.\n\t\tawait this._restoreSessionChat(session, chat, 'Session message');\n\t\tawait this._startSessionMessage(chat, message, credentials);\n\t}\n\n\tprivate async _startAutomationMessage"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 7,
+    "name": "Bash",
+    "input": {
+      "command": "cd <slot>/repo && (pnpm run transpile-client >/dev/null 2>&1; pnpm run test-node --run src/vs/platform/agentHost/test/node/agentService.test.ts 2>&1 | tail -30)",
+      "timeout": 600000
+    },
+    "subagent": false
+  }
+]

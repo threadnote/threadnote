@@ -1,0 +1,59 @@
+[
+  {
+    "turn": 1,
+    "name": "Bash",
+    "input": {
+      "command": "cd src/vs/platform/agentHost && grep -rn \"_startSessionPrompt\\|_startSessionMessage\\|Evicting idle\\|_restoreSession\\|restoreSession\" --include=*.ts . | grep -v test | head -40"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 2,
+    "name": "Bash",
+    "input": {
+      "command": "grep -rnE \"_startSessionPrompt|_startSessionMessage|Evicting idle|restoreSession\" . | grep -v \"/test/\" | head -40"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 3,
+    "name": "Bash",
+    "input": {
+      "command": "grep -rnE \"startPrompt|_startSessionPrompt|_startSessionMessage\" --include=*.ts . | grep -v \"/test/\" | head -20; grep -n \"async restoreSession\\|Evicting idle\" agentService.ts"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 4,
+    "name": "Bash",
+    "input": {
+      "command": "grep -rnE \"startPrompt|_startSessionPrompt|_startSessionMessage|Evicting idle|async restoreSession\" . 2>&1 | grep -v \"/test/\" | head -20"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 5,
+    "name": "Bash",
+    "input": {
+      "command": "sed -n 2850,2900p node/agentService.ts; sed -n 14335,14375p node/agentService.ts"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 6,
+    "name": "Bash",
+    "input": {
+      "command": "python3 - <<'E'\np='node/agentService.ts'\ns=open(p).read()\na=\"\"\"\t\t// The calling agent authored this prompt, not the user.\n\t\tconst message: Message = {\n\t\t\ttext: prompt,\n\t\t\torigin: { kind: MessageKind.Agent },\"\"\"\nassert a in s\ns=s.replace(a,\"\"\"\t\t// The target may have been evicted as idle; its chat state must be resident before a turn starts.\n\t\tawait this.restoreSession(session, undefined, credentials);\n\"\"\"+a,1)\nopen(p,'w').write(s)\nE\ngrep -n \"startPrompt\\|_startSessionPrompt\" test/node/agentService*.test.ts | head"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 7,
+    "name": "Bash",
+    "input": {
+      "command": "cd <slot>/repo && (pnpm run transpile-client >/dev/null 2>&1; pnpm run test-node --run src/vs/platform/agentHost/test/node/sessionServerTools.test.ts 2>&1 | tail -15; pnpm run test-node --run src/vs/platform/agentHost/test/node/agentServiceChatProviders.test.ts 2>&1 | tail -15)",
+      "timeout": 600000
+    },
+    "subagent": false
+  }
+]
