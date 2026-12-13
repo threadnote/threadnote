@@ -130,6 +130,13 @@ describe('code graph index scope', () => {
     );
     expect(editor.rootProjectIds).toEqual(['monaco']);
     expect(editor.admittedPrefixes).toEqual(['src/vs/base/common', 'src/vs/editor']);
+    // A selected source root that contains another selected one stays: adding a root never shrinks the scope.
+    expect(
+      resolveCodeGraphIndexScope(
+        {graph: {closure: 'dependencies', roots: ['src/vs', 'src/vs/editor']}, uri: 'x'},
+        workspace,
+      ).admittedPrefixes,
+    ).toEqual(['src/vs', 'src/vs/base/common', 'src/vs/editor']);
     // Selecting the component folder itself still admits the whole folder.
     expect(
       resolveCodeGraphIndexScope({graph: {closure: 'dependencies', roots: ['src']}, uri: 'x'}, workspace)

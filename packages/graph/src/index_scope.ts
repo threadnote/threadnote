@@ -269,7 +269,9 @@ export function resolveCodeGraphIndexScope(
       return [candidate.root, ...candidate.sourceRoots];
     return EffectArray.filter(
       candidate.sourceRoots,
-      sourceRoot => !EffectArray.some(selected, root => root !== sourceRoot && isPathPrefix(sourceRoot, root)),
+      sourceRoot =>
+        selected.includes(sourceRoot) ||
+        !EffectArray.some(selected, root => root !== sourceRoot && isPathPrefix(sourceRoot, root)),
     );
   };
   const admittedPrefixes = canonicalPaths([

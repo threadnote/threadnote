@@ -202,16 +202,20 @@ function scopeCoverage(config: RuntimeConfig, project: string) {
         warnings: [] as readonly string[],
       };
     }),
-    Effect.catch(error =>
-      Effect.succeed({
+    Effect.catch(error => {
+      const message = 'message' in error ? String(error.message) : 'unknown error';
+      return Effect.succeed({
         line: undefined,
         warnings: [
-          `The scope is saved but does not resolve: ${'message' in error ? String(error.message) : 'unknown error'} ` +
-            `Fix it with \`threadnote graph scope set ${project} --root <path>\` or remove it with ` +
-            `\`threadnote project delete ${project} --confirm\`.`,
+          Effect2.pipe(message, EffectString.startsWith('No workspace component matches graph root'))
+            ? `The scope is saved but does not resolve: ${message} ` +
+              `Fix it with \`threadnote graph scope set ${project} --root <path>\` or remove it with ` +
+              `\`threadnote project delete ${project} --confirm\`.`
+            : `The scope is saved, but its coverage could not be previewed: ${message} ` +
+              `Retry with \`threadnote graph scope preview ${project}\`.`,
         ],
-      }),
-    ),
+      });
+    }),
   );
 }
 

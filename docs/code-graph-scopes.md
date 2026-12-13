@@ -5,9 +5,9 @@ components it depends on. It builds faster, uses less disk, and keeps agent resu
 
 ## Configure a scope before setup
 
-`threadnote setup` builds the code graph for the working directory. If no scope covers that directory, setup indexes
-the full repository. To index only one part, configure the scope first, then run setup or `graph index` from a folder
-in that scope:
+`threadnote setup` builds the code graph for the working directory. If the repository has no configured scope, setup
+indexes the full repository. To index only one part, configure the scope first, then run setup or `graph index` from a
+folder in that scope:
 
 ```sh
 cd /path/to/monorepo
@@ -21,7 +21,7 @@ threadnote graph index --project editor
 - The scope also contains the components that its roots depend on (`--closure dependencies`).
 - `--include <path>` adds a path that no component covers.
 - `graph scope set` prints how many files the scope covers. When a root matches no component, it prints a warning with
-  the nearest component roots.
+  the nearest component and source roots.
 - When the root is a source folder of a larger component (for example a folder in the `include` list of a tsconfig at
   a higher level), the scope contains the source folders of that component, not every file below the tsconfig.
 
@@ -29,9 +29,10 @@ threadnote graph index --project editor
 
 Commands and agent tools select a scope from the working directory:
 
-- In a folder inside one scope root, that scope is used.
-- At the repository root, or in a folder that no scope covers, Threadnote does not guess. It lists the configured
-  scopes and asks you to select one with `--project <name>` (the MCP tools take `project`).
+- With one configured scope, every folder of the repository uses that scope.
+- With several scopes, a folder inside one scope root uses that scope. At the repository root, or in a folder that no
+  scope covers, Threadnote does not guess. It lists the configured scopes and asks you to select one with
+  `--project <name>` (the MCP tools take `project`).
 - To keep a full-repository graph next to the scopes, create a project without a scope:
   `threadnote project create <name> --path <repository>`.
 
