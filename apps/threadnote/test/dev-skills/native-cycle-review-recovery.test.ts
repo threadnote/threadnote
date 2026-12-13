@@ -110,7 +110,7 @@ describe('native cycle lifecycle', () => {
       const failure = yield* fixture(['one'], 'local', false, false, true, undefined, repo =>
         runCommandEffect('git', ['-C', repo, 'checkout', '--quiet', '--detach']).pipe(Effect.asVoid),
       ).pipe(Effect.flip);
-      expect(failure).toMatchObject({code: 'branch-drift', message: expect.stringContaining('switch feature/one')});
+      expect(failure).toMatchObject({code: 'branch-drift', message: expect.stringContaining('git switch feature/one')});
     }).pipe(run),
   );
   effectIt.effect(
