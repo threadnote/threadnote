@@ -24,12 +24,14 @@ import {
 import {
   resolveSetupScope,
   runSetupWith,
+  setupGraphSelection,
   SetupOperationError,
   type SetupOperationOutcome,
   type SetupOrchestratorDependencies,
 } from '@threadnote/threadnote/setup/index';
 import {createSetupPlan, setupOperationDefinitions} from '@threadnote/threadnote/setup/planner';
 import {withSetupMutationLock} from '@threadnote/threadnote/setup/lock';
+import {Path} from 'effect';
 import {
   agentSurfaceTargetMatches,
   productionSetupDependencies,
@@ -161,6 +163,31 @@ describe('setup contracts', () => {
       {numRuns: 25},
     );
   });
+
+  effectIt.effect('selects the setup graph from roots, a named project or the caller directory', () =>
+    run(
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const select = (options: Parameters<typeof setupGraphSelection>[0], cwd = '/repo') =>
+          setupGraphSelection(options, cwd, '/repo', path, '/missing/seed-manifest.yaml');
+        expect(yield* select({graphRoots: ['src/vs/editor/']})).toEqual({
+          cwd: '/repo',
+          project: 'editor',
+          roots: ['src/vs/editor'],
+        });
+        expect(yield* select({graphProject: 'core', graphRoots: ['a', 'b']})).toMatchObject({
+          project: 'core',
+          roots: ['a', 'b'],
+        });
+        expect(yield* select({graphProject: 'core'})).toEqual({cwd: '/repo', project: 'core'});
+        // Without options and without configured scopes, the repository root keeps the plan of earlier setups.
+        expect(yield* select({})).toBeUndefined();
+        expect(yield* select({}, '/repo/packages/a')).toEqual({cwd: '/repo/packages/a'});
+        for (const root of ['/abs', '../outside', ''])
+          expect((yield* Effect.flip(select({graphRoots: [root]})))._tag).toBe('SetupOperationError');
+      }),
+    ),
+  );
 
   it('plans managed hooks only when the adapter declares an executable strategy', () => {
     const base = getAgentAdapter('gemini-cli')!;

@@ -35,7 +35,18 @@ export interface SetupPlanOperationV1 {
   readonly reversible: boolean;
 }
 
+/** The code graph that setup builds: a configured scope, or the graph that the caller directory routes to. */
+export interface SetupGraphSelectionV1 {
+  /** Directory that selects the graph when no project is named. */
+  readonly cwd: string;
+  /** Configured graph project to index. */
+  readonly project?: string;
+  /** Repository-relative roots that setup saves as the scope of `project` before it indexes. */
+  readonly roots?: readonly string[];
+}
+
 export interface SetupPlanV1 {
+  readonly graph?: SetupGraphSelectionV1;
   readonly workflows?: {readonly bundleDigest: string; readonly disabled: boolean};
   readonly adapterContractHash: string;
   readonly manifestPath: string;

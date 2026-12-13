@@ -26,6 +26,8 @@ export function runCodeGraphScopeSet(
   options: JsonOption & {
     readonly closure: 'dependencies';
     readonly include: readonly string[];
+    /** Repository path of a new project; defaults to the current directory. */
+    readonly path?: string;
     readonly project: string;
     readonly roots: readonly string[];
   },
@@ -51,7 +53,7 @@ export function runCodeGraphScopeSet(
         graph,
         name: options.project,
         operation: 'create',
-        path: system.currentDirectory(),
+        path: options.path ?? system.currentDirectory(),
         seed: [],
         uri: `threadnote://resources/repos/${uriSegment(options.project)}`,
       });

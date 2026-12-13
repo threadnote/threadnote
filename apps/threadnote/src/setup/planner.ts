@@ -6,6 +6,7 @@ import {sha256Hex} from '@threadnote/platform/digest';
 import {
   SETUP_PLAN_VERSION,
   SetupOperationError,
+  type SetupGraphSelectionV1,
   type SetupOperationKind,
   type SetupPlanOperationV1,
   type SetupPlanV1,
@@ -13,6 +14,7 @@ import {
 
 export interface SetupPlanInput {
   readonly adapter: AgentAdapter;
+  readonly graph?: SetupGraphSelectionV1;
   readonly manifestPath: string;
   readonly projectRoot: string;
   readonly scope?: 'user' | 'project' | 'local';
@@ -69,6 +71,10 @@ export const createSetupPlan = Effect.fn('setup.createPlan')(function* (input: S
           scope: input.scope,
           surfaceId: input.adapter.catalog.id,
           taskHash: operation.kind === 'context-brief.verify' ? taskHash : undefined,
+          ...(input.graph !== undefined &&
+          (operation.kind === 'graph.index' || operation.kind === 'context-brief.verify')
+            ? {graph: input.graph}
+            : {}),
           threadnoteVersion: input.threadnoteVersion,
           ...(operation.kind === 'dev-skills.ensure' ? {workflows: input.workflows, profile: 'desktop'} : {}),
         }),
@@ -76,6 +82,7 @@ export const createSetupPlan = Effect.fn('setup.createPlan')(function* (input: S
     });
   }
   const base = {
+    ...(input.graph ? {graph: input.graph} : {}),
     ...(input.workflows ? {workflows: input.workflows} : {}),
     adapterContractHash,
     manifestPath: input.manifestPath,
