@@ -126,6 +126,7 @@ const sectionsFields = {
   allowSemanticRescue: optional(Schema.Boolean),
   allowedUriScopes: optional(strings),
   eligibility: optional(eligibility),
+  feedbackProjects: optional(strings),
   feedbackQuery: text,
   includeInactive: Schema.Boolean,
   limit: count,

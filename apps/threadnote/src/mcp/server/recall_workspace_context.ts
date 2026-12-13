@@ -127,6 +127,7 @@ export function resolveRecallWorkspaceContext(config: RuntimeConfig, params: Rec
       jev,
       eligibility,
       exactRead,
+      feedbackProjects: scope.feedbackProjects,
       navigationOnly,
       operationalWarnings: [] as readonly RecallOperationalWarning[],
       query,

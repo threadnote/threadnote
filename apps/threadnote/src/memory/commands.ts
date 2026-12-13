@@ -587,6 +587,7 @@ const runRecallProgram = Effect.fn('runRecall')(function* (config: RuntimeConfig
             closingCandidateUris: closingRead ? candidateUris : undefined,
             exact: closingRead ? undefined : exactRead,
             eligibility,
+            feedbackProjects: scope.feedbackProjects,
             feedbackQuery: query,
             includeInactive: includeArchived,
             limit: recallLimit,

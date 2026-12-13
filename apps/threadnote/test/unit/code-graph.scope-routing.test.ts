@@ -2,6 +2,7 @@ import * as BunServices from '@effect/platform-bun/BunServices';
 import {it as effectIt} from '@effect/vitest';
 import {Effect, FileSystem, Layer, Path} from 'effect';
 import {TestClock} from 'effect/testing';
+import * as EffectString from 'effect/String';
 import {describe, expect} from 'vitest';
 import {CodeGraphIndexer} from '@threadnote/graph/indexer';
 import {
@@ -10,11 +11,19 @@ import {
   resolveCodeGraphRefreshRoute,
   resolveCodeGraphScopeRoute,
 } from '@threadnote/graph/scope/routing';
+import {
+  LOCAL_MODEL_MANIFEST_VERSION,
+  LocalModelCatalog,
+  parseLocalModelManifest,
+} from '@threadnote/inference/models/catalog';
+import {LocalModelStore} from '@threadnote/inference/models/store';
+import {cryptoLayer} from '@threadnote/platform/crypto';
+import {HttpService} from '@threadnote/platform/http';
 import {runBinaryCommandEffect} from '@threadnote/platform/command';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import {SystemInfo} from '@threadnote/platform/system';
 import {runCodeGraphIndex} from '@threadnote/threadnote/code_graph/commands';
-import {codeGraphIndexVectors} from '@threadnote/threadnote/code_graph/commands/index_vectors';
+import {codeGraphIndexVectors, graphEmbeddingModelGap} from '@threadnote/threadnote/code_graph/commands/index_vectors';
 import {CliOutput} from '@threadnote/threadnote/effect/cli/output';
 import {prepareManagerGraphIndexScope} from '@threadnote/threadnote/manager/graph/projects';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
@@ -292,5 +301,87 @@ describe('graph scope manifest revision fencing', () => {
         else expect(yield* fs.exists(config.manifestPath)).toBe(false);
       }
     }).pipe(TestClock.withLive, provideTestLayer(layer)),
+  );
+});
+
+describe('graph embedding model gap', () => {
+  const manifest = parseLocalModelManifest({
+    architecture: 'bert',
+    contextLimit: 512,
+    dimensions: 384,
+    file: 'embedding.Q8_0.gguf',
+    id: 'embedding-fixture',
+    license: 'Apache-2.0',
+    minimumRamBytes: 400_000_000,
+    normalization: 'l2',
+    promptPrefixes: {document: 'passage: ', query: 'query: '},
+    quantization: 'Q8_0',
+    repository: 'threadnote/fixture',
+    revision: EffectString.repeat(40)('1'),
+    role: 'embedding',
+    runtime: {nodeLlamaCpp: '3.19.1'},
+    sha256: EffectString.repeat(64)('a'),
+    size: 200_000_000,
+    task: 'retrieval',
+    version: LOCAL_MODEL_MANIFEST_VERSION,
+  });
+  const modelLayer = Layer.mergeAll(
+    LocalModelCatalog.layer([manifest]),
+    LocalModelStore.layer.pipe(Layer.provide(Layer.mock(HttpService, {}))),
+  ).pipe(
+    Layer.provideMerge(cryptoLayer),
+    Layer.provideMerge(TestSystemInfoLayer),
+    Layer.provideMerge(BunServices.layer),
+  );
+
+  const gap = (fileSize: number | undefined) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const store = yield* LocalModelStore;
+      const home = yield* fs.makeTempDirectoryScoped();
+      const config: RuntimeConfig = {
+        account: 'local',
+        agentId: 'test',
+        user: 'test',
+        agentContextHome: home,
+        manifestPath: path.join(home, 'manifest.json'),
+      };
+      yield* fs.makeDirectory(path.join(home, 'models'), {recursive: true});
+      yield* fs.writeFileString(
+        path.join(home, 'models', 'selection.json'),
+        JSON.stringify({version: 1, roles: {}, purposes: {graph: manifest.id}}),
+      );
+      if (fileSize !== undefined) {
+        const target = store.path(home, manifest);
+        yield* fs.makeDirectory(path.dirname(target), {recursive: true});
+        yield* fs.writeFile(target, new Uint8Array());
+        yield* fs.truncate(target, fileSize);
+      }
+      return {
+        config,
+        wait: yield* graphEmbeddingModelGap(config, 'wait', {state: 'not-requested'}),
+        off: yield* graphEmbeddingModelGap(config, 'off', {state: 'not-requested'}),
+        ready: yield* graphEmbeddingModelGap(config, 'wait', {state: 'ready'}),
+      };
+    });
+
+  effectIt.effect('reports no gap for an installed model of the manifest size', () =>
+    Effect.gen(function* () {
+      const result = yield* gap(manifest.size);
+      expect(result.wait).toBeUndefined();
+    }).pipe(Effect.scoped, provideTestLayer(modelLayer)),
+  );
+
+  effectIt.effect('reports the selected model when its file is missing or has the wrong size', () =>
+    Effect.gen(function* () {
+      const expected = {reason: 'graph-embedding-model-missing', modelId: manifest.id};
+      const missing = yield* gap(undefined);
+      expect(missing.wait).toEqual(expected);
+      expect((yield* gap(manifest.size - 1)).wait).toEqual(expected);
+      // Policy off, or vectors already requested, never reads the model store.
+      expect(missing.off).toBeUndefined();
+      expect(missing.ready).toBeUndefined();
+    }).pipe(Effect.scoped, provideTestLayer(modelLayer)),
   );
 });
