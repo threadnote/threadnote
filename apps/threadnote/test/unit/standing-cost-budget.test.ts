@@ -64,5 +64,17 @@ describe('standing cost budget', () => {
     ]);
 
     expect(failures).toEqual(['claude/upfront-tools', 'codex/instruction-block', 'cursor/toolset-schema']);
+    expect(
+      failedPieces([
+        {
+          host: 'codex',
+          profiles: [
+            {...profile, instructionBlock: 'Call Threadnote first.'},
+            {...profile, profile: 'codex-cloud-personal'},
+          ],
+          tools: [],
+        },
+      ]),
+    ).toEqual(['codex/instruction-block[codex-cloud-personal]']);
   });
 });

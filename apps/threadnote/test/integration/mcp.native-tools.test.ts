@@ -1429,13 +1429,10 @@ describe('Threadnote MCP toolsets', () => {
           memoryRefs: {
             anyOf: [{type: 'string'}, {items: {type: 'string'}, maxItems: 8, type: 'array'}],
           },
-          relationTypes: {
-            anyOf: [
-              {type: 'string'},
-              {items: {enum: MEMORY_RELATION_TYPES, type: 'string'}, maxItems: 5, type: 'array'},
-            ],
-          },
+          // Only the array form is advertised, so every advertised value is valid; a single string still decodes.
+          relationTypes: {items: {enum: MEMORY_RELATION_TYPES, type: 'string'}, maxItems: 5, type: 'array'},
         });
+        expect(recall?.inputSchema.properties?.relationTypes).not.toHaveProperty('anyOf');
         expect(JSON.stringify(recall?.inputSchema)).not.toContain('null');
         const read = EffectOption.getOrUndefined(
           EffectArray.findFirst(tools.tools, tool => tool.name === 'read_context'),

@@ -22,6 +22,10 @@ The budgets are constants in `apps/threadnote/src/agent_integration/standing_cos
 - The toolset schema is the compact JSON of `name`, `description` and `inputSchema` for every tool in the default
   `coding` toolset, as `tools/list` advertises it. The check registers the toolset into an in-memory registry; it
   does not start a server.
+- `toolset-schema[activation-pending]` measures the same toolset while an activation challenge is pending, which adds
+  `complete_activation_retrieval_proof`. It must stay within 12,288 bytes.
+- A `+dev-skills` profile adds the workflow skills that `--dev-skills` installs (dev-spec, dev-plan, dev-cycle and
+  watch-pr) to the skill-description pieces.
 - Claude Code loads a tool schema up front only when the tool has the `anthropic/alwaysLoad` meta. No Threadnote tool
   has it, so every tool stays behind ToolSearch.
 - The SessionStart worst case is the update banner with oversized versions, followed by the unread-context queue with

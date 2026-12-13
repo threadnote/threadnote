@@ -14,6 +14,7 @@ import {runCodexHooksInstall} from './codex/hooks.js';
 import {runOmpHooksInstall} from './omp_hooks.js';
 import {parseAgentClient} from './mcp/index.js';
 import {captureConsole} from './effect/console.js';
+import {compactMcpUtf8Text, encodedMcpBytes} from './text/utf8.js';
 import {SystemInfo} from '@threadnote/platform/system';
 import {runHandoff, runRecall} from './memory/index.js';
 import {applyScrubber} from './share/index.js';
@@ -266,11 +267,23 @@ export function runSessionStartHook(config: RuntimeConfig, options: HookRunnerOp
   // Hooks must never block session start. Failures fall through quietly so the
   // user just gets a normal session without injected context.
   return Effect.gen(function* () {
-    yield* emitUpdateBannerIfOutdated(config);
+    const banner = yield* sessionStartUpdateBanner(config);
+    const queue = yield* sessionStartRecallQueue(config, options).pipe(
+      Effect.catch(error =>
+        Console.error(
+          `threadnote session-start-hook: recall skipped (${compactMcpUtf8Text(error instanceof Error ? error.message : String(error), SESSION_START_RECALL_WARNING_MAXIMUM_BYTES)})`,
+        ).pipe(Effect.as(undefined)),
+      ),
+    );
+    const output = renderSessionStartOutput({banner, queue});
+    if (output !== '') yield* Console.log(output);
+  });
+}
+
+function sessionStartRecallQueue(config: RuntimeConfig, options: HookRunnerOptions) {
+  return Effect.gen(function* () {
     const project = yield* resolveRepoName();
-    if (!project) {
-      return;
-    }
+    if (!project) return undefined;
     const recalled = yield* captureConsole(
       runRecall(config, {
         dryRun: options.dryRun === true,
@@ -280,14 +293,17 @@ export function runSessionStartHook(config: RuntimeConfig, options: HookRunnerOp
         query: `${project} current branch latest handoff durable feature memory`,
       }),
     );
-    yield* Console.log(renderSessionStartRecallQueue(project, recalled.output));
-  }).pipe(
-    Effect.catch(error =>
-      Console.error(
-        `threadnote session-start-hook: recall skipped (${truncateToBytes(error instanceof Error ? error.message : String(error), SESSION_START_RECALL_WARNING_MAXIMUM_BYTES)})`,
-      ),
-    ),
-  );
+    return renderSessionStartRecallQueue(project, recalled.output);
+  });
+}
+
+/**
+ * The SessionStart output exactly as the hook prints it: the optional update banner, then the queue. The result
+ * leaves one byte for the console newline, so the printed stdout stays within `SESSION_START_OUTPUT_MAXIMUM_BYTES`.
+ */
+export function renderSessionStartOutput(parts: {readonly banner?: string; readonly queue?: string}): string {
+  const sections = EffectArray.filter([parts.banner, parts.queue], (part): part is string => part !== undefined);
+  return compactMcpUtf8Text(EffectArray.join(sections, '\n'), SESSION_START_OUTPUT_MAXIMUM_BYTES - 1);
 }
 
 /**
@@ -298,43 +314,44 @@ export function runSessionStartHook(config: RuntimeConfig, options: HookRunnerOp
  */
 export function renderSessionStartRecallQueue(project: string, recallOutput: string): string {
   const uris = rankedRecallUris(recallOutput).slice(0, SESSION_START_RECALL_POINTER_LIMIT);
-  const warning = operationalRecallWarnings(recallOutput)[0];
-  const header = `## Threadnote — unread context queue for ${truncateToBytes(project, SESSION_START_PROJECT_MAXIMUM_BYTES)}`;
-  const warningLines = warning === undefined ? [] : [warning];
-  const closing =
-    uris.length > 0
-      ? 'Required next action: call `read_context` for a relevant URI before relying on memory-backed claims; a pointer is not evidence until read.'
-      : warning !== undefined
-        ? 'Continue with repository evidence, follow the warning, and retry recall when healthy; an empty queue is not proof that no memory exists.'
-        : 'Continue with current repository evidence; there is no recalled memory to treat as context.';
-  const render = (queue: readonly string[]) => EffectArray.join([header, ...queue, ...warningLines, closing], '\n');
+  const warning = firstOperationalRecallWarning(recallOutput);
+  const header = `## Threadnote — unread context queue for ${compactMcpUtf8Text(project, SESSION_START_PROJECT_MAXIMUM_BYTES)}`;
+  const render = (queue: readonly string[], closing: string) =>
+    EffectArray.join([header, ...queue, ...(warning === undefined ? [] : [warning]), closing], '\n');
+  const readClosing =
+    'Required next action: call `read_context` for a relevant URI above before relying on memory-backed claims; a pointer is not evidence until read.';
   const pointers: string[] = [];
   for (const uri of uris) {
     const candidate = [...pointers, `- [unread] ${uri}`];
-    if (utf8Bytes(render(candidate)) > SESSION_START_RECALL_QUEUE_MAXIMUM_BYTES) break;
+    if (encodedMcpBytes(render(candidate, readClosing)) > SESSION_START_RECALL_QUEUE_MAXIMUM_BYTES) break;
     pointers.push(`- [unread] ${uri}`);
   }
-  const queue =
-    pointers.length > 0
-      ? pointers
-      : uris.length > 0
-        ? ['Recalled pointers are too long to list here; call `recall_context` to see them.']
-        : warning !== undefined
-          ? ['No unread context pointers were returned, but recall ran in degraded mode.']
-          : ['No unread context pointers were recalled for this workspace.'];
-  return render(queue);
+  if (pointers.length > 0) return render(pointers, readClosing);
+  if (uris.length > 0)
+    return render(
+      ['Recalled pointers are too long to list here.'],
+      'Required next action: call `recall_context`, then `read_context` before relying on memory-backed claims.',
+    );
+  if (warning !== undefined)
+    return render(
+      ['No unread context pointers were returned, but recall ran in degraded mode.'],
+      'Required next action: continue with repository evidence, follow the warning, and retry recall when healthy; an empty queue is not proof that no memory exists.',
+    );
+  return render(
+    ['No unread context pointers were recalled for this workspace.'],
+    'Continue with current repository evidence; there is no recalled memory to treat as context.',
+  );
 }
 
-/** SessionStart-class output budget: the update banner plus the queue, as the host injects them. */
+/** SessionStart-class output budget: everything a host injects from the hook. */
 export const SESSION_START_OUTPUT_MAXIMUM_BYTES = 1_024;
-/** Worst-case update banner, including its blank line and the console newline. */
+/** Worst-case update banner, including the newline that separates it from the queue. */
 export const SESSION_START_UPDATE_BANNER_MAXIMUM_BYTES = 128;
-/** The queue keeps the rest of the budget, less its own console newline. */
+/** The queue keeps the rest of the budget, less the console newline. */
 export const SESSION_START_RECALL_QUEUE_MAXIMUM_BYTES =
   SESSION_START_OUTPUT_MAXIMUM_BYTES - SESSION_START_UPDATE_BANNER_MAXIMUM_BYTES - 1;
 export const SESSION_START_RECALL_POINTER_LIMIT = 3;
 const SESSION_START_PROJECT_MAXIMUM_BYTES = 64;
-const SESSION_START_RECALL_WARNING_LIMIT = 1;
 const SESSION_START_RECALL_WARNING_MAXIMUM_BYTES = 200;
 const SESSION_START_UPDATE_VERSION_MAXIMUM_BYTES = 24;
 const SESSION_START_RECALL_WARNING_PREFIXES = [
@@ -347,55 +364,29 @@ const SESSION_START_RECALL_WARNING_PREFIXES = [
 
 /** The notify-mode update banner, with both versions bounded so the banner stays within its reserve. */
 export function renderSessionStartUpdateBanner(latestVersion: string, currentVersion: string): string {
-  const latest = truncateToBytes(latestVersion, SESSION_START_UPDATE_VERSION_MAXIMUM_BYTES);
-  const current = truncateToBytes(currentVersion, SESSION_START_UPDATE_VERSION_MAXIMUM_BYTES);
+  const latest = compactMcpUtf8Text(latestVersion, SESSION_START_UPDATE_VERSION_MAXIMUM_BYTES);
+  const current = compactMcpUtf8Text(currentVersion, SESSION_START_UPDATE_VERSION_MAXIMUM_BYTES);
   return `[threadnote] v${latest} available (current v${current}). Run: threadnote update\n`;
 }
 
-function operationalRecallWarnings(output: string): readonly string[] {
-  const seen = new Set<string>();
-  const warnings: string[] = [];
-  for (const line of Effect2.pipe(output, EffectString.split(/\r?\n/))) {
-    const normalized = Effect2.pipe(line, EffectString.trim, EffectString.replace(/\s+/g, ' '));
-    if (
-      !EffectArray.some(SESSION_START_RECALL_WARNING_PREFIXES, prefix =>
-        Effect2.pipe(normalized, EffectString.startsWith(prefix)),
-      )
-    )
-      continue;
-    const bounded = truncateToBytes(normalized, SESSION_START_RECALL_WARNING_MAXIMUM_BYTES);
-    if (seen.has(bounded)) continue;
-    seen.add(bounded);
-    warnings.push(bounded);
-    if (warnings.length === SESSION_START_RECALL_WARNING_LIMIT) break;
-  }
-  return warnings;
+function firstOperationalRecallWarning(output: string): string | undefined {
+  const warning = EffectArray.findFirst(
+    EffectArray.map(Effect2.pipe(output, EffectString.split(/\r?\n/)), line =>
+      Effect2.pipe(line, EffectString.trim, EffectString.replace(/\s+/g, ' ')),
+    ),
+    line =>
+      EffectArray.some(SESSION_START_RECALL_WARNING_PREFIXES, prefix =>
+        Effect2.pipe(line, EffectString.startsWith(prefix)),
+      ),
+  );
+  return warning._tag === 'Some'
+    ? compactMcpUtf8Text(warning.value, SESSION_START_RECALL_WARNING_MAXIMUM_BYTES)
+    : undefined;
 }
 
 /** Final guard for a host that injects everything the hook printed, including a skipped-recall message. */
 export function boundSessionStartOutput(output: string): string {
-  return truncateToBytes(output, SESSION_START_OUTPUT_MAXIMUM_BYTES);
-}
-
-const utf8Encoder = new TextEncoder();
-
-function utf8Bytes(text: string): number {
-  return utf8Encoder.encode(text).byteLength;
-}
-
-/** Keeps whole code points and marks a cut with an ellipsis, so the result never exceeds `maximumBytes`. */
-function truncateToBytes(text: string, maximumBytes: number): string {
-  if (utf8Bytes(text) <= maximumBytes) return text;
-  const ellipsis = '…';
-  let kept = '';
-  let bytes = utf8Bytes(ellipsis);
-  for (const character of text) {
-    const size = utf8Bytes(character);
-    if (bytes + size > maximumBytes) break;
-    kept += character;
-    bytes += size;
-  }
-  return `${kept}${ellipsis}`;
+  return compactMcpUtf8Text(output, SESSION_START_OUTPUT_MAXIMUM_BYTES);
 }
 
 function rankedRecallUris(output: string): readonly string[] {
@@ -497,23 +488,20 @@ const readStdinWithTimeout = Effect.fn('hooks.readStdin')(function* (timeoutMs: 
   );
 });
 
-function emitUpdateBannerIfOutdated(config: RuntimeConfig) {
+function sessionStartUpdateBanner(config: RuntimeConfig) {
   // Automatic mode delegates all network and install work to the detached,
   // install-scoped coordinator. Notify mode retains the cheap daily banner.
   return Effect.gen(function* () {
     const autoUpdate = yield* readAutoUpdateStatus();
     if (autoUpdate.effectivePolicy === 'automatic') {
       yield* triggerAutoUpdateIfEnabled();
-      return;
+      return undefined;
     }
     const path = yield* Path.Path;
     const result = yield* checkForThreadnoteUpdate({
       cachePath: path.join(config.agentContextHome, '.update-state.json'),
       currentVersion: yield* getThreadnoteVersion(),
     });
-    if (!result || !result.outdated) {
-      return;
-    }
-    yield* Console.log(renderSessionStartUpdateBanner(result.latestVersion, result.currentVersion));
-  }).pipe(Effect.ignore);
+    return result?.outdated ? renderSessionStartUpdateBanner(result.latestVersion, result.currentVersion) : undefined;
+  }).pipe(Effect.orElseSucceed(() => undefined));
 }

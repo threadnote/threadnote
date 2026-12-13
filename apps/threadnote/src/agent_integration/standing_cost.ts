@@ -9,7 +9,14 @@ import {
 import {mcpServerInstructions, registerTools} from '../mcp/server/index.js';
 import {DEFAULT_MCP_TOOLSET} from '../mcp/toolset.js';
 import {CODEX_RESUME_ADDITIONAL_CONTEXT_LIMIT} from '../codex/hooks.js';
-import {renderSessionStartRecallQueue, renderSessionStartUpdateBanner} from '../hooks.js';
+import {
+  SESSION_START_OUTPUT_MAXIMUM_BYTES,
+  boundSessionStartOutput,
+  renderSessionStartOutput,
+  renderSessionStartRecallQueue,
+  renderSessionStartUpdateBanner,
+} from '../hooks.js';
+import {encodedMcpBytes} from '../text/utf8.js';
 import {AGENT_SKILLS, CODEX_CLOUD_PERSONAL_AGENT_SKILLS, CURSOR_CLOUD_PERSONAL_AGENT_SKILLS} from './skills.js';
 
 /**
@@ -17,26 +24,25 @@ import {AGENT_SKILLS, CODEX_CLOUD_PERSONAL_AGENT_SKILLS, CURSOR_CLOUD_PERSONAL_A
  * schemas, instruction blocks, MCP server instructions, skill descriptions, and SessionStart-class output.
  */
 export const STANDING_COST_BUDGETS = {
-  /** Compact JSON of name, description and inputSchema for every tool in the default toolset. */
+  /** Compact JSON of name, description and inputSchema for every tool in the advertised toolset. */
   toolsetSchemaBytes: 12_288,
-  /** Trim target for the default toolset; the remainder is headroom for later tools. */
+  /** Trim target for the steady default toolset; the remainder is headroom for later tools. */
   toolsetSchemaTargetBytes: 11_264,
   /** Claude Code loads tools with the always-load meta up front; every other tool stays behind ToolSearch. */
   upfrontToolBytes: 0,
   instructionBlockCharacters: 600,
-  sessionStartBytes: 1_024,
+  sessionStartBytes: SESSION_START_OUTPUT_MAXIMUM_BYTES,
   serverInstructionsCharacters: 600,
   skillDescriptionCharacters: 300,
   skillDescriptionsPerHostCharacters: 1_536,
-  /**
-   * Codex resume preload (UserPromptSubmit, once per evidence generation): its existing 800-token delivery cap at 3
-   * bytes per token. It is measured apart from SessionStart so that raising the cap fails here.
-   */
-  codexResumeContextBytes: 2_400,
+  /** Codex resume preload (UserPromptSubmit, once per evidence generation), measured apart from SessionStart. */
+  codexResumeContextBytes: CODEX_RESUME_ADDITIONAL_CONTEXT_LIMIT * AGENT_RESPONSE_ESTIMATED_BYTES_PER_TOKEN,
 } as const;
 
-export const STANDING_COST_HOSTS = ['claude', 'codex', 'cursor'] as const;
-export type StandingCostHost = (typeof STANDING_COST_HOSTS)[number];
+/** The workflow skills that `--dev-skills` adds (config/dev-skills.json). */
+const DEV_SKILLS = ['dev-spec', 'dev-plan', 'dev-cycle', 'watch-pr'] as const;
+
+export type StandingCostHost = 'claude' | 'codex' | 'cursor';
 
 export interface StandingCostTool {
   readonly description: string | undefined;
@@ -50,21 +56,23 @@ export interface StandingCostSkill {
   readonly name: string;
 }
 
-/** One instruction surface a host installs; `profile` is `default` or a cloud profile. */
+/** One installed surface; `profile` is `default`, a cloud profile, or a `+dev-skills` variant. */
 export interface StandingCostProfile {
-  readonly instructionBlock: string;
+  readonly instructionBlock?: string;
   readonly profile: string;
   /** MCP `initialize` instructions; a CLI-only profile installs none. */
   readonly serverInstructions?: string;
-  readonly skills: readonly StandingCostSkill[];
+  readonly skills?: readonly StandingCostSkill[];
 }
 
 export interface StandingCostHostPieces {
+  /** The toolset while an activation challenge is pending, which adds the activation-proof tool. */
+  readonly activationPendingTools?: readonly StandingCostTool[];
   readonly host: StandingCostHost;
   readonly profiles: readonly StandingCostProfile[];
   /** Worst-case Codex resume preload bytes; Codex only. */
   readonly resumeContextBytes?: number;
-  /** Worst-case SessionStart-class output; hosts without a SessionStart hook omit it. */
+  /** Worst-case SessionStart-class output as the host injects it; hosts without the hook omit it. */
   readonly sessionStart?: string;
   readonly tools: readonly StandingCostTool[];
 }
@@ -78,17 +86,15 @@ export interface StandingCostLine {
   readonly unit: 'bytes' | 'characters';
 }
 
-const utf8Encoder = new TextEncoder();
-const utf8Bytes = (text: string) => utf8Encoder.encode(text).byteLength;
 const characters = (text: string) => [...text].length;
-const repeat = (text: string, count: number) => EffectString.repeat(count)(text);
-
-export function toolSchemaBytes(tool: StandingCostTool): number {
-  return utf8Bytes(JSON.stringify({name: tool.name, description: tool.description, inputSchema: tool.inputSchema}));
-}
 
 export function toolsetSchemaBytes(tools: readonly StandingCostTool[]): number {
-  return EffectArray.reduce(tools, 0, (total, tool) => total + toolSchemaBytes(tool));
+  return EffectArray.reduce(
+    tools,
+    0,
+    (total, tool) =>
+      total + encodedMcpBytes({name: tool.name, description: tool.description, inputSchema: tool.inputSchema}),
+  );
 }
 
 const line = (
@@ -99,109 +105,118 @@ const line = (
   detail?: string,
 ): StandingCostLine => ({budget, measured, ok: measured <= budget, piece, unit, ...(detail ? {detail} : {})});
 
-const profileSuffix = (profile: StandingCostProfile) => (profile.profile === 'default' ? '' : `[${profile.profile}]`);
+function toolLines(pieces: StandingCostHostPieces): readonly StandingCostLine[] {
+  const {host} = pieces;
+  if (host === 'claude') {
+    const upfront = EffectArray.filter(pieces.tools, tool => tool.meta?.[CLAUDE_CODE_ALWAYS_LOAD_META_KEY] === true);
+    const names = EffectArray.join(
+      EffectArray.map(upfront, tool => tool.name),
+      ', ',
+    );
+    return [
+      line(
+        `${host}/upfront-tools`,
+        toolsetSchemaBytes(upfront),
+        STANDING_COST_BUDGETS.upfrontToolBytes,
+        'bytes',
+        upfront.length === 0 ? '0 tools' : `${upfront.length} tools: ${names}`,
+      ),
+    ];
+  }
+  const toolset = (suffix: string, tools: readonly StandingCostTool[]) =>
+    line(
+      `${host}/toolset-schema${suffix}`,
+      toolsetSchemaBytes(tools),
+      STANDING_COST_BUDGETS.toolsetSchemaBytes,
+      'bytes',
+      `${tools.length} tools`,
+    );
+  return [
+    toolset('', pieces.tools),
+    ...(pieces.activationPendingTools === undefined
+      ? []
+      : [toolset('[activation-pending]', pieces.activationPendingTools)]),
+  ];
+}
+
+function profileLines(host: StandingCostHost, profile: StandingCostProfile): readonly StandingCostLine[] {
+  const suffix = profile.profile === 'default' ? '' : `[${profile.profile}]`;
+  const skills = profile.skills;
+  const largest =
+    skills === undefined
+      ? undefined
+      : EffectArray.reduce(skills, undefined as StandingCostSkill | undefined, (current, skill) =>
+          current === undefined || characters(skill.description) > characters(current.description) ? skill : current,
+        );
+  return [
+    ...(profile.instructionBlock === undefined
+      ? []
+      : [
+          line(
+            `${host}/instruction-block${suffix}`,
+            characters(profile.instructionBlock),
+            STANDING_COST_BUDGETS.instructionBlockCharacters,
+            'characters',
+          ),
+        ]),
+    ...(profile.serverInstructions === undefined
+      ? []
+      : [
+          line(
+            `${host}/server-instructions${suffix}`,
+            characters(profile.serverInstructions),
+            STANDING_COST_BUDGETS.serverInstructionsCharacters,
+            'characters',
+          ),
+        ]),
+    ...(skills === undefined
+      ? []
+      : [
+          line(
+            `${host}/skill-descriptions${suffix}`,
+            EffectArray.reduce(skills, 0, (total, skill) => total + characters(skill.description)),
+            STANDING_COST_BUDGETS.skillDescriptionsPerHostCharacters,
+            'characters',
+            `${skills.length} skills`,
+          ),
+          line(
+            `${host}/skill-description-max${suffix}`,
+            largest === undefined ? 0 : characters(largest.description),
+            STANDING_COST_BUDGETS.skillDescriptionCharacters,
+            'characters',
+            largest?.name,
+          ),
+        ]),
+  ];
+}
 
 /** Pure measurement: one line per host and piece, so a regression names the piece that grew. */
 export function measureStandingCost(hosts: readonly StandingCostHostPieces[]): readonly StandingCostLine[] {
-  return EffectArray.flatMap(hosts, pieces => {
-    const {host} = pieces;
-    const toolLines =
-      host === 'claude'
-        ? (() => {
-            const upfront = EffectArray.filter(
-              pieces.tools,
-              tool => tool.meta?.[CLAUDE_CODE_ALWAYS_LOAD_META_KEY] === true,
-            );
-            return [
-              line(
-                `${host}/upfront-tools`,
-                toolsetSchemaBytes(upfront),
-                STANDING_COST_BUDGETS.upfrontToolBytes,
-                'bytes',
-                upfront.length === 0
-                  ? '0 tools'
-                  : `${upfront.length} tools: ${EffectArray.join(
-                      EffectArray.map(upfront, tool => tool.name),
-                      ', ',
-                    )}`,
-              ),
-            ];
-          })()
-        : [
-            line(
-              `${host}/toolset-schema`,
-              toolsetSchemaBytes(pieces.tools),
-              STANDING_COST_BUDGETS.toolsetSchemaBytes,
-              'bytes',
-              `${pieces.tools.length} tools`,
-            ),
-          ];
-    const sessionLines =
-      pieces.sessionStart === undefined
-        ? []
-        : [
-            line(
-              `${host}/session-start`,
-              utf8Bytes(pieces.sessionStart),
-              STANDING_COST_BUDGETS.sessionStartBytes,
-              'bytes',
-            ),
-          ];
-    const resumeLines =
-      pieces.resumeContextBytes === undefined
-        ? []
-        : [
-            line(
-              `${host}/resume-context`,
-              pieces.resumeContextBytes,
-              STANDING_COST_BUDGETS.codexResumeContextBytes,
-              'bytes',
-              'per-prompt preload cap',
-            ),
-          ];
-    const profileLines = EffectArray.flatMap(pieces.profiles, profile => {
-      const suffix = profileSuffix(profile);
-      const largest = EffectArray.reduce(
-        profile.skills,
-        undefined as StandingCostSkill | undefined,
-        (current, skill) =>
-          current === undefined || characters(skill.description) > characters(current.description) ? skill : current,
-      );
-      return [
-        line(
-          `${host}/instruction-block${suffix}`,
-          characters(profile.instructionBlock),
-          STANDING_COST_BUDGETS.instructionBlockCharacters,
-          'characters',
-        ),
-        ...(profile.serverInstructions === undefined
-          ? []
-          : [
-              line(
-                `${host}/server-instructions${suffix}`,
-                characters(profile.serverInstructions),
-                STANDING_COST_BUDGETS.serverInstructionsCharacters,
-                'characters',
-              ),
-            ]),
-        line(
-          `${host}/skill-descriptions${suffix}`,
-          EffectArray.reduce(profile.skills, 0, (total, skill) => total + characters(skill.description)),
-          STANDING_COST_BUDGETS.skillDescriptionsPerHostCharacters,
-          'characters',
-          `${profile.skills.length} skills`,
-        ),
-        line(
-          `${host}/skill-description-max${suffix}`,
-          largest === undefined ? 0 : characters(largest.description),
-          STANDING_COST_BUDGETS.skillDescriptionCharacters,
-          'characters',
-          largest?.name,
-        ),
-      ];
-    });
-    return [...toolLines, ...sessionLines, ...resumeLines, ...profileLines];
-  });
+  return EffectArray.flatMap(hosts, pieces => [
+    ...toolLines(pieces),
+    ...(pieces.sessionStart === undefined
+      ? []
+      : [
+          line(
+            `${pieces.host}/session-start`,
+            encodedMcpBytes(pieces.sessionStart),
+            STANDING_COST_BUDGETS.sessionStartBytes,
+            'bytes',
+          ),
+        ]),
+    ...(pieces.resumeContextBytes === undefined
+      ? []
+      : [
+          line(
+            `${pieces.host}/resume-context`,
+            pieces.resumeContextBytes,
+            STANDING_COST_BUDGETS.codexResumeContextBytes,
+            'bytes',
+            'per-prompt preload cap',
+          ),
+        ]),
+    ...EffectArray.flatMap(pieces.profiles, profile => profileLines(pieces.host, profile)),
+  ]);
 }
 
 export function formatStandingCostLine(entry: StandingCostLine): string {
@@ -210,28 +225,33 @@ export function formatStandingCostLine(entry: StandingCostLine): string {
   }`;
 }
 
+const repeat = (text: string, count: number) => EffectString.repeat(count)(text);
+
 /**
- * The largest SessionStart-class output the renderer can produce: the update banner with oversized versions, then the
- * queue with an oversized project, an oversized warning, and pointers of every length up to well past the budget.
+ * Worst-case SessionStart inputs, rendered through the production composition: the update banner with oversized
+ * versions, then the queue with an oversized project, an oversized multi-byte warning, and pointers of many lengths.
+ * Claude prints the output with a console newline; Cursor injects it through its bound as `additional_context`.
  */
-export function worstCaseSessionStartOutput(): string {
+export function worstCaseSessionStartOutputs(): {readonly claude: string; readonly cursor: string} {
   const banner = renderSessionStartUpdateBanner(repeat('9', 80), repeat('9', 80));
-  const warning = `Recall warning: ${repeat('é', 400)}`;
-  const candidates = EffectArray.flatMap(EffectArray.range(1, 60), step => {
-    const uriLength = step * 10;
+  const outputs = EffectArray.map(EffectArray.range(1, 60), step => {
     const uris = EffectArray.map(
       EffectArray.range(1, 6),
-      index => `threadnote://user/me/memories/handoffs/${index}/${repeat('x', uriLength)}.md`,
+      index => `threadnote://user/me/memories/handoffs/${index}/${repeat('x', step * 10)}.md`,
     );
     const recall = EffectArray.join(
-      [warning, ...EffectArray.map(uris, (uri, index) => `${index + 1}. memory · rank 0.70 · ${uri}`)],
+      [
+        `Recall warning: ${repeat('é', 400)}`,
+        ...EffectArray.map(uris, (uri, index) => `${index + 1}. memory · rank 0.70 · ${uri}`),
+      ],
       '\n',
     );
-    return [`${banner}\n${renderSessionStartRecallQueue(repeat('p', 200), recall)}\n`];
+    return renderSessionStartOutput({banner, queue: renderSessionStartRecallQueue(repeat('p', 200), recall)});
   });
-  return EffectArray.reduce(candidates, '', (largest, candidate) =>
-    utf8Bytes(candidate) > utf8Bytes(largest) ? candidate : largest,
+  const largest = EffectArray.reduce(outputs, '', (current, output) =>
+    encodedMcpBytes(output) > encodedMcpBytes(current) ? output : current,
   );
+  return {claude: `${largest}\n`, cursor: boundSessionStartOutput(largest)};
 }
 
 const PLACEHOLDER_RUNTIME_CONFIG = {
@@ -243,14 +263,14 @@ const PLACEHOLDER_RUNTIME_CONFIG = {
 } as const;
 
 /** The default toolset as `tools/list` advertises it, registered into an in-memory registry without a server. */
-export function defaultToolsetTools(): readonly StandingCostTool[] {
+export function defaultToolsetTools(activationPending = false): readonly StandingCostTool[] {
   const registry = new EffectMcpServerAdapter('threadnote-standing-cost', '0.0.0', '');
   registerTools(
     registry,
     PLACEHOLDER_RUNTIME_CONFIG,
     DEFAULT_MCP_TOOLSET,
     {heartbeatMilliseconds: MCP_PROGRESS_HEARTBEAT_MILLISECONDS},
-    false,
+    activationPending,
   );
   return registry.advertisedTools();
 }
@@ -270,45 +290,60 @@ export const gatherStandingCostPieces = Effect.fn('standingCost.gather')(functio
         Effect.map(content => ({description: frontmatterDescription(content), name})),
       ),
     );
+  const devSkills = yield* skills(['config'], DEV_SKILLS);
+  const withDevSkills = (profile: string, base: readonly StandingCostSkill[]): StandingCostProfile => ({
+    profile: `${profile}+dev-skills`,
+    skills: [...base, ...devSkills],
+  });
+  const defaultSkills = yield* skills(['config'], AGENT_SKILLS);
   const defaultProfile: StandingCostProfile = {
     instructionBlock: yield* read('config', 'agent-instructions.md'),
     profile: 'default',
     serverInstructions: mcpServerInstructions(DEFAULT_MCP_TOOLSET),
-    skills: yield* skills(['config'], AGENT_SKILLS),
+    skills: defaultSkills,
   };
   const codexCloudRoot = ['config', 'agent-profiles', 'codex-cloud-personal'] as const;
   const cursorCloudRoot = ['config', 'agent-profiles', 'cursor-cloud-personal'] as const;
-  const codexStartSkill = yield* read(...codexCloudRoot, 'start-skill.md');
+  const codexCloudSkills = [
+    ...(yield* skills(codexCloudRoot, CODEX_CLOUD_PERSONAL_AGENT_SKILLS)),
+    {description: frontmatterDescription(yield* read(...codexCloudRoot, 'start-skill.md')), name: 'threadnote-start'},
+  ];
+  // Personal Codex Cloud uses the CLI, so it installs no MCP server instructions.
   const codexCloud: StandingCostProfile = {
     instructionBlock: yield* read(...codexCloudRoot, 'agent-instructions.md'),
     profile: 'codex-cloud-personal',
-    // Personal Codex Cloud uses the CLI, so it installs no MCP server instructions.
-    skills: [
-      ...(yield* skills(codexCloudRoot, CODEX_CLOUD_PERSONAL_AGENT_SKILLS)),
-      {description: frontmatterDescription(codexStartSkill), name: 'threadnote-start'},
-    ],
+    skills: codexCloudSkills,
   };
+  const cursorCloudSkills = yield* skills(cursorCloudRoot, CURSOR_CLOUD_PERSONAL_AGENT_SKILLS);
   const cursorCloud: StandingCostProfile = {
     instructionBlock: yield* read(...cursorCloudRoot, 'agent-instructions.md'),
     profile: 'cursor-cloud-personal',
     serverInstructions: mcpServerInstructions('cursor-cloud-personal'),
-    skills: yield* skills(cursorCloudRoot, CURSOR_CLOUD_PERSONAL_AGENT_SKILLS),
+    skills: cursorCloudSkills,
   };
+  const desktopDevSkills = withDevSkills('default', defaultSkills);
   const tools = defaultToolsetTools();
-  const sessionStart = worstCaseSessionStartOutput();
+  const activationPendingTools = defaultToolsetTools(true);
+  const sessionStart = worstCaseSessionStartOutputs();
   return [
-    {host: 'claude', profiles: [defaultProfile], sessionStart, tools},
+    {host: 'claude', profiles: [defaultProfile, desktopDevSkills], sessionStart: sessionStart.claude, tools},
     {
+      activationPendingTools,
       host: 'codex',
-      profiles: [defaultProfile, codexCloud],
+      profiles: [defaultProfile, desktopDevSkills, codexCloud, withDevSkills('codex-cloud-personal', codexCloudSkills)],
       resumeContextBytes: CODEX_RESUME_ADDITIONAL_CONTEXT_LIMIT * AGENT_RESPONSE_ESTIMATED_BYTES_PER_TOKEN,
       tools,
     },
-    // Cursor injects the same queue as `additional_context`, without the trailing console newline.
     {
+      activationPendingTools,
       host: 'cursor',
-      profiles: [defaultProfile, cursorCloud],
-      sessionStart: EffectString.slice(0, -1)(sessionStart),
+      profiles: [
+        defaultProfile,
+        desktopDevSkills,
+        cursorCloud,
+        withDevSkills('cursor-cloud-personal', cursorCloudSkills),
+      ],
+      sessionStart: sessionStart.cursor,
       tools,
     },
   ] as const satisfies readonly StandingCostHostPieces[];

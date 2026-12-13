@@ -38,10 +38,12 @@ export function flattenJsonSchemaConstraints(value: unknown): unknown {
 }
 
 /**
- * Removes redundant bytes from an advertised tool input schema without changing what it accepts: the safe-integer
- * `maximum` that every integer carries, the default `additionalProperties: true`, a single-branch `anyOf`, and the
- * second copy of an enum in a value-or-array union. The array items keep
- * the enum; the handler still decodes both forms strictly.
+ * Removes redundant bytes from an advertised tool input schema. The advertised schema may be narrower than what a
+ * handler accepts, never wider, so every advertised value stays valid:
+ * - a value-or-array enum union advertises only its array form; the handler still accepts a single value;
+ * - a single-branch `anyOf` collapses into its branch, and the default `additionalProperties: true` is dropped;
+ * - the safe-integer `maximum` (2^53-1) is dropped, because JSON numbers above it are not exact anyway. This is an
+ *   accepted risk: such a value is advertised as valid and the handler refuses it.
  */
 export function compactAdvertisedJsonSchema(value: unknown): unknown {
   if (EffectArray.isArray(value)) return EffectArray.map(value, compactAdvertisedJsonSchema);
@@ -62,6 +64,6 @@ export function compactAdvertisedJsonSchema(value: unknown): unknown {
   const [single, many] = branches;
   if (!isJsonRecord(single) || !isJsonRecord(many) || !isJsonRecord(many.items)) return output;
   if (single.enum === undefined || JSON.stringify(single) !== JSON.stringify(many.items)) return output;
-  const {enum: _duplicate, ...singleWithoutEnum} = single;
-  return {...output, anyOf: [singleWithoutEnum, many]};
+  const {anyOf: _union, ...rest} = output;
+  return {...many, ...rest};
 }

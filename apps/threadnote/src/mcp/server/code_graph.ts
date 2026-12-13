@@ -63,7 +63,8 @@ import {
   type CodeGraphWatcherShape,
 } from '@threadnote/graph/watcher';
 import {type CodeGraphAnalysisLimits} from '@threadnote/graph/analysis';
-import {codeGraphAnalysisMcpResponse, compactMcpUtf8Text, encodedMcpBytes} from './code_graph/analysis_projection.js';
+import {codeGraphAnalysisMcpResponse} from './code_graph/analysis_projection.js';
+import {compactMcpUtf8Text, encodedMcpBytes} from '../../text/utf8.js';
 export {codeGraphAnalysisMcpResponse};
 import {codeGraphAnalysisLimitsForView, type CodeGraphAnalysisView} from '@threadnote/graph/analysis/render';
 import {

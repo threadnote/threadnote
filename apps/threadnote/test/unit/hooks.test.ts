@@ -3,6 +3,8 @@ import fc from 'fast-check';
 import {describe, expect, it} from 'vitest';
 import {
   SESSION_START_OUTPUT_MAXIMUM_BYTES,
+  SESSION_START_RECALL_QUEUE_MAXIMUM_BYTES,
+  renderSessionStartOutput,
   renderSessionStartRecallQueue,
   renderSessionStartUpdateBanner,
   threadnoteHooksAreCurrent,
@@ -103,6 +105,7 @@ describe('session-start recall queue', () => {
     expect(rendered).toContain('Auto-sync warning: shared repository refresh failed');
     expect(rendered).not.toContain('Obsidian source refresh failed');
     expect(rendered).toContain('retry recall when healthy');
+    expect(rendered).toContain('Required next action: continue with repository evidence');
     expect(rendered).toContain('an empty queue is not proof that no memory exists');
     expect(rendered).not.toContain('there is no recalled memory to treat as context');
     expect(rendered).not.toContain('lexical-only result');
@@ -154,37 +157,55 @@ describe('session-start recall queue', () => {
 });
 
 describe('session-start output budget', () => {
-  it('keeps the worst-case banner and queue within the SessionStart budget', () => {
+  const utf8 = (text: string) => new TextEncoder().encode(text).byteLength;
+  const repeat = (text: string, count: number) => Effect.pipe(text, EffectString.repeat(count));
+
+  it('keeps the worst-case banner and queue within the SessionStart budget without breaking characters', () => {
     fc.assert(
       fc.property(
-        fc.integer({max: 600, min: 1}),
-        fc.string({maxLength: 400}),
-        fc.string({maxLength: 300}),
-        (uriLength, warningDetail, project) => {
-          const uris = EffectArray.map(
-            EffectArray.range(1, 6),
-            index => `threadnote://user/me/memories/${index}/${Effect.pipe('é', EffectString.repeat(uriLength))}.md`,
-          );
+        fc.array(fc.tuple(fc.integer({max: 600, min: 1}), fc.constantFrom('x', 'é', '中', '😀')), {
+          maxLength: 6,
+          minLength: 1,
+        }),
+        fc.string({maxLength: 400, unit: 'binary'}),
+        fc.string({maxLength: 300, unit: 'binary'}),
+        (uriShapes, warningDetail, project) => {
           const output = EffectArray.join(
             [
-              `Recall warning: ${warningDetail}${Effect.pipe('é', EffectString.repeat(300))}`,
-              ...EffectArray.map(uris, (uri, index) => `${index + 1}. memory · rank 0.70 · ${uri}`),
+              `Recall warning: ${warningDetail}${repeat('😀', 100)}`,
+              ...EffectArray.map(
+                uriShapes,
+                ([length, character], index) =>
+                  `${index + 1}. memory · rank 0.70 · threadnote://user/me/memories/${index}/${repeat(character, length)}.md`,
+              ),
             ],
             '\n',
           );
-          const banner = renderSessionStartUpdateBanner(
-            Effect.pipe('9', EffectString.repeat(80)),
-            Effect.pipe('9', EffectString.repeat(80)),
-          );
-          const sessionStart = `${banner}\n${renderSessionStartRecallQueue(project, output)}\n`;
+          const queue = renderSessionStartRecallQueue(project, output);
+          const printed = `${renderSessionStartOutput({
+            banner: renderSessionStartUpdateBanner(repeat('9', 80), repeat('中', 80)),
+            queue,
+          })}\n`;
 
-          expect(new TextEncoder().encode(sessionStart).byteLength).toBeLessThanOrEqual(
-            SESSION_START_OUTPUT_MAXIMUM_BYTES,
-          );
+          expect(utf8(queue)).toBeLessThanOrEqual(SESSION_START_RECALL_QUEUE_MAXIMUM_BYTES);
+          expect(utf8(printed)).toBeLessThanOrEqual(SESSION_START_OUTPUT_MAXIMUM_BYTES);
+          expect(new TextDecoder('utf-8', {fatal: true}).decode(new TextEncoder().encode(printed))).toBe(printed);
         },
       ),
       {numRuns: 100},
     );
+  });
+
+  it('asks for recall_context instead of read_context when no pointer fits', () => {
+    const rendered = renderSessionStartRecallQueue(
+      'p',
+      `1. memory · rank 0.70 · threadnote://user/me/memories/${repeat('x', 2_000)}.md`,
+    );
+
+    expect(rendered).toContain('too long to list here');
+    expect(rendered).toContain('Required next action: call `recall_context`');
+    expect(rendered).not.toContain('[unread]');
+    expect(rendered).not.toContain('URI above');
   });
 });
 
