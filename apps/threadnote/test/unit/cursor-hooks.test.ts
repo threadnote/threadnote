@@ -34,7 +34,14 @@ const fixture = Effect.gen(function* () {
 });
 
 describe('Cursor hook config', () => {
-  it('uses Cursor flat commands and restricts hosted Cloud to preCompact', () => {
+  it('uses Cursor flat commands, captures Shell test runs, and restricts hosted Cloud lifecycle hooks to preCompact', () => {
+    const capture = {
+      _threadnote: 'managed',
+      type: 'command',
+      command: 'threadnote test-run-hook >/dev/null 2>&1 || true',
+      matcher: 'Shell',
+      timeout: 5,
+    };
     expect(withCursorHooks({}, 'desktop')).toEqual({
       version: 1,
       hooks: {
@@ -44,13 +51,25 @@ describe('Cursor hook config', () => {
         preCompact: [
           {_threadnote: 'managed', type: 'command', command: 'threadnote cursor-hook preCompact', timeout: 15},
         ],
+        postToolUse: [capture],
+        postToolUseFailure: [capture],
       },
     });
     expect(cursorHooksAreCurrent(withCursorHooks({}, 'desktop'), 'desktop')).toBe(true);
     expect(cursorHooksAreCurrent(withCursorHooks({}, 'cloud'), 'desktop')).toBe(false);
     const cloud = withCursorHooks(withCursorHooks({}, 'desktop'), 'cloud');
-    expect(cloud.hooks).toMatchObject({sessionStart: [], preCompact: [{command: 'threadnote cursor-hook preCompact'}]});
-    expect(cloud.hooks).not.toHaveProperty('workspaceOpen');
+    expect(cloud.hooks).toEqual({
+      sessionStart: [],
+      preCompact: [
+        {_threadnote: 'managed', type: 'command', command: 'threadnote cursor-hook preCompact', timeout: 15},
+      ],
+      postToolUse: [capture],
+      postToolUseFailure: [capture],
+    });
+    const desktop = withCursorHooks({}, 'desktop');
+    if (!isJsonObject(desktop.hooks)) throw new Error('Expected desktop cursor hooks.');
+    const {postToolUse: _capture, postToolUseFailure: _failure, ...lifecycleHooks} = desktop.hooks;
+    expect(cursorHooksAreCurrent({...desktop, hooks: lifecycleHooks}, 'desktop')).toBe(false);
   });
 
   it('preserves unrelated hooks through idempotent installs, target changes, and removal', () => {
@@ -107,7 +126,7 @@ describe('Cursor hook config', () => {
       expect(JSON.parse(yield* fs.readFileString(configPath))).toEqual({
         version: 1,
         metadata: {preserve: true},
-        hooks: {sessionStart: [user], preCompact: [], stop: []},
+        hooks: {sessionStart: [user], preCompact: [], stop: [], postToolUse: [], postToolUseFailure: []},
       });
     }).pipe(provideTestLayer(TestLayer)),
   );
@@ -124,9 +143,26 @@ describe('Cursor hook config', () => {
       expect(installed.output).toContain('sessionStart, sessionEnd, and workspaceOpen are unavailable');
       expect(yield* fs.exists(configPath)).toBe(false);
       const saved = JSON.parse(yield* fs.readFileString(`${project}/.cursor/hooks.json`));
-      expect(EffectRecord.keys(saved.hooks)).toEqual(['preCompact']);
+      expect(EffectRecord.keys(saved.hooks)).toEqual(['preCompact', 'postToolUse', 'postToolUseFailure']);
+      expect(saved.hooks.postToolUse).toEqual([
+        {
+          _threadnote: 'managed',
+          type: 'command',
+          command: 'threadnote test-run-hook >/dev/null 2>&1 || true',
+          matcher: 'Shell',
+          timeout: 5,
+        },
+      ]);
+      const again = yield* captureConsole(
+        runCursorHooksInstall({target: 'cloud', project, apply: true}).pipe(Effect.provideService(SystemInfo, system)),
+      );
+      expect(again.output).toContain('already managed');
       yield* runCursorHooksInstall({target: 'cloud', project, apply: true, remove: true});
-      expect(JSON.parse(yield* fs.readFileString(`${project}/.cursor/hooks.json`)).hooks).toEqual({preCompact: []});
+      expect(JSON.parse(yield* fs.readFileString(`${project}/.cursor/hooks.json`)).hooks).toEqual({
+        preCompact: [],
+        postToolUse: [],
+        postToolUseFailure: [],
+      });
     }).pipe(provideTestLayer(TestLayer)),
   );
 

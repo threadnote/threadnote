@@ -1,21 +1,20 @@
 # Test-run capture
 
-`threadnote test-run-hook` observes Bash tool calls after they finish. When a call runs a known test runner, the hook
+`threadnote test-run-hook` observes shell tool calls after they finish. When a call runs a known test runner, the hook
 stores one local record. It prints nothing to stdout or stderr, never blocks the tool call and exits 0 on every error.
 
 ## Hosts in 6.0.0
 
-| Host        | Capture                                                                        | Run status in 6.0.0 |
-| ----------- | ------------------------------------------------------------------------------ | ------------------- |
-| Claude Code | `PostToolUse` and `PostToolUseFailure` with matcher `Bash`, by `install-hooks` | recorded            |
-| Codex       | none installed                                                                 | unknown             |
-| Cursor      | none installed                                                                 | unknown             |
+| Host                         | Capture                                                                                | Run status in 6.0.0 |
+| ---------------------------- | -------------------------------------------------------------------------------------- | ------------------- |
+| Claude Code                  | `PostToolUse` and `PostToolUseFailure` with matcher `Bash`, by `install-hooks`         | recorded            |
+| Codex                        | none installed                                                                         | unknown             |
+| Cursor and Grok Build agents | `postToolUse` and `postToolUseFailure` with matcher `Shell`, by `install-hooks cursor` | recorded            |
 
 Codex run status is unknown because the Codex `PostToolUse` payload carries no exit status: `tool_response` is only the
 command output, and `true` and `false` produce identical payloads. Codex 0.166.0 still behaves this way. It sends
-`PostToolUse` for `exit 3` with an empty `tool_response`, and it does not send `PostToolUseFailure`. Cursor has no
-post-tool hook. Threadnote therefore installs no capture for either host, and a Codex payload given to `test-run-hook`
-stores no record.
+`PostToolUse` for `exit 3` with an empty `tool_response`, and it does not send `PostToolUseFailure`. Threadnote
+therefore installs no Codex capture, and a Codex payload given to `test-run-hook` stores no record.
 
 This is a deviation from the approved 6.0.0 plan, which included a Codex `PostToolUse` capture and a Codex first
 `UserPromptSubmit` session boundary. The plan contract stores no record when a payload cannot determine success or
@@ -27,13 +26,16 @@ failure. A Codex capture would therefore never store a record, so Threadnote doe
 the capture hooks. There is no capture-only opt-out. Records are local and disposable; removing
 `~/.threadnote/test-runs` loses nothing else.
 
-The two capture entries run `threadnote test-run-hook >/dev/null 2>&1 || true`, so they fail open. An older binary
-rejects `test-run-hook`, but the capture entries still exit 0 and print nothing. Install or repair migrates an existing
-capture entry to this command. `threadnote update --stable` is one downgrade path, because it can install an older
-binary. The managed SessionStart entry does not fail open. An older binary rejects
+The Claude and Cursor capture entries run `threadnote test-run-hook >/dev/null 2>&1 || true`, so they fail open. An
+older binary rejects `test-run-hook`, but the capture entries still exit 0 and print nothing. Install or repair
+migrates an existing capture entry to this command. `threadnote update --stable` is one downgrade path, because it can
+install an older binary. The managed SessionStart entry does not fail open. An older binary rejects
 `session-start-hook --claude-payload` with exit 1, so Claude shows a SessionStart hook error. The error stops when the
 older binary's repair rewrites that entry or when you run `threadnote install-hooks claude --remove --apply`. Before
 you downgrade Threadnote to a version without `test-run-hook`, run `threadnote install-hooks claude --remove --apply`.
+The Cursor capture entries keep working after a downgrade, because they fail open. To remove them, run
+`threadnote install-hooks cursor --remove --apply`. Add `--target cloud --project <repository>` for each project with
+committed Cursor Cloud hooks.
 
 ## Host payloads and exit status
 
@@ -56,6 +58,79 @@ All Codex payloads were `PostToolUse` with an empty `tool_response` and no exit 
 
 A `tool_response` object with an integer `exit_code` or `exitCode` uses that value. Only an integer `0` counts as a
 passed run.
+
+## Cursor and Grok Build
+
+Threadnote installs `threadnote test-run-hook` for three Cursor-family surfaces. All of them read Cursor hook files.
+
+| Surface                                | Where the entries live                                                     | Payload evidence |
+| -------------------------------------- | -------------------------------------------------------------------------- | ---------------- |
+| Desktop agent (Grok Build, Cursor)     | `~/.cursor/hooks.json`, by `threadnote install-hooks cursor --apply`       | measured         |
+| Cloud agent (Grok Build, Cursor Cloud) | committed `.cursor/hooks.json`, by `--target cloud --project <repository>` | inferred         |
+| Grok Build Terminal UI (`grok`)        | reads `~/.cursor/hooks.json` and `.grok/hooks/*.json`                      | inferred         |
+
+The managed entries are `postToolUse` and `postToolUseFailure`. Each runs `threadnote test-run-hook >/dev/null 2>&1 ||
+true` with matcher `Shell` and a 5-second timeout. They sit beside the managed `preCompact` entry, and on desktop also
+beside `sessionStart`. `threadnote install-hooks cursor --remove --apply` removes them with the other managed entries.
+A re-run of the install changes nothing. A cloud VM needs `threadnote` on its `PATH` to store records. Without it, the
+entry exits 0, prints nothing and stores nothing, and the agent continues.
+
+The hook tells hosts apart by payload shape. Claude Code sends snake_case fields with `tool_name` `Bash`. Cursor desktop
+and Cloud send snake_case fields with `tool_name` `Shell` and camelCase events. The Terminal UI sends camelCase fields
+such as `toolName`. A mixed shape stores no record. The Claude rule that a `PostToolUse` without an exit code means
+exit 0 applies only to Claude. A failure event never stores `0`: a failure message that reports exit code 0 stores
+`"nonzero"`.
+
+### Desktop payloads (measured)
+
+The fixtures `cursor-*.json` are sanitized copies of payloads that a temporary user hook recorded on 2026-12-13 from a
+Grok Build desktop agent and its child agent (`cursor_version` `"headless"`) while they ran `true`, `false`, `exit 3`
+and a backgrounded command.
+
+| Payload                                                                  | Exit information                                                              | Stored `exitStatus`       |
+| ------------------------------------------------------------------------ | ----------------------------------------------------------------------------- | ------------------------- |
+| `postToolUse` (`cursor-post-tool-use-shell.json`)                        | `tool_output` is a JSON string `{"output", "exitCode"}`                       | `exitCode`                |
+| `postToolUse` for a backgrounded call (`...-background.json`)            | `tool_output` holds only `shell_id` and `pid`                                 | no record                 |
+| `postToolUseFailure` (`cursor-post-tool-use-failure-*.json`)             | `failure_type` `"error"`, `error_message` `"Command failed with exit code N"` | `N`, or `"nonzero"` for 0 |
+| `postToolUseFailure` with `failure_type` `"error"` and another message   | Failure without an exit code                                                  | `"nonzero"`               |
+| `postToolUseFailure` with `is_interrupt: true` or another `failure_type` | An interrupt, a timeout or a permission denial                                | no record                 |
+
+The hook uses only an integer `exitCode` of 0 or more. It never reads the `output` text.
+
+### Working directory
+
+The desktop `tool_input.cwd` is an empty string unless the agent sets an explicit working directory for the call
+(`cursor-post-tool-use-shell-no-cwd.json`). The hook resolves the directory in this order:
+
+1. A non-empty `tool_input.cwd`, or the Terminal UI `cwd`.
+2. The only entry of `workspace_roots`, or the Terminal UI `workspaceRoot`.
+3. Otherwise, no record. This includes several workspace roots.
+
+The hook then maps the directory to its Git worktree root. The fallback can be wrong when the persistent agent shell
+changed directory in an earlier call. We accept this risk because most desktop calls carry an empty `cwd`.
+
+### Session
+
+Every desktop payload carries `conversation_id`, and `session_id` equals it. A child agent has its own
+`conversation_id`. The recorded desktop sessions sent no `sessionStart`, and Cursor Cloud has no `sessionStart`. The
+capture is therefore the only boundary writer for Cursor-family hosts. It uses `conversation_id`, else `session_id`
+(Terminal UI: `sessionId`), as the host session and writes the boundary marker before it stores the record. The host
+sends the same id on every hook of one conversation. The id stays opaque in the store, like the Claude session id. A
+payload without a session id goes to the `unknown` partition.
+
+### Inferred surfaces
+
+Cloud: a cloud agent could not be started for recording; the shape is inferred from the shared runtime and hooks file.
+
+Terminal UI: we did not record a payload. The [hooks documentation](https://docs.grok.com/build/features/hooks.md) lists
+PascalCase events and camelCase fields: `hookEventName`, `sessionId`, `cwd`, `workspaceRoot`, `toolName` and
+`toolInput`. It names no exit field. The hook accepts `toolName` `Shell` and reads only these explicit fields:
+
+- `PostToolUse`: an integer `exitCode` of 0 or more in an object `toolResponse`. A string is never parsed.
+- `PostToolUseFailure`: an `errorMessage` of exactly `Command failed with exit code N`. It stores `N`, or `"nonzero"`
+  for 0. Any other failure stores no record.
+
+A payload with only the documented fields (`grok-tui-post-tool-use-documented.json`) stores no record.
 
 ## Recognized commands
 
@@ -109,10 +184,11 @@ days. It also removes leftover temporary files in partitions whose modification 
 then removes empty partitions with a non-recursive rmdir,
 which keeps any directory in use.
 
-`test-run-hook` runs after every Bash call, so it writes no production log entry and no anonymous telemetry.
+`test-run-hook` runs after every shell call, so it writes no production log entry and no anonymous telemetry.
 
 The Claude SessionStart hook writes the session boundary marker, and each capture in that session refreshes it, so an
-active session does not expire. A capture goes to its session partition only when that marker exists. A payload without
-a session id, or a session without a marker, goes to the `unknown` partition. `listTestRuns(home, worktreeRoot,
-sessionId?)` returns the matched session's records and every `unknown` record, each marked with its session state; an
-`unknown` record can never verify an outcome (`testRunCaptureVerifies`).
+active session does not expire. A Cursor-family capture writes its own marker, as described above. A capture goes to
+its session partition only when that marker exists. A payload without a session id, or a session without a marker, goes
+to the `unknown` partition. `listTestRuns(home, worktreeRoot, sessionId?)` returns the matched session's records and
+every `unknown` record, each marked with its session state; an `unknown` record can never verify an outcome
+(`testRunCaptureVerifies`).

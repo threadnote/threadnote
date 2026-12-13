@@ -1,4 +1,4 @@
-import {Effect, FileSystem, Option, Path} from 'effect';
+import {Array as EffectArray, Effect, FileSystem, Option, Path, Result} from 'effect';
 import * as EffectString from 'effect/String';
 import {isJsonObject} from '../utils.js';
 import {resolveWorktreeRoot} from '../semantic/worktree_root.js';
@@ -7,46 +7,137 @@ import {recordTestRun, writeTestRunSessionBoundary, type TestRunExitStatus} from
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 
 /**
- * `threadnote test-run-hook`: a PostToolUse / PostToolUseFailure Bash observer. It never prints, never blocks and
- * exits 0 on every error. See docs/test-run-capture.md for the host payloads and the exit-status mapping.
+ * `threadnote test-run-hook`: a post-tool-use shell observer. It never prints, never blocks and exits 0 on every error.
+ * See docs/test-run-capture.md for the host shapes and the exit-status mapping.
  */
 
 const TEST_RUN_HOOK_TIMEOUT = '3 seconds';
 const SESSION_BOUNDARY_TIMEOUT = '1 second';
 const MAXIMUM_SESSION_ID_LENGTH = 512;
 const MAXIMUM_PATH_LENGTH = 4_096;
+const CLAUDE_FAILURE_MESSAGE = /^Exit code (\d{1,3})\b/;
+const CURSOR_FAILURE_MESSAGE = /^Command failed with exit code (\d{1,3})$/;
+
+type JsonRecord = Readonly<Record<string, unknown>>;
 
 interface TestRunHookObservation {
   readonly command: string;
   readonly cwd: string;
   readonly exitStatus: TestRunExitStatus;
   readonly sessionId?: string;
+  /** Hosts without a reliable session start write the boundary on capture. */
+  readonly marksSessionBoundary: boolean;
 }
 
-/**
- * Interpret a Claude Code or Codex Bash hook payload. Returns `undefined` when it is not a completed Bash call or the
- * payload cannot determine success or failure.
- */
+/** Returns `undefined` unless the payload is a completed foreground shell call with a determined outcome. */
 function interpretTestRunHookPayload(payload: unknown): TestRunHookObservation | undefined {
-  if (!isJsonObject(payload) || payload.tool_name !== 'Bash') return undefined;
+  if (!isJsonObject(payload)) return undefined;
+  if (payload.tool_name === 'Bash') return interpretClaudePayload(payload);
+  if (payload.tool_name === 'Shell') return interpretCursorPayload(payload);
+  if (payload.toolName === 'Shell') return interpretTerminalUiPayload(payload);
+  return undefined;
+}
+
+function interpretClaudePayload(payload: JsonRecord): TestRunHookObservation | undefined {
   const toolInput = payload.tool_input;
   if (!isJsonObject(toolInput) || typeof toolInput.command !== 'string') return undefined;
   if (toolInput.run_in_background === true) return undefined;
   const cwd = boundedText(payload.cwd, MAXIMUM_PATH_LENGTH);
   if (cwd === undefined) return undefined;
-  const exitStatus = exitStatusFromPayload(payload);
+  const exitStatus = claudeExitStatus(payload);
   if (exitStatus === undefined) return undefined;
-  const sessionId = boundedText(payload.session_id, MAXIMUM_SESSION_ID_LENGTH);
-  return {command: toolInput.command, cwd, exitStatus, ...(sessionId === undefined ? {} : {sessionId})};
+  return observation(toolInput.command, cwd, exitStatus, payload.session_id, false);
 }
 
-function exitStatusFromPayload(payload: Readonly<Record<string, unknown>>): TestRunExitStatus | undefined {
+function interpretCursorPayload(payload: JsonRecord): TestRunHookObservation | undefined {
+  const toolInput = payload.tool_input;
+  if (!isJsonObject(toolInput) || typeof toolInput.command !== 'string') return undefined;
+  const cwd = workingDirectory(toolInput.cwd, payload.workspace_roots);
+  if (cwd === undefined) return undefined;
+  const exitStatus = cursorExitStatus(payload);
+  if (exitStatus === undefined) return undefined;
+  const sessionId = boundedText(payload.conversation_id, MAXIMUM_SESSION_ID_LENGTH) ?? payload.session_id;
+  return observation(toolInput.command, cwd, exitStatus, sessionId, true);
+}
+
+function interpretTerminalUiPayload(payload: JsonRecord): TestRunHookObservation | undefined {
+  const toolInput = payload.toolInput;
+  if (!isJsonObject(toolInput) || typeof toolInput.command !== 'string') return undefined;
+  const cwd = workingDirectory(payload.cwd, [payload.workspaceRoot]);
+  if (cwd === undefined) return undefined;
+  const exitStatus = terminalUiExitStatus(payload);
+  if (exitStatus === undefined) return undefined;
+  return observation(toolInput.command, cwd, exitStatus, payload.sessionId, true);
+}
+
+function observation(
+  command: string,
+  cwd: string,
+  exitStatus: TestRunExitStatus,
+  hostSessionId: unknown,
+  marksSessionBoundary: boolean,
+): TestRunHookObservation {
+  const sessionId = boundedText(hostSessionId, MAXIMUM_SESSION_ID_LENGTH);
+  return {command, cwd, exitStatus, marksSessionBoundary, ...(sessionId === undefined ? {} : {sessionId})};
+}
+
+/** A non-empty explicit directory, else the only workspace root; several or no roots leave the directory unknown. */
+function workingDirectory(explicit: unknown, workspaceRoots: unknown): string | undefined {
+  const cwd = boundedText(explicit, MAXIMUM_PATH_LENGTH);
+  if (cwd !== undefined) return cwd;
+  if (!EffectArray.isArray(workspaceRoots) || workspaceRoots.length !== 1) return undefined;
+  return boundedText(workspaceRoots[0], MAXIMUM_PATH_LENGTH);
+}
+
+function cursorExitStatus(payload: JsonRecord): TestRunExitStatus | undefined {
   switch (payload.hook_event_name) {
-    case 'PostToolUseFailure': {
-      if (payload.is_interrupt === true) return undefined;
-      const match = typeof payload.error === 'string' ? /^Exit code (\d{1,3})\b/.exec(payload.error) : null;
-      return match === null ? 'nonzero' : Number(match[1]);
+    case 'postToolUse': {
+      // A backgrounded call reports only `shell_id` and `pid`; the `output` text is never trusted.
+      const output = payload.tool_output;
+      if (typeof output !== 'string') return undefined;
+      return exitCodeOf(Result.getOrUndefined(Result.try((): unknown => JSON.parse(output))));
     }
+    case 'postToolUseFailure':
+      // Timeouts, permission denials and interrupts are not test outcomes.
+      if (payload.is_interrupt === true || payload.failure_type !== 'error') return undefined;
+      return failureExitStatus(payload.error_message, CURSOR_FAILURE_MESSAGE) ?? 'nonzero';
+    default:
+      return undefined;
+  }
+}
+
+/** The documented Terminal UI payload names no exit field, so only explicit exit codes count. */
+function terminalUiExitStatus(payload: JsonRecord): TestRunExitStatus | undefined {
+  switch (payload.hookEventName) {
+    case 'PostToolUse':
+      return exitCodeOf(payload.toolResponse);
+    case 'PostToolUseFailure':
+      if (payload.isInterrupt === true) return undefined;
+      return failureExitStatus(payload.errorMessage, CURSOR_FAILURE_MESSAGE);
+    default:
+      return undefined;
+  }
+}
+
+function exitCodeOf(output: unknown): number | undefined {
+  if (!isJsonObject(output)) return undefined;
+  const exitCode = output.exitCode;
+  return typeof exitCode === 'number' && Number.isInteger(exitCode) && exitCode >= 0 ? exitCode : undefined;
+}
+
+/** A failure event never counts as a pass, even when its message reports exit code 0. */
+function failureExitStatus(message: unknown, format: RegExp): TestRunExitStatus | undefined {
+  const match = typeof message === 'string' ? format.exec(message) : null;
+  if (match === null) return undefined;
+  const exitCode = Number(match[1]);
+  return exitCode === 0 ? 'nonzero' : exitCode;
+}
+
+function claudeExitStatus(payload: JsonRecord): TestRunExitStatus | undefined {
+  switch (payload.hook_event_name) {
+    case 'PostToolUseFailure':
+      if (payload.is_interrupt === true) return undefined;
+      return failureExitStatus(payload.error, CLAUDE_FAILURE_MESSAGE) ?? 'nonzero';
     case 'PostToolUse': {
       const response = payload.tool_response;
       // Codex 0.144 sends the command output as a string: it carries no exit information.
@@ -70,6 +161,9 @@ export const captureTestRunFromPayload = Effect.fn('testRuns.capture')(function*
   if (location === undefined) return false;
   const run = recognizeTestRun(observation.command, location.cwd, location.worktreeRoot);
   if (run === undefined) return false;
+  if (observation.marksSessionBoundary && observation.sessionId !== undefined) {
+    yield* writeTestRunSessionBoundary(home, location.worktreeRoot, observation.sessionId);
+  }
   yield* recordTestRun(home, location.worktreeRoot, observation.sessionId, {
     ...run,
     exitStatus: observation.exitStatus,

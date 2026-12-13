@@ -1,0 +1,21 @@
+{
+  "conversation_id": "00000000-0000-4000-8000-000000000010",
+  "generation_id": "00000000-0000-4000-8000-000000000011",
+  "model": "model",
+  "model_id": "model",
+  "tool_name": "Shell",
+  "tool_input": {
+    "command": "bun --bun vitest run test/a.test.ts",
+    "cwd": "",
+    "timeout": 30000
+  },
+  "tool_output": "{\"output\":\"\",\"exitCode\":0}",
+  "duration": 373,
+  "tool_use_id": "tool_00000000000000000000000001",
+  "session_id": "00000000-0000-4000-8000-000000000010",
+  "hook_event_name": "postToolUse",
+  "cursor_version": "headless",
+  "workspace_roots": ["/repo"],
+  "user_email": null,
+  "transcript_path": null
+}
