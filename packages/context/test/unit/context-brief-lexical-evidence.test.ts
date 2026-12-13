@@ -143,6 +143,7 @@ describe('Context Brief lexical hits', () => {
       EffectArray.join(
         [
           'src/pair.ts\x001\x00SandboxBlock',
+          'src/nested.ts\x001\x00SandboxBlocks',
           'src/triple.ts\x001\x00SandboxBlockWriter',
           'src/explicit.ts\x001\x00extension-data',
           'syntaxes/lang.tmLanguage.json\x001\x00SandboxBlockWriter',
@@ -151,11 +152,11 @@ describe('Context Brief lexical hits', () => {
         '\n',
       ),
     );
-    const hits = rankContextBriefLexicalHits(matches, ['extension-data', 'sandbox', 'block', 'writer'], 5, [
-      'extension-data',
-    ]);
+    const words = ['extension-data', 'sandbox', 'box', 'block', 'writer'];
+    const hits = rankContextBriefLexicalHits(matches, words, ['extension-data']);
     expect(EffectArray.map(hits, hit => [hit.path, hit.anchored === true] as const).sort()).toEqual([
       ['src/explicit.ts', true],
+      ['src/nested.ts', false],
       ['src/pair.ts', false],
       ['src/triple.ts', true],
       ['syntaxes/lang.tmLanguage.json', false],

@@ -220,8 +220,8 @@ export function parseContextBriefLexicalGrepOutput(stdout: string): readonly Con
 export function rankContextBriefLexicalHits(
   matches: readonly ContextBriefLexicalMatch[],
   words: readonly string[],
-  maximumHits: number = CONTEXT_BRIEF_LEXICAL_MAXIMUM_HITS,
   explicit: readonly string[] = [],
+  maximumHits: number = CONTEXT_BRIEF_LEXICAL_MAXIMUM_HITS,
 ): readonly ContextBriefLexicalHitV1[] {
   const covered = new Map<string, readonly string[]>();
   const wordsOf = (key: string) => {
@@ -286,7 +286,12 @@ export function rankContextBriefLexicalHits(
         !data &&
         EffectArray.some([...file.terms.keys()], key => {
           const found = wordsOf(key);
-          return found.length >= 3 || EffectArray.some(found, word => explicit.includes(word));
+          // A word inside another matched word (`box` in `sandbox`) adds nothing to the join.
+          const joined = EffectArray.filter(
+            found,
+            word => !EffectArray.some(found, other => other !== word && EffectString.includes(word)(other)),
+          );
+          return joined.length >= 3 || EffectArray.some(found, word => explicit.includes(word));
         }),
       coverage: coverage(file.terms.keys()),
       pathClass: PATH_CLASS_ORDER[codeGraphSymbolPathClass(path)],
@@ -500,6 +505,6 @@ export const readContextBriefLexicalEvidence = Effect.fn('contextBrief.lexicalEv
   ];
   return {
     gaps,
-    hits: rankContextBriefLexicalHits(matches, [...explicit, ...words], CONTEXT_BRIEF_LEXICAL_MAXIMUM_HITS, explicit),
+    hits: rankContextBriefLexicalHits(matches, [...explicit, ...words], explicit),
   } satisfies ContextBriefLexicalEvidenceV1;
 });
