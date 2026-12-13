@@ -152,9 +152,9 @@ removed. The verifier adds those tests again after the run.
 ### 6.2 Secondary metrics
 
 - **Provider tokens per verified completion** for each arm: the sum of all tokens of all runs in the arm (input, cache
-read, cache write and output), divided by the number of verified completions. Failed runs count in the numerator. The tokens of a run come from the per-model usage in the final `result` event of
-the stream, which includes background models. When a run has no `result` event (a budget stop), the tokens are the sum
-of the usage of each distinct assistant message.
+  read, cache write and output), divided by the number of verified completions. Failed runs count in the numerator. The tokens of a run come from the per-model usage in the final `result` event of
+  the stream, which includes background models. When a run has no `result` event (a budget stop), the tokens are the sum
+  of the usage of each distinct assistant message.
 - **Price-weighted tokens** per verified completion: each token counted at its relative list price, in input-token
   units (`tokenPriceWeights` in `study.json`). Cache reads cost a fraction of fresh input, so this is close to the
   money cost.
