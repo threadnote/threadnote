@@ -807,7 +807,7 @@ effectIt.effect('archives a superseded record and retains the exact active succe
   }).pipe(provide),
 );
 
-effectIt.effect('archives a superseded release handoff without a successor or body support', () =>
+effectIt.effect('archives an unlinked superseded release handoff without a successor and refuses a linked one', () =>
   Effect.gen(function* () {
     const f = yield* fixture();
     const handoff = yield* f.seed('release-4-2-gate', 'An old release gate.', {kind: 'handoff'});
@@ -827,6 +827,17 @@ effectIt.effect('archives a superseded release handoff without a successor or bo
     expect(
       parseMemoryDocument(archived.uris[0], (yield* readCorpusResource(f.config, archived.uris[0]))!)?.metadata,
     ).toMatchObject({status: 'archived', memoryId: handoff.memoryId});
+    const linked = yield* f.seed('release-4-3-gate', 'Another old release gate.', {kind: 'handoff'});
+    yield* f.seed('current-plan', 'Cites the old gate.', {references: [linked.uri]});
+    const linkedInput = f.createInput('health', [linked]);
+    const linkedCase = {...linkedInput.case, id: 'case-linked', category: 'superseded-release-handoff'};
+    const refused = applyCorpusDecision(f.config, {
+      ...linkedInput,
+      case: linkedCase,
+      decision: {...decision, caseId: linkedCase.id},
+    });
+    expect(yield* Effect.flip(refused)).toMatchObject({message: expect.stringContaining('links to this handoff')});
+    expect(yield* readCorpusResource(f.config, linked.uri)).toContain('Another old release gate.');
   }).pipe(provide),
 );
 
