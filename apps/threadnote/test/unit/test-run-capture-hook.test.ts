@@ -29,13 +29,55 @@ const workspace = Effect.gen(function* () {
   return {fs, path, home, repo: yield* fs.realPath(repo), store: path.join(home, TEST_RUN_STORE_DIRECTORY)};
 });
 
-const fixture = (name: string, repo: string) =>
+type Payload = Readonly<Record<string, unknown>>;
+
+const readFixture = (name: string) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const parsed: unknown = JSON.parse(yield* fs.readFileString(`${FIXTURES}${name}`));
     if (!isJsonObject(parsed)) throw new Error(`Invalid fixture ${name}`);
-    const payload: Readonly<Record<string, unknown>> = {...parsed, cwd: repo};
+    const payload: Payload = parsed;
     return payload;
+  });
+
+const fixture = (name: string, repo: string) =>
+  Effect.map(readFixture(name), (payload): Payload => ({...payload, cwd: repo}));
+
+/** Points a recorded Cursor payload's non-empty directories at the test worktree. */
+const cursorFixture = (name: string, repo: string) =>
+  Effect.map(readFixture(name), (payload): Payload => {
+    const toolInput = isJsonObject(payload.tool_input) ? payload.tool_input : {};
+    return {
+      ...payload,
+      ...(payload.cwd === undefined ? {} : {cwd: repo}),
+      tool_input: {...toolInput, cwd: toolInput.cwd === '' ? '' : repo},
+      workspace_roots: [repo],
+    };
+  });
+
+const privateValues = (repo: string) => [
+  'secret123',
+  'API_TOKEN',
+  'bunx vitest',
+  'OUTPUT-MARKER',
+  repo,
+  'checkout-name',
+];
+
+const expectNoPrivateBytes = (store: string, forbidden: readonly string[]) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    for (const file of yield* listFiles(store)) {
+      const bytes = yield* fs.readFileString(file);
+      for (const value of forbidden) expect(bytes).not.toContain(value);
+      for (const segment of EffectArray.filter(
+        EffectString.split('/')(path.relative(store, path.dirname(file))),
+        part => part !== '',
+      )) {
+        expect(segment).toMatch(/^(?:[0-9a-f]{32}|unknown)$/);
+      }
+    }
   });
 
 const listFiles = (directory: string): Effect.Effect<readonly string[], unknown, FileSystem.FileSystem | Path.Path> =>
@@ -54,7 +96,7 @@ const listFiles = (directory: string): Effect.Effect<readonly string[], unknown,
 effectIt.layer(layer)(it => {
   it.effect('stores exactly the recognized fields and none of the command, token, output or paths', () =>
     Effect.gen(function* () {
-      const {fs, path, home, repo, store} = yield* workspace;
+      const {home, repo, store} = yield* workspace;
       const payload = {
         ...(yield* fixture('claude-post-tool-use-bash.json', repo)),
         tool_input: {command: 'API_TOKEN=secret123 bunx vitest run test/a.test.ts'},
@@ -72,20 +114,22 @@ effectIt.layer(layer)(it => {
         'wholeSuite',
       ]);
       expect(captures[0].record).toMatchObject({runner: 'vitest', targets: ['test/a.test.ts'], exitStatus: 0});
+      yield* expectNoPrivateBytes(store, privateValues(repo));
+    }),
+  );
 
-      const files = yield* listFiles(store);
-      for (const file of files) {
-        const bytes = yield* fs.readFileString(file);
-        for (const forbidden of ['secret123', 'API_TOKEN', 'bunx vitest', 'OUTPUT-MARKER', repo, 'checkout-name']) {
-          expect(bytes).not.toContain(forbidden);
-        }
-        for (const segment of EffectArray.filter(
-          EffectString.split('/')(path.relative(store, path.dirname(file))),
-          part => part !== '',
-        )) {
-          expect(segment).toMatch(/^(?:[0-9a-f]{32}|unknown)$/);
-        }
-      }
+  it.effect('stores no command, output, path or conversation bytes from a Cursor payload', () =>
+    Effect.gen(function* () {
+      const {home, repo, store} = yield* workspace;
+      const recorded = yield* cursorFixture('cursor-post-tool-use-shell.json', repo);
+      const payload = {
+        ...recorded,
+        tool_input: {command: 'API_TOKEN=secret123 bunx vitest run test/a.test.ts', cwd: repo, timeout: 30000},
+        tool_output: JSON.stringify({output: 'OUTPUT-MARKER passed', exitCode: 0}),
+      };
+      expect(yield* captureTestRunFromPayload(home, payload)).toBe(true);
+      expect(yield* listTestRuns(home, repo)).toEqual([]);
+      yield* expectNoPrivateBytes(store, [...privateValues(repo), String(recorded.conversation_id)]);
     }),
   );
 
@@ -101,6 +145,8 @@ effectIt.layer(layer)(it => {
       expect(yield* captureTestRunFromPayload(home, claudeFailure)).toBe(true);
       yield* TestClock.adjust(1);
       expect(yield* captureTestRunFromPayload(home, {...claudeFailure, error: 'Command timed out'})).toBe(true);
+      yield* TestClock.adjust(1);
+      expect(yield* captureTestRunFromPayload(home, {...claudeFailure, error: 'Exit code 0'})).toBe(true);
       // Codex PostToolUse carries only the output string: no record.
       expect(yield* captureTestRunFromPayload(home, codex)).toBe(false);
       expect(yield* captureTestRunFromPayload(home, {...claudeFailure, is_interrupt: true})).toBe(false);
@@ -118,7 +164,109 @@ effectIt.layer(layer)(it => {
       expect(yield* captureTestRunFromPayload(home, {...claudeSuccess, cwd: path.dirname(repo)})).toBe(false);
 
       const statuses = EffectArray.map(yield* listTestRuns(home, repo), capture => capture.record.exitStatus);
-      expect(statuses).toEqual([0, 1, 'nonzero']);
+      expect(statuses).toEqual([0, 1, 'nonzero', 'nonzero']);
+    }),
+  );
+
+  it.effect('maps recorded Cursor payloads to their exit status and skips undetermined ones', () =>
+    Effect.gen(function* () {
+      const {home, repo} = yield* workspace;
+      const success = yield* cursorFixture('cursor-post-tool-use-shell.json', repo);
+      const failure = yield* cursorFixture('cursor-post-tool-use-failure-shell.json', repo);
+      const exitThree = yield* cursorFixture('cursor-post-tool-use-failure-exit-3-shell.json', repo);
+      const background = yield* cursorFixture('cursor-post-tool-use-shell-background.json', repo);
+      const terminalUi = yield* fixture('grok-tui-post-tool-use-documented.json', repo);
+
+      const failures = EffectArray.map(
+        ['Shell crashed', 'Command failed with exit code 0', 'Shell reported exit code 0'],
+        error_message => ({...failure, error_message}),
+      );
+      for (const payload of [success, failure, exitThree, ...failures]) {
+        expect(yield* captureTestRunFromPayload(home, payload)).toBe(true);
+        yield* TestClock.adjust(1);
+      }
+      expect(yield* captureTestRunFromPayload(home, background)).toBe(false);
+      expect(yield* captureTestRunFromPayload(home, {...failure, is_interrupt: true})).toBe(false);
+      expect(yield* captureTestRunFromPayload(home, {...failure, failure_type: 'timeout'})).toBe(false);
+      expect(yield* captureTestRunFromPayload(home, {...success, tool_output: '{"output":"exitCode 0"}'})).toBe(false);
+      expect(yield* captureTestRunFromPayload(home, terminalUi)).toBe(false);
+      // Mixed shapes and other tools are never mapped.
+      expect(yield* captureTestRunFromPayload(home, {...success, tool_name: 'Bash'})).toBe(false);
+      expect(yield* captureTestRunFromPayload(home, {...success, hook_event_name: 'PostToolUse'})).toBe(false);
+      expect(yield* captureTestRunFromPayload(home, {...success, tool_name: 'Read'})).toBe(false);
+
+      const captures = yield* listTestRuns(home, repo, String(success.conversation_id));
+      expect(EffectArray.map(captures, capture => capture.record.exitStatus)).toEqual([
+        0,
+        1,
+        3,
+        'nonzero',
+        'nonzero',
+        'nonzero',
+      ]);
+    }),
+  );
+
+  it.effect('resolves an empty Cursor cwd only through a single workspace root', () =>
+    Effect.gen(function* () {
+      const {path, home, repo} = yield* workspace;
+      const noCwd = yield* cursorFixture('cursor-post-tool-use-shell-no-cwd.json', repo);
+      const other = path.join(path.dirname(repo), 'other');
+      expect(yield* captureTestRunFromPayload(home, {...noCwd, workspace_roots: [repo, other]})).toBe(false);
+      expect(yield* captureTestRunFromPayload(home, {...noCwd, workspace_roots: []})).toBe(false);
+      const {workspace_roots: _omitted, ...withoutRoots} = noCwd;
+      expect(yield* captureTestRunFromPayload(home, withoutRoots)).toBe(false);
+      expect(yield* captureTestRunFromPayload(home, noCwd)).toBe(true);
+      expect(yield* listTestRuns(home, repo, String(noCwd.conversation_id))).toHaveLength(1);
+    }),
+  );
+
+  it.effect('stores a Cursor capture in its conversation session without a prior boundary', () =>
+    Effect.gen(function* () {
+      const {home, repo, store} = yield* workspace;
+      const success = yield* cursorFixture('cursor-post-tool-use-shell.json', repo);
+      const conversationId = String(success.conversation_id);
+      expect(yield* captureTestRunFromPayload(home, success)).toBe(true);
+      yield* TestClock.adjust(1);
+      const {conversation_id: _conversation, session_id: _session, ...withoutSession} = success;
+      expect(yield* captureTestRunFromPayload(home, withoutSession)).toBe(true);
+
+      const captures = yield* listTestRuns(home, repo, conversationId);
+      expect(EffectArray.map(captures, capture => capture.session)).toEqual(['matched', 'unknown']);
+      expect(EffectArray.map(captures, capture => testRunCaptureVerifies(capture))).toEqual([true, false]);
+      expect(yield* boundaryMarkers(store)).toHaveLength(1);
+    }),
+  );
+
+  it.effect('reads explicit exit codes from camelCase Terminal UI payloads', () =>
+    Effect.gen(function* () {
+      const {home, repo} = yield* workspace;
+      const documented = yield* fixture('grok-tui-post-tool-use-documented.json', repo);
+      const sessionId = String(documented.sessionId);
+      const success = {...documented, cwd: '', workspaceRoot: repo, toolResponse: {exitCode: 0}};
+      const failure = {
+        ...documented,
+        hookEventName: 'PostToolUseFailure',
+        errorMessage: 'Command failed with exit code 2',
+      };
+      expect(yield* captureTestRunFromPayload(home, success)).toBe(true);
+      yield* TestClock.adjust(1);
+      expect(yield* captureTestRunFromPayload(home, failure)).toBe(true);
+      yield* TestClock.adjust(1);
+      const failureExitZero = {...failure, errorMessage: 'Command failed with exit code 0'};
+      expect(yield* captureTestRunFromPayload(home, failureExitZero)).toBe(true);
+      const {errorMessage, ...failureWithoutMessage} = failure;
+      expect(yield* captureTestRunFromPayload(home, failureWithoutMessage)).toBe(false);
+      expect(yield* captureTestRunFromPayload(home, {...failureWithoutMessage, error: errorMessage})).toBe(false);
+      const stringOutput = {...documented, toolOutput: JSON.stringify({exitCode: 0})};
+      expect(yield* captureTestRunFromPayload(home, stringOutput)).toBe(false);
+
+      const captures = yield* listTestRuns(home, repo, sessionId);
+      expect(EffectArray.map(captures, capture => [capture.session, capture.record.exitStatus])).toEqual([
+        ['matched', 0],
+        ['matched', 2],
+        ['matched', 'nonzero'],
+      ]);
     }),
   );
 
