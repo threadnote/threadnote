@@ -1,0 +1,150 @@
+import * as NodePath from 'node:path';
+import {Array as EffectArray, Effect} from 'effect';
+import * as EffectString from 'effect/String';
+import {it as effectIt} from '@effect/vitest';
+import {describe, expect, it} from 'vitest';
+import type {CodeGraphLayout} from '../../src/layout.js';
+import {traversalQuery, type CodeGraphTraversalQueryStore} from '../../src/query.js';
+import {queryFocusPages, repositoryFocusFolder} from '../../src/query/caller_focus.js';
+import {querySeedStrength, selectQuerySeeds} from '../../src/query/seed_selection.js';
+import type {CodeGraphQueryNode} from '../../src/types.js';
+
+const focus = 'packages/inference';
+const node = (id: string, path: string, score: number): CodeGraphQueryNode => ({
+  contentHash: EffectString.repeat(64)('a'),
+  exported: true,
+  id,
+  kind: 'function',
+  language: 'typescript',
+  name: id,
+  path,
+  qualifiedName: id,
+  score,
+  span: {line: 1, column: 1, endLine: 1, endColumn: 2},
+});
+/** The seeds of one store page: the narrow page without a folder, the widened page with one. */
+const seeds = (page: readonly CodeGraphQueryNode[], seedLimit: number, focusFolder?: string) => {
+  const pages = focusFolder ? queryFocusPages([page], seedLimit, focusFolder) : [page.slice(0, seedLimit)];
+  const selected = selectQuerySeeds((pages[0] ?? []).slice(0, seedLimit), 'model', seedLimit, pages, seedLimit);
+  return {ids: EffectArray.map(selected, seed => seed.id), strength: querySeedStrength(selected, 'model')};
+};
+
+describe('caller folder in query seed selection', () => {
+  it('keeps the store page when no row is in the caller folder', () => {
+    // The store ranks implementation rows above a stronger test copy by the path multiplier.
+    const page = [
+      node('impl0', 'packages/context/src/model.ts', 0.2),
+      node('impl1', 'packages/graph/src/model.ts', 0.19),
+      node('copy', 'packages/context/test/model.test.ts', 0.67),
+      node('impl2', 'packages/store/src/model.ts', 0.18),
+    ];
+    expect(seeds(page, 2, focus)).toEqual(seeds(page, 2));
+    expect(seeds(page, 2, focus).ids).toEqual(['impl0', 'impl1']);
+  });
+
+  it('admits a close caller-folder match in place of the weakest row', () => {
+    const page = [
+      node('first', 'packages/context/a.ts', 0.6),
+      node('second', 'packages/context/b.ts', 0.55),
+      node('inside', `${focus}/c.ts`, 0.52),
+    ];
+    expect(seeds(page, 2, focus).ids).toEqual(['first', 'inside']);
+  });
+
+  it('keeps a clearly stronger match outside the caller folder', () => {
+    const page = [
+      node('first', 'packages/context/a.ts', 0.6),
+      node('second', 'packages/context/b.ts', 0.58),
+      node('inside', `${focus}/c.ts`, 0.5),
+    ];
+    expect(seeds(page, 2, focus).ids).toEqual(['first', 'second']);
+  });
+
+  it('does not count a sibling folder with the same prefix', () => {
+    const page = [
+      node('first', 'packages/context/a.ts', 0.6),
+      node('second', 'packages/context/b.ts', 0.55),
+      node('sibling', 'packages/inference-other/c.ts', 0.54),
+    ];
+    expect(seeds(page, 2, focus).ids).toEqual(['first', 'second']);
+  });
+
+  it('derives the caller folder only for a strict subfolder of the repository', () => {
+    const path = NodePath.posix;
+    expect(repositoryFocusFolder(path, '/repo', '/repo')).toBeUndefined();
+    expect(repositoryFocusFolder(path, '/repo', '/repo/packages/inference/')).toBe(focus);
+    expect(repositoryFocusFolder(path, '/repo', '/other/packages')).toBeUndefined();
+    expect(repositoryFocusFolder(path, '/repo', '/repository/packages')).toBeUndefined();
+    expect(repositoryFocusFolder(NodePath.win32, 'C:\\repo', 'C:\\repo\\packages\\inference')).toBe(focus);
+  });
+
+  const layout: CodeGraphLayout = {
+    checkoutId: 'checkout',
+    databaseWriteLockPath: '/home/database-write.lock',
+    databasePath: '/home/graph.sqlite',
+    lockPath: '/home/graph.lock',
+    repositoryRoot: '/repo',
+    staleMarkerPath: '/home/stale',
+    vectorRoot: '/home/vectors',
+    worktreeLockRoot: '/home/worktree-locks',
+    worktreeId: 'worktree',
+  };
+  const searchedPage = EffectArray.makeBy(48, index =>
+    node(`n${index}`, index === 30 ? `${focus}/src/model.ts` : `packages/other${index}/model.ts`, 0.6 - index / 1000),
+  );
+  const run = (focusFolder: string | undefined) =>
+    Effect.gen(function* () {
+      const searches: (readonly [number, number | undefined])[] = [];
+      const store = {
+        edgesForNodes: () => Effect.succeed([]),
+        findSymbolsByPathAndName: () => Effect.succeed([]),
+        searchSymbolsByPaths: () => Effect.succeed([]),
+        searchSymbolsMany: (
+          _database: string,
+          _snapshot: string,
+          _queries: readonly string[],
+          limit: number,
+          docs?: number,
+        ) =>
+          Effect.sync(() => {
+            searches.push([limit, docs]);
+            return [searchedPage.slice(0, limit)];
+          }),
+        symbolsByIds: () => Effect.succeed([]),
+        traversalEdgesForNodes: () => Effect.succeed([]),
+      } satisfies CodeGraphTraversalQueryStore;
+      const result = yield* traversalQuery(
+        store,
+        layout.databasePath,
+        'snapshot',
+        'model',
+        'both',
+        20,
+        40,
+        1,
+        ['resolved'],
+        undefined,
+        '/home',
+        layout,
+        false,
+        undefined,
+        undefined,
+        {},
+        undefined,
+        undefined,
+        focusFolder,
+      );
+      return {ids: EffectArray.map(result.nodes, entry => entry.id), searches};
+    });
+
+  effectIt.effect('widens the lexical page only with a caller folder and admits its match', () =>
+    Effect.gen(function* () {
+      const plain = yield* run(undefined);
+      expect(plain.searches).toEqual([[12, 12]]);
+      expect(plain.ids).toEqual(EffectArray.makeBy(12, index => `n${index}`));
+      const focused = yield* run(focus);
+      expect(focused.searches).toEqual([[48, 12]]);
+      expect(focused.ids).toEqual([...EffectArray.makeBy(11, index => `n${index}`), 'n30']);
+    }),
+  );
+});

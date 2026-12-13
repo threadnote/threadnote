@@ -22,8 +22,8 @@ import {
   withCodeGraphLocalAssociationUse,
 } from './local_provenance.js';
 import {compareCodeUnits} from './ordering.js';
-import {selectQuerySeeds} from './query/seed_selection.js';
-import {queryFocusFolder, queryFocusLimit, queryFocusPages, queryFocusSeedStrength} from './query/caller_focus.js';
+import {querySeedStrength, selectQuerySeeds} from './query/seed_selection.js';
+import {queryFocusFolder, queryFocusLimit, queryFocusPages} from './query/caller_focus.js';
 import {sanitizeCodeGraphPresentationText as sanitizeText} from './presentation_text.js';
 import {resolveRepositoryIdentity} from './repository.js';
 import {
@@ -1030,7 +1030,7 @@ export const traversalQuery = Effect.fn('codeGraph.traversalQuery')(function* (
   timeBudgets: CodeGraphTraversalTimeBudgets = {},
   packageName?: string,
   seedQueryCount?: number,
-  focusFolder?: string, // The caller's repository folder ranks its matches higher. Only the ordinary query passes it.
+  focusFolder?: string, // The caller's repository folder; its close matches can enter the seeds (ordinary query only).
 ) {
   const traversalTimeBudgetMilliseconds = boundedInteger(
     timeBudgets.traversalMilliseconds,
@@ -1080,7 +1080,7 @@ export const traversalQuery = Effect.fn('codeGraph.traversalQuery')(function* (
       : impact && seedQueries?.length
         ? yield* store.searchSymbolsByPaths(databasePath, snapshotId, requestedSeedQueries, lexicalCandidateLimit)
         : yield* store.searchSymbolsMany(databasePath, snapshotId, requestedSeedQueries, lexicalCandidateLimit, docs);
-  const lexicalCandidateGroups = queryFocusPages(searchedCandidateGroups, lexicalCandidateLimit, focusFolder);
+  const lexicalCandidateGroups = queryFocusPages(searchedCandidateGroups, docs, focusFolder);
   // The elapsed budget governs graph traversal, not an already-completed
   // lexical seed lookup that SQLite cannot interrupt. Impact keeps one
   // absolute budget across path recovery and traversal; ordinary queries get
@@ -1336,7 +1336,7 @@ export const traversalQuery = Effect.fn('codeGraph.traversalQuery')(function* (
           },
         }
       : {}),
-    ...(impact ? {} : {seedScore: queryFocusSeedStrength(seeds, query, focusFolder)}),
+    ...(impact ? {} : {seedScore: querySeedStrength(seeds, query)}),
     warnings,
   };
 });
