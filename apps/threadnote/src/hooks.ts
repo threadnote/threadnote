@@ -297,13 +297,18 @@ function sessionStartRecallQueue(config: RuntimeConfig, options: HookRunnerOptio
   });
 }
 
+/** The SessionStart output before its final byte guard: the optional update banner, then the queue. */
+export function composeSessionStartOutput(parts: {readonly banner?: string; readonly queue?: string}): string {
+  const sections = EffectArray.filter([parts.banner, parts.queue], (part): part is string => part !== undefined);
+  return EffectArray.join(sections, '\n');
+}
+
 /**
- * The SessionStart output exactly as the hook prints it: the optional update banner, then the queue. The result
- * leaves one byte for the console newline, so the printed stdout stays within `SESSION_START_OUTPUT_MAXIMUM_BYTES`.
+ * The SessionStart output exactly as the hook prints it. The final guard leaves one byte for the console newline, so
+ * the printed stdout stays within `SESSION_START_OUTPUT_MAXIMUM_BYTES` even if a composed part outgrows its budget.
  */
 export function renderSessionStartOutput(parts: {readonly banner?: string; readonly queue?: string}): string {
-  const sections = EffectArray.filter([parts.banner, parts.queue], (part): part is string => part !== undefined);
-  return compactMcpUtf8Text(EffectArray.join(sections, '\n'), SESSION_START_OUTPUT_MAXIMUM_BYTES - 1);
+  return compactMcpUtf8Text(composeSessionStartOutput(parts), SESSION_START_OUTPUT_MAXIMUM_BYTES - 1);
 }
 
 /**
@@ -346,11 +351,11 @@ export function renderSessionStartRecallQueue(project: string, recallOutput: str
 /** SessionStart-class output budget: everything a host injects from the hook. */
 export const SESSION_START_OUTPUT_MAXIMUM_BYTES = 1_024;
 /** Worst-case update banner, including the newline that separates it from the queue. */
-export const SESSION_START_UPDATE_BANNER_MAXIMUM_BYTES = 128;
+const SESSION_START_UPDATE_BANNER_MAXIMUM_BYTES = 128;
 /** The queue keeps the rest of the budget, less the console newline. */
 export const SESSION_START_RECALL_QUEUE_MAXIMUM_BYTES =
   SESSION_START_OUTPUT_MAXIMUM_BYTES - SESSION_START_UPDATE_BANNER_MAXIMUM_BYTES - 1;
-export const SESSION_START_RECALL_POINTER_LIMIT = 3;
+const SESSION_START_RECALL_POINTER_LIMIT = 3;
 const SESSION_START_PROJECT_MAXIMUM_BYTES = 64;
 const SESSION_START_RECALL_WARNING_MAXIMUM_BYTES = 200;
 const SESSION_START_UPDATE_VERSION_MAXIMUM_BYTES = 24;

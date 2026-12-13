@@ -6,7 +6,7 @@ import {renderCodeGraphAnalysis, type CodeGraphAnalysisView} from '@threadnote/g
 import {type CodeGraphAnalysisResult} from '@threadnote/graph/analysis';
 import {sanitizeCodeGraphPresentationText} from '@threadnote/graph/presentation_text';
 import type {CodeGraphAnalysisReadMetadata} from './analysis_read.js';
-import {compactMcpUtf8Text, encodedMcpBytes, utf8Prefix} from '../../../text/utf8.js';
+import {compactMcpUtf8Text, encodedMcpBytes, utf8Head} from '../../../text/utf8.js';
 
 export const MCP_CODE_GRAPH_ANALYSIS_RESPONSE_BYTES = 24 * 1_024;
 
@@ -423,7 +423,7 @@ function boundedCodeGraphMcpAnalysisText(
     `\n…\nMCP text output coverage: truncated at the ${MCP_CODE_GRAPH_ANALYSIS_RESPONSE_BYTES}-byte UTF-8 budget; ` +
     `structured projection ${projectionComplete ? 'complete' : 'bounded'}; topology ${topology}.\n`;
   const prefixBudget = MCP_CODE_GRAPH_ANALYSIS_RESPONSE_BYTES - encodedMcpBytes(truncatedFooter);
-  const text = `${Effect2.pipe(utf8Prefix(rendered, prefixBudget), EffectString.trimEnd)}${truncatedFooter}`;
+  const text = `${Effect2.pipe(utf8Head(rendered, prefixBudget), EffectString.trimEnd)}${truncatedFooter}`;
   return {
     coverage: {
       budgetBytes: MCP_CODE_GRAPH_ANALYSIS_RESPONSE_BYTES,

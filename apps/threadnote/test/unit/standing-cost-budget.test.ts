@@ -76,5 +76,15 @@ describe('standing cost budget', () => {
         },
       ]),
     ).toEqual(['codex/instruction-block[codex-cloud-personal]']);
+    expect(
+      failedPieces([
+        {
+          host: 'claude',
+          profiles: [{...profile, instructionBlock: 'Call Threadnote first.'}],
+          sessionStart: EffectString.repeat(STANDING_COST_BUDGETS.sessionStartBytes + 1)('q'),
+          tools: [],
+        },
+      ]),
+    ).toEqual(['claude/session-start']);
   });
 });

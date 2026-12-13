@@ -2,6 +2,7 @@ import {Array as EffectArray, Effect, FileSystem, Path} from 'effect';
 import * as EffectString from 'effect/String';
 import {AGENT_RESPONSE_ESTIMATED_BYTES_PER_TOKEN} from '@threadnote/protocol/agent-response';
 import {
+  type AdvertisedMcpTool,
   CLAUDE_CODE_ALWAYS_LOAD_META_KEY,
   EffectMcpServerAdapter,
   MCP_PROGRESS_HEARTBEAT_MILLISECONDS,
@@ -9,13 +10,7 @@ import {
 import {mcpServerInstructions, registerTools} from '../mcp/server/index.js';
 import {DEFAULT_MCP_TOOLSET} from '../mcp/toolset.js';
 import {CODEX_RESUME_ADDITIONAL_CONTEXT_LIMIT} from '../codex/hooks.js';
-import {
-  SESSION_START_OUTPUT_MAXIMUM_BYTES,
-  boundSessionStartOutput,
-  renderSessionStartOutput,
-  renderSessionStartRecallQueue,
-  renderSessionStartUpdateBanner,
-} from '../hooks.js';
+import {composeSessionStartOutput, renderSessionStartRecallQueue, renderSessionStartUpdateBanner} from '../hooks.js';
 import {encodedMcpBytes} from '../text/utf8.js';
 import {decode} from '../dev_skills/files.js';
 import {parseDevSkillsInventory} from '../dev_skills/manifest.js';
@@ -33,7 +28,11 @@ export const STANDING_COST_BUDGETS = {
   /** Claude Code loads tools with the always-load meta up front; every other tool stays behind ToolSearch. */
   upfrontToolBytes: 0,
   instructionBlockCharacters: 600,
-  sessionStartBytes: SESSION_START_OUTPUT_MAXIMUM_BYTES,
+  /**
+   * SessionStart-class output, measured before the hook's final byte guard. A literal on purpose, so queue growth or a
+   * raised `SESSION_START_OUTPUT_MAXIMUM_BYTES` fails here instead of being hidden by the guard.
+   */
+  sessionStartBytes: 1_024,
   serverInstructionsCharacters: 600,
   skillDescriptionCharacters: 300,
   skillDescriptionsPerHostCharacters: 1_536,
@@ -45,13 +44,6 @@ export const STANDING_COST_BUDGETS = {
 } as const;
 
 export type StandingCostHost = 'claude' | 'codex' | 'cursor';
-
-export interface StandingCostTool {
-  readonly description: string | undefined;
-  readonly inputSchema: unknown;
-  readonly meta: Readonly<Record<string, unknown>> | undefined;
-  readonly name: string;
-}
 
 export interface StandingCostSkill {
   readonly description: string;
@@ -69,14 +61,14 @@ export interface StandingCostProfile {
 
 export interface StandingCostHostPieces {
   /** The toolset while an activation challenge is pending, which adds the activation-proof tool. */
-  readonly activationPendingTools?: readonly StandingCostTool[];
+  readonly activationPendingTools?: readonly AdvertisedMcpTool[];
   readonly host: StandingCostHost;
   readonly profiles: readonly StandingCostProfile[];
   /** Worst-case Codex resume preload bytes; Codex only. */
   readonly resumeContextBytes?: number;
   /** Worst-case SessionStart-class output as the host injects it; hosts without the hook omit it. */
   readonly sessionStart?: string;
-  readonly tools: readonly StandingCostTool[];
+  readonly tools: readonly AdvertisedMcpTool[];
 }
 
 export interface StandingCostLine {
@@ -90,7 +82,7 @@ export interface StandingCostLine {
 
 const characters = (text: string) => [...text].length;
 
-export function toolsetSchemaBytes(tools: readonly StandingCostTool[]): number {
+export function toolsetSchemaBytes(tools: readonly AdvertisedMcpTool[]): number {
   return EffectArray.reduce(
     tools,
     0,
@@ -125,7 +117,7 @@ function toolLines(pieces: StandingCostHostPieces): readonly StandingCostLine[] 
       ),
     ];
   }
-  const toolset = (suffix: string, tools: readonly StandingCostTool[]) =>
+  const toolset = (suffix: string, tools: readonly AdvertisedMcpTool[]) =>
     line(
       `${host}/toolset-schema${suffix}`,
       toolsetSchemaBytes(tools),
@@ -223,9 +215,9 @@ export function formatStandingCostLine(entry: StandingCostLine): string {
 const repeat = (text: string, count: number) => EffectString.repeat(count)(text);
 
 /**
- * Worst-case SessionStart inputs, rendered through the production composition: the update banner with oversized
- * versions, then the queue with an oversized project, an oversized multi-byte warning, and pointers of many lengths.
- * Claude prints the output with a console newline; Cursor injects it through its bound as `additional_context`.
+ * Worst-case SessionStart inputs, composed by the production function before its final byte guard: the update banner
+ * with oversized versions, then the queue with an oversized project, an oversized multi-byte warning, and pointers of
+ * many lengths. Claude prints the output with a console newline; Cursor injects it as `additional_context`.
  */
 export function worstCaseSessionStartOutputs(): {readonly claude: string; readonly cursor: string} {
   const banner = renderSessionStartUpdateBanner(repeat('9', 80), repeat('9', 80));
@@ -241,12 +233,12 @@ export function worstCaseSessionStartOutputs(): {readonly claude: string; readon
       ],
       '\n',
     );
-    return renderSessionStartOutput({banner, queue: renderSessionStartRecallQueue(repeat('p', 200), recall)});
+    return composeSessionStartOutput({banner, queue: renderSessionStartRecallQueue(repeat('p', 200), recall)});
   });
   const largest = EffectArray.reduce(outputs, '', (current, output) =>
     encodedMcpBytes(output) > encodedMcpBytes(current) ? output : current,
   );
-  return {claude: `${largest}\n`, cursor: boundSessionStartOutput(largest)};
+  return {claude: `${largest}\n`, cursor: largest};
 }
 
 const PLACEHOLDER_RUNTIME_CONFIG = {
@@ -258,7 +250,7 @@ const PLACEHOLDER_RUNTIME_CONFIG = {
 } as const;
 
 /** The default toolset as `tools/list` advertises it, registered into an in-memory registry without a server. */
-export function defaultToolsetTools(activationPending = false): readonly StandingCostTool[] {
+export function defaultToolsetTools(activationPending = false): readonly AdvertisedMcpTool[] {
   const registry = new EffectMcpServerAdapter('threadnote-standing-cost', '0.0.0', '');
   registerTools(
     registry,

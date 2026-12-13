@@ -928,7 +928,7 @@ export function registerSearchTool(
         }),
         responseFormat: McpInput.literals(['dual', 'agent'], 'dual adds structured content'),
         explain: McpInput.boolean('Include reasons and warnings'),
-        threshold: McpInput.number('Relevance floor; default 0.3', {
+        threshold: McpInput.number('Relevance floor; default THREADNOTE_RECALL_THRESHOLD or 0.3', {
           minimum: 0,
           maximum: 1,
         }),
