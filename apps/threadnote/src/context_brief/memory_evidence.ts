@@ -364,7 +364,18 @@ export const retrieveContextBriefCodeLinkedMemoryEvidence = Effect.fn('contextBr
         EffectArray.findFirst(captureFailures, isUnexpectedContextBriefCodeAnchorFailure),
       );
       if (unexpected !== undefined) return yield* unexpected;
-      return unavailableContextBriefCodeLinkedMemoryEvidence(requested, 'code-anchor-resolution-unavailable');
+      // Refs outside the selected graph scope are not a resolution failure: the graph tells the user to widen it.
+      const outsideScope =
+        captureFailures.length > 0 &&
+        EffectArray.every(
+          captureFailures,
+          failure =>
+            Schema.is(MemoryCodeCitationCaptureError)(failure) && failure.failureCode === 'outside-project-graph',
+        );
+      return unavailableContextBriefCodeLinkedMemoryEvidence(
+        requested,
+        outsideScope ? 'outside-project-graph' : 'code-anchor-resolution-unavailable',
+      );
     }
     const resolvedOrdinals = EffectArray.map(resolvedAnchors, anchor => anchor.anchorOrdinal);
     const identity = yield* resolveRepositoryIdentity(callerCwd).pipe(Effect.option);

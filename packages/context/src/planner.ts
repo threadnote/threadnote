@@ -38,7 +38,7 @@ import {
   reconcileContextBriefMemoryFreshness,
 } from '@threadnote/context/memory-evidence';
 import {taskSearchQuery} from '@threadnote/graph/query/task_discovery';
-import {isCodeGraphProjectScopeDisclosure} from '@threadnote/graph/query/scope';
+import {isCodeGraphOutsideScopeWarning, isCodeGraphProjectScopeDisclosure} from '@threadnote/graph/query/scope';
 import {utf8Head} from './projection_text.js';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
@@ -306,7 +306,11 @@ export function assembleContextBriefLogicalResult(input: {
  */
 export function contextBriefGraphWarningGaps(allWarnings: readonly string[]): readonly string[] {
   // The scope disclosure of a project graph is not a query problem; the brief reports the scope as coverage.
-  const warnings = EffectArray.filter(allWarnings, warning => !isCodeGraphProjectScopeDisclosure(warning));
+  // An out-of-scope code ref has its own gap, outside-project-graph.
+  const warnings = EffectArray.filter(
+    allWarnings,
+    warning => !isCodeGraphProjectScopeDisclosure(warning) && !isCodeGraphOutsideScopeWarning(warning),
+  );
   if (warnings.length === 0) return [];
   const normalized = EffectArray.map(warnings, warning =>
     Effect.pipe(warning, EffectString.normalize('NFKC'), EffectString.toLowerCase),

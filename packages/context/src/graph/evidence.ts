@@ -12,10 +12,12 @@ import {
   isCodeGraphGitTimeout,
   isCodeGraphStoreError,
   type CodeGraphEdge,
+  type CodeGraphProjectCoverage,
   type CodeGraphQueryResult,
   type CodeGraphStatus,
 } from '@threadnote/graph/types';
 import {repositoryIdentityWords, taskSearchQuery} from '@threadnote/graph/query/task_discovery';
+import {codeGraphOutsideScopeWarning} from '@threadnote/graph/query/scope';
 import {queryCodeGraphWorksetV2, type QueryCodeGraphWorksetV2OptionsV1} from '@threadnote/graph/workset/query_v2';
 import type {CodeGraphWorksetEvidenceProjectionV2} from '@threadnote/graph/workset/evidence';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
@@ -30,6 +32,7 @@ import {
   CONTEXT_BRIEF_GRAPH_GIT_TIMEOUT_GAP,
   CONTEXT_BRIEF_GRAPH_READY_SNAPSHOT_MISSING_GAP,
   CONTEXT_BRIEF_GRAPH_WEAK_MATCH_GAP,
+  CONTEXT_BRIEF_OUTSIDE_PROJECT_GRAPH_GAP,
   CONTEXT_BRIEF_WEAK_MATCH_SCORE,
 } from '../types.js';
 import {
@@ -367,6 +370,20 @@ const retrieveReadyRepositoryGraphEvidence = Effect.fn('contextBrief.retrieveRea
           if (Result.isFailure(primary)) {
             return {complete: false as const, readFailed: true, result: undefined};
           }
+          // A path outside the selected scope is a complete answer: the scope does not cover it.
+          if (
+            request.query !== undefined &&
+            primary.success.outsideProjectGraph?.paths.includes(request.query) === true &&
+            primary.success.nodes.length === 0 &&
+            primary.success.repository.repositoryId === status.identity.repositoryId &&
+            primary.success.snapshot.id === readySnapshot.id
+          )
+            return {
+              complete: true as const,
+              outside: {path: request.query, coverage: primary.success.projectCoverage},
+              readFailed: false,
+              result: undefined,
+            };
           if (!matchesReadyGraph(primary.success, request, status, readySnapshot.id)) {
             return {complete: false as const, readFailed: false, result: undefined};
           }
@@ -431,6 +448,15 @@ const retrieveReadyRepositoryGraphEvidence = Effect.fn('contextBrief.retrieveRea
     );
     const exact = EffectArray.flatMap(outcomes, outcome => (outcome.result === undefined ? [] : [outcome.result]));
     const readFailed = EffectArray.some(outcomes, outcome => outcome.readFailed);
+    const outside = outsideProjectGraphEvidence(
+      EffectArray.flatMap(outcomes, outcome =>
+        'outside' in outcome && outcome.outside !== undefined ? [outcome.outside] : [],
+      ),
+    );
+    if (exact.length === 0 && outside !== undefined && !readFailed && EffectArray.every(outcomes, o => o.complete)) {
+      const unavailable = unavailableReadyRepositoryGraphEvidence(status, outside.gaps, outside.warnings);
+      return withSourceGapIfRequested({...unavailable, coverage: {...unavailable.coverage, complete: true}}, plan);
+    }
     if (exact.length === 0) {
       return withSourceGapIfRequested(
         unavailableReadyRepositoryGraphEvidence(
@@ -445,12 +471,20 @@ const retrieveReadyRepositoryGraphEvidence = Effect.fn('contextBrief.retrieveRea
       outcomes,
       (outcome, __effectArrayIndex) => __effectArrayIndex in outcomes && outcome.complete,
     ).length;
-    const evidence = yield* repositoryEvidenceWithSources(
+    const merged = yield* repositoryEvidenceWithSources(
       mergeContextBriefAnchoredRepositoryGraphResults(plan, exact, anchoredRequests.length - complete),
       status,
       plan,
       sourceEvidence,
     );
+    const evidence =
+      outside === undefined
+        ? merged
+        : {
+            ...merged,
+            gaps: stableGraphStrings([...merged.gaps, ...outside.gaps]),
+            warnings: stableGraphStrings([...outside.warnings, ...merged.warnings]).slice(0, 16),
+          };
     return complete === anchoredRequests.length
       ? evidence
       : {
@@ -755,6 +789,27 @@ export function budgetExhaustedContextBriefGraphEvidence(statusReady: boolean): 
         coverage: {...evidence.coverage, consideredRepositories: 1, readyRepositories: 1, states: {ready: 1}},
       }
     : evidence;
+}
+
+/** The gap and widen hint for code refs that the selected graph scope does not cover. */
+export function outsideProjectGraphEvidence(
+  outside: readonly {readonly path: string; readonly coverage: CodeGraphProjectCoverage | undefined}[],
+): {readonly gaps: readonly string[]; readonly warnings: readonly string[]} | undefined {
+  const coverage = outside[0]?.coverage;
+  if (coverage === undefined) return undefined;
+  return {
+    gaps: [CONTEXT_BRIEF_OUTSIDE_PROJECT_GRAPH_GAP],
+    warnings: [
+      compactText(
+        codeGraphOutsideScopeWarning(
+          EffectArray.map(outside, entry => entry.path),
+          coverage.project,
+          coverage.configuredRoots,
+        ),
+        240,
+      ),
+    ],
+  };
 }
 
 function unavailableReadyRepositoryGraphEvidence(

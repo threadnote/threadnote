@@ -14,6 +14,7 @@ import {
   CONTEXT_BRIEF_GRAPH_GIT_TIMEOUT_GAP,
   CONTEXT_BRIEF_GRAPH_READ_INCOMPLETE_GAPS,
   CONTEXT_BRIEF_GRAPH_WEAK_MATCH_GAP,
+  CONTEXT_BRIEF_OUTSIDE_PROJECT_GRAPH_GAP,
   CONTEXT_BRIEF_AGENT_VIEW_VERSION,
   CONTEXT_BRIEF_PROCEDURE_AGENT_VIEW_VERSION,
   CONTEXT_BRIEF_PROCEDURE_VERSION,
@@ -371,6 +372,18 @@ function projectAgentAnswer(
         : 'Verify cited source directly; use the graph only if source differs or a dependency question remains.';
     return utf8Prefix(`Resume from current handoff. ${evidence}${next}`, 192);
   }
+  const scope = brief.scope.projectCoverage?.kind === 'project' ? brief.scope.projectCoverage : undefined;
+  const widen =
+    scope === undefined
+      ? ''
+      : `graph scope ${scope.project} (roots: ${EffectArray.join(scope.configuredRoots, ', ')}); widen with \`threadnote graph scope set ${scope.project} --root <folder>\``;
+  if (
+    scope !== undefined &&
+    cards.length === 0 &&
+    brief.coverage.gaps.includes(CONTEXT_BRIEF_OUTSIDE_PROJECT_GRAPH_GAP)
+  ) {
+    return utf8Prefix(`The code ref is outside ${widen}.`, 240);
+  }
   if (brief.mode === 'explain') {
     const rationale = brief.activeHandoffs[0] ?? brief.durableDecisions[0];
     if (rationale !== undefined) {
@@ -407,6 +420,11 @@ function projectAgentAnswer(
       EffectArray.map(cards.slice(0, 2), card => `${card.path}:${card.line}`),
       '; ',
     );
+    if (scope !== undefined)
+      return contextBriefAnswerWithSourceReadSignal(
+        brief,
+        `No strong match in ${widen}. The target may be outside the scope${leads === '' ? '' : `; weak leads: ${leads}`}.`,
+      );
     return contextBriefAnswerWithSourceReadSignal(
       brief,
       `No strong match${leads === '' ? '' : `; weak path leads: ${leads}`}. Search the source for exact task terms.`,

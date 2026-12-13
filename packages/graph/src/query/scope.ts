@@ -73,6 +73,27 @@ export function codeGraphProjectScopeDisclosure(project: string): string {
   return `Results cover the selected project graph (${project}); absence does not establish repository-wide absence.`;
 }
 
+const OUTSIDE_SCOPE_WARNING_PREFIX = 'Code ref outside graph scope ';
+
+/** Names code refs that the selected scope does not cover and how to widen the scope. */
+export function codeGraphOutsideScopeWarning(
+  paths: readonly string[],
+  project: string,
+  roots: readonly string[],
+): string {
+  return `${OUTSIDE_SCOPE_WARNING_PREFIX}${project} (roots: ${Effect2.pipe(roots, EffectArray.join(', '))}): ${Effect2.pipe(paths, EffectArray.join(', '))}; ${codeGraphProjectWidenHint(project)}.`;
+}
+
+/** True for codeGraphOutsideScopeWarning, also after a consumer shortens it. */
+export function isCodeGraphOutsideScopeWarning(warning: string): boolean {
+  return Effect2.pipe(warning, EffectString.startsWith(OUTSIDE_SCOPE_WARNING_PREFIX));
+}
+
+/** The command that adds a folder to a graph scope, for messages about a target outside the scope. */
+export function codeGraphProjectWidenHint(project: string): string {
+  return `widen with \`threadnote graph scope set ${project} --root <folder>\` and \`threadnote graph index --project ${project}\`, or select a full-repository project`;
+}
+
 /** True for the warning of codeGraphProjectScopeDisclosure, also after a consumer shortens it. */
 export function isCodeGraphProjectScopeDisclosure(warning: string): boolean {
   return Effect2.pipe(warning, EffectString.startsWith('Results cover the selected project graph ('));
@@ -323,8 +344,8 @@ export function discloseCodeGraphProjectCoverage(
             state: 'outside-project-graph' as const,
             paths: outsidePaths,
             suggestedActions: [
+              `The paths are outside graph scope ${coverage.project}; ${codeGraphProjectWidenHint(coverage.project)}.`,
               'Select a project whose graph includes the requested paths.',
-              'Select a configured project with full-repository coverage.',
             ],
           },
         }),
