@@ -803,7 +803,8 @@ function planWithFreshSources(
           removes: inputs,
         },
       };
-    if (input.case.category === 'completed-handoff')
+    // A superseded release handoff has no successor.
+    if (input.case.category === 'completed-handoff' || input.case.category === 'superseded-release-handoff')
       return {
         plan: {
           ...base,
@@ -1116,6 +1117,7 @@ export const applyCorpusDecision = Effect.fn('corpusChange.apply')(function* (
   const mutationUris =
     action === 'consolidate' || action === 'propose-publication' || workflowArchive ? actionUris : [target];
   const completedHandoff = action === 'archive' && input.case.category === 'completed-handoff';
+  const releaseArchive = action === 'archive' && input.case.category === 'superseded-release-handoff';
   const preservation = input.decision.preservation;
   const gatedArchive = action === 'archive' && corpusRequiresPreservation(input.case.category);
   if (preservation !== undefined && !gatedArchive)
@@ -1267,19 +1269,22 @@ export const applyCorpusDecision = Effect.fn('corpusChange.apply')(function* (
                 scanInbound: true,
                 beforeFirstWrite,
               });
-            if (
-              action === 'archive' &&
-              input.case.category === 'superseded-release-handoff' &&
-              records.length > 0 &&
-              (yield* corpusHandoffInboundState(config, {
+            if (releaseArchive && records.length > 0) {
+              const inbound = yield* corpusHandoffInboundState(config, {
                 uri: records[0].uri,
                 memoryId: records[0].metadata.memoryId,
-              })) !== 'clear'
-            )
-              return yield* corpusChangeError(
-                'An active memory links to this handoff. Resolve the reference before archival.',
-                beforeFirstWrite,
-              );
+              });
+              if (inbound === 'linked')
+                return yield* corpusChangeError(
+                  'An active memory links to this handoff. Resolve the reference before archival.',
+                  beforeFirstWrite,
+                );
+              if (inbound === 'unavailable')
+                return yield* corpusChangeError(
+                  'The inbound reference scan is unavailable. Retry the archive later.',
+                  beforeFirstWrite,
+                );
+            }
             if (workflowArchive && records.length > 0) {
               const inbound = yield* corpusArchiveInboundState(
                 config,
@@ -1319,7 +1324,8 @@ export const applyCorpusDecision = Effect.fn('corpusChange.apply')(function* (
                 ),
               );
           }),
-        completedHandoff || workflowArchive,
+        // One checked batch reports a refusal as stale before the first write, so the run does not stay in flight.
+        completedHandoff || workflowArchive || releaseArchive,
         workflowArchive,
       );
       return {

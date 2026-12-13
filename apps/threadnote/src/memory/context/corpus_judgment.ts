@@ -316,7 +316,14 @@ export function validateCorpusDecision(
     if (edits.length && !needsEdit && decision.action !== 'propose-publication') return undefined;
     if (new Set(EffectArray.map(edits, edit => edit.selector)).size !== edits.length) return undefined;
     if (!EffectArray.every(decision.support, id => supportIds.has(id))) return undefined;
-    if (decision.action !== 'keep' && decision.action !== 'defer' && !decision.support.length) return undefined;
+    // The user's decision archives a superseded release handoff; it needs no body support.
+    if (
+      decision.action !== 'keep' &&
+      decision.action !== 'defer' &&
+      !(decision.action === 'archive' && candidate.category === 'superseded-release-handoff') &&
+      !decision.support.length
+    )
+      return undefined;
     if (
       !EffectArray.every(
         edits,

@@ -33,6 +33,7 @@ import {
   isCorpusPreservationCandidate,
 } from '../../src/memory/context/corpus_changes.js';
 import {validateCorpusDraft} from '../../src/memory/context/corpus_draft.js';
+import {validateCorpusDecision} from '../../src/memory/context/corpus_judgment.js';
 import {
   corpusChangeError,
   corpusPrivateUri,
@@ -803,6 +804,43 @@ effectIt.effect('archives a superseded record and retains the exact active succe
       memoryId: stale.memoryId,
       references: [current.uri],
     });
+  }).pipe(provide),
+);
+
+effectIt.effect('archives an unlinked superseded release handoff without a successor and refuses a linked one', () =>
+  Effect.gen(function* () {
+    const f = yield* fixture();
+    const handoff = yield* f.seed('release-4-2-gate', 'An old release gate.', {kind: 'handoff'});
+    const input = f.createInput('health', [handoff]);
+    const candidate = {...input.case, category: 'superseded-release-handoff'};
+    const decision = {
+      caseId: candidate.id,
+      evidenceRevision: revision,
+      action: 'archive' as const,
+      support: [],
+      rationale: 'The user approved the archive.',
+    };
+    expect(validateCorpusDecision(candidate, [], decision)).toEqual(decision);
+    expect(validateCorpusDecision({...candidate, category: 'completed-handoff'}, [], decision)).toBeUndefined();
+    const archived = yield* applyCorpusDecision(f.config, {...input, case: candidate, decision});
+    expect(yield* readCorpusResource(f.config, handoff.uri)).toBeUndefined();
+    expect(
+      parseMemoryDocument(archived.uris[0], (yield* readCorpusResource(f.config, archived.uris[0]))!)?.metadata,
+    ).toMatchObject({status: 'archived', memoryId: handoff.memoryId});
+    const linked = yield* f.seed('release-4-3-gate', 'Another old release gate.', {kind: 'handoff'});
+    yield* f.seed('current-plan', 'Cites the old gate.', {references: [linked.uri]});
+    const linkedInput = f.createInput('health', [linked]);
+    const linkedCase = {...linkedInput.case, id: 'case-linked', category: 'superseded-release-handoff'};
+    const refused = applyCorpusDecision(f.config, {
+      ...linkedInput,
+      case: linkedCase,
+      decision: {...decision, caseId: linkedCase.id},
+    });
+    expect(yield* Effect.flip(refused)).toMatchObject({
+      message: expect.stringContaining('links to this handoff'),
+      staleBeforeWrite: true,
+    });
+    expect(yield* readCorpusResource(f.config, linked.uri)).toContain('Another old release gate.');
   }).pipe(provide),
 );
 
