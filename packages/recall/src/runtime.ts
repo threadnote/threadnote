@@ -86,6 +86,7 @@ export interface PrepareRecallSectionsInput<R> {
   readonly closingCandidateUris?: readonly string[];
   readonly exactMatches: readonly ExactMatch[];
   readonly eligibility?: RecallEligibilityPolicy;
+  readonly feedbackProjects?: readonly string[];
   readonly feedbackQuery: string;
   readonly includeInactive: boolean;
   readonly limit: number;
@@ -473,6 +474,7 @@ const prepareRecallSectionsAttempt = Effect.fn('recall.prepareSectionsAttempt')(
       loadRecallFeedback(config.agentContextHome, {
         now,
         project: input.project,
+        ...(input.feedbackProjects === undefined ? {} : {projects: input.feedbackProjects}),
         query: input.feedbackQuery,
       }),
       readRecallIndexDataBatch(config, {

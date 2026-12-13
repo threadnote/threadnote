@@ -1241,6 +1241,7 @@ function runRecallTool(
                   closingCandidateUris: closingRead ? candidateUris : undefined,
                   eligibility,
                   exact: closingRead ? undefined : workspaceContext.exactRead,
+                  feedbackProjects: workspaceContext.feedbackProjects,
                   feedbackQuery: params.query,
                   includeInactive: params.includeArchived,
                   limit: recallLimit,

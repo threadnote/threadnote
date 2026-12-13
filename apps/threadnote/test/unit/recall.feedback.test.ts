@@ -88,6 +88,44 @@ describe('recall feedback', () => {
     expect(scores.get('threadnote://user/me/memory.md')).toBeLessThan(0.4);
   });
 
+  effectIt.effect('scores feedback recorded under any project of a scope once', () =>
+    Effect.gen(function* () {
+      const query = 'current query';
+      const queryFingerprint = yield* recallQueryFingerprint(query);
+      const otherQueryFingerprint = yield* recallQueryFingerprint('different query');
+      const event = (
+        action: RecallFeedbackEvent['action'],
+        project: string,
+        uri: string,
+        fingerprint = queryFingerprint,
+      ): RecallFeedbackEvent => ({
+        action,
+        project,
+        queryFingerprint: fingerprint,
+        rankerVersion: 'hybrid-v1',
+        timestamp: '2026-07-23T00:00:00.000Z',
+        uri,
+        version: 1,
+      });
+      const events = [
+        event('useful', 'scope', 'threadnote://user/me/useful.md'),
+        event('pin', 'scope', 'threadnote://user/me/pinned.md', otherQueryFingerprint),
+        event('useful', 'repo', 'threadnote://user/me/repo.md'),
+        event('useful', 'other', 'threadnote://user/me/other.md'),
+        event('pin', 'other', 'threadnote://user/me/other-pin.md', otherQueryFingerprint),
+      ];
+      const now = DateTime.toDate(DateTime.makeUnsafe('2026-07-23T00:00:00.000Z'));
+      const single = yield* aggregateRecallFeedback(events, {now, project: 'repo', query});
+      expect([...single.keys()]).toEqual(['threadnote://user/me/repo.md']);
+      const scores = yield* aggregateRecallFeedback(events, {now, project: 'repo', projects: ['repo', 'scope'], query});
+      expect(scores.get('threadnote://user/me/useful.md')).toBeCloseTo(0.15);
+      expect(scores.get('threadnote://user/me/pinned.md')).toBeCloseTo(0.4);
+      expect(scores.get('threadnote://user/me/repo.md')).toBeCloseTo(0.15);
+      expect(scores.has('threadnote://user/me/other.md')).toBe(false);
+      expect(scores.has('threadnote://user/me/other-pin.md')).toBe(false);
+    }),
+  );
+
   effectIt.effect('keeps unscoped ranking limited to projectless non-pin feedback', () =>
     Effect.gen(function* () {
       const query = 'current query';

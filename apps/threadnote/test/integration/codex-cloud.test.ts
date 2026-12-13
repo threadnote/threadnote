@@ -305,8 +305,11 @@ describe('Codex Cloud CLI integration', () => {
         ]);
         // Lexical recall may expire independently of the current code-citation lane.
         // The canonical read above proves the local handoff remains intact in either case.
-        if (projected.coverage.gaps.includes('memory-recall-budget-exhausted')) {
-          expect(projected.coverage.gaps).toEqual(['memory-recall-budget-exhausted']);
+        // The projection shows one leading gap, so a recall timeout can sit behind another budget gap. Decide the
+        // branch from the untrimmed memory counter: it is zero when recall timed out.
+        const recallCompleted = projected.coverage.memory.handoffCandidates > 0;
+        if (!recallCompleted) {
+          expect(projected.coverage.gaps).toEqual([expect.stringMatching(/-budget-exhausted$/u)]);
           expect(projected.evidenceState).toBe('partial');
           expect(projected.activeHandoffs).toEqual([]);
         } else {

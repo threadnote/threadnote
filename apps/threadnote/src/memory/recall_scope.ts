@@ -121,6 +121,11 @@ export const resolveRecallScope = Effect.fn('memory.resolveRecallScope')(functio
     input.pinnedUri !== undefined
       ? undefined
       : (graphScopeRepository ?? explicitProject ?? preferredManifestProject?.name ?? repoName);
+  // Feedback recorded under the scope name still applies to the repository-first ranking.
+  const feedbackProjects =
+    graphScope !== undefined && graphScopeRepository !== undefined
+      ? normalizeRecallProjectNames([graphScopeRepository, graphScope.name])
+      : undefined;
   const eligibility = deriveRecallEligibilityPolicy({
     explicitProject: memoryProject,
     originalQuery: input.query,
@@ -150,6 +155,7 @@ export const resolveRecallScope = Effect.fn('memory.resolveRecallScope')(functio
               : 'no-workspace';
   return {
     eligibility,
+    feedbackProjects,
     preferredProject,
     preferredManifestProject,
     provenance: recallScopeProvenance(eligibility, reason),
