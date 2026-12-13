@@ -22,7 +22,8 @@ import {
   withCodeGraphLocalAssociationUse,
 } from './local_provenance.js';
 import {compareCodeUnits} from './ordering.js';
-import {querySeedStrength, selectQuerySeeds} from './query/seed_selection.js';
+import {selectQuerySeeds} from './query/seed_selection.js';
+import {queryFocusFolder, queryFocusLimit, queryFocusPages, queryFocusSeedStrength} from './query/caller_focus.js';
 import {sanitizeCodeGraphPresentationText as sanitizeText} from './presentation_text.js';
 import {resolveRepositoryIdentity} from './repository.js';
 import {
@@ -1029,6 +1030,7 @@ export const traversalQuery = Effect.fn('codeGraph.traversalQuery')(function* (
   timeBudgets: CodeGraphTraversalTimeBudgets = {},
   packageName?: string,
   seedQueryCount?: number,
+  focusFolder?: string, // The caller's repository folder ranks its matches higher. Only the ordinary query passes it.
 ) {
   const traversalTimeBudgetMilliseconds = boundedInteger(
     timeBudgets.traversalMilliseconds,
@@ -1061,10 +1063,12 @@ export const traversalQuery = Effect.fn('codeGraph.traversalQuery')(function* (
         ? undefined
         : Effect2.pipe(effectOptionalString, EffectString.toLocaleLowerCase('en-US')),
   );
-  const lexicalCandidateLimit = normalizedPackageName ? Math.min(500, Math.max(200, perSeedLimit * 20)) : perSeedLimit;
+  const lexicalCandidateLimit = normalizedPackageName
+    ? Math.min(500, Math.max(200, perSeedLimit * 20))
+    : queryFocusLimit(perSeedLimit, focusFolder);
   // An ordinary query may give its last seed to documentation that its own search cut (see selectQuerySeeds).
   const docs = impact || normalizedPackageName ? undefined : perSeedLimit;
-  const lexicalCandidateGroups = impactSelector?.path
+  const searchedCandidateGroups = impactSelector?.path
     ? [yield* store.findSymbolsByPathAndName(databasePath, snapshotId, impactSelector.path, impactSelector.symbol)]
     : impactSelector && isStableCodeGraphNodeId(impactSelector.symbol)
       ? [
@@ -1076,6 +1080,7 @@ export const traversalQuery = Effect.fn('codeGraph.traversalQuery')(function* (
       : impact && seedQueries?.length
         ? yield* store.searchSymbolsByPaths(databasePath, snapshotId, requestedSeedQueries, lexicalCandidateLimit)
         : yield* store.searchSymbolsMany(databasePath, snapshotId, requestedSeedQueries, lexicalCandidateLimit, docs);
+  const lexicalCandidateGroups = queryFocusPages(searchedCandidateGroups, lexicalCandidateLimit, focusFolder);
   // The elapsed budget governs graph traversal, not an already-completed
   // lexical seed lookup that SQLite cannot interrupt. Impact keeps one
   // absolute budget across path recovery and traversal; ordinary queries get
@@ -1331,7 +1336,7 @@ export const traversalQuery = Effect.fn('codeGraph.traversalQuery')(function* (
           },
         }
       : {}),
-    ...(impact ? {} : {seedScore: querySeedStrength(seeds, query)}),
+    ...(impact ? {} : {seedScore: queryFocusSeedStrength(seeds, query, focusFolder)}),
     warnings,
   };
 });
@@ -1636,6 +1641,7 @@ const inspectReadyGraph = Effect.fn('codeGraph.inspectReadyGraph')(function* (in
               (input.options.deferProjectScopePresentation ||
                 codeGraphScopeAdmitsPath(input.projectScope?.scope, candidate)),
           );
+    const focusFolder = yield* queryFocusFolder(input.options, identity.repoRoot);
     const selected = yield* outsidePaths.length > 0 ||
     (scopedSeedQueries !== undefined && scopedSeedQueries.length === 0)
       ? Effect.succeed({nodes: [], edges: [], warnings: []})
@@ -1709,8 +1715,6 @@ const inspectReadyGraph = Effect.fn('codeGraph.inspectReadyGraph')(function* (in
                 input.options.threadnoteHome,
                 input.layout,
                 false,
-                undefined,
-                undefined,
               );
             case 'query':
               if (input.expectedReadySnapshotId !== undefined) {
@@ -1742,6 +1746,8 @@ const inspectReadyGraph = Effect.fn('codeGraph.inspectReadyGraph')(function* (in
                 undefined,
                 {},
                 input.options.packageName,
+                undefined,
+                focusFolder,
               );
           }
         })();
