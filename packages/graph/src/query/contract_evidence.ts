@@ -1,11 +1,12 @@
 import {Array as EffectArray, Effect, Option, Order, Predicate, Record as EffectRecord} from 'effect';
 import * as EffectString from 'effect/String';
+import {AGENT_RESPONSE_ESTIMATED_BYTES_PER_TOKEN} from '@threadnote/protocol/agent-response';
 import type * as ts from 'typescript/ast';
 import type {Node as TreeSitterNode} from 'web-tree-sitter';
 import {codeGraphCitationSourceKey, readCodeGraphCitationSources} from '../citation/source.js';
 import {CodeGraphEmbeddingIndex} from '../embedding.js';
 import {GO_GRAMMAR, PYTHON_GRAMMAR, RUST_GRAMMAR} from '../languages/tree_sitter_assets.js';
-import {createSourceLineIndex, type SourceLineIndex} from '../languages/source_line_index.js';
+import {createSourceLineIndex, sourcePositionAt, type SourceLineIndex} from '../languages/source_line_index.js';
 import type {CodeGraphLayout} from '../layout.js';
 import type {CodeGraphStoreShape} from '../store.js';
 import {isTestSourcePath} from '../test_source_path.js';
@@ -26,18 +27,20 @@ import {
   parseCodeGraphEndpointSelector,
 } from './selector.js';
 
-export const CODE_GRAPH_CONTRACT_DEFAULT_SITE_LIMIT = 12;
-export const CODE_GRAPH_CONTRACT_DEFAULT_TEST_LIMIT = 8;
+const SITE_LIMIT = 12;
+const TEST_LIMIT = 8;
 export const CODE_GRAPH_CONTRACT_MAXIMUM_TOKENS = 1_500;
-export const CODE_GRAPH_CONTRACT_SITE_LINE_LIMIT = 6;
-/** Estimated bytes per token, as the agent response budget counts them. */
-export const CODE_GRAPH_CONTRACT_BYTES_PER_TOKEN = 3;
-export const CODE_GRAPH_CONTRACT_TRUNCATION_MARKER = '…[truncated]';
-export const CODE_GRAPH_CONTRACT_QUALIFIED_LANGUAGES = ['typescript', 'javascript', 'python', 'go', 'rust'] as const;
-export type CodeGraphContractLanguage = (typeof CODE_GRAPH_CONTRACT_QUALIFIED_LANGUAGES)[number];
+const SITE_LINE_LIMIT = 6;
+const TRUNCATION_MARKER = '…[truncated]';
+const QUALIFIED_LANGUAGES = ['typescript', 'javascript', 'python', 'go', 'rust'] as const;
+type CodeGraphContractLanguage = (typeof QUALIFIED_LANGUAGES)[number];
 
 const TARGET_LIMIT = 200;
 const SHOWN_TARGET_LIMIT = 8;
+/** Declarations read from one file in file mode. */
+const FILE_DECLARATION_LIMIT = 500;
+/** Exact-name matches read in symbol mode. */
+const SYMBOL_MATCH_LIMIT = 20;
 const EDGE_READ_LIMIT = 5_000;
 const LINE_CHARACTER_LIMIT = 200;
 const SOURCE_BYTES_LIMIT = 16 * 1_048_576;
@@ -142,22 +145,20 @@ export type CodeGraphContractSelector =
 export interface CodeGraphContractRequest {
   readonly databasePath: string;
   readonly identity: Pick<RepositoryIdentity, 'objectFormat' | 'repoRoot'>;
-  readonly layout?: CodeGraphLayout;
+  readonly layout: CodeGraphLayout;
   /** Caller notes that the bound must include, for example a snapshot that is not HEAD. */
   readonly notes?: readonly string[];
   /** The representations that the caller returns; the token bound applies to all of them together. */
   readonly output?: 'json' | 'text' | 'text-and-json';
   readonly selector: CodeGraphContractSelector;
-  readonly siteLimit?: number;
   readonly snapshot: Pick<CodeGraphSnapshot, 'commit' | 'id'>;
   readonly store: CodeGraphContractStore;
-  readonly testLimit?: number;
-  readonly threadnoteHome?: string;
+  readonly threadnoteHome: string;
   readonly maximumTokens?: number;
 }
 
 const qualifiedLanguage = (language: string | undefined): CodeGraphContractLanguage | undefined =>
-  Option.getOrUndefined(EffectArray.findFirst(CODE_GRAPH_CONTRACT_QUALIFIED_LANGUAGES, entry => entry === language));
+  Option.getOrUndefined(EffectArray.findFirst(QUALIFIED_LANGUAGES, entry => entry === language));
 
 interface ParsedSourceFacts {
   /** Call text per requested span key. */
@@ -379,21 +380,18 @@ const parseSource = (
   return parseTreeSitterSource(language, content, spans, scanValues ? names : new Set());
 };
 
+const capLine = (line: string) =>
+  line.length > LINE_CHARACTER_LIMIT
+    ? `${EffectString.slice(0, LINE_CHARACTER_LIMIT)(line)}${TRUNCATION_MARKER}`
+    : line;
+
 function boundedSiteText(text: string): {readonly text: string; readonly truncated: boolean} {
   const lines = EffectString.split(/\r\n|\r|\n/u)(text);
-  const shown = EffectArray.map(lines.slice(0, CODE_GRAPH_CONTRACT_SITE_LINE_LIMIT), line =>
-    line.length > LINE_CHARACTER_LIMIT
-      ? `${EffectString.slice(0, LINE_CHARACTER_LIMIT)(line)}${CODE_GRAPH_CONTRACT_TRUNCATION_MARKER}`
-      : line,
-  );
+  const shown = EffectArray.map(lines.slice(0, SITE_LINE_LIMIT), capLine);
   const truncated =
-    lines.length > CODE_GRAPH_CONTRACT_SITE_LINE_LIMIT ||
-    EffectArray.some(lines, line => line.length > LINE_CHARACTER_LIMIT);
+    lines.length > SITE_LINE_LIMIT || EffectArray.some(lines, line => line.length > LINE_CHARACTER_LIMIT);
   return {
-    text: EffectArray.join(
-      lines.length > CODE_GRAPH_CONTRACT_SITE_LINE_LIMIT ? [...shown, CODE_GRAPH_CONTRACT_TRUNCATION_MARKER] : shown,
-      '\n',
-    ),
+    text: EffectArray.join(lines.length > SITE_LINE_LIMIT ? [...shown, TRUNCATION_MARKER] : shown, '\n'),
     truncated,
   };
 }
@@ -402,10 +400,7 @@ function lineText(content: string, index: SourceLineIndex, line: number): string
   const start = index.lineStarts[line - 1];
   if (start === undefined) return '';
   const next = index.lineStarts[line] ?? content.length;
-  const text = EffectString.trim(EffectString.slice(start, next)(content));
-  return text.length > LINE_CHARACTER_LIMIT
-    ? `${EffectString.slice(0, LINE_CHARACTER_LIMIT)(text)}${CODE_GRAPH_CONTRACT_TRUNCATION_MARKER}`
-    : text;
+  return capLine(EffectString.trim(EffectString.slice(start, next)(content)));
 }
 
 const edgeOrder = Order.mapInput(
@@ -420,7 +415,7 @@ const ECHO_CHARACTER_LIMIT = 200;
 const PACKAGE_MANIFEST_LIMIT = 64;
 const echo = (value: string) =>
   value.length > ECHO_CHARACTER_LIMIT
-    ? `${EffectString.slice(0, ECHO_CHARACTER_LIMIT)(value)}${CODE_GRAPH_CONTRACT_TRUNCATION_MARKER}`
+    ? `${EffectString.slice(0, ECHO_CHARACTER_LIMIT)(value)}${TRUNCATION_MARKER}`
     : value;
 const normalizeRepositoryPath = (value: string) =>
   EffectString.replace(/^\.\/+/u, '')(EffectString.replaceAll('\\', '/')(value));
@@ -451,14 +446,20 @@ const resolveTargets = Effect.fn('codeGraph.contract.resolveTargets')(function* 
       input.databasePath,
       input.snapshot.id,
       [selector.value],
-      500,
+      FILE_DECLARATION_LIMIT,
     );
     return EffectArray.filter(grouped[0] ?? [], symbol => symbol.kind !== 'module');
   }
   const parsed = parseCodeGraphEndpointSelector(selector.value);
   const exact =
     parsed.path === undefined
-      ? yield* input.store.searchSymbols(input.databasePath, input.snapshot.id, parsed.symbol, 20, 'exact-preview')
+      ? yield* input.store.searchSymbols(
+          input.databasePath,
+          input.snapshot.id,
+          parsed.symbol,
+          SYMBOL_MATCH_LIMIT,
+          'exact-preview',
+        )
       : [];
   const matches =
     exact.length > 0
@@ -469,7 +470,7 @@ const resolveTargets = Effect.fn('codeGraph.contract.resolveTargets')(function* 
 
 const vectorState = Effect.fn('codeGraph.contract.vectorState')(function* (input: CodeGraphContractRequest) {
   const embedding = yield* Effect.serviceOption(CodeGraphEmbeddingIndex);
-  if (Option.isNone(embedding) || input.layout === undefined || input.threadnoteHome === undefined) return 'absent';
+  if (Option.isNone(embedding)) return 'absent';
   const check = yield* embedding.value
     .check(input.threadnoteHome, input.layout, input.snapshot.id, {metadataOnly: true})
     .pipe(Effect.option);
@@ -582,8 +583,6 @@ const isPackageEntryTarget = Effect.fn('codeGraph.contract.packageEntry')(functi
 export const readCodeGraphContractEvidence = Effect.fn('codeGraph.contract.read')(function* (
   input: CodeGraphContractRequest,
 ) {
-  const siteLimit = Math.max(0, Math.min(100, input.siteLimit ?? CODE_GRAPH_CONTRACT_DEFAULT_SITE_LIMIT));
-  const testLimit = Math.max(0, Math.min(100, input.testLimit ?? CODE_GRAPH_CONTRACT_DEFAULT_TEST_LIMIT));
   const warnings: string[] = [];
   const selector = yield* normalizeSelector(input);
   const allTargets: readonly (CodeGraphSymbol | CodeGraphQueryNode)[] = yield* resolveTargets(input, selector);
@@ -636,8 +635,8 @@ export const readCodeGraphContractEvidence = Effect.fn('codeGraph.contract.read'
     EffectArray.filter(authoritative, edge => isCall(edge) && !isTestSourcePath(edge.evidencePath)),
   );
   const testEdges = dedupe(EffectArray.filter(authoritative, edge => isTestSourcePath(edge.evidencePath)));
-  const shownCallers = callerEdges.slice(0, siteLimit);
-  const shownTests = testEdges.slice(0, testLimit);
+  const shownCallers = callerEdges.slice(0, SITE_LIMIT);
+  const shownTests = testEdges.slice(0, TEST_LIMIT);
 
   // Value uses have no edge in any qualified extractor, so scan the files that call, import, or declare a target.
   const scanCandidates = EffectArray.sort(
@@ -744,8 +743,8 @@ export const readCodeGraphContractEvidence = Effect.fn('codeGraph.contract.read'
         ...missing(edge.evidencePath),
       };
     const range = source.facts?.calls.get(spanKey(edge.evidenceSpan)) ?? spanOffsets(source.index, edge.evidenceSpan);
-    const startLine = sourceLine(source.index, range.start);
-    const endLine = sourceLine(source.index, Math.max(range.start, range.end - 1));
+    const startLine = sourcePositionAt(source.index, range.start).line;
+    const endLine = sourcePositionAt(source.index, Math.max(range.start, range.end - 1)).line;
     const bounded = boundedSiteText(EffectString.slice(range.start, range.end)(source.content));
     return {...base, startLine, endLine, text: bounded.text, ...(bounded.truncated ? {truncated: true as const} : {})};
   });
@@ -803,27 +802,16 @@ export const readCodeGraphContractEvidence = Effect.fn('codeGraph.contract.read'
   );
 });
 
-function sourceLine(index: SourceLineIndex, offset: number): number {
-  let lower = 0;
-  let upper = index.lineStarts.length;
-  while (lower < upper) {
-    const middle = lower + ((upper - lower) >> 1);
-    if (index.lineStarts[middle] <= offset) lower = middle + 1;
-    else upper = middle;
-  }
-  return Math.max(1, lower);
-}
-
 /**
  * Drop shown entries from the end until every returned representation fits the token cap together; omitted counts
  * follow. Sites and tests go first, then shown targets, then the last warnings.
  */
-export function boundCodeGraphContractEvidence(
+function boundCodeGraphContractEvidence(
   evidence: CodeGraphContractEvidence,
   maximumTokens: number,
   output: 'json' | 'text' | 'text-and-json' = 'text',
 ): CodeGraphContractEvidence {
-  const maximumBytes = Math.max(1, maximumTokens) * CODE_GRAPH_CONTRACT_BYTES_PER_TOKEN;
+  const maximumBytes = Math.max(1, maximumTokens) * AGENT_RESPONSE_ESTIMATED_BYTES_PER_TOKEN;
   const encoder = new TextEncoder();
   const size = (value: CodeGraphContractEvidence) =>
     (output === 'json' ? 0 : encoder.encode(renderCodeGraphContractEvidence(value)).byteLength) +

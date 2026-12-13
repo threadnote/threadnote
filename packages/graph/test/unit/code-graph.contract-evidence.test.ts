@@ -17,12 +17,12 @@ import {CodeGraphEmbeddingIndex} from '@threadnote/graph/embedding';
 import {CodeGraphObservability, CodeGraphProcessActivity} from '@threadnote/graph/runtime_ports';
 import {codeGraphLayout} from '@threadnote/graph/layout';
 import {
-  CODE_GRAPH_CONTRACT_BYTES_PER_TOKEN,
   CODE_GRAPH_CONTRACT_MAXIMUM_TOKENS,
   readCodeGraphContractEvidence,
   type CodeGraphContractEvidence,
   renderCodeGraphContractEvidence,
 } from '@threadnote/graph/query/contract_evidence';
+import {AGENT_RESPONSE_ESTIMATED_BYTES_PER_TOKEN} from '@threadnote/protocol/agent-response';
 import {SystemInfo} from '@threadnote/platform/system';
 import {runCommandEffect} from '@threadnote/platform/command';
 import {citationPlatformLayer} from '../helpers/citation-platform.js';
@@ -352,13 +352,13 @@ effectIt.layer(citationPlatformLayer)(it => {
             expect(evidence.tests.omitted).toBe(40 - evidence.tests.entries.length);
             const rendered = renderCodeGraphContractEvidence(evidence);
             expect(new TextEncoder().encode(rendered).byteLength).toBeLessThanOrEqual(
-              CODE_GRAPH_CONTRACT_MAXIMUM_TOKENS * CODE_GRAPH_CONTRACT_BYTES_PER_TOKEN,
+              CODE_GRAPH_CONTRACT_MAXIMUM_TOKENS * AGENT_RESPONSE_ESTIMATED_BYTES_PER_TOKEN,
             );
             expect(rendered).toContain('Callers: 300 resolved call sites');
             expect(rendered).toContain('40 referencing sites');
             const json = yield* contract({symbol: 'restore_session', output: 'json', maximumTokens: 600});
             expect(new TextEncoder().encode(JSON.stringify(json)).byteLength).toBeLessThanOrEqual(
-              600 * CODE_GRAPH_CONTRACT_BYTES_PER_TOKEN,
+              600 * AGENT_RESPONSE_ESTIMATED_BYTES_PER_TOKEN,
             );
             expect(json.callers.omitted).toBe(300 - json.callers.sites.length);
             const long = yield* contract({
@@ -370,7 +370,7 @@ effectIt.layer(citationPlatformLayer)(it => {
             const longBytes =
               new TextEncoder().encode(renderCodeGraphContractEvidence(long)).byteLength +
               new TextEncoder().encode(JSON.stringify(long)).byteLength;
-            expect(longBytes).toBeLessThanOrEqual(800 * CODE_GRAPH_CONTRACT_BYTES_PER_TOKEN);
+            expect(longBytes).toBeLessThanOrEqual(800 * AGENT_RESPONSE_ESTIMATED_BYTES_PER_TOKEN);
             expect(long.selector.value.length).toBeLessThan(300);
             expect(long.warnings[0]).toBe('Graph snapshot is not HEAD.');
           }),
