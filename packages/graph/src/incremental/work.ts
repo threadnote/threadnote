@@ -10,7 +10,7 @@ import {CODE_GRAPH_INCREMENTAL_BASE_LIMITS, type CodeGraphIncrementalLimits} fro
 /** Base-limit aliases; the enforced limits come from the current index run. */
 export const CODE_GRAPH_INCREMENTAL_REWRITE_MAX_FILES = CODE_GRAPH_INCREMENTAL_BASE_LIMITS.rewriteFiles;
 export const CODE_GRAPH_INCREMENTAL_REWRITE_MAX_SOURCE_BYTES = CODE_GRAPH_INCREMENTAL_BASE_LIMITS.rewriteSourceBytes;
-/** Matches one governed persistent materialization transaction while retaining 8 MiB per-file batches. */
+/** For the base limits only, matches one governed persistent materialization transaction of 8 MiB per-file batches. */
 export const CODE_GRAPH_INCREMENTAL_REWRITE_MAX_FACT_BYTES = CODE_GRAPH_INCREMENTAL_BASE_LIMITS.rewriteFactBytes;
 export const CODE_GRAPH_INCREMENTAL_REWRITE_MAX_FACT_BATCHES = CODE_GRAPH_INCREMENTAL_BASE_LIMITS.rewriteFactBatches;
 export const CODE_GRAPH_INCREMENTAL_REWRITE_MAX_ROWS = CODE_GRAPH_INCREMENTAL_BASE_LIMITS.rewriteRows;

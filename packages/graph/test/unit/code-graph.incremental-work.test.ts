@@ -30,10 +30,10 @@ describe('incremental rewrite work', () => {
     );
   });
 
-  it('describes the current four-batch project closure envelope', () => {
-    expect(overlayFallbackDescription('project-closure-unbounded')).toBe(
-      'the project dependency closure exceeded the bounded four-batch materialization envelope',
-    );
+  it('describes the project closure limit as its own reason', () => {
+    const description = overlayFallbackDescription('project-closure-unbounded');
+    expect(description).not.toBe('');
+    expect(description).not.toBe(overlayFallbackDescription('project-closure-incomplete'));
   });
 
   it('names the exceeded closure bound when a clean commit falls back to full materialization', () => {

@@ -1421,7 +1421,7 @@ export function overlayFallbackDescription(reason: CodeGraphOverlayFallbackReaso
     case 'project-closure-incomplete':
       return 'the declared project dependency closure was incomplete or ambiguous';
     case 'project-closure-unbounded':
-      return 'the project dependency closure exceeded the bounded four-batch materialization envelope';
+      return 'the project dependency closure exceeded the incremental overlay limit for this repository size';
     case 'reexport-closure-unbounded':
       return 'persisted reexport provenance exceeded the bounded project-closure lookup';
     case 'resolution-surface-changed':

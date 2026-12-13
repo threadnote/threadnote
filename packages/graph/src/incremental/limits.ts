@@ -7,7 +7,7 @@ export interface CodeGraphIncrementalLimits {
   readonly closureCachedFactBytes: number;
   readonly rewriteFiles: number;
   readonly rewriteSourceBytes: number;
-  /** For the base limits this is one governed persistent materialization transaction. */
+  /** Equals one governed persistent materialization transaction for the base limits only. */
   readonly rewriteFactBytes: number;
   readonly rewriteFactBatches: number;
   readonly rewriteRows: number;
