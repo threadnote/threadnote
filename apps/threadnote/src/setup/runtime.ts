@@ -434,7 +434,7 @@ const indexGraph = Effect.fn('setup.indexGraph')(function* (
       graph === undefined
         ? `Would build a current code graph for ${projectRoot}: the full repository. ` +
             'To index only one part of a large repository, pass --graph-root <path>.'
-        : `Would build the code graph of graph scope ${graph.project}.`,
+        : `Would build the code graph of project ${graph.project}.`,
     );
     return {ownership: 'preexisting', status: 'applied'} satisfies SetupOperationOutcome;
   }

@@ -97,7 +97,7 @@ export const createSetupPlan = Effect.fn('setup.createPlan')(function* (input: S
     type: 'threadnote-setup-plan' as const,
     version: SETUP_PLAN_VERSION,
   };
-  // The graph selection is in the hash of each operation that uses it, so a changed selection reruns only those.
+  // The graph selection is in the input hash of each operation that uses it, so a changed selection reruns only those.
   return {
     ...base,
     ...(input.graph ? {graph: input.graph} : {}),

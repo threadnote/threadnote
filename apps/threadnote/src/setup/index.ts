@@ -16,7 +16,8 @@ import {SystemInfo} from '@threadnote/platform/system';
 import {getThreadnoteVersion} from '@threadnote/workspace/runtime-version';
 import {resolveRepoRoot} from '../seeding.js';
 import {resolveCodeGraphScopeRoute} from '@threadnote/graph/scope/routing';
-import {readManagerManifestProject} from '../manager/worksets.js';
+import {readManagerManifestProject, validateManagerProjectGraph} from '../manager/worksets.js';
+import {expandPath} from '@threadnote/platform/paths';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {errorMessage} from '@threadnote/platform/errors';
 import {readFileIfExists} from '../utils.js';
@@ -174,18 +175,18 @@ export const setupGraphSelection = Effect.fn('setup.graphSelection')(function* (
   const roots: string[] = [];
   for (const root of options.graphRoots ?? []) {
     const normalized = trimTrailingSlash(path.normalize(root));
-    if (
-      root.length === 0 ||
-      path.isAbsolute(root) ||
-      normalized === '.' ||
-      normalized === '..' ||
-      Effect2.pipe(normalized, EffectString.startsWith('../'))
-    )
+    if (root.length === 0 || path.isAbsolute(root) || normalized === '.')
       return yield* SetupOperationError.make({
         message: `Graph root ${root} must be a folder inside the repository, relative to ${projectRoot}.`,
       });
     roots.push(normalized);
   }
+  // The same rules as `graph scope set`, so a root that apply would refuse fails at preview.
+  if (roots.length > 0)
+    yield* Effect.try({
+      try: () => validateManagerProjectGraph({closure: 'dependencies', include: [], roots}),
+      catch: cause => SetupOperationError.make({message: `Invalid --graph-root: ${errorMessage(cause)}`}),
+    });
   const firstRoot = roots[0];
   const project =
     options.graphProject ??
@@ -204,22 +205,34 @@ export const setupGraphSelection = Effect.fn('setup.graphSelection')(function* (
     );
     return route.state === 'selected' ? ({project: route.project.name} satisfies SetupGraphSelectionV1) : undefined;
   }
-  const existing = yield* readManagerManifestProject(config, project).pipe(Effect.option);
   const fs = yield* FileSystem.FileSystem;
+  const existing = (yield* fs.exists(config.manifestPath))
+    ? yield* readManagerManifestProject(config, project).pipe(
+        Effect.asSome,
+        Effect.catchIf(
+          error => 'code' in error && error.code === 'project-not-found',
+          () => Effect.succeedNone,
+        ),
+        Effect.mapError(error => SetupOperationError.make({message: errorMessage(error)})),
+      )
+    : Option.none();
   const existingRoot =
     existing._tag === 'Some'
-      ? yield* fs.realPath(existing.value.path).pipe(Effect.orElseSucceed(() => existing.value.path))
+      ? yield* expandPath(existing.value.path).pipe(
+          Effect.flatMap(expanded => fs.realPath(expanded).pipe(Effect.orElseSucceed(() => expanded))),
+        )
       : undefined;
   if (existing._tag === 'Some' && existingRoot !== projectRoot)
     return yield* SetupOperationError.make({
       message: `Project ${existing.value.name} belongs to ${existing.value.path}. Pass --graph-project <new name>.`,
     });
   if (roots.length === 0) {
-    if (existing._tag === 'None' || existing.value.graph === undefined)
+    // A configured project without a scope names the full-repository graph.
+    if (existing._tag === 'None')
       return yield* SetupOperationError.make({
         message:
-          `No graph scope named ${project} is configured for this repository. ` +
-          'Add one with --graph-root <path>, or list projects with `threadnote project list`.',
+          `No project named ${project} is configured for this repository. ` +
+          'Add a scope with --graph-root <path>, or list projects with `threadnote project list`.',
       });
     return {project: existing.value.name} satisfies SetupGraphSelectionV1;
   }
@@ -234,7 +247,7 @@ export const setupGraphSelection = Effect.fn('setup.graphSelection')(function* (
         `Project ${existing.value.name} already exists with other roots. Pass --graph-project <name> to name the new ` +
         `scope, or --graph-project ${existing.value.name} to replace its roots.`,
     });
-  return {project, roots} satisfies SetupGraphSelectionV1;
+  return {project: existing._tag === 'Some' ? existing.value.name : project, roots} satisfies SetupGraphSelectionV1;
 });
 
 function trimTrailingSlash(value: string): string {
@@ -289,7 +302,8 @@ export const runSetupWith = Effect.fn('setup.runWith')(function* <R>(
   const workflowSetup =
     dependencies.workflowSetup === true &&
     (options.devSkills === true || options.noDevSkills === true || previousOwnsWorkflows);
-  const legacy = workflowSetup && previousActive && !previousOwnsWorkflows;
+  // The legacy path replays old operation hashes, which cannot record a graph selection.
+  const legacy = workflowSetup && previousActive && !previousOwnsWorkflows && graph === undefined;
   const selector = setupWorkflowSelector(adapter.catalog.id, scope, projectRoot);
   const identity = workflowSetup
     ? yield* workflowSetupIdentity(config, selector, receiptId, options.noDevSkills === true)

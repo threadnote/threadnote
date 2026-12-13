@@ -185,6 +185,7 @@ describe('setup contracts', () => {
             project: 'editor',
             roots: ['src/vs/editor'],
           });
+          expect((yield* Effect.flip(select({graphRoots: ['a', 'a/']})))._tag).toBe('SetupOperationError');
           expect(yield* select({graphProject: 'core', graphRoots: ['a', 'b']})).toEqual({
             project: 'core',
             roots: ['a', 'b'],
@@ -193,7 +194,7 @@ describe('setup contracts', () => {
           expect(yield* select({})).toBeUndefined();
           // A named project without roots must already be a configured scope.
           expect((yield* Effect.flip(select({graphProject: 'core'})))._tag).toBe('SetupOperationError');
-          for (const root of ['/abs', '../outside', '..', '.', ''])
+          for (const root of ['/abs', '../outside', '..', '.', '', 'a\\b'])
             expect((yield* Effect.flip(select({graphRoots: [root]})))._tag).toBe('SetupOperationError');
           // A default name never replaces the roots of an existing project.
           yield* fs.writeFileString(
@@ -201,6 +202,8 @@ describe('setup contracts', () => {
             `version: 1\nprojects:\n  - name: editor\n    path: ${repository}\n    uri: threadnote://resources/repos/editor\n    seed: []\n`,
           );
           expect((yield* Effect.flip(select({graphRoots: ['src/vs/editor']})))._tag).toBe('SetupOperationError');
+          // A named project without a scope selects the full-repository graph; the stored name wins.
+          expect(yield* select({graphProject: 'EDITOR'})).toEqual({project: 'editor'});
           expect(yield* select({graphProject: 'editor', graphRoots: ['src/vs/editor']})).toEqual({
             project: 'editor',
             roots: ['src/vs/editor'],
