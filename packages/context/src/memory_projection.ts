@@ -90,7 +90,8 @@ export function deriveContextBriefEvidenceState(input: {
     input.cards.length < input.logical.graph.cards.length ||
     input.logical.graph.continuation !== undefined ||
     (requiresContract && input.contracts.length === 0) ||
-    (requiresSource && (input.sources?.length ?? 0) === 0) ||
+    // Compact card spans are presentation only; they never make a brief sufficient.
+    (requiresSource && (input.logical.sourceDetail === true ? (input.sources?.length ?? 0) : 0) === 0) ||
     (requiresContinuation && !hasContinuation) ||
     mandatoryGap
   ) {

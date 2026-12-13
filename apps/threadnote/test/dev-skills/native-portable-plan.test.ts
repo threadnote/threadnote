@@ -224,6 +224,10 @@ describe('portable plan admission', () => {
     const reference = encodePortablePlanRef({version: 1, team: 'team', project: 'project', payloadHash: h(body)});
     expect(decodePortablePlanRef(reference).payloadHash).toBe(h(body));
     expect(() => decodePortablePlanRef(reference + 'A')).toThrow();
+    // A plan memory URI is not a portable reference; the refusal names the share route.
+    expect(() => decodePortablePlanRef('threadnote://user/u/memories/durable/projects/p/plan.md')).toThrow(
+      /workflow_task_author command share/u,
+    );
     const remoteReference = encodePortablePlanRef({
       version: 2,
       remote: teamRemote,

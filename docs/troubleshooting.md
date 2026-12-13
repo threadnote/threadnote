@@ -233,7 +233,8 @@ It shows `unknown` if the change log cannot establish that time.
 The initial model download requires HTTPS access to the manifest’s pinned repository revision and resumes after an
 interruption. Repeat installs preserve a verified existing model. A checksum mismatch deletes the invalid partial file
 and never activates it. Lexical recall remains available if native inference is temporarily unavailable, while
-`threadnote doctor` reports the missing core capability as a failure.
+`threadnote doctor` reports the missing core model and the vector index as warnings (`WARN`) with the next step
+`threadnote repair`; they do not fail doctor or setup verification.
 
 MCP semantic recall waits up to 30 seconds before falling back to deterministic lexical recall. A timed-out native
 request keeps its admission slot until it finishes, so repeated recalls cannot start overlapping semantic work.
@@ -280,9 +281,10 @@ the `threadnote graph index` command to limit the override to a graph build. `1`
 
 To prepare lexical and semantic recall immediately, run `threadnote index rebuild`. It refreshes lexical recall,
 builds the selected embedding model's vector generation in the foreground, and returns success only after both
-indexes are verified ready. Use `--model <id>` to prepare a specific embedding model. Input changes or a build failure
-return an error; rerun the command after resolving the cause. This command preserves canonical memories and existing
-worker ownership. Normal saves and repair continue to queue optional vector work in the background.
+indexes are verified ready. Use `--model <id>` to prepare a specific embedding model; a model that is not installed fails the command. When no
+model is selected, or the selected model is not installed, it prepares the lexical index only, prints a warning that
+names `threadnote repair`, and succeeds. Input changes or a build failure return an error; rerun the command after
+resolving the cause. This command preserves canonical memories and existing worker ownership. Normal saves and repair continue to queue optional vector work in the background.
 
 Re-run `threadnote repair` or `threadnote index rebuild`. The lexical and vector SQLite databases are disposable and
 rebuilt from canonical Markdown after corruption. Vector values are content-addressed, so a retry reuses every valid

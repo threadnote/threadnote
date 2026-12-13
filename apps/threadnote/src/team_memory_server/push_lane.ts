@@ -1,6 +1,6 @@
 import {Array as EffectArray, Cause, Clock, Effect, Queue, Semaphore} from 'effect';
 import type {TeamMemoryPushResult} from './metrics.js';
-import {classifyPushFailure, type Lane, type LaneDependencies, parseGitSha} from './lane.js';
+import {classifyPushFailure, type Lane, type LaneDependencies, parseGitSha, recordPushResult} from './lane.js';
 import {type LaneReconciler, wakeLane} from './reconcile.js';
 
 export {classifyPushFailure, type PushFailureClass} from './lane.js';
@@ -94,7 +94,7 @@ export function makePushLane(dependencies: LaneDependencies, reconciler: LaneRec
       )(git.run(lane.worktree, ['push', 'origin', `${target.sha}:refs/heads/${branch}`]));
       if (pushed.exitCode !== 0) return classifyPushFailure(`${pushed.stderr}\n${pushed.stdout}`);
       // The share reports the good push before any write it covers becomes `pushed`.
-      lane.lastPush = 'ok';
+      recordPushResult(lane, 'ok');
       // A lost local version that is not recorded yet must not become `pushed`; the store sync records it first.
       if (lane.storeSync?.capture === undefined) yield* markPushedLogged(lane, target.through);
       // By identity: an operator retry or a rebase may change the backlog while the push runs.
@@ -137,7 +137,7 @@ export function makePushLane(dependencies: LaneDependencies, reconciler: LaneRec
         if (branch === undefined) return;
         let outcome: TeamMemoryPushResult = yield* pushOnce(lane, branch);
         yield* metrics.sharePush(lane.share, outcome);
-        lane.lastPush = outcome;
+        recordPushResult(lane, outcome);
         if (outcome === 'ok') {
           rebases = 0;
           continue;

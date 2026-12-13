@@ -66,7 +66,6 @@ function graphEvidence(): ContextBriefGraphEvidenceV1 {
   const card = (rank: number, path: string, line: number) => ({
     id: `cbgc_${rank}`,
     rank,
-    reason: 'Indexed symbol match (0.500).',
     ref: ref(rank === 0 ? 'a' : 'b'),
     repositoryKey: 'owner/repo',
     symbol: {kind: 'method', language: 'typescript', line, name: `symbol${rank}`, path, qualifiedName: `symbol${rank}`},

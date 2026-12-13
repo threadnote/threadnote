@@ -254,7 +254,7 @@ function projectContextBriefCore(
     logical.mode === 'locate' &&
     EffectArray.some(requiredItems, item => item.lane === 'graph-card' || item.lane === 'graph-contract') &&
     logical.coverage.memory.codeAnchors === undefined &&
-    (logical.graph.sourceExcerpts?.length ?? 0) === 0;
+    (logical.sourceDetail !== true || (logical.graph.sourceExcerpts?.length ?? 0) === 0);
   const requiredKeys = new Set(EffectArray.map(requiredItems, projectionItemKey));
   const eligibleOptionalItems = EffectArray.filter(items, item => {
     const key = projectionItemKey(item);
@@ -268,7 +268,7 @@ function projectContextBriefCore(
           suppressOptionalAgentLocate
             ? EffectArray.filter(
                 eligibleOptionalItems,
-                item => item.lane === 'graph-card' || item.lane === 'lexical-hit',
+                item => item.lane === 'graph-card' || item.lane === 'source-excerpt' || item.lane === 'lexical-hit',
               )
             : eligibleOptionalItems,
           requiredItems,
@@ -792,10 +792,10 @@ function withoutLegacyCallerCwd(value: Record<string, unknown>): Record<string, 
 function validateAgentViewGraphCard(value: unknown, index: number): void {
   const label = `graph.cards[${index}]`;
   if (!Predicate.isObject(value)) throw invalid(`${label} must be an object`);
-  assertAgentViewKeys(value, ['kind', 'line', 'path', 'qualifiedName', 'reason', 'ref', 'repositoryKey'], label);
+  assertAgentViewKeys(value, ['kind', 'line', 'path', 'qualifiedName', 'ref', 'repositoryKey'], label);
   if (
     !EffectArray.every(
-      ['kind', 'path', 'qualifiedName', 'reason', 'ref', 'repositoryKey'],
+      ['kind', 'path', 'qualifiedName', 'ref', 'repositoryKey'],
       field => typeof value[field] === 'string',
     ) ||
     !nonNegativeInteger(value.line)
@@ -1885,8 +1885,8 @@ function agentSemanticOptionalProjectionItems(
   });
 }
 function agentSemanticLaneLimit(lane: ProjectionLane): number {
-  // Change sites are the main answer of a task brief: up to four graph cards.
-  if (lane === 'graph-card') return 4;
+  // Change sites are the main answer of a task brief: up to four graph cards, each with its exact source span.
+  if (lane === 'graph-card' || lane === 'source-excerpt') return 4;
   if (lane === 'durable-decision' || lane === 'lexical-hit') return 2;
   return ['handoff', 'graph-contract', 'issue', 'follow-up', 'verified-procedure'].includes(lane) ? 1 : 0;
 }

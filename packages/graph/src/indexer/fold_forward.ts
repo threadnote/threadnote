@@ -2,6 +2,7 @@ import {Array as EffectArray} from 'effect';
 import {Effect, Option} from 'effect';
 import type {CommittedBaseResult} from './types.js';
 import {planCodeGraphIncrementalFoldForwardPaths} from '../incremental/work.js';
+import {CODE_GRAPH_INCREMENTAL_BASE_LIMITS, type CodeGraphIncrementalLimits} from '../incremental/limits.js';
 import type {CodeGraphReusableCleanBase, CodeGraphReusableFoldForwardBase, CodeGraphStoreShape} from '../store.js';
 
 export function foldForwardLogicalCandidate(base: CodeGraphReusableFoldForwardBase): CodeGraphReusableCleanBase {
@@ -99,9 +100,10 @@ export function foldForwardMaterializationCounts(
   priorPaths: readonly string[],
   freshFiles: readonly {readonly path: string}[],
   deletedPaths: readonly string[] = [],
+  limits: CodeGraphIncrementalLimits = CODE_GRAPH_INCREMENTAL_BASE_LIMITS,
 ): {readonly carriedFiles: number; readonly freshStagedFiles: number; readonly stagedFiles: number} | undefined {
   const freshPaths = [...EffectArray.map(freshFiles, file => file.path), ...deletedPaths];
-  const plan = planCodeGraphIncrementalFoldForwardPaths(priorPaths, freshPaths);
+  const plan = planCodeGraphIncrementalFoldForwardPaths(priorPaths, freshPaths, limits);
   return plan
     ? {
         carriedFiles: plan.carriedPaths.length,

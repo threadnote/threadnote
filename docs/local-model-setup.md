@@ -25,7 +25,7 @@ threadnote models list
 threadnote models clear graph
 ```
 
-`models list` shows the effective graph and recall model and marks when a purpose inherits the shared choice. Selecting a purpose-specific model requires that model to be installed and verified. An unavailable explicit choice remains unavailable until you select another model or clear that purpose override; Threadnote will not silently switch models. Removing a model that is selected for a role or purpose is refused until those selections are changed. Graph vectors are stored per model; run `threadnote graph index` after changing the graph model and `threadnote index rebuild` after changing the recall model.
+`models list` shows the effective graph and recall model and marks when a purpose inherits the shared choice. Selecting a purpose-specific model requires that model to be installed and verified. An unavailable explicit choice remains unavailable until you select another model or clear that purpose override; Threadnote will not silently switch models. Removing a model that is selected for a role or purpose is refused until those selections are changed. Without an installed recall model, recall stays lexical, `threadnote doctor` warns with `threadnote repair` as the next step, and `threadnote index rebuild` prepares the lexical index only. Graph vectors are stored per model; run `threadnote graph index` after changing the graph model and `threadnote index rebuild` after changing the recall model.
 
 ## Progress and controls
 

@@ -288,7 +288,7 @@ const span = Schema.Struct({column: count, endColumn: count, endLine: count, lin
 const graphCard = Schema.Struct({
   id: shortText,
   rank: count,
-  reason: text,
+  reason: optional(text),
   ref: shortText,
   repositoryKey: shortText,
   symbol: Schema.Struct({

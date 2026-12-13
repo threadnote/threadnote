@@ -173,7 +173,10 @@ export interface Lane {
   /** The operator retry: it ends a backoff wait at once. */
   readonly retryNow: Queue.Queue<void>;
   branch: string | undefined;
+  /** The class of the last push attempt; `undefined` after `clearStalePushFailure` cleared a failure. */
   lastPush: TeamMemoryPushResult | undefined;
+  /** Why the last push failure no longer shows; a new push attempt clears it. */
+  lastPushCleared: 'backlog-empty' | undefined;
   pending: PendingCommit[];
   retrying: boolean;
   recovering: boolean;
@@ -217,6 +220,23 @@ export interface LaneDependencies {
    */
   readonly restoredPendingPath?: (share: string, path: string) => boolean;
 }
+
+/** Records the class of a push attempt. */
+export const recordPushResult = (lane: Lane, result: TeamMemoryPushResult) => {
+  lane.lastPush = result;
+  lane.lastPushCleared = undefined;
+};
+
+/**
+ * Clears a push failure when the backlog became empty without a push, for example after a rebase that dropped every
+ * local commit, or a backlog reread that found no unpushed commit. The failure then no longer applies to any commit, so
+ * the share status must not show it as current (issue #1472).
+ */
+export const clearStalePushFailure = (lane: Lane) => {
+  if (lane.pending.length > 0 || lane.lastPush === undefined || lane.lastPush === 'ok') return;
+  lane.lastPush = undefined;
+  lane.lastPushCleared = 'backlog-empty';
+};
 
 /** The version prefix of the journal digest of durable content. */
 const DIGEST_VERSION = 'sha256c1:';

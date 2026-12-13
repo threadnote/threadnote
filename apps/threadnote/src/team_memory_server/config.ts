@@ -10,6 +10,7 @@ import {
   Path,
   Predicate,
   Record as EffectRecord,
+  Ref,
   Schema,
   Semaphore,
   String as EffectString,
@@ -306,7 +307,6 @@ export const makeTeamMemoryConfigSource = Effect.fnUntraced(function* (configPat
 });
 
 export type TeamMemoryNotReadyReason =
-  | 'embedding-model-unavailable'
   | 'readiness-check-failed'
   | 'reader-starting'
   | 'share-not-registered'
@@ -321,21 +321,64 @@ export interface TeamMemoryNotReady {
   readonly reason: TeamMemoryNotReadyReason;
 }
 
+/** Bounded warning codes `/readyz` reports next to a ready answer; the server still serves while one is set. */
+export type TeamMemoryReadyWarning = 'embedding-model-unavailable';
+
+/** How long the server waits before it provisions the core embedding model again after a failure. */
+export const TEAM_MEMORY_EMBEDDING_RETRY_INTERVAL_MILLISECONDS = 60_000;
+
 /**
- * Runs the embedding model provisioning of the data home at start (R-SEMANTIC-RECALL). It returns `undefined` when the
- * model is installed and selected, else the readiness failure, so `/readyz` reports it instead of a recall that
- * silently uses only the lexical index.
+ * Runs the embedding model provisioning of the data home once at start (R-SEMANTIC-RECALL). A failure does not stop the
+ * server: recall serves lexical results, `/readyz` answers ready with a warning code, and a background fiber of the
+ * scope provisions again after each retry interval until it succeeds, then clears the warning. A retry logs its cause
+ * only when the text differs from the last logged one.
  */
-export const teamMemoryEmbeddingReadiness = <E, R>(provision: Effect.Effect<unknown, E, R>) =>
-  provision.pipe(
-    Effect.as(undefined),
-    Effect.catchCause(cause =>
-      Effect.succeed<TeamMemoryNotReady>({
-        detail: `the core embedding model could not be installed and selected: ${Cause.pretty(cause)}`,
-        reason: 'embedding-model-unavailable',
-      }),
-    ),
+export const makeTeamMemoryEmbeddingProvisioning = Effect.fnUntraced(function* <E, R>(
+  provision: Effect.Effect<unknown, E, R>,
+) {
+  const unavailable = yield* Ref.make(false);
+  const lastLogged = yield* Ref.make<string | undefined>(undefined);
+  /** The failure text of one attempt, or undefined when provisioning succeeded. */
+  const attempt = provision.pipe(
+    Effect.as<string | undefined>(undefined),
+    Effect.catchCause(cause => Effect.succeed<string | undefined>(Cause.pretty(cause))),
   );
+  const seconds = TEAM_MEMORY_EMBEDDING_RETRY_INTERVAL_MILLISECONDS / 1000;
+  const logFailure = (failure: string, prefix: string) =>
+    Effect.gen(function* () {
+      if ((yield* Ref.get(lastLogged)) === failure) return;
+      yield* Ref.set(lastLogged, failure);
+      yield* Console.error(`${prefix} (${failure}).`);
+    });
+  /** One delayed attempt; true once provisioning succeeded. */
+  const retryOnce = Effect.gen(function* () {
+    yield* Effect.sleep(TEAM_MEMORY_EMBEDDING_RETRY_INTERVAL_MILLISECONDS);
+    const failure = yield* attempt;
+    if (failure === undefined) {
+      yield* Ref.set(unavailable, false);
+      yield* Console.error(
+        'Team memory embedding model is installed and the warning is cleared; semantic results follow once the vector index for that model is built.',
+      );
+      return true;
+    }
+    yield* logFailure(failure, `Team memory still has no embedding model; the next retry is in ${seconds} s`);
+    return false;
+  });
+  const retry = Effect.repeat(retryOnce, {until: installed => installed}).pipe(Effect.asVoid);
+  const first = yield* attempt;
+  if (first !== undefined) {
+    yield* Ref.set(unavailable, true);
+    yield* logFailure(
+      first,
+      `Team memory recall has no embedding model and serves lexical results; provisioning retries every ${seconds} s. Check the model bundled in the executable and the permissions of the data home disk`,
+    );
+    yield* Effect.forkScoped(retry);
+  }
+  const warnings = Effect.map(Ref.get(unavailable), (missing): ReadonlyArray<TeamMemoryReadyWarning> =>
+    missing ? ['embedding-model-unavailable'] : [],
+  );
+  return {warnings};
+});
 
 /**
  * Checks that every configured share is registered, writable, has its local root on disk, and, with `served`, that

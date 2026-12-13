@@ -150,5 +150,5 @@ export function compactProjectedGraphContract(contract: ContextBriefGraphContrac
 }
 
 export function compactProjectedGraphCard(card: ContextBriefGraphCardV1): ContextBriefGraphCardV1 {
-  return {...card, reason: utf8Prefix(card.reason, 48)};
+  return card.reason === undefined ? card : {...card, reason: utf8Prefix(card.reason, 48)};
 }

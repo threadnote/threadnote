@@ -392,7 +392,6 @@ function graphEvidence(withSource = false): ContextBriefGraphEvidenceV1 {
       {
         id: 'cbgc_answer',
         rank: 0,
-        reason: 'Indexed symbol match (1.000).',
         ref,
         repositoryKey: 'owner/repo',
         symbol: {

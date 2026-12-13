@@ -62,15 +62,8 @@ export function fuseContextBriefLexicalGraphCards(
       () => inFile[0],
     );
     if (card === undefined) continue;
-    const terms = Option.match(
-      EffectArray.findFirst(hits, candidate => candidate.path === path),
-      {onNone: () => [], onSome: hit => hit.terms.slice(0, 2)},
-    );
     known.add(card.id);
-    added.push({
-      ...card,
-      reason: `Indexed file of a task text match${terms.length === 0 ? '' : ` (${EffectArray.join(terms, ', ')})`}.`,
-    });
+    added.push(card);
   }
   const graphRank = new Map<string, number>();
   for (const card of graph.cards) if (!graphRank.has(card.symbol.path)) graphRank.set(card.symbol.path, graphRank.size);
@@ -161,7 +154,7 @@ export function withContextBriefLiteralCallers(
       Option.orElse(() => EffectArray.findFirst(impact.cards, card => card.ref === contract.sourceRef)),
       Option.match({
         onNone: () => [],
-        onSome: card => [{...card, reason: `Direct caller of ${owner.symbol.name}.`}],
+        onSome: card => [card],
       }),
     ),
   );

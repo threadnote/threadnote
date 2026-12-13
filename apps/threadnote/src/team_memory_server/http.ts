@@ -13,6 +13,7 @@ import {
   type TeamMemoryConfigSource,
   type TeamMemoryLimits,
   type TeamMemoryNotReady,
+  type TeamMemoryReadyWarning,
 } from './config.js';
 import {
   gitTokenFileAgeSeconds,
@@ -72,6 +73,8 @@ export interface TeamMemoryHttpAppOptions {
   /** Extra readiness checks for `/readyz`, for example that every configured share is registered. */
   readonly readiness?: Effect.Effect<TeamMemoryNotReady | undefined, unknown>;
   readonly registerTools: (server: EffectMcpServerAdapter) => void;
+  /** Bounded warning codes a ready `/readyz` lists, for example that recall serves only lexical results. */
+  readonly warnings?: Effect.Effect<ReadonlyArray<TeamMemoryReadyWarning>, never>;
   readonly version: string;
   readonly writer?: Pick<TeamMemoryWriter, 'shareGauges' | 'shareStatuses' | 'stuckShareNotices'>;
   /**
@@ -232,7 +235,8 @@ export const makeTeamMemoryHttpApp = Effect.fnUntraced(function* (options: TeamM
     if (failure !== undefined) return yield* notReady(failure);
     loggedNotReady = undefined;
     const config = yield* options.configSource.current;
-    return json({shares: config.shares.length, status: 'ready'}, 200);
+    const warnings = yield* options.warnings ?? Effect.succeed([]);
+    return json({shares: config.shares.length, status: 'ready', ...(warnings.length > 0 ? {warnings} : {})}, 200);
   }).pipe(Effect.catchCause(cause => notReady({detail: Cause.pretty(cause), reason: 'readiness-check-failed'})));
 
   const maxBodySize = ByteSize.bytes(options.limits.maxRequestBodyBytes);

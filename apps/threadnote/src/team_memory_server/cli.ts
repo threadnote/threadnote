@@ -15,6 +15,7 @@ import {
   optionalString,
   requiredString,
 } from '../effect/cli/flags.js';
+import type {TeamMemoryNotReady} from './config.js';
 import type {TeamMemoryHttpApp} from './http.js';
 
 /**
@@ -47,6 +48,17 @@ export class TeamMemoryServeError extends Schema.TaggedError<TeamMemoryServeErro
   {message: Schema.String},
 ) {}
 
+/**
+ * `/readyz` readiness of the reader role: it is ready once it loaded the snapshot and the change feed. A missing
+ * embedding model is a warning, not a gate, so it does not appear here.
+ */
+export const teamMemoryReaderReadiness = (ready: () => boolean) =>
+  Effect.sync((): TeamMemoryNotReady | undefined =>
+    ready()
+      ? undefined
+      : {detail: 'the reader has not loaded the snapshot and the change feed yet', reason: 'reader-starting'},
+  );
+
 /** Serves the team memory tools over Streamable HTTP until the process stops. */
 export const runTeamMemoryServer = Effect.fn('teamMemoryServer.run')(function* (
   runtime: RuntimeConfig,
@@ -62,7 +74,7 @@ export const runTeamMemoryServer = Effect.fn('teamMemoryServer.run')(function* (
       makeTeamMemoryConfigSource,
       makeTeamMemoryOnboarding,
       TEAM_MEMORY_SHARE_ONBOARDING_INTERVAL_MILLISECONDS,
-      teamMemoryEmbeddingReadiness,
+      makeTeamMemoryEmbeddingProvisioning,
       teamMemoryScope,
       teamMemoryShareReadiness,
     },
@@ -148,10 +160,9 @@ export const runTeamMemoryServer = Effect.fn('teamMemoryServer.run')(function* (
       `Team memory object store is the local directory ${objectStoreConfig.directory}; it is for local runs and tests and does not survive the loss of this machine.`,
     );
   // Recall needs the embedding model in the data home. Provisioning installs the model bundled in the executable and
-  // selects it; it is idempotent, so each start verifies it. A failure keeps `/readyz` not ready.
-  const embedding = yield* teamMemoryEmbeddingReadiness(provisionCoreEmbedding(runtime));
-  if (embedding !== undefined)
-    yield* Console.error(`Team memory recall has no embedding model; /readyz reports not ready (${embedding.detail}).`);
+  // selects it; it is idempotent, so each start verifies it. A failure does not gate `/readyz`: recall serves lexical
+  // results, `/readyz` lists a warning code, and a background retry clears it once provisioning succeeds.
+  const embedding = yield* makeTeamMemoryEmbeddingProvisioning(provisionCoreEmbedding(runtime));
   const objectStore =
     'directory' in objectStoreConfig
       ? yield* makeLocalDirectoryObjectStore(objectStoreConfig.directory)
@@ -195,11 +206,8 @@ export const runTeamMemoryServer = Effect.fn('teamMemoryServer.run')(function* (
         reader,
         user: runtime.user,
       }),
-      readiness: Effect.sync(() =>
-        reader.ready()
-          ? embedding
-          : {detail: 'the reader has not loaded the snapshot and the change feed yet', reason: 'reader-starting'},
-      ),
+      readiness: teamMemoryReaderReadiness(reader.ready),
+      warnings: embedding.warnings,
       registerTools: server =>
         mcpServer.registerTeamMemoryTools(server, runtime, {
           label: 'Team memory',
@@ -215,12 +223,9 @@ export const runTeamMemoryServer = Effect.fn('teamMemoryServer.run')(function* (
 
   const role = yield* startTeamMemoryWriterRole({metrics, objectStore, runtime});
   const writer = role.writer;
-  const readiness =
-    embedding === undefined
-      ? Effect.flatMap(configSource.current, config => teamMemoryShareReadiness(runtime, config, writer.hasShare)).pipe(
-          Effect.provideContext(platform),
-        )
-      : Effect.succeed(embedding);
+  const readiness = Effect.flatMap(configSource.current, config =>
+    teamMemoryShareReadiness(runtime, config, writer.hasShare),
+  ).pipe(Effect.provideContext(platform));
   const app = yield* makeTeamMemoryHttpApp({
     configSource,
     instructions: TEAM_MEMORY_SERVER_INSTRUCTIONS,
@@ -230,6 +235,7 @@ export const runTeamMemoryServer = Effect.fn('teamMemoryServer.run')(function* (
     pendingRestores: role.recovery.pendingCount,
     productionLogHome: runtime.agentContextHome,
     readiness,
+    warnings: embedding.warnings,
     requestRefresh: writer.requestRefresh,
     registerTools: server =>
       mcpServer.registerTeamMemoryTools(server, runtime, {
