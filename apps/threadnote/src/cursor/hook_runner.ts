@@ -1,7 +1,7 @@
 import {Console, Effect, Path} from 'effect';
 import {captureConsole} from '../effect/console.js';
 import {SystemInfo} from '@threadnote/platform/system';
-import {readHookPayload, runPreCompactHook, runSessionStartHook} from '../hooks.js';
+import {boundSessionStartOutput, readHookPayload, runPreCompactHook, runSessionStartHook} from '../hooks.js';
 import type {CursorHookEvent} from './hooks.js';
 import type {HookRunnerOptions} from '../types.js';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
@@ -49,7 +49,9 @@ export const runCursorHookWith = Effect.fn('hooks.runCursorWith')(function* <E, 
     );
     // preCompact is observational: its response cannot inject context. Never send
     // the handoff command's human-readable output as Cursor's JSON protocol.
-    return event === 'sessionStart' && captured.output ? {additional_context: captured.output} : {};
+    return event === 'sessionStart' && captured.output
+      ? {additional_context: boundSessionStartOutput(captured.output)}
+      : {};
   }).pipe(
     Effect.timeoutOrElse({duration: '12 seconds', orElse: () => Effect.succeed({})}),
     Effect.orElseSucceed(() => ({})),
