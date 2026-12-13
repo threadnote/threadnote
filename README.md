@@ -73,7 +73,8 @@ Setup initializes the local core, repository seed, selected catalog integration 
 doctor checks, and a real source-backed Context Brief using its built-in repository-orientation task. Preview does not
 write; interrupted apply is resumable; undo is also preview-first and removes only unchanged setup-owned artifacts.
 The first apply on a medium repository (about 4,000 files) takes about 6 minutes, mostly for the first full code-graph
-build. Later runs update only changed files and take seconds.
+build. Later runs update only changed files and take seconds. In a large monorepo, configure a
+[scoped code graph](./docs/code-graph-scopes.md) before setup to index only the part you work in.
 
 Once your agent restarts, give it a normal engineering task. The installed instructions and skills make Context Brief
 and closeout part of the agent's normal lifecycle, so you do not need a special Threadnote prompt. Ask “What can I do

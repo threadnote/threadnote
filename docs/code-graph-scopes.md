@@ -1,0 +1,51 @@
+# Scoped code graphs in large monorepos
+
+In a large monorepo you usually work in one part of the repository. A scoped graph indexes only that part and the
+components it depends on. It builds faster, uses less disk, and keeps agent results in that part of the repository.
+
+## Configure a scope before setup
+
+`threadnote setup` builds the code graph for the working directory. If no scope covers that directory, setup indexes
+the full repository. To index only one part, configure the scope first, then run setup or `graph index` from a folder
+in that scope:
+
+```sh
+cd /path/to/monorepo
+threadnote graph scope set editor --root src/vs/editor
+threadnote graph scope preview editor
+threadnote graph index --project editor
+```
+
+- `--root` is a repository-relative component root. A component is a package, a tsconfig, a Bazel target or a
+  similar build unit that Threadnote discovers. Repeat `--root` to add more roots to one scope.
+- The scope also contains the components that its roots depend on (`--closure dependencies`).
+- `--include <path>` adds a path that no component covers.
+- `graph scope set` prints how many files the scope covers. When a root matches no component, it prints a warning with
+  the nearest component roots.
+- When the root is a source folder of a larger component (for example a folder in the `include` list of a tsconfig at
+  a higher level), the scope contains the source folders of that component, not every file below the tsconfig.
+
+## Select the scope
+
+Commands and agent tools select a scope from the working directory:
+
+- In a folder inside one scope root, that scope is used.
+- At the repository root, or in a folder that no scope covers, Threadnote does not guess. It lists the configured
+  scopes and asks you to select one with `--project <name>` (the MCP tools take `project`).
+- To keep a full-repository graph next to the scopes, create a project without a scope:
+  `threadnote project create <name> --path <repository>`.
+
+## Change or remove a scope
+
+- To widen a scope, run `graph scope set` again with all of its roots, then `graph index --project <name>`. Files that
+  did not change are reused.
+- `threadnote graph scope clear <name> --confirm` removes the scope and keeps the project.
+- `threadnote project delete <name> --confirm` removes the project and its scope.
+- `threadnote graph diagnostics --cwd <repository>` shows the indexed views of the repository and a clean-up command
+  for a view whose folder is missing.
+
+## Limits
+
+- Results come only from the selected scope. A symbol outside the scope is not in the graph; select or add a scope
+  that contains it.
+- Each scope has its own snapshot and its own embedding vectors. Files that two scopes share are extracted once.

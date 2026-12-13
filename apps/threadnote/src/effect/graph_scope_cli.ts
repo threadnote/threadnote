@@ -55,7 +55,15 @@ export function runCodeGraphScopeSet(
         seed: [],
         uri: `threadnote://resources/repos/${uriSegment(options.project)}`,
       });
-      yield* renderMutation(result.changed, 'created', options.project, options.json, result.warnings);
+      const coverage = yield* scopeCoverage(config, options.project);
+      yield* renderMutation(
+        result.changed,
+        'created',
+        options.project,
+        options.json,
+        [...result.warnings, ...coverage.warnings],
+        coverage.line,
+      );
       return;
     }
     const result = yield* mutateManagerManifestProject(config, {
@@ -68,7 +76,15 @@ export function runCodeGraphScopeSet(
       seed: project.value.seed,
       uri: project.value.uri,
     });
-    yield* renderMutation(result.changed, 'set', project.value.name, options.json, result.warnings);
+    const coverage = yield* scopeCoverage(config, project.value.name);
+    yield* renderMutation(
+      result.changed,
+      'set',
+      project.value.name,
+      options.json,
+      [...result.warnings, ...coverage.warnings],
+      coverage.line,
+    );
   });
 }
 
@@ -170,12 +186,42 @@ export function makeCodeGraphScopeCommand(withRuntime: CliRuntimeRunner, json: R
   );
 }
 
+/**
+ * What a saved scope covers, so the user sees its size (or an unresolved root) before an index starts. A root that
+ * names a folder inside a larger component can cover more of the repository than the folder itself.
+ */
+function scopeCoverage(config: RuntimeConfig, project: string) {
+  return previewManagerManifestProjectGraphScope(config, project).pipe(
+    Effect.map(preview => {
+      const included = preview.inventory.included.files;
+      const total = included + preview.inventory.excluded.files;
+      return {
+        line:
+          `Scope covers ${included} of ${total} file(s). Preview with \`threadnote graph scope preview ${project}\`; ` +
+          `index with \`threadnote graph index --project ${project}\`.`,
+        warnings: [] as readonly string[],
+      };
+    }),
+    Effect.catch(error =>
+      Effect.succeed({
+        line: undefined,
+        warnings: [
+          `The scope is saved but does not resolve: ${'message' in error ? String(error.message) : 'unknown error'} ` +
+            `Fix it with \`threadnote graph scope set ${project} --root <path>\` or remove it with ` +
+            `\`threadnote project delete ${project} --confirm\`.`,
+        ],
+      }),
+    ),
+  );
+}
+
 function renderMutation(
   changed: boolean,
   operation: 'set' | 'created' | 'cleared',
   project: string,
   json: boolean,
   warnings: readonly string[],
+  coverage?: string,
 ) {
   if (json) return Console.log(JSON.stringify({changed, operation, project, version: 1, warnings}));
   return Effect.gen(function* () {
@@ -188,6 +234,7 @@ function renderMutation(
             : 'Cleared graph scope for'
       } ${project}${changed ? '' : ' (no changes)'}.`,
     );
+    if (coverage !== undefined) yield* Console.log(coverage);
     if (operation === 'created') {
       yield* Console.log(`Remove this project and its scope with \`threadnote project delete ${project} --confirm\`.`);
     }

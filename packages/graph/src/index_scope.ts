@@ -240,21 +240,43 @@ export function resolveCodeGraphIndexScope(
 
   const roots = canonicalPaths(graph.roots);
   const rootsByProjectId = new Map<string, CodeGraphWorkspaceProject>();
+  const matchedAtComponentRoot = new Set<string>();
+  const matchedSourceRoots = new Map<string, string[]>();
   for (const root of roots) {
     const matches = EffectArray.filter(
       allProjects,
       (candidate, __effectArrayIndex) => __effectArrayIndex in allProjects && componentMatchesRoot(candidate, root),
     );
     if (matches.length === 0) throw unresolvedRoot(root, allProjects);
-    for (const match of matches) rootsByProjectId.set(match.id, match);
+    for (const match of matches) {
+      rootsByProjectId.set(match.id, match);
+      if (match.root === root) matchedAtComponentRoot.add(match.id);
+      else matchedSourceRoots.set(match.id, [...(matchedSourceRoots.get(match.id) ?? []), root]);
+    }
   }
   const rootProjects = [...rootsByProjectId.values()].sort(compareProjects);
   const includedProjects = forwardDependencyClosure(rootProjects, allProjects);
+  // A root that names a source root of a component (for example `vs/editor` in a tsconfig `include` list at `src/`)
+  // admits the component's source roots, not every file under the component's own folder. A source root that
+  // contains the selected one (such as the folder of an included single file) would widen it again, so it is left out.
+  const componentPrefixes = (candidate: CodeGraphWorkspaceProject): readonly string[] => {
+    const selected = matchedSourceRoots.get(candidate.id);
+    if (
+      selected === undefined ||
+      matchedAtComponentRoot.has(candidate.id) ||
+      candidate.sourceRoots.includes(candidate.root)
+    )
+      return [candidate.root, ...candidate.sourceRoots];
+    return EffectArray.filter(
+      candidate.sourceRoots,
+      sourceRoot => !EffectArray.some(selected, root => root !== sourceRoot && isPathPrefix(sourceRoot, root)),
+    );
+  };
   const admittedPrefixes = canonicalPaths([
     ...(graph.include ?? []),
-    ...EffectArray.flatMap(includedProjects, candidate => [candidate.root, ...candidate.sourceRoots]),
+    ...EffectArray.flatMap(includedProjects, componentPrefixes),
   ]);
-  const selectedRoots = EffectArray.flatMap(includedProjects, candidate => [candidate.root, ...candidate.sourceRoots]);
+  const selectedRoots = EffectArray.flatMap(includedProjects, componentPrefixes);
   const workspaceRoots = new Set(EffectArray.flatMap(includedProjects, candidate => candidate.workspaceRoots));
   const controlPaths = uniqueStrings([
     ...EffectArray.flatMap(includedProjects, candidate =>
@@ -489,10 +511,20 @@ function unresolvedRoot(
   root: string,
   projects: readonly CodeGraphWorkspaceProject[],
 ): CodeGraphIndexScopeResolutionError {
+  // Nearest candidates first: the most leading path segments shared with the requested root.
+  const shared = (candidate: string) => {
+    const left = Effect2.pipe(candidate, EffectString.split('/'));
+    const right = Effect2.pipe(root, EffectString.split('/'));
+    let count = 0;
+    while (count < left.length && count < right.length && left[count] === right[count]) count += 1;
+    return count;
+  };
   const candidates = EffectArray.filter(
     canonicalPaths(EffectArray.flatMap(projects, project => [project.root, ...project.sourceRoots])),
     candidate => candidate.length > 0,
-  ).slice(0, 5);
+  )
+    .sort((left, right) => shared(right) - shared(left) || compareCodeUnits(left, right))
+    .slice(0, 5);
   const suggestion = candidates.length === 0 ? '' : ` Candidates: ${EffectArray.join(candidates, ', ')}.`;
   return CodeGraphIndexScopeResolutionError.make({
     message: `No workspace component matches graph root "${root}".${suggestion}`,

@@ -118,6 +118,36 @@ describe('code graph index scope', () => {
     expect(scope.controlPaths).toEqual(['apps/web/tsconfig.json', 'packages/core/tsconfig.json', 'tsconfig.json']);
   });
 
+  it('admits only the source roots of a component selected by one of its source roots', () => {
+    // A tsconfig at src/ whose include list names narrower folders, next to a tsconfig that covers all of src/.
+    // `src/vs` comes from an included single file (vs/monaco.d.ts) and would contain the selected root again.
+    const monaco = {...project('monaco', 'src'), sourceRoots: ['src/vs', 'src/vs/base/common', 'src/vs/editor']};
+    const all = {...project('all', 'src'), sourceRoots: ['src']};
+    const workspace = catalog([monaco, all]);
+    const editor = resolveCodeGraphIndexScope(
+      {graph: {closure: 'dependencies', roots: ['src/vs/editor']}, uri: 'x'},
+      workspace,
+    );
+    expect(editor.rootProjectIds).toEqual(['monaco']);
+    expect(editor.admittedPrefixes).toEqual(['src/vs/base/common', 'src/vs/editor']);
+    // Selecting the component folder itself still admits the whole folder.
+    expect(
+      resolveCodeGraphIndexScope({graph: {closure: 'dependencies', roots: ['src']}, uri: 'x'}, workspace)
+        .admittedPrefixes,
+    ).toEqual(['src', 'src/vs', 'src/vs/base/common', 'src/vs/editor']);
+  });
+
+  it('lists the nearest components first when a root matches none', () => {
+    const workspace = catalog([
+      project('build', 'build'),
+      project('agent', 'build/agent'),
+      project('core', 'src/core'),
+    ]);
+    expect(() =>
+      resolveCodeGraphIndexScope({graph: {closure: 'dependencies', roots: ['src/missing']}, uri: 'x'}, workspace),
+    ).toThrow(/Candidates: src\/core, src\/core\/src, build/u);
+  });
+
   it('keeps scope identity stable across configured root order and emits a preview model', () => {
     const workspace = catalog([project('app', 'apps/app', ['core']), project('core', 'packages/core')]);
     const first = previewCodeGraphIndexScope(
