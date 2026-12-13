@@ -196,6 +196,14 @@ describe('session-start output budget', () => {
     );
   });
 
+  it('bounds an oversized queue in the printed output without breaking characters', () => {
+    const printed = renderSessionStartOutput({banner: 'banner\n', queue: repeat('中😀', 400)});
+
+    expect(utf8(printed)).toBeLessThanOrEqual(SESSION_START_OUTPUT_MAXIMUM_BYTES - 1);
+    expect(new TextDecoder('utf-8', {fatal: true}).decode(new TextEncoder().encode(printed))).toBe(printed);
+    expect(Effect.pipe(printed, EffectString.endsWith('…'))).toBe(true);
+  });
+
   it('asks for recall_context instead of read_context when no pointer fits', () => {
     const rendered = renderSessionStartRecallQueue(
       'p',

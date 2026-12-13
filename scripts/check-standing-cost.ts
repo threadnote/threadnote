@@ -13,6 +13,9 @@ const checkStandingCost = Effect.gen(function* () {
   const path = yield* Path.Path;
   const root = path.resolve(import.meta.dirname, '..');
   const lines = measureStandingCost(yield* gatherStandingCostPieces(root));
+  yield* Console.log(
+    'Standing cost per host (default coding toolset; the core toolset that --dev-skills selects is not covered):',
+  );
   for (const entry of lines) yield* Console.log(formatStandingCostLine(entry));
   const failures = EffectArray.filter(lines, entry => !entry.ok);
   if (failures.length > 0) {

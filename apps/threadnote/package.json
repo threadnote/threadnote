@@ -409,7 +409,6 @@
     "./telemetry/diagnostic": "./src/telemetry/diagnostic.ts",
     "./telemetry/operations": "./src/telemetry/operations.ts",
     "./telemetry/session": "./src/telemetry/session.ts",
-    "./text/utf8": "./src/text/utf8.ts",
     "./threadnote": "./src/threadnote.ts",
     "./trace": "./src/trace.ts",
     "./types": "./src/types.ts",

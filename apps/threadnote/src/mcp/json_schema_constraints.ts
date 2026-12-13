@@ -38,12 +38,11 @@ export function flattenJsonSchemaConstraints(value: unknown): unknown {
 }
 
 /**
- * Removes redundant bytes from an advertised tool input schema. The advertised schema may be narrower than what a
- * handler accepts, never wider, so every advertised value stays valid:
- * - a value-or-array enum union advertises only its array form; the handler still accepts a single value;
- * - a single-branch `anyOf` collapses into its branch, and the default `additionalProperties: true` is dropped;
- * - the safe-integer `maximum` (2^53-1) is dropped, because JSON numbers above it are not exact anyway. This is an
- *   accepted risk: such a value is advertised as valid and the handler refuses it.
+ * Removes redundant bytes from an advertised tool input schema. Enum unions are only narrowed: a value-or-array enum
+ * union advertises its array form, and the handler still accepts a single value. A single-branch `anyOf` collapses into
+ * its branch, and the default `additionalProperties: true` is dropped. The one deliberate widening is the dropped
+ * safe-integer `maximum` (2^53-1): JSON numbers above it are inexact anyway, so a client may send one that the handler
+ * then refuses. That is an accepted risk.
  */
 export function compactAdvertisedJsonSchema(value: unknown): unknown {
   if (EffectArray.isArray(value)) return EffectArray.map(value, compactAdvertisedJsonSchema);

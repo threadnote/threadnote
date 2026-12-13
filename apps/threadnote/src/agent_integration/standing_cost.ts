@@ -1,4 +1,4 @@
-import {Array as EffectArray, Effect, FileSystem, Path} from 'effect';
+import {Array as EffectArray, Effect, FileSystem, Path, Schema} from 'effect';
 import * as EffectString from 'effect/String';
 import {AGENT_RESPONSE_ESTIMATED_BYTES_PER_TOKEN} from '@threadnote/protocol/agent-response';
 import {
@@ -17,6 +17,8 @@ import {
   renderSessionStartUpdateBanner,
 } from '../hooks.js';
 import {encodedMcpBytes} from '../text/utf8.js';
+import {DevSkillsError} from '../dev_skills/contract.js';
+import {parseDevSkillsInventory} from '../dev_skills/manifest.js';
 import {AGENT_SKILLS, CODEX_CLOUD_PERSONAL_AGENT_SKILLS, CURSOR_CLOUD_PERSONAL_AGENT_SKILLS} from './skills.js';
 
 /**
@@ -35,12 +37,12 @@ export const STANDING_COST_BUDGETS = {
   serverInstructionsCharacters: 600,
   skillDescriptionCharacters: 300,
   skillDescriptionsPerHostCharacters: 1_536,
-  /** Codex resume preload (UserPromptSubmit, once per evidence generation), measured apart from SessionStart. */
-  codexResumeContextBytes: CODEX_RESUME_ADDITIONAL_CONTEXT_LIMIT * AGENT_RESPONSE_ESTIMATED_BYTES_PER_TOKEN,
+  /**
+   * Codex resume preload (UserPromptSubmit, once per evidence generation), measured apart from SessionStart. A literal
+   * on purpose: the measurement derives from `CODEX_RESUME_ADDITIONAL_CONTEXT_LIMIT`, so raising that limit fails here.
+   */
+  codexResumeContextBytes: 2_400,
 } as const;
-
-/** The workflow skills that `--dev-skills` adds (config/dev-skills.json). */
-const DEV_SKILLS = ['dev-spec', 'dev-plan', 'dev-cycle', 'watch-pr'] as const;
 
 export type StandingCostHost = 'claude' | 'codex' | 'cursor';
 
@@ -59,10 +61,12 @@ export interface StandingCostSkill {
 /** One installed surface; `profile` is `default`, a cloud profile, or a `+dev-skills` variant. */
 export interface StandingCostProfile {
   readonly instructionBlock?: string;
+  /** Scope note printed with the skill lines. */
+  readonly note?: string;
   readonly profile: string;
   /** MCP `initialize` instructions; a CLI-only profile installs none. */
   readonly serverInstructions?: string;
-  readonly skills?: readonly StandingCostSkill[];
+  readonly skills: readonly StandingCostSkill[];
 }
 
 export interface StandingCostHostPieces {
@@ -142,12 +146,9 @@ function toolLines(pieces: StandingCostHostPieces): readonly StandingCostLine[] 
 function profileLines(host: StandingCostHost, profile: StandingCostProfile): readonly StandingCostLine[] {
   const suffix = profile.profile === 'default' ? '' : `[${profile.profile}]`;
   const skills = profile.skills;
-  const largest =
-    skills === undefined
-      ? undefined
-      : EffectArray.reduce(skills, undefined as StandingCostSkill | undefined, (current, skill) =>
-          current === undefined || characters(skill.description) > characters(current.description) ? skill : current,
-        );
+  const largest = EffectArray.reduce(skills, undefined as StandingCostSkill | undefined, (current, skill) =>
+    current === undefined || characters(skill.description) > characters(current.description) ? skill : current,
+  );
   return [
     ...(profile.instructionBlock === undefined
       ? []
@@ -169,24 +170,20 @@ function profileLines(host: StandingCostHost, profile: StandingCostProfile): rea
             'characters',
           ),
         ]),
-    ...(skills === undefined
-      ? []
-      : [
-          line(
-            `${host}/skill-descriptions${suffix}`,
-            EffectArray.reduce(skills, 0, (total, skill) => total + characters(skill.description)),
-            STANDING_COST_BUDGETS.skillDescriptionsPerHostCharacters,
-            'characters',
-            `${skills.length} skills`,
-          ),
-          line(
-            `${host}/skill-description-max${suffix}`,
-            largest === undefined ? 0 : characters(largest.description),
-            STANDING_COST_BUDGETS.skillDescriptionCharacters,
-            'characters',
-            largest?.name,
-          ),
-        ]),
+    line(
+      `${host}/skill-descriptions${suffix}`,
+      EffectArray.reduce(skills, 0, (total, skill) => total + characters(skill.description)),
+      STANDING_COST_BUDGETS.skillDescriptionsPerHostCharacters,
+      'characters',
+      `${skills.length} skills${profile.note ? `; ${profile.note}` : ''}`,
+    ),
+    line(
+      `${host}/skill-description-max${suffix}`,
+      largest === undefined ? 0 : characters(largest.description),
+      STANDING_COST_BUDGETS.skillDescriptionCharacters,
+      'characters',
+      largest?.name,
+    ),
   ];
 }
 
@@ -290,8 +287,18 @@ export const gatherStandingCostPieces = Effect.fn('standingCost.gather')(functio
         Effect.map(content => ({description: frontmatterDescription(content), name})),
       ),
     );
-  const devSkills = yield* skills(['config'], DEV_SKILLS);
+  const devSkillsManifest = yield* read('config', 'dev-skills.json');
+  const devSkillIds = yield* Effect.try({
+    try: () => EffectArray.map(parseDevSkillsInventory(JSON.parse(devSkillsManifest)).skills, skill => skill.id),
+    catch: cause =>
+      Schema.is(DevSkillsError)(cause)
+        ? cause
+        : DevSkillsError.make({code: 'invalid-manifest', message: 'config/dev-skills.json is not valid JSON.'}),
+  });
+  const devSkills = yield* skills(['config'], devSkillIds);
+  // `--dev-skills` also selects the `core` toolset; this phase budgets only the default `coding` toolset.
   const withDevSkills = (profile: string, base: readonly StandingCostSkill[]): StandingCostProfile => ({
+    note: 'skills only; core toolset not covered',
     profile: `${profile}+dev-skills`,
     skills: [...base, ...devSkills],
   });
