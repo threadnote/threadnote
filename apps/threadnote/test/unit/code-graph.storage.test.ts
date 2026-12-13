@@ -551,7 +551,7 @@ async function storageFixture(homes: string[], checkoutId = Effect2.pipe('a', Ef
       PRAGMA journal_mode = WAL;
       CREATE TABLE schema_metadata (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);
       INSERT INTO schema_metadata (key, value) VALUES ('schema_version', '${CODE_GRAPH_SCHEMA_VERSION}');
-      CREATE TABLE snapshots (state TEXT NOT NULL);
+      CREATE TABLE snapshots (id TEXT, state TEXT NOT NULL);
       INSERT INTO snapshots (state) VALUES ('ready');
       CREATE TABLE active_snapshots (snapshot_id TEXT NOT NULL);
       INSERT INTO active_snapshots (snapshot_id) VALUES ('ready-snapshot');

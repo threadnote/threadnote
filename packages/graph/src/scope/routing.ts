@@ -235,7 +235,11 @@ export const resolveCodeGraphScopeRoute = Effect.fn('codeGraph.resolveScopeRoute
     projects: EffectArray.map(projects, project => ({name: project.name, roots: project.graph?.roots ?? []})),
     message: outsideScopes
       ? `No configured graph scope covers ${relativeCaller}. Add one with \`threadnote graph scope set <name> --root ${relativeCaller}\`, or set project (or CLI --project) to one of:\n${scopeChoices}${fullRepositoryHint}`
-      : `Graph scope is ambiguous for this cwd: ${matches.length} configured scopes match. Set project (or CLI --project) to one of:\n${scopeChoices}${fullRepositoryHint}`,
+      : `Graph scope is ambiguous for this cwd: ${matches.length} configured scopes match${
+          fullRepositoryProjects.length === 0
+            ? ''
+            : `, and ${fullRepositoryProjects.length === 1 ? 'a full-repository project covers' : `${fullRepositoryProjects.length} full-repository projects cover`} it too`
+        }. Set project (or CLI --project) to one of these ${projects.length}:\n${scopeChoices}${fullRepositoryHint}`,
   });
 });
 

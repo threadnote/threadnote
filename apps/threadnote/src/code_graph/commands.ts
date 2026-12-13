@@ -12,6 +12,8 @@ import {SystemInfo} from '@threadnote/platform/system';
 import {healAnchorsAfterWorksetPrepare} from '../memory/deferred/code_anchor_recovery.js';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {CodeGraphIndexer} from '@threadnote/graph/indexer';
+import {configuredScopeNames} from './commands/scope_names.js';
+import {codeGraphIndexVectors, graphEmbeddingModelGap} from './commands/index_vectors.js';
 import {
   formatCodeGraphCompactProgressLine,
   formatCodeGraphPurgeProgressLine,
@@ -330,7 +332,9 @@ export const runCodeGraphDiagnostics = Effect.fn('codeGraph.command.diagnostics'
           ),
   });
   yield* writeFinalCliOutput(
-    options.json ? JSON.stringify(report) : Effect2.pipe(renderCodeGraphDiagnostics(report), EffectString.trimEnd),
+    options.json
+      ? JSON.stringify(report)
+      : Effect2.pipe(renderCodeGraphDiagnostics(report, yield* configuredScopeNames(config)), EffectString.trimEnd),
   );
 });
 
@@ -920,7 +924,11 @@ export const runCodeGraphIndex = Effect.fn('codeGraph.command.index')(function* 
         threadnoteHome: config.agentContextHome,
       })
       .pipe(withInterruptionReport);
-    const vectors = codeGraphIndexVectors(vectorPolicy, summary.semantic);
+    const vectors = codeGraphIndexVectors(
+      vectorPolicy,
+      summary.semantic,
+      yield* graphEmbeddingModelGap(config, vectorPolicy, summary.semantic),
+    );
     const storage = yield* closeOutCodeGraphIndexStorage(storageCloseoutInput);
     yield* writeFinalCliOutput(JSON.stringify({type: 'code-graph-index', version: 1, ...summary, vectors, storage}));
     return;
@@ -958,7 +966,11 @@ export const runCodeGraphIndex = Effect.fn('codeGraph.command.index')(function* 
       `${summary.reusedFiles} file(s) reused.`,
   );
   if (summary.semantic !== undefined) yield* Console.log(`Semantic vectors: ${summary.semantic.state}`);
-  const vectors = codeGraphIndexVectors(vectorPolicy, summary.semantic);
+  const vectors = codeGraphIndexVectors(
+    vectorPolicy,
+    summary.semantic,
+    yield* graphEmbeddingModelGap(config, vectorPolicy, summary.semantic),
+  );
   if (vectors.nextAction !== undefined) yield* Console.log(vectors.nextAction);
   const storage = yield* closeOutCodeGraphIndexStorage(storageCloseoutInput);
   if (storage.retiredSnapshots > 0 || storage.reclaimedBytes > 0) {
@@ -977,28 +989,6 @@ export const runCodeGraphIndex = Effect.fn('codeGraph.command.index')(function* 
     );
   }
 });
-
-const pendingVectorStates: ReadonlySet<string> = new Set(['queued', 'embedding', 'deferred']);
-
-/**
- * The vector state at return and how to wait for it. Structural graph queries work as soon as the command returns;
- * embedding can continue in a background worker after it.
- */
-export function codeGraphIndexVectors(
-  policy: 'wait' | 'background' | 'off',
-  semantic: {readonly state: string} | undefined,
-): {readonly policy: 'wait' | 'background' | 'off'; readonly state: string; readonly nextAction?: string} {
-  const state = semantic?.state ?? 'not-requested';
-  return policy === 'background' && pendingVectorStates.has(state)
-    ? {
-        policy,
-        state,
-        nextAction:
-          'Structure ready: graph queries work now. Embedding continues in the background; ' +
-          'check `threadnote graph status`, or rerun with --wait-vectors to wait for vectors.',
-      }
-    : {policy, state};
-}
 
 /**
  * Compiler semantic analysis has its own setup and refusals (for example a data home on a volume that ignores
@@ -1843,7 +1833,12 @@ export const runCodeGraphCompact = Effect.fn('codeGraph.command.compact')(functi
       message: 'Repository identity does not match the requested graph target.',
     });
   }
-  const compactOptions = {dryRun: options.dryRun === true, force: options.force, temporaryDirectory};
+  const compactOptions = {
+    drainRetired: true,
+    dryRun: options.dryRun === true,
+    force: options.force,
+    temporaryDirectory,
+  };
   const summary = options.json
     ? yield* compactCodeGraphStorage(config.agentContextHome, identity.checkoutId, compactOptions).pipe(
         Effect.catchIf(Schema.is(CodeGraphCompactionSpaceError), error =>

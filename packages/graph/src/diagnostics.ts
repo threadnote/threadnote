@@ -492,8 +492,13 @@ export function codeGraphLifecycleDiagnosticIssue(
   };
 }
 
+/**
+ * Render diagnostics as text. `scopeNames` maps a view's graph-scope id to its configured project name, so a scoped
+ * view is labeled by its scope and a full-repository view of the same worktree stays distinct.
+ */
 export function renderCodeGraphDiagnostics(
   report: CodeGraphDiagnosticsReport | CodeGraphLocalDiagnosticsReport,
+  scopeNames: ReadonlyMap<string, string> = new Map(),
 ): string {
   const lines = [
     'Native code graph diagnostics',
@@ -564,7 +569,7 @@ export function renderCodeGraphDiagnostics(
     }
     for (const view of database.views) {
       lines.push(
-        `View ${Effect2.pipe(view.viewWorktreeId, EffectString.slice(-8))}: ${view.snapshot.fileCount} files · ${view.snapshot.symbolCount} symbols · ${view.snapshot.edgeCount} edges`,
+        `View ${Effect2.pipe(view.viewWorktreeId, EffectString.slice(-8))} (${codeGraphDiagnosticsScopeLabel(view.viewScopeId, scopeNames)}): ${view.snapshot.fileCount} files · ${view.snapshot.symbolCount} symbols · ${view.snapshot.edgeCount} edges`,
       );
       if ('localAssociation' in view) {
         lines.push(`Folder: ${codeGraphLocalAssociationLabel(view.localAssociation)} · ${view.localAssociation.state}`);
@@ -666,4 +671,12 @@ function formatBytes(bytes: number): string {
     unit = candidate;
   }
   return `${value >= 10 ? value.toFixed(1) : value.toFixed(2)} ${unit}`;
+}
+
+function codeGraphDiagnosticsScopeLabel(scopeId: string | undefined, scopeNames: ReadonlyMap<string, string>): string {
+  if (scopeId === undefined) return 'full repository';
+  const name = scopeNames.get(scopeId);
+  return name === undefined
+    ? `scope ${Effect2.pipe(scopeId, EffectString.slice('code-graph-scope:'.length, 'code-graph-scope:'.length + 8))}`
+    : `scope ${name}`;
 }

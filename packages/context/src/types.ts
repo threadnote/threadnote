@@ -40,6 +40,8 @@ export const CONTEXT_BRIEF_GRAPH_GIT_TIMEOUT_GAP = 'graph-git-timeout';
  * brief then says so and keeps only a few path leads, so an agent does not read unrelated cards.
  */
 export const CONTEXT_BRIEF_GRAPH_WEAK_MATCH_GAP = 'graph-weak-match';
+/** A code ref that the selected graph scope does not cover. */
+export const CONTEXT_BRIEF_OUTSIDE_PROJECT_GRAPH_GAP = 'outside-project-graph';
 export const CONTEXT_BRIEF_WEAK_MATCH_SCORE = 0.25;
 export const CONTEXT_BRIEF_WEAK_MATCH_LEADS = 2;
 /** The graph read stopped before it could search: missing evidence is then not a missing match, and a retry can help. */

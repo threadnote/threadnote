@@ -23,7 +23,7 @@ import {parseCandidateReview} from '@threadnote/memory/candidate';
 import {hasTopicMaintenanceEnrollment} from '@threadnote/memory/topic-maintenance';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import {resolveRepositoryIdentity} from '@threadnote/graph/repository';
-import {resolveWorkset} from '@threadnote/workspace/manifest';
+import {readSeedManifest, resolveWorkset} from '@threadnote/workspace/manifest';
 import {readMemoryRecordsByUri} from '../memory/index.js';
 import {captureMemoryCodeCitations, MemoryCodeCitationCaptureError} from '@threadnote/context/citation/capture';
 
@@ -65,6 +65,8 @@ type ContextBriefMemoryScopeResolution =
       readonly project?: string;
       /** False when the manifest configures no project for this checkout; undefined when unknown. */
       readonly configured?: boolean;
+      /** A selected graph scope: its name is a memory project too, next to the repository project. */
+      readonly graphScope?: string;
     }
   | {readonly kind: 'workset'; readonly projects?: readonly string[]};
 
@@ -80,13 +82,15 @@ export function contextBriefMemoryEligibilityPolicy(
   readonly repositoryCitationRequired?: true;
 } {
   if (scope.kind === 'repository') {
-    const project = scope.project ?? (resolution.kind === 'repository' ? resolution.project : undefined);
+    const graphScope = resolution.kind === 'repository' ? resolution.graphScope : undefined;
+    const project =
+      scope.project ?? (resolution.kind === 'repository' ? (resolution.project ?? graphScope) : undefined);
     const policy = deriveRecallEligibilityPolicy({
       originalQuery: query,
       ...(scope.project === undefined
         ? project === undefined
           ? {}
-          : {workspaceProject: project}
+          : {workspaceProjects: graphScope === undefined || graphScope === project ? [project] : [project, graphScope]}
         : {explicitProject: scope.project}),
     });
     return project === undefined
@@ -94,7 +98,10 @@ export function contextBriefMemoryEligibilityPolicy(
           gap: 'memory-project-scope-unavailable',
           policy: projectlessOnlyRecallEligibility(policy),
         }
-      : scope.project === undefined && resolution.kind === 'repository' && resolution.configured === false
+      : scope.project === undefined &&
+          graphScope === undefined &&
+          resolution.kind === 'repository' &&
+          resolution.configured === false
         ? {policy, repositoryCitationRequired: true}
         : {policy};
   }
@@ -120,26 +127,10 @@ export const contextBriefMemoryEligibility = Effect.fn('contextBrief.resolveMemo
   query: string,
 ) {
   if (scope.kind === 'repository') {
-    const project =
-      scope.project ??
-      (yield* resolveWorkspaceRepoName({cwd: scope.callerCwd, includeProcessCwd: false}).pipe(
-        Effect.option,
-        Effect.map(Option.getOrUndefined),
-      ));
-    const configured =
-      scope.project === undefined
-        ? Option.getOrUndefined(
-            yield* resolveConfiguredCheckoutProjects(config.manifestPath, scope.callerCwd).pipe(
-              Effect.map(projects => projects.length > 0),
-              Effect.option,
-            ),
-          )
-        : true;
-    return contextBriefMemoryEligibilityPolicy(scope, query, {
-      kind: 'repository',
-      project,
-      ...(configured === undefined ? {} : {configured}),
-    });
+    const graphScope = scope.project === undefined ? undefined : yield* graphScopeName(config, scope.project);
+    if (graphScope === undefined) return yield* repositoryMemoryEligibility(config, scope, query);
+    const {project: _graphScope, ...repositoryScope} = scope;
+    return yield* repositoryMemoryEligibility(config, repositoryScope, query, graphScope);
   }
   const resolved = yield* resolveWorkset(config.manifestPath, scope.name).pipe(Effect.option);
   const projects =
@@ -147,6 +138,50 @@ export const contextBriefMemoryEligibility = Effect.fn('contextBrief.resolveMemo
       ? EffectArray.map(resolved.value.projects, project => project.name)
       : undefined;
   return contextBriefMemoryEligibilityPolicy(scope, query, {kind: 'workset', projects});
+});
+
+/**
+ * A graph scope (a configured project with a graph block) selects a part of the repository's code graph, not a
+ * memory namespace: memories of this repository are stored under its repository project. A scope name therefore
+ * recalls the repository's memories and the memories stored under the scope name.
+ */
+const graphScopeName = Effect.fn('contextBrief.graphScopeName')(function* (config: RuntimeConfig, project: string) {
+  const named = normalizeRecallProject(project);
+  const manifest = yield* readSeedManifest(config.manifestPath).pipe(Effect.option);
+  if (manifest._tag === 'None' || manifest.value === undefined || named === undefined) return undefined;
+  const entry = EffectArray.findFirst(manifest.value.projects, entry => normalizeRecallProject(entry.name) === named);
+  return Option.isSome(entry) && entry.value.graph !== undefined ? entry.value.name : undefined;
+});
+
+type RepositoryScope = Extract<ContextBriefScopeV1, {readonly kind: 'repository'}>;
+
+const repositoryMemoryEligibility = Effect.fn('contextBrief.repositoryMemoryEligibility')(function* (
+  config: RuntimeConfig,
+  scope: RepositoryScope,
+  query: string,
+  graphScope?: string,
+) {
+  const project =
+    scope.project ??
+    (yield* resolveWorkspaceRepoName({cwd: scope.callerCwd, includeProcessCwd: false}).pipe(
+      Effect.option,
+      Effect.map(Option.getOrUndefined),
+    ));
+  const configured =
+    scope.project === undefined
+      ? Option.getOrUndefined(
+          yield* resolveConfiguredCheckoutProjects(config.manifestPath, scope.callerCwd).pipe(
+            Effect.map(projects => projects.length > 0),
+            Effect.option,
+          ),
+        )
+      : true;
+  return contextBriefMemoryEligibilityPolicy(scope, query, {
+    kind: 'repository',
+    project,
+    ...(configured === undefined ? {} : {configured}),
+    ...(graphScope === undefined ? {} : {graphScope}),
+  });
 });
 
 /**
@@ -364,7 +399,18 @@ export const retrieveContextBriefCodeLinkedMemoryEvidence = Effect.fn('contextBr
         EffectArray.findFirst(captureFailures, isUnexpectedContextBriefCodeAnchorFailure),
       );
       if (unexpected !== undefined) return yield* unexpected;
-      return unavailableContextBriefCodeLinkedMemoryEvidence(requested, 'code-anchor-resolution-unavailable');
+      // Refs outside the selected graph scope are not a resolution failure: the graph tells the user to widen it.
+      const outsideScope =
+        captureFailures.length > 0 &&
+        EffectArray.every(
+          captureFailures,
+          failure =>
+            Schema.is(MemoryCodeCitationCaptureError)(failure) && failure.failureCode === 'outside-project-graph',
+        );
+      return unavailableContextBriefCodeLinkedMemoryEvidence(
+        requested,
+        outsideScope ? 'outside-project-graph' : 'code-anchor-resolution-unavailable',
+      );
     }
     const resolvedOrdinals = EffectArray.map(resolvedAnchors, anchor => anchor.anchorOrdinal);
     const identity = yield* resolveRepositoryIdentity(callerCwd).pipe(Effect.option);
