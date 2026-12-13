@@ -98,7 +98,10 @@ export function contextBriefMemoryEligibilityPolicy(
           gap: 'memory-project-scope-unavailable',
           policy: projectlessOnlyRecallEligibility(policy),
         }
-      : scope.project === undefined && resolution.kind === 'repository' && resolution.configured === false
+      : scope.project === undefined &&
+          graphScope === undefined &&
+          resolution.kind === 'repository' &&
+          resolution.configured === false
         ? {policy, repositoryCitationRequired: true}
         : {policy};
   }

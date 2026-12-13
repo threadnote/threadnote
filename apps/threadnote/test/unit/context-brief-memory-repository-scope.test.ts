@@ -42,9 +42,22 @@ describe('context brief memory repository scope', () => {
           `    graph:\n      closure: dependencies\n      include: []\n      roots: [src/vs/editor]\n`,
       );
       // A checkout whose repository project resolves to `vscode`.
+      // A named graph scope vouches for the checkout: no repository citation is required, even outside Git.
+      expect(
+        contextBriefMemoryEligibilityPolicy({callerCwd: repository, kind: 'repository'}, 'limit editor tabs', {
+          kind: 'repository',
+          configured: false,
+          graphScope: 'editor',
+        }).repositoryCitationRequired,
+      ).toBeUndefined();
       yield* Effect.sync(() => {
-        Bun.spawnSync(['git', 'init', '-q', repository]);
-        Bun.spawnSync(['git', '-C', repository, 'remote', 'add', 'origin', 'https://example.com/acme/vscode.git']);
+        for (const command of [
+          ['git', 'init', '-q', repository],
+          ['git', '-C', repository, 'remote', 'add', 'origin', 'https://example.com/acme/vscode.git'],
+        ]) {
+          const result = Bun.spawnSync(command);
+          if (result.exitCode !== 0) throw new Error(`git ${command[1]} failed: ${result.stderr.toString()}`);
+        }
       });
       const scope = {callerCwd: repository, kind: 'repository'} as const;
       const projects = (project?: string) =>
