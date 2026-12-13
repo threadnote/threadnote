@@ -10,6 +10,7 @@ import {
   type AgentSurfaceReceipt,
 } from '../agent_integration/registry.js';
 import {runCodeGraphIndex} from '../code_graph/commands.js';
+import {runCodeGraphScopeSet} from '../effect/graph_scope_cli.js';
 import {worktreeBuildRequestState} from '@threadnote/graph/inventory';
 import {resolveRepositoryIdentity} from '@threadnote/graph/repository';
 import {compileSetupSourceVerificationBrief} from '../context_brief/index.js';
@@ -37,6 +38,7 @@ import {
   type SetupOperationKind,
   type SetupReceiptOperationV1,
   type SetupReceiptVerificationV1,
+  type SetupGraphSelectionV1,
 } from './contract.js';
 import type {SetupOperationOutcome, SetupOrchestratorDependencies} from './index.js';
 import * as EffectString from 'effect/String';
@@ -59,14 +61,14 @@ type ProductionSetupServices =
 
 export const productionSetupDependencies: SetupOrchestratorDependencies<ProductionSetupServices> = {
   workflowSetup: true,
-  contextBrief: (config, projectRoot, task) => verifyContextBrief(config, projectRoot, task),
+  contextBrief: (config, projectRoot, task, graph) => verifyContextBrief(config, projectRoot, task, graph),
   doctor: config => verifyDoctor(config),
   ensureCore: (config, apply) => ensureCore(config, apply),
   ensureHooks: (config, adapter, apply) => ensureHooks(config, adapter, apply),
-  ensureManifest: (config, projectRoot, apply) => ensureManifest(config, projectRoot, apply),
+  ensureManifest: (config, projectRoot, apply, graph) => ensureManifest(config, projectRoot, apply, graph),
   ensureSurface: (config, adapter, projectRoot, apply, scope) =>
     ensureSurface(config, adapter, projectRoot, apply, scope),
-  indexGraph: (config, projectRoot, apply) => indexGraph(config, projectRoot, apply),
+  indexGraph: (config, projectRoot, apply, graph) => indexGraph(config, projectRoot, apply, graph),
   inspectReversible: (config, adapter, projectRoot, kind, scope) =>
     inspectReversible(config, adapter, projectRoot, kind, scope),
   removeHooks: (config, adapter, operation) => removeHooks(config, adapter, operation),
@@ -157,6 +159,7 @@ const ensureManifest = Effect.fn('setup.ensureManifest')(function* (
   config: RuntimeConfig,
   projectRoot: string,
   apply: boolean,
+  graph?: SetupGraphSelectionV1,
 ) {
   const beforeHash = yield* fileHash(config.manifestPath);
   yield* runInitManifest(config, {
@@ -165,6 +168,23 @@ const ensureManifest = Effect.fn('setup.ensureManifest')(function* (
     repo: [projectRoot],
     setupLockHeld: apply,
   });
+  // The scope is part of the manifest, so the manifest step owns it and its hash covers it.
+  if (graph?.roots !== undefined) {
+    if (!apply)
+      yield* Console.log(
+        `Would save graph scope ${graph.project} (roots: ${EffectArray.join(graph.roots, ', ')}) ` +
+          'and build its code graph instead of the full repository.',
+      );
+    else
+      yield* runCodeGraphScopeSet(config, {
+        closure: 'dependencies',
+        include: [],
+        json: false,
+        path: projectRoot,
+        project: graph.project,
+        roots: graph.roots,
+      });
+  }
   const afterHash = apply ? yield* fileHash(config.manifestPath) : undefined;
   return operationOutcome(
     beforeHash === undefined ? 'setup-created' : 'preexisting',
@@ -407,12 +427,22 @@ const indexGraph = Effect.fn('setup.indexGraph')(function* (
   config: RuntimeConfig,
   projectRoot: string,
   apply: boolean,
+  graph?: SetupGraphSelectionV1,
 ) {
   if (!apply) {
-    yield* Console.log(`Would build a current code graph for ${projectRoot}.`);
+    yield* Console.log(
+      graph === undefined
+        ? `Would build a current code graph for ${projectRoot}: the full repository. ` +
+            'To index only one part of a large repository, pass --graph-root <path>.'
+        : `Would build the code graph of project ${graph.project}.`,
+    );
     return {ownership: 'preexisting', status: 'applied'} satisfies SetupOperationOutcome;
   }
-  yield* runCodeGraphIndex(config, {cwd: projectRoot, noVectors: true});
+  yield* runCodeGraphIndex(config, {
+    cwd: projectRoot,
+    noVectors: true,
+    ...(graph === undefined ? {} : {project: graph.project}),
+  });
   return {ownership: 'preexisting', status: 'applied'} satisfies SetupOperationOutcome;
 });
 
@@ -534,13 +564,15 @@ const verifyContextBrief = Effect.fn('setup.verifyContextBrief')(function* (
   config: RuntimeConfig,
   projectRoot: string,
   task: string,
+  graph?: SetupGraphSelectionV1,
 ) {
   return yield* verifySetupSourceVerificationWith(
     {
       compileFinal: request => compileSetupSourceVerificationBrief(config, request),
       graphLocator: request => retrieveContextBriefGraphEvidence(config, planContextBrief(request).graph),
       guidanceAnchor: setupGuidanceAnchor,
-      resolveProject: resolveRepoName,
+      // A named graph project selects the scoped graph that setup built; the brief only verifies source evidence.
+      resolveProject: root => (graph === undefined ? resolveRepoName(root) : Effect.succeed(graph.project)),
       sourceHash: setupRepositorySourceHash,
     },
     projectRoot,

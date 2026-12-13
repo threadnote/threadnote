@@ -35,7 +35,16 @@ export interface SetupPlanOperationV1 {
   readonly reversible: boolean;
 }
 
+/** The scoped code graph that setup builds instead of the full repository. */
+export interface SetupGraphSelectionV1 {
+  /** Configured graph project to index. */
+  readonly project: string;
+  /** Repository-relative roots that setup saves as the scope of `project` before it indexes. */
+  readonly roots?: readonly string[];
+}
+
 export interface SetupPlanV1 {
+  readonly graph?: SetupGraphSelectionV1;
   readonly workflows?: {readonly bundleDigest: string; readonly disabled: boolean};
   readonly adapterContractHash: string;
   readonly manifestPath: string;

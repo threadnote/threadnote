@@ -58,6 +58,9 @@ export const CONTEXT_BRIEF_LEXICAL_CONFIG_PATHSPECS: readonly string[] = [
 const PATH_CLASS_ORDER = {documentation: 2, implementation: 0, test: 1} as const;
 
 const CONFIG_FILE = /\.(?:xml|json|jsonc|properties|ya?ml|toml|gradle|gradle\.kts)$/iu;
+/** Language grammars, minified bundles, source maps and test snapshots: a text match there is data, not a change site. */
+const DATA_FILE =
+  /\.(?:tmLanguage(?:\.json|\.ya?ml)?|tmGrammar\.json|tmTheme|tmPreferences|sublime-syntax|min\.js|min\.css|map|snap)$/iu;
 
 /**
  * Words that occur in a large part of any repository. A pattern made only of them is weak, so it ranks last.
@@ -210,11 +213,14 @@ export function parseContextBriefLexicalGrepOutput(stdout: string): readonly Con
  * a file with many matches of common words only. Ties prefer the file whose one matched text joins the most task
  * words (`trimTrailingWhitespace` over separate `trailingWhitespace` and `trimWhitespace`), then more and rarer
  * matched texts, then registration and configuration files, then the path. Each hit names the line that covers
- * the most task words. `words` are the explicit identifiers and content words of the task, in lower case.
+ * the most task words. `words` are the explicit identifiers and content words of the task, in lower case, and
+ * `explicit` are the identifiers among them. A hit outside a data file anchors the task when one matched text holds an
+ * explicit identifier or joins three or more task words; two joined words (`SandboxBlock`) can be chance.
  */
 export function rankContextBriefLexicalHits(
   matches: readonly ContextBriefLexicalMatch[],
   words: readonly string[],
+  explicit: readonly string[] = [],
   maximumHits: number = CONTEXT_BRIEF_LEXICAL_MAXIMUM_HITS,
 ): readonly ContextBriefLexicalHitV1[] {
   const covered = new Map<string, readonly string[]>();
@@ -271,9 +277,22 @@ export function rankContextBriefLexicalHits(
       }
     }
     const terms = [...file.terms.entries()].sort(([left], [right]) => rarity(right) - rarity(left));
+    const data = DATA_FILE.test(path);
     const lowerPath = EffectString.toLowerCase(path);
     return {
       config: CONFIG_FILE.test(path),
+      data,
+      anchored:
+        !data &&
+        EffectArray.some([...file.terms.keys()], key => {
+          const found = wordsOf(key);
+          // A word inside another matched word (`box` in `sandbox`) adds nothing to the join.
+          const joined = EffectArray.filter(
+            found,
+            word => !EffectArray.some(found, other => other !== word && EffectString.includes(word)(other)),
+          );
+          return joined.length >= 3 || EffectArray.some(found, word => explicit.includes(word));
+        }),
       coverage: coverage(file.terms.keys()),
       pathClass: PATH_CLASS_ORDER[codeGraphSymbolPathClass(path)],
       pathWords: EffectArray.filter(words, word => EffectString.includes(word)(lowerPath)).length,
@@ -285,6 +304,7 @@ export function rankContextBriefLexicalHits(
     };
   }).sort(
     (left, right) =>
+      Number(left.data) - Number(right.data) ||
       right.coverage - left.coverage ||
       right.joined - left.joined ||
       right.terms.length - left.terms.length ||
@@ -301,6 +321,7 @@ export function rankContextBriefLexicalHits(
     path: hit.path,
     rank,
     terms: hit.terms.slice(0, CONTEXT_BRIEF_LEXICAL_MAXIMUM_TERMS),
+    ...(hit.anchored ? {anchored: true} : {}),
   }));
 }
 
@@ -484,6 +505,6 @@ export const readContextBriefLexicalEvidence = Effect.fn('contextBrief.lexicalEv
   ];
   return {
     gaps,
-    hits: rankContextBriefLexicalHits(matches, [...explicit, ...words]),
+    hits: rankContextBriefLexicalHits(matches, [...explicit, ...words], explicit),
   } satisfies ContextBriefLexicalEvidenceV1;
 });

@@ -187,7 +187,10 @@ describe('Context Brief lexical fusion', () => {
     const short = withContextBriefWeakMatch(weak, {gaps: [], hits: []});
     expect(paths(short)).toEqual(['a.ts', 'b.ts']);
     expect(short.gaps).toEqual(['graph-weak-match']);
-    const led = withContextBriefWeakMatch(weak, {gaps: [], hits: [hit('x.ts', 0)]});
+    // Two task words joined into one name can be chance, so such a hit is a lead but leaves the search weak.
+    const chance = withContextBriefWeakMatch(weak, {gaps: [], hits: [hit('x.ts', 0, ['SandboxBlock'])]});
+    expect(chance.gaps).toEqual(['graph-weak-match']);
+    const led = withContextBriefWeakMatch(weak, {gaps: [], hits: [{...hit('x.ts', 0), anchored: true}]});
     expect(paths(led)).toEqual(['a.ts', 'b.ts', 'c.ts']);
     expect(led.gaps).toEqual([]);
     // A scan that ended early, or no scan at all, proves no absence of text matches.

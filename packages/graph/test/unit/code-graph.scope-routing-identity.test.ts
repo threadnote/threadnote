@@ -106,6 +106,15 @@ describe('fresh scope routing identity observations', () => {
           failure: {reason: 'ambiguous', projects: [{name: 'Alpha'}, {name: 'Beta'}]},
         });
         if (result._tag === 'Failure') expect(result.failure.message).toContain('threadnote project create');
+        // A folder that no scope root contains is reported as outside every scope.
+        const outside = f.path.join(f.root, 'Gamma');
+        yield* f.fs.makeDirectory(outside);
+        const outsideResult = yield* resolveCodeGraphScopeRoute(f.manifest, outside).pipe(Effect.result);
+        expect(outsideResult).toMatchObject({_tag: 'Failure', failure: {reason: 'ambiguous'}});
+        if (outsideResult._tag === 'Failure') {
+          expect(outsideResult.failure.message).toContain('No configured graph scope covers Gamma');
+          expect(outsideResult.failure.message).toContain('--root Gamma');
+        }
       }).pipe(TestClock.withLive),
     );
     test.effect('offers the full-repository project next to ambiguous scopes', () =>

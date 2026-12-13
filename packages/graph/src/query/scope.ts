@@ -65,6 +65,19 @@ export function codeGraphQueryScopeReceipt(
   };
 }
 
+/**
+ * The warning that every result of a scoped project graph carries. It repeats `projectCoverage` as text for
+ * surfaces that print warnings; consumers that read `projectCoverage` can drop it.
+ */
+export function codeGraphProjectScopeDisclosure(project: string): string {
+  return `Results cover the selected project graph (${project}); absence does not establish repository-wide absence.`;
+}
+
+/** True for the warning of codeGraphProjectScopeDisclosure, also after a consumer shortens it. */
+export function isCodeGraphProjectScopeDisclosure(warning: string): boolean {
+  return Effect2.pipe(warning, EffectString.startsWith('Results cover the selected project graph ('));
+}
+
 export function discloseCodeGraphAnalysisProjectCoverage(
   result: CodeGraphAnalysisResult,
   projectCoverage: CodeGraphProjectCoverage | undefined,
@@ -120,6 +133,28 @@ export const observeCodeGraphQueryScope = Effect.fn('codeGraph.observeQueryScope
   } satisfies CodeGraphQueryScope;
 });
 
+/**
+ * The stale reason for a scope applicability mismatch. Changed source inside an unchanged scope is a commit or worktree
+ * change, not a scope change.
+ */
+export function codeGraphScopeApplicabilityStaleReason(
+  mismatch: string,
+  sameCommit: boolean,
+): 'commit-changed' | 'worktree-changed' | 'extractor-changed' | 'scope-changed' {
+  switch (mismatch) {
+    case 'overlayFingerprint':
+      return 'worktree-changed';
+    case 'inventoryFingerprint':
+    case 'observedCommit':
+      return sameCommit ? 'worktree-changed' : 'commit-changed';
+    case 'extractorSet':
+    case 'policyFingerprint':
+      return 'extractor-changed';
+    default:
+      return 'scope-changed';
+  }
+}
+
 /** Why a scoped snapshot is not current for this selection; undefined means it is current. */
 export const codeGraphQueryScopeStaleReason = Effect.fn('codeGraph.queryScopeStaleReason')(function* (
   selection: CodeGraphQueryScope | CodeGraphReadyScopeReceipt,
@@ -135,12 +170,13 @@ export const codeGraphQueryScopeStaleReason = Effect.fn('codeGraph.queryScopeSta
     identity.worktreeId,
     selection.scope.scopeKey,
   );
-  if (
-    active === undefined ||
-    active.snapshotId !== snapshot.id ||
-    assessCodeGraphScopeApplicability(active, selection.evidence).buildRequired
-  )
-    return 'scope-changed' as const;
+  if (active === undefined || active.snapshotId !== snapshot.id) return 'scope-changed' as const;
+  const applicability = assessCodeGraphScopeApplicability(active, selection.evidence);
+  if (applicability.buildRequired)
+    return codeGraphScopeApplicabilityStaleReason(
+      applicability.reason,
+      active.observedCommit === selection.evidence.observedCommit,
+    );
   if (!(yield* codeGraphSnapshotExtractorSetCurrent(store, layout.databasePath, snapshot, languagePacks)))
     return 'extractor-changed' as const;
   // The persisted admission receipt proves the older snapshot. The new observation
@@ -297,11 +333,7 @@ export function discloseCodeGraphProjectCoverage(
       : {}),
     warnings: [
       ...result.warnings,
-      ...(coverage.kind === 'project'
-        ? [
-            `Results cover the selected project graph (${coverage.project}); absence does not establish repository-wide absence.`,
-          ]
-        : []),
+      ...(coverage.kind === 'project' ? [codeGraphProjectScopeDisclosure(coverage.project)] : []),
       ...(partial
         ? [
             'The selected project graph has partial dependency coverage and cannot provide authoritative negative proof.',

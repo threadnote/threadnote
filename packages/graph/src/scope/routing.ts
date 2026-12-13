@@ -224,10 +224,18 @@ export const resolveCodeGraphScopeRoute = Effect.fn('codeGraph.resolveScopeRoute
     fullRepositoryProjects.length > 0
       ? ''
       : '\nFor the full-repository graph, run `threadnote project create <name> --path <repository>` and select that project.';
+  // A folder below the repository root that no scope root contains is outside every scope, not between two of them.
+  const outsideScopes =
+    localMatches.length > 0 &&
+    localGraphRootMatches.length === 0 &&
+    EffectArray.every(localMatches, candidate => path.resolve(candidate.root) !== caller);
+  const relativeCaller = outsideScopes ? path.relative(path.resolve(localMatches[0].root), caller) : '';
   return yield* CodeGraphScopeRoutingError.make({
     reason: 'ambiguous',
     projects: EffectArray.map(projects, project => ({name: project.name, roots: project.graph?.roots ?? []})),
-    message: `Graph scope is ambiguous for this cwd: ${matches.length} configured scopes match. Set project (or CLI --project) to one of:\n${scopeChoices}${fullRepositoryHint}`,
+    message: outsideScopes
+      ? `No configured graph scope covers ${relativeCaller}. Add one with \`threadnote graph scope set <name> --root ${relativeCaller}\`, or set project (or CLI --project) to one of:\n${scopeChoices}${fullRepositoryHint}`
+      : `Graph scope is ambiguous for this cwd: ${matches.length} configured scopes match. Set project (or CLI --project) to one of:\n${scopeChoices}${fullRepositoryHint}`,
   });
 });
 
