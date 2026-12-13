@@ -81,7 +81,7 @@ export function codeGraphOutsideScopeWarning(
   project: string,
   roots: readonly string[],
 ): string {
-  return `${OUTSIDE_SCOPE_WARNING_PREFIX}${project} (roots: ${Effect2.pipe(roots, EffectArray.join(', '))}): ${Effect2.pipe(paths, EffectArray.join(', '))}; ${codeGraphProjectWidenHint(project)}.`;
+  return `${OUTSIDE_SCOPE_WARNING_PREFIX}${project} (roots: ${Effect2.pipe(roots, EffectArray.join(', '))}): ${Effect2.pipe(paths, EffectArray.join(', '))}; ${codeGraphProjectWidenHint(project, roots)}.`;
 }
 
 /** True for codeGraphOutsideScopeWarning, also after a consumer shortens it. */
@@ -89,9 +89,16 @@ export function isCodeGraphOutsideScopeWarning(warning: string): boolean {
   return Effect2.pipe(warning, EffectString.startsWith(OUTSIDE_SCOPE_WARNING_PREFIX));
 }
 
-/** The command that adds a folder to a graph scope, for messages about a target outside the scope. */
-export function codeGraphProjectWidenHint(project: string): string {
-  return `widen with \`threadnote graph scope set ${project} --root <folder>\` and \`threadnote graph index --project ${project}\`, or select a full-repository project`;
+/**
+ * The commands that add a folder to a graph scope. `graph scope set` replaces the roots, so the command repeats the
+ * current roots.
+ */
+export function codeGraphProjectWidenHint(project: string, roots: readonly string[]): string {
+  const current = Effect2.pipe(
+    EffectArray.map(roots, root => `--root ${root}`),
+    EffectArray.join(' '),
+  );
+  return `widen with \`threadnote graph scope set ${project} ${current === '' ? '' : `${current} `}--root <folder>\` and \`threadnote graph index --project ${project}\`, or select a full-repository project`;
 }
 
 /** True for the warning of codeGraphProjectScopeDisclosure, also after a consumer shortens it. */
@@ -344,7 +351,7 @@ export function discloseCodeGraphProjectCoverage(
             state: 'outside-project-graph' as const,
             paths: outsidePaths,
             suggestedActions: [
-              `The paths are outside graph scope ${coverage.project}; ${codeGraphProjectWidenHint(coverage.project)}.`,
+              `The paths are outside graph scope ${coverage.project}; ${codeGraphProjectWidenHint(coverage.project, coverage.configuredRoots)}.`,
               'Select a project whose graph includes the requested paths.',
             ],
           },

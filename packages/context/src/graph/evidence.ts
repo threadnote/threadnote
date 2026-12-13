@@ -373,7 +373,7 @@ const retrieveReadyRepositoryGraphEvidence = Effect.fn('contextBrief.retrieveRea
           // A path outside the selected scope is a complete answer: the scope does not cover it.
           if (
             request.query !== undefined &&
-            primary.success.outsideProjectGraph?.paths.includes(request.query) === true &&
+            primary.success.outsideProjectGraph !== undefined &&
             primary.success.nodes.length === 0 &&
             primary.success.repository.repositoryId === status.identity.repositoryId &&
             primary.success.snapshot.id === readySnapshot.id
@@ -461,8 +461,12 @@ const retrieveReadyRepositoryGraphEvidence = Effect.fn('contextBrief.retrieveRea
       return withSourceGapIfRequested(
         unavailableReadyRepositoryGraphEvidence(
           status,
-          readFailed ? ['graph-query-unavailable', 'graph-repository-read-failed'] : ['graph-query-unavailable'],
-          readFailed ? [CONTEXT_BRIEF_GRAPH_READ_FAILED_WARNING] : [],
+          [
+            'graph-query-unavailable',
+            ...(readFailed ? ['graph-repository-read-failed'] : []),
+            ...(outside?.gaps ?? []),
+          ],
+          [...(outside?.warnings ?? []), ...(readFailed ? [CONTEXT_BRIEF_GRAPH_READ_FAILED_WARNING] : [])],
         ),
         plan,
       );

@@ -664,6 +664,68 @@ describe('task-aligned ordinary Context Brief anchors', () => {
     }),
   );
 
+  effectIt.effect('answers a code ref outside the selected graph scope as complete with the outside gap', () =>
+    Effect.gen(function* () {
+      const outsidePath = 'apps/cli/main.ts';
+      const projectCoverage = {
+        completeness: 'complete',
+        configuredRoots: ['packages/context'],
+        dependencyComponents: 0,
+        kind: 'project',
+        negativeProof: 'selected-graph-only',
+        observedWorktreeCommit: COMMIT,
+        project: 'context',
+        reusedEquivalentSnapshot: false,
+        rootComponents: 1,
+      } as const;
+      const query = Layer.mock(CodeGraphQueryService, {
+        status: () => Effect.succeed({...STATUS, projectCoverage}),
+        inspect: call =>
+          Effect.sync(() => {
+            const path = call.query ?? WORKFLOW;
+            const operation = call.operation ?? 'query';
+            return path === outsidePath
+              ? {
+                  ...queryResult({edges: [], nodes: [], operation}),
+                  projectCoverage,
+                  outsideProjectGraph: {state: 'outside-project-graph' as const, paths: [path], suggestedActions: []},
+                }
+              : {
+                  ...queryResult({
+                    edges: [],
+                    nodes: [sourceNode(`cgs_${Effect2.pipe('d', EffectString.repeat(32))}`, path, path, 'module')],
+                    operation,
+                  }),
+                  projectCoverage,
+                };
+          }),
+      });
+      const services = yield* Layer.build(query);
+      const retrieve = (codeRefs: readonly string[]) =>
+        retrieveContextBriefGraphEvidence(
+          CONFIG,
+          planContextBrief({
+            task: TASK,
+            scope: {kind: 'repository', callerCwd: '/workspace/effect'},
+            codeRefs,
+            mode: 'locate',
+          }).graph,
+        ).pipe(Effect.provide(services), provideFixtureServices);
+      const outside = yield* retrieve([outsidePath]);
+      expect(outside.gaps).toEqual(['outside-project-graph']);
+      expect(outside.coverage.complete).toBe(true);
+      expect(outside.cards).toEqual([]);
+      expect(outside.warnings[0]).toMatch(
+        /^Code ref outside graph scope context \(roots: packages\/context\): apps\/cli\/main\.ts;/,
+      );
+      // An in-scope ref keeps its card; the outside ref adds its gap without marking coverage incomplete.
+      const mixed = yield* retrieve([WORKFLOW, outsidePath]);
+      expect(mixed.gaps).toContain('outside-project-graph');
+      expect(mixed.coverage.complete).toBe(true);
+      expect(EffectArray.map(mixed.cards, card => card.symbol.path)).toEqual([WORKFLOW]);
+    }),
+  );
+
   it('candidate order, duplicate paths and unrelated evidence do not change locators', () =>
     fc.assert(
       fc.property(fc.array(fc.integer({min: 0, max: 20}), {maxLength: 12}), values => {

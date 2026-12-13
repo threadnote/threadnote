@@ -276,7 +276,7 @@ describe('Context Brief lexical fusion', () => {
         expect(
           yield* answer({...evidence([card('a', 'packages/inference/a.ts')]), gaps: ['graph-weak-match']}),
         ).toMatch(
-          /^No strong match in graph scope inference \(roots: packages\/inference\); widen with `threadnote graph scope set inference --root <folder>`/,
+          /^No strong match in graph scope inference; weak path leads: packages\/inference\/a\.ts:1\. Search the source for exact task terms; if the target is outside the scope, widen with `threadnote graph scope set inference --root packages\/inference --root <folder>`/,
         );
         const outside = outsideProjectGraphEvidence([{coverage: projectCoverage, path: 'apps/cli/main.ts'}]);
         expect(outside?.gaps).toEqual(['outside-project-graph']);
@@ -286,7 +286,9 @@ describe('Context Brief lexical fusion', () => {
           yield* answer({...evidence([]), gaps: outside?.gaps ?? [], warnings: outside?.warnings ?? []}, [
             'apps/cli/main.ts',
           ]),
-        ).toMatch(/^The code ref is outside graph scope inference \(roots: packages\/inference\); widen with/);
+        ).toMatch(
+          /^The code ref is outside graph scope inference; widen with `threadnote graph scope set inference --root packages\/inference --root <folder>` and `threadnote graph index --project inference`/,
+        );
       }),
   );
 });
