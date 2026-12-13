@@ -1,4 +1,4 @@
-import {Array as EffectArray, Effect, FileSystem, Path, Schema} from 'effect';
+import {Array as EffectArray, Effect, FileSystem, Path} from 'effect';
 import * as EffectString from 'effect/String';
 import {AGENT_RESPONSE_ESTIMATED_BYTES_PER_TOKEN} from '@threadnote/protocol/agent-response';
 import {
@@ -17,7 +17,7 @@ import {
   renderSessionStartUpdateBanner,
 } from '../hooks.js';
 import {encodedMcpBytes} from '../text/utf8.js';
-import {DevSkillsError} from '../dev_skills/contract.js';
+import {decode} from '../dev_skills/files.js';
 import {parseDevSkillsInventory} from '../dev_skills/manifest.js';
 import {AGENT_SKILLS, CODEX_CLOUD_PERSONAL_AGENT_SKILLS, CURSOR_CLOUD_PERSONAL_AGENT_SKILLS} from './skills.js';
 
@@ -61,8 +61,6 @@ export interface StandingCostSkill {
 /** One installed surface; `profile` is `default`, a cloud profile, or a `+dev-skills` variant. */
 export interface StandingCostProfile {
   readonly instructionBlock?: string;
-  /** Scope note printed with the skill lines. */
-  readonly note?: string;
   readonly profile: string;
   /** MCP `initialize` instructions; a CLI-only profile installs none. */
   readonly serverInstructions?: string;
@@ -175,7 +173,7 @@ function profileLines(host: StandingCostHost, profile: StandingCostProfile): rea
       EffectArray.reduce(skills, 0, (total, skill) => total + characters(skill.description)),
       STANDING_COST_BUDGETS.skillDescriptionsPerHostCharacters,
       'characters',
-      `${skills.length} skills${profile.note ? `; ${profile.note}` : ''}`,
+      `${skills.length} skills`,
     ),
     line(
       `${host}/skill-description-max${suffix}`,
@@ -287,18 +285,13 @@ export const gatherStandingCostPieces = Effect.fn('standingCost.gather')(functio
         Effect.map(content => ({description: frontmatterDescription(content), name})),
       ),
     );
-  const devSkillsManifest = yield* read('config', 'dev-skills.json');
-  const devSkillIds = yield* Effect.try({
-    try: () => EffectArray.map(parseDevSkillsInventory(JSON.parse(devSkillsManifest)).skills, skill => skill.id),
-    catch: cause =>
-      Schema.is(DevSkillsError)(cause)
-        ? cause
-        : DevSkillsError.make({code: 'invalid-manifest', message: 'config/dev-skills.json is not valid JSON.'}),
-  });
-  const devSkills = yield* skills(['config'], devSkillIds);
+  const devSkillsInventory = yield* decode(yield* read('config', 'dev-skills.json'), parseDevSkillsInventory);
+  const devSkills = yield* skills(
+    ['config'],
+    EffectArray.map(devSkillsInventory.skills, skill => skill.id),
+  );
   // `--dev-skills` also selects the `core` toolset; this phase budgets only the default `coding` toolset.
   const withDevSkills = (profile: string, base: readonly StandingCostSkill[]): StandingCostProfile => ({
-    note: 'skills only; core toolset not covered',
     profile: `${profile}+dev-skills`,
     skills: [...base, ...devSkills],
   });
