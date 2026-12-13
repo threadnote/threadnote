@@ -836,7 +836,10 @@ effectIt.effect('archives an unlinked superseded release handoff without a succe
       case: linkedCase,
       decision: {...decision, caseId: linkedCase.id},
     });
-    expect(yield* Effect.flip(refused)).toMatchObject({message: expect.stringContaining('links to this handoff')});
+    expect(yield* Effect.flip(refused)).toMatchObject({
+      message: expect.stringContaining('links to this handoff'),
+      staleBeforeWrite: true,
+    });
     expect(yield* readCorpusResource(f.config, linked.uri)).toContain('Another old release gate.');
   }).pipe(provide),
 );

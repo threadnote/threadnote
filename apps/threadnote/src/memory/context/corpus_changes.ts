@@ -1117,6 +1117,7 @@ export const applyCorpusDecision = Effect.fn('corpusChange.apply')(function* (
   const mutationUris =
     action === 'consolidate' || action === 'propose-publication' || workflowArchive ? actionUris : [target];
   const completedHandoff = action === 'archive' && input.case.category === 'completed-handoff';
+  const releaseArchive = action === 'archive' && input.case.category === 'superseded-release-handoff';
   const preservation = input.decision.preservation;
   const gatedArchive = action === 'archive' && corpusRequiresPreservation(input.case.category);
   if (preservation !== undefined && !gatedArchive)
@@ -1269,8 +1270,7 @@ export const applyCorpusDecision = Effect.fn('corpusChange.apply')(function* (
                 beforeFirstWrite,
               });
             if (
-              action === 'archive' &&
-              input.case.category === 'superseded-release-handoff' &&
+              releaseArchive &&
               records.length > 0 &&
               (yield* corpusHandoffInboundState(config, {
                 uri: records[0].uri,
@@ -1320,7 +1320,8 @@ export const applyCorpusDecision = Effect.fn('corpusChange.apply')(function* (
                 ),
               );
           }),
-        completedHandoff || workflowArchive,
+        // One checked batch reports a refusal as stale before the first write, so the run does not stay in flight.
+        completedHandoff || workflowArchive || releaseArchive,
         workflowArchive,
       );
       return {
