@@ -100,72 +100,112 @@ describe('large repository symbol vector gate', () => {
     }),
   );
 
-  effectIt.effect('reports a recorded decline at any size without asking again, except for --wait-vectors', () =>
+  effectIt.effect(
+    'reports a recorded decline without asking when not interactive, flagged or below the threshold',
+    () =>
+      Effect.gen(function* () {
+        const semantic = {state: 'not-requested', reason: 'vectors-declined'};
+        for (const symbolCount of [10, LARGE]) {
+          for (const input of [
+            {interactive: false},
+            {interactive: true, request: 'off' as const},
+            {interactive: true, request: 'background' as const},
+          ]) {
+            const result = yield* gate(true, {...input, symbolCount, semantic});
+            expect(result.outcome.kind).toBe('declined');
+            expect(result.events).toEqual([]);
+          }
+        }
+        expect((yield* gate(true, {interactive: true, request: 'wait', semantic})).outcome.kind).toBe('unchanged');
+        const small = yield* gate(true, {interactive: true, symbolCount: 10, semantic});
+        expect(small.outcome.kind).toBe('declined');
+        expect(small.events).toEqual([]);
+      }),
+  );
+
+  effectIt.effect('asks again on a terminal after a recorded decline, showing the cost; a refusal keeps it', () =>
     Effect.gen(function* () {
       const semantic = {state: 'not-requested', reason: 'vectors-declined'};
-      for (const symbolCount of [10, LARGE]) {
-        const result = yield* gate(true, {interactive: true, symbolCount, semantic});
-        expect(result.outcome.kind).toBe('declined');
-        expect(result.events).toEqual([]);
-      }
-      expect((yield* gate(true, {interactive: true, request: 'wait', semantic})).outcome.kind).toBe('unchanged');
+      const accepted = yield* gate(true, {interactive: true, semantic});
+      expect(accepted.outcome).toMatchObject({kind: 'accepted', requested: true});
+      expect(accepted.events[0]).toContain('900,000 symbols');
+      expect(accepted.events.slice(1)).toEqual(['ask', 'choose:request']);
+      const refused = yield* gate(false, {interactive: true, semantic});
+      expect(refused.outcome.kind).toBe('declined');
+      expect(refused.events.slice(1)).toEqual(['ask', 'choose:decline']);
     }),
   );
 });
+
+/** A ready graph whose symbol vectors a decline cancelled; returns the lane reader and the pieces tests need. */
+const declinedGraph = () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const store = yield* CodeGraphStore;
+    const baseSystem = yield* SystemInfo;
+    const home = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-wait-vectors-decline-'});
+    const identity: RepositoryIdentity = {
+      caseMode: 'sensitive',
+      checkoutId: EffectString.repeat(64)('d'),
+      displayName: 'fixture',
+      gitCommonDirectory: path.join(home, '.git'),
+      headCommit: EffectString.repeat(40)('b'),
+      objectFormat: 'sha1',
+      repoRoot: home,
+      repositoryId: EffectString.repeat(64)('a'),
+      worktreeId: EffectString.repeat(64)('c'),
+    };
+    const snapshot: CodeGraphSnapshot = {
+      id: 'cgsn_' + EffectString.repeat(40)('e'),
+      repositoryId: identity.repositoryId,
+      worktreeId: identity.worktreeId,
+      commit: identity.headCommit,
+      extractorSet: 'fixture',
+      dirty: false,
+      fileCount: 0,
+      symbolCount: 0,
+      edgeCount: 0,
+      state: 'ready',
+      completedAt: '2026-11-01T00:00:00.000Z',
+    };
+    const layout = codeGraphLayout(path, home, identity.checkoutId, identity.worktreeId);
+    yield* store.activate(layout.databasePath, identity, snapshot, [], [], [], []);
+    yield* store.promote(layout.databasePath, identity, snapshot.id);
+    expect(yield* applyCodeGraphVectorChoice({threadnoteHome: home, layout, choice: 'decline'})).toBe(true);
+    const config: RuntimeConfig = {
+      account: 'local',
+      agentContextHome: home,
+      agentId: 'threadnote',
+      manifestPath: path.join(home, 'manifest.yaml'),
+      user: 'tester',
+    };
+    const indexed: CodeGraphIndexSummary = {
+      diagnostics: [],
+      durationMs: 1,
+      identity,
+      reusedFiles: 0,
+      skippedFiles: 0,
+      semantic: {state: 'ready', snapshotId: snapshot.id},
+      snapshot,
+    };
+    const lane = store.withSession(
+      layout.databasePath,
+      Effect.gen(function* () {
+        return yield* readCodeGraphEmbeddingDemandLane(yield* SqlClient.SqlClient, {
+          worktreeId: identity.worktreeId,
+        });
+      }),
+      {readOnly: true},
+    );
+    return {baseSystem, config, home, indexed, lane, layout};
+  });
 
 describe('--wait-vectors and a recorded decline', () => {
   effectIt.effect('an isolated builder child keeps the decline; a plain CLI run clears it', () =>
     Effect.scoped(
       Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        const store = yield* CodeGraphStore;
-        const baseSystem = yield* SystemInfo;
-        const home = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-wait-vectors-decline-'});
-        const identity: RepositoryIdentity = {
-          caseMode: 'sensitive',
-          checkoutId: EffectString.repeat(64)('d'),
-          displayName: 'fixture',
-          gitCommonDirectory: path.join(home, '.git'),
-          headCommit: EffectString.repeat(40)('b'),
-          objectFormat: 'sha1',
-          repoRoot: home,
-          repositoryId: EffectString.repeat(64)('a'),
-          worktreeId: EffectString.repeat(64)('c'),
-        };
-        const snapshot: CodeGraphSnapshot = {
-          id: 'cgsn_' + EffectString.repeat(40)('e'),
-          repositoryId: identity.repositoryId,
-          worktreeId: identity.worktreeId,
-          commit: identity.headCommit,
-          extractorSet: 'fixture',
-          dirty: false,
-          fileCount: 0,
-          symbolCount: 0,
-          edgeCount: 0,
-          state: 'ready',
-          completedAt: '2026-11-01T00:00:00.000Z',
-        };
-        const layout = codeGraphLayout(path, home, identity.checkoutId, identity.worktreeId);
-        yield* store.activate(layout.databasePath, identity, snapshot, [], [], [], []);
-        yield* store.promote(layout.databasePath, identity, snapshot.id);
-        expect(yield* applyCodeGraphVectorChoice({threadnoteHome: home, layout, choice: 'decline'})).toBe(true);
-        const config: RuntimeConfig = {
-          account: 'local',
-          agentContextHome: home,
-          agentId: 'threadnote',
-          manifestPath: path.join(home, 'manifest.yaml'),
-          user: 'tester',
-        };
-        const indexed: CodeGraphIndexSummary = {
-          diagnostics: [],
-          durationMs: 1,
-          identity,
-          reusedFiles: 0,
-          skippedFiles: 0,
-          semantic: {state: 'ready', snapshotId: snapshot.id},
-          snapshot,
-        };
+        const {baseSystem, config, indexed, lane} = yield* declinedGraph();
         const waitVectors = (environment: Record<string, string>) =>
           codeGraphIndexVectorOutcome(config, {
             indexed,
@@ -174,20 +214,49 @@ describe('--wait-vectors and a recorded decline', () => {
             json: true,
             log: () => Effect.void,
           }).pipe(Effect.provideService(SystemInfo, SystemInfo.of({...baseSystem, environment: () => environment})));
-        const lane = store.withSession(
-          layout.databasePath,
-          Effect.gen(function* () {
-            return yield* readCodeGraphEmbeddingDemandLane(yield* SqlClient.SqlClient, {
-              worktreeId: identity.worktreeId,
-            });
-          }),
-          {readOnly: true},
-        );
-
         yield* waitVectors({THREADNOTE_CODE_GRAPH_ISOLATED_BUILDER: '1'});
         expect((yield* lane)?.reason).toBe(CODE_GRAPH_VECTORS_DECLINED_REASON);
         yield* waitVectors({});
         expect(yield* lane).toBeUndefined();
+      }),
+    ).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('an interactive re-ask after a non-interactive decline requests vectors and clears the decline', () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const {home, layout, lane} = yield* declinedGraph();
+        const runGate = (answer: boolean, interactive: boolean) =>
+          Effect.gen(function* () {
+            const events: string[] = [];
+            const outcome = yield* runSymbolVectorGate(
+              decideSymbolVectorGate({
+                request: 'default',
+                symbolCount: LARGE,
+                semantic: {state: 'not-requested', reason: CODE_GRAPH_VECTORS_DECLINED_REASON},
+                interactive,
+                dimensions: 768,
+              }),
+              {
+                ask: () => Effect.sync(() => events.push('ask')).pipe(Effect.as(answer)),
+                choose: choice =>
+                  applyCodeGraphVectorChoice({threadnoteHome: home, layout, choice}).pipe(
+                    Effect.orElseSucceed(() => false),
+                  ),
+                log: () => Effect.void,
+              },
+            );
+            return {events, outcome};
+          });
+        const quiet = yield* runGate(true, false);
+        expect(quiet.events).toEqual([]);
+        expect((yield* lane)?.reason).toBe(CODE_GRAPH_VECTORS_DECLINED_REASON);
+        const accepted = yield* runGate(true, true);
+        expect(accepted.events).toEqual(['ask']);
+        expect(accepted.outcome).toMatchObject({kind: 'accepted', requested: true});
+        const requested = yield* lane;
+        expect(requested?.reason).toBeUndefined();
+        expect(requested?.state).not.toBe('cancelled');
       }),
     ).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
   );

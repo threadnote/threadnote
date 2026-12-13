@@ -243,9 +243,16 @@ const retrieveRepositoryGraphEvidence = Effect.fn('contextBrief.retrieveReposito
 /** Coverage gap of a graph whose symbol vectors were skipped: structural evidence only, no vector ranking. */
 export const CONTEXT_BRIEF_SYMBOL_VECTORS_ABSENT_GAP = 'symbol-vectors-absent';
 
+/** The command that builds symbol vectors; the brief states it next to the absent-vectors gap. */
+export const CONTEXT_BRIEF_ENABLE_SYMBOL_VECTORS_COMMAND = 'threadnote graph index --wait-vectors' as const;
+
+/** Second gap entry: the enable step travels in the gap list both agent views already carry. */
+export const CONTEXT_BRIEF_ENABLE_SYMBOL_VECTORS_GAP = `enable-symbol-vectors: ${CONTEXT_BRIEF_ENABLE_SYMBOL_VECTORS_COMMAND}`;
+
 /**
- * States declined symbol vectors as a coverage gap. The brief still uses the structural graph; the gap is a code,
- * not a warning, so it does not mark the graph query itself as partial.
+ * States declined symbol vectors as coverage gaps: the absence code and the command that enables them. The brief
+ * still uses the structural graph; both are gap entries, not warnings, so they do not mark the graph query itself
+ * as partial.
  */
 export function withSymbolVectorsAbsentGap(
   evidence: ContextBriefGraphEvidenceV1,
@@ -254,7 +261,14 @@ export function withSymbolVectorsAbsentGap(
   return status.readySnapshot !== undefined &&
     status.semantic?.state === 'not-requested' &&
     status.semantic.reason === CODE_GRAPH_VECTORS_DECLINED_REASON
-    ? {...evidence, gaps: stableGraphStrings([...evidence.gaps, CONTEXT_BRIEF_SYMBOL_VECTORS_ABSENT_GAP])}
+    ? {
+        ...evidence,
+        gaps: stableGraphStrings([
+          ...evidence.gaps,
+          CONTEXT_BRIEF_SYMBOL_VECTORS_ABSENT_GAP,
+          CONTEXT_BRIEF_ENABLE_SYMBOL_VECTORS_GAP,
+        ]),
+      }
     : evidence;
 }
 
