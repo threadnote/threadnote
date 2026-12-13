@@ -93,6 +93,8 @@ export function makePushLane(dependencies: LaneDependencies, reconciler: LaneRec
         1,
       )(git.run(lane.worktree, ['push', 'origin', `${target.sha}:refs/heads/${branch}`]));
       if (pushed.exitCode !== 0) return classifyPushFailure(`${pushed.stderr}\n${pushed.stdout}`);
+      // The share reports the good push before any write it covers becomes `pushed`.
+      lane.lastPush = 'ok';
       // A lost local version that is not recorded yet must not become `pushed`; the store sync records it first.
       if (lane.storeSync?.capture === undefined) yield* markPushedLogged(lane, target.through);
       // By identity: an operator retry or a rebase may change the backlog while the push runs.
