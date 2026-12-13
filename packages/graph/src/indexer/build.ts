@@ -108,6 +108,7 @@ import type {
   ReusableCleanSnapshotAttempt,
 } from './types.js';
 import {preferredIncrementalBaseCommitGroups} from '../incremental/base_selection.js';
+import {CurrentCodeGraphIncrementalLimits} from '../incremental/limits.js';
 import type {CodeGraphInventory} from '../inventory.js';
 import {committedCodeGraphInventory} from '../inventory/scope.js';
 import {codeGraphScopedBaseReusable} from '../scope/applicability.js';
@@ -1918,6 +1919,7 @@ const buildAndActivateInternal = Effect.fn('codeGraph.buildAndActivate')(functio
           input.committedBase.foldForward.priorDeltaPaths,
           incrementalAssessment.files,
           incrementalAssessment.deletedPaths,
+          yield* CurrentCodeGraphIncrementalLimits,
         )
       : undefined;
   if (input.activatePointer) {

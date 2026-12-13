@@ -3,13 +3,9 @@ import {Array as EffectArray} from 'effect';
 import {Clock, Effect, FileSystem, Option, Path, Predicate, Result} from 'effect';
 import {createRepositoryFactAttributor} from '../extractor.js';
 import {finalCodeGraphFactBatches} from '../fact/budget.js';
-import {
-  type ProjectResolutionLookupKey,
-  type ProjectResolutionReexportCandidate,
-  PROJECT_INCREMENTAL_CLOSURE_MAX_FILES,
-  PROJECT_INCREMENTAL_CLOSURE_MAX_SOURCE_BYTES,
-} from '../incremental/closure.js';
+import {type ProjectResolutionLookupKey, type ProjectResolutionReexportCandidate} from '../incremental/closure.js';
 import {assessCodeGraphIncrementalFactBytes, codeGraphIncrementalFactBatchesFitBudget} from '../incremental/work.js';
+import {CurrentCodeGraphIncrementalLimits} from '../incremental/limits.js';
 import {activeCachedFactPaths, cachedFactsMetadata, loadCachedFacts} from './materialization.js';
 import {codeGraphInventorySha256Hex} from '../inventory/identity.js';
 import type {IncrementalOverlayPreassessment} from './types.js';
@@ -188,6 +184,7 @@ const indexedResolutionCandidateClosure = Effect.fn('codeGraph.indexedResolution
   reexports: readonly ProjectResolutionReexportKeys[],
   degradedPaths: readonly string[],
 ) {
+  const limits = yield* CurrentCodeGraphIncrementalLimits;
   const {matchResolutionCandidateIndex} = input.store;
   if (matchResolutionCandidateIndex === undefined) return undefined;
   if (degradedPaths.length > 0) {
@@ -207,7 +204,7 @@ const indexedResolutionCandidateClosure = Effect.fn('codeGraph.indexedResolution
     initialLookupKeys: input.initialLookupKeys,
     lookup: query =>
       matchResolutionCandidateIndex(input.layout.databasePath, evidence.snapshotId, evidence.context, query),
-    maximumSelectedFiles: PROJECT_INCREMENTAL_CLOSURE_MAX_FILES,
+    maximumSelectedFiles: limits.closureFiles,
     reexports,
   });
   // Evidence that disappeared between the receipt and the lookup is not a closure result.
@@ -229,6 +226,7 @@ const scannedResolutionCandidateClosure = Effect.fn('codeGraph.scannedResolution
   input: ResolutionCandidateDiscoveryInput,
   evidence: ResolutionCandidateEvidenceIdentity | undefined,
 ) {
+  const limits = yield* CurrentCodeGraphIncrementalLimits;
   const changedFiles = input.currentChangedFiles.length;
   const recordable = evidence !== undefined && input.store.recordResolutionCandidateIndex !== undefined;
   const metadata = yield* cachedFactsMetadata(
@@ -255,7 +253,7 @@ const scannedResolutionCandidateClosure = Effect.fn('codeGraph.scannedResolution
         ...(spill === undefined ? {} : {spill}),
         additionalReexports: input.candidateReexports,
         initialLookupKeys: input.initialLookupKeys,
-        maximumSelectedFiles: PROJECT_INCREMENTAL_CLOSURE_MAX_FILES,
+        maximumSelectedFiles: limits.closureFiles,
         ...(recordable
           ? {
               onIndex: (index: ProjectResolutionCandidateIndex) => {
@@ -404,6 +402,7 @@ export const assessWorkspaceTransitionIncrementalClosure = Effect.fn(
   readonly layout: CodeGraphLayout;
   readonly store: CodeGraphStoreShape;
 }) {
+  const limits = yield* CurrentCodeGraphIncrementalLimits;
   const evidence = workspaceMembershipEvidence({...input, baseWorkspace: input.committedWorkspace});
   if (!evidence) return {mode: 'fallback', reason: 'workspace-changed'} as const;
   const baseByPath = new Map(EffectArray.map(input.baseFiles, file => [file.path, file]));
@@ -414,7 +413,7 @@ export const assessWorkspaceTransitionIncrementalClosure = Effect.fn(
   );
   if (
     new Set([...EffectArray.map(input.currentChangedFiles, file => file.path), ...deletedPaths]).size >
-    PROJECT_INCREMENTAL_CLOSURE_MAX_FILES
+    limits.closureFiles
   )
     return {mode: 'fallback', reason: 'project-closure-unbounded'} as const;
   const [baseMetadata, currentMetadata] = yield* Effect.all(
@@ -434,7 +433,7 @@ export const assessWorkspaceTransitionIncrementalClosure = Effect.fn(
     if (completePlan.mode === 'fallback')
       return resolutionCandidateScanFallback(completePlan, input.currentChangedFiles.length);
     for (const bytes of metadata.bytesByPath.values()) {
-      if (assessCodeGraphIncrementalFactBytes({aggregateBytes: bytes, factBytes: [bytes]}).mode !== 'eligible')
+      if (assessCodeGraphIncrementalFactBytes({aggregateBytes: bytes, factBytes: [bytes]}, limits).mode !== 'eligible')
         return {mode: 'fallback', reason: 'project-closure-unbounded'} as const;
     }
   }
@@ -493,7 +492,7 @@ export const assessWorkspaceTransitionIncrementalClosure = Effect.fn(
   const empty = (path: string): CodeGraphFileFacts => ({path, diagnostics: [], edges: [], symbols: [], references: []});
   const scan = yield* scanProjectResolutionCandidateClosure({
     initialLookupKeys: [],
-    maximumSelectedFiles: PROJECT_INCREMENTAL_CLOSURE_MAX_FILES,
+    maximumSelectedFiles: limits.closureFiles,
     plan,
     finalizeLookupKeys: () => {
       if (!evidenceComplete) return [];
@@ -509,6 +508,7 @@ export const assessWorkspaceTransitionIncrementalClosure = Effect.fn(
           inventoryComplete: newEvidence.size === input.currentFiles.length,
         },
         resolverExtractorContextUnchanged: true,
+        limits,
       });
       if (transition.mode === 'eligible') {
         for (const path of [...transition.baseAffectedPaths, ...transition.currentAffectedPaths])
@@ -608,16 +608,14 @@ export const assessWorkspaceTransitionIncrementalClosure = Effect.fn(
   if (!evidenceComplete || transition?.mode !== 'eligible')
     return {mode: 'fallback', reason: 'workspace-changed'} as const;
   for (const path of scan.paths) requiredPaths.add(path);
-  if (requiredPaths.size > PROJECT_INCREMENTAL_CLOSURE_MAX_FILES)
-    return {mode: 'fallback', reason: 'project-closure-unbounded'} as const;
+  if (requiredPaths.size > limits.closureFiles) return {mode: 'fallback', reason: 'project-closure-unbounded'} as const;
   let sourceBytes = 0;
   for (const path of requiredPaths) {
     if (!currentByPath.has(path) && !deletedPaths.includes(path))
       return {mode: 'fallback', reason: 'cache-incomplete'} as const;
     sourceBytes += Math.max(baseByPath.get(path)?.size ?? 0, currentByPath.get(path)?.size ?? 0);
   }
-  if (sourceBytes > PROJECT_INCREMENTAL_CLOSURE_MAX_SOURCE_BYTES)
-    return {mode: 'fallback', reason: 'project-closure-unbounded'} as const;
+  if (sourceBytes > limits.closureSourceBytes) return {mode: 'fallback', reason: 'project-closure-unbounded'} as const;
   const selectedFiles = EffectArray.flatMap([...requiredPaths].sort(compareCodeUnits), path =>
     currentByPath.has(path) ? [currentByPath.get(path)!] : [],
   );
@@ -666,22 +664,23 @@ const assessSelectedResolutionCandidateClosure = Effect.fn('codeGraph.assessSele
     readonly selectedFiles: readonly CodeGraphInventoryFile[];
     readonly store: CodeGraphStoreShape;
   }) {
+    const limits = yield* CurrentCodeGraphIncrementalLimits;
     const changedFiles = input.currentChangedFiles.length;
-    if (input.selectedFiles.length > PROJECT_INCREMENTAL_CLOSURE_MAX_FILES) {
+    if (input.selectedFiles.length > limits.closureFiles) {
       return projectClosureBoundFallback(
         changedFiles,
         {metric: 'candidate-selected-files', stage: 'resolution-candidate-rewrite'},
         input.selectedFiles.length,
-        PROJECT_INCREMENTAL_CLOSURE_MAX_FILES,
+        limits.closureFiles,
       );
     }
     const sourceBytes = EffectArray.reduce(input.selectedFiles, 0, (total, file) => total + file.size);
-    if (sourceBytes > PROJECT_INCREMENTAL_CLOSURE_MAX_SOURCE_BYTES) {
+    if (sourceBytes > limits.closureSourceBytes) {
       return projectClosureBoundFallback(
         changedFiles,
         {metric: 'source-bytes', stage: 'resolution-candidate-rewrite'},
         sourceBytes,
-        PROJECT_INCREMENTAL_CLOSURE_MAX_SOURCE_BYTES,
+        limits.closureSourceBytes,
       );
     }
     const metadata = yield* cachedFactsMetadata(
@@ -693,10 +692,13 @@ const assessSelectedResolutionCandidateClosure = Effect.fn('codeGraph.assessSele
     if (metadata.files !== input.selectedFiles.length || metadata.bytesByPath.size !== input.selectedFiles.length) {
       return {mode: 'fallback', reason: 'cache-incomplete'} satisfies IncrementalOverlayPreassessment;
     }
-    const metadataBudget = assessCodeGraphIncrementalFactBytes({
-      aggregateBytes: metadata.bytes,
-      factBytes: metadata.bytesByPath.values(),
-    });
+    const metadataBudget = assessCodeGraphIncrementalFactBytes(
+      {
+        aggregateBytes: metadata.bytes,
+        factBytes: metadata.bytesByPath.values(),
+      },
+      limits,
+    );
     if (metadataBudget.mode === 'invalid') {
       return {mode: 'fallback', reason: 'cache-incomplete'} satisfies IncrementalOverlayPreassessment;
     }
@@ -732,7 +734,7 @@ const assessSelectedResolutionCandidateClosure = Effect.fn('codeGraph.assessSele
       return {mode: 'fallback', reason: 'project-closure-incomplete'} satisfies IncrementalOverlayPreassessment;
     }
     const deletionOnly = facts.length === 0 && (input.deletedPaths?.length ?? 0) > 0;
-    if (!deletionOnly && !codeGraphIncrementalFactBatchesFitBudget(finalCodeGraphFactBatches(facts))) {
+    if (!deletionOnly && !codeGraphIncrementalFactBatchesFitBudget(finalCodeGraphFactBatches(facts), limits)) {
       return {mode: 'fallback', reason: 'fact-budget-expanded'} satisfies IncrementalOverlayPreassessment;
     }
     return {

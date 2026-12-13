@@ -74,6 +74,7 @@
     "./graph_identity": "./src/graph_identity.ts",
     "./incremental/base_selection": "./src/incremental/base_selection.ts",
     "./incremental/closure": "./src/incremental/closure.ts",
+    "./incremental/limits": "./src/incremental/limits.ts",
     "./incremental/work": "./src/incremental/work.ts",
     "./index_scope": "./src/index_scope.ts",
     "./indexer": "./src/indexer.ts",
