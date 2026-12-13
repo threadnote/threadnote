@@ -41,13 +41,31 @@ describe('context brief memory repository scope', () => {
           `  - name: editor\n    path: ${repository}\n    uri: threadnote://resources/repos/editor\n    seed: []\n` +
           `    graph:\n      closure: dependencies\n      include: []\n      roots: [src/vs/editor]\n`,
       );
+      // A checkout whose repository project resolves to `vscode`.
+      yield* Effect.sync(() => {
+        Bun.spawnSync(['git', 'init', '-q', repository]);
+        Bun.spawnSync(['git', '-C', repository, 'remote', 'add', 'origin', 'https://example.com/acme/vscode.git']);
+      });
       const scope = {callerCwd: repository, kind: 'repository'} as const;
-      const eligibility = (project?: string) =>
-        contextBriefMemoryEligibility(config, project === undefined ? scope : {...scope, project}, 'limit editor tabs');
-      // A graph scope selects code, not memories: it recalls like an unnamed repository brief.
-      expect(yield* eligibility('editor')).toEqual(yield* eligibility());
-      // A configured project without a graph block is still an explicit memory project.
-      expect(yield* eligibility('vscode')).not.toEqual(yield* eligibility());
+      const projects = (project?: string) =>
+        contextBriefMemoryEligibility(
+          config,
+          project === undefined ? scope : {...scope, project},
+          'limit editor tabs',
+        ).pipe(
+          Effect.map(eligibility =>
+            eligibility.policy.kind === 'candidate-policy' &&
+            eligibility.policy.projects.mode === 'allow-projects-and-projectless'
+              ? eligibility.policy.projects.projects
+              : [],
+          ),
+        );
+      expect(yield* projects()).toEqual(['vscode']);
+      // A graph scope selects code, not memories: it keeps the repository memories and adds its own name.
+      expect(yield* projects('EDITOR')).toEqual(['editor', 'vscode']);
+      // A configured project without a graph block is still the explicit memory project.
+      expect(yield* projects('vscode')).toEqual(['vscode']);
+      expect(yield* projects('other')).toEqual(['other']);
     }).pipe(provideTestLayer(testLayer)),
   );
 

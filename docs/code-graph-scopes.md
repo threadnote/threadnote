@@ -52,7 +52,8 @@ Commands and agent tools select a scope from the working directory:
 - To keep a full-repository graph next to the scopes, create a project without a scope:
   `threadnote project create <name> --path <repository>`.
 - A scope selects code only. Memories stay with the repository: a context brief with `--project <scope>` recalls the
-  same memories as a brief without `--project`. Only a project without a scope limits memory recall to that project.
+  repository's memories and the memories stored under the scope name. Only a project without a scope limits memory
+  recall to that project.
 
 ## Change or remove a scope
 

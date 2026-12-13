@@ -23,7 +23,7 @@ import {parseCandidateReview} from '@threadnote/memory/candidate';
 import {hasTopicMaintenanceEnrollment} from '@threadnote/memory/topic-maintenance';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import {resolveRepositoryIdentity} from '@threadnote/graph/repository';
-import {resolveWorkset} from '@threadnote/workspace/manifest';
+import {readSeedManifest, resolveWorkset} from '@threadnote/workspace/manifest';
 import {readMemoryRecordsByUri} from '../memory/index.js';
 import {captureMemoryCodeCitations, MemoryCodeCitationCaptureError} from '@threadnote/context/citation/capture';
 
@@ -41,7 +41,6 @@ import {
 import {classifyMemoryIdentityCandidates} from '@threadnote/recall/memory/identity';
 import {resolveWorkspaceRepoName} from '../utils.js';
 import {resolveConfiguredCheckoutProjects} from '../memory/recall_scope.js';
-import {readManagerManifestProject} from '../manager/worksets.js';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import type {
   ContextBriefMemoryCandidateV1,
@@ -66,6 +65,8 @@ type ContextBriefMemoryScopeResolution =
       readonly project?: string;
       /** False when the manifest configures no project for this checkout; undefined when unknown. */
       readonly configured?: boolean;
+      /** A selected graph scope: its name is a memory project too, next to the repository project. */
+      readonly graphScope?: string;
     }
   | {readonly kind: 'workset'; readonly projects?: readonly string[]};
 
@@ -81,13 +82,15 @@ export function contextBriefMemoryEligibilityPolicy(
   readonly repositoryCitationRequired?: true;
 } {
   if (scope.kind === 'repository') {
-    const project = scope.project ?? (resolution.kind === 'repository' ? resolution.project : undefined);
+    const graphScope = resolution.kind === 'repository' ? resolution.graphScope : undefined;
+    const project =
+      scope.project ?? (resolution.kind === 'repository' ? (resolution.project ?? graphScope) : undefined);
     const policy = deriveRecallEligibilityPolicy({
       originalQuery: query,
       ...(scope.project === undefined
         ? project === undefined
           ? {}
-          : {workspaceProject: project}
+          : {workspaceProjects: graphScope === undefined || graphScope === project ? [project] : [project, graphScope]}
         : {explicitProject: scope.project}),
     });
     return project === undefined
@@ -121,8 +124,10 @@ export const contextBriefMemoryEligibility = Effect.fn('contextBrief.resolveMemo
   query: string,
 ) {
   if (scope.kind === 'repository') {
-    const memoryScope = yield* memoryScopeOfGraphScope(config, scope);
-    return yield* repositoryMemoryEligibility(config, memoryScope, query);
+    const graphScope = scope.project === undefined ? undefined : yield* graphScopeName(config, scope.project);
+    if (graphScope === undefined) return yield* repositoryMemoryEligibility(config, scope, query);
+    const {project: _graphScope, ...repositoryScope} = scope;
+    return yield* repositoryMemoryEligibility(config, repositoryScope, query, graphScope);
   }
   const resolved = yield* resolveWorkset(config.manifestPath, scope.name).pipe(Effect.option);
   const projects =
@@ -134,18 +139,15 @@ export const contextBriefMemoryEligibility = Effect.fn('contextBrief.resolveMemo
 
 /**
  * A graph scope (a configured project with a graph block) selects a part of the repository's code graph, not a
- * memory namespace: memories of this repository are stored under its repository project. So a scope name recalls the
- * repository's memories, as if no project was named.
+ * memory namespace: memories of this repository are stored under its repository project. A scope name therefore
+ * recalls the repository's memories and the memories stored under the scope name.
  */
-const memoryScopeOfGraphScope = Effect.fn('contextBrief.memoryScopeOfGraphScope')(function* (
-  config: RuntimeConfig,
-  scope: RepositoryScope,
-) {
-  if (scope.project === undefined) return scope;
-  const named = yield* readManagerManifestProject(config, scope.project).pipe(Effect.option);
-  if (named._tag === 'None' || named.value.graph === undefined) return scope;
-  const {project: _graphProject, ...repositoryScope} = scope;
-  return repositoryScope;
+const graphScopeName = Effect.fn('contextBrief.graphScopeName')(function* (config: RuntimeConfig, project: string) {
+  const named = normalizeRecallProject(project);
+  const manifest = yield* readSeedManifest(config.manifestPath).pipe(Effect.option);
+  if (manifest._tag === 'None' || manifest.value === undefined || named === undefined) return undefined;
+  const entry = EffectArray.findFirst(manifest.value.projects, entry => normalizeRecallProject(entry.name) === named);
+  return Option.isSome(entry) && entry.value.graph !== undefined ? entry.value.name : undefined;
 });
 
 type RepositoryScope = Extract<ContextBriefScopeV1, {readonly kind: 'repository'}>;
@@ -154,6 +156,7 @@ const repositoryMemoryEligibility = Effect.fn('contextBrief.repositoryMemoryElig
   config: RuntimeConfig,
   scope: RepositoryScope,
   query: string,
+  graphScope?: string,
 ) {
   const project =
     scope.project ??
@@ -174,6 +177,7 @@ const repositoryMemoryEligibility = Effect.fn('contextBrief.repositoryMemoryElig
     kind: 'repository',
     project,
     ...(configured === undefined ? {} : {configured}),
+    ...(graphScope === undefined ? {} : {graphScope}),
   });
 });
 

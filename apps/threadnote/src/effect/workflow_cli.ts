@@ -1105,7 +1105,7 @@ export function makeContextBriefCommand<E, R>(
       ),
       project: optionalString(
         'project',
-        'Configured project: a graph scope selects its graph and recalls the repository memories; a full-repository project also limits memory recall to that project; at most 256 UTF-8 bytes',
+        'Configured project: a graph scope selects its graph and recalls the repository memories and its own; a full-repository project also limits memory recall to that project; at most 256 UTF-8 bytes',
       ),
       surface: optionalString('surface', 'Agent catalog surface selector used for compatible procedure admission'),
       task: requiredString('task', 'Engineering task or question, 1-4096 UTF-8 bytes without control characters'),
