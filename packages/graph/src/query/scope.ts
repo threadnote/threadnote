@@ -81,7 +81,14 @@ export function codeGraphOutsideScopeWarning(
   project: string,
   roots: readonly string[],
 ): string {
-  return `${OUTSIDE_SCOPE_WARNING_PREFIX}${project} (roots: ${Effect2.pipe(roots, EffectArray.join(', '))}): ${Effect2.pipe(paths, EffectArray.join(', '))}; ${codeGraphProjectWidenHint(project, roots)}.`;
+  return `${OUTSIDE_SCOPE_WARNING_PREFIX}${project}: ${Effect2.pipe(paths, EffectArray.join(', '))}; ${codeGraphProjectWidenHint(project, roots)}.`;
+}
+
+/** Quotes a root for a copied shell command when it holds characters outside a plain path. */
+function shellWord(value: string): string {
+  return /^[A-Za-z0-9._/@+-]+$/u.test(value)
+    ? value
+    : `'${Effect2.pipe(value, EffectString.replaceAll("'", "'\\''"))}'`;
 }
 
 /** True for codeGraphOutsideScopeWarning, also after a consumer shortens it. */
@@ -95,7 +102,7 @@ export function isCodeGraphOutsideScopeWarning(warning: string): boolean {
  */
 export function codeGraphProjectWidenHint(project: string, roots: readonly string[]): string {
   const current = Effect2.pipe(
-    EffectArray.map(roots, root => `--root ${root}`),
+    EffectArray.map(roots, root => `--root ${shellWord(root)}`),
     EffectArray.join(' '),
   );
   return `widen with \`threadnote graph scope set ${project} ${current === '' ? '' : `${current} `}--root <folder>\` and \`threadnote graph index --project ${project}\`, or select a full-repository project`;

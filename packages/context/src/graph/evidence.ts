@@ -810,7 +810,7 @@ export function outsideProjectGraphEvidence(
           coverage.project,
           coverage.configuredRoots,
         ),
-        240,
+        480,
       ),
     ],
   };

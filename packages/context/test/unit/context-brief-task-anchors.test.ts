@@ -716,7 +716,7 @@ describe('task-aligned ordinary Context Brief anchors', () => {
       expect(outside.coverage.complete).toBe(true);
       expect(outside.cards).toEqual([]);
       expect(outside.warnings[0]).toMatch(
-        /^Code ref outside graph scope context \(roots: packages\/context\): apps\/cli\/main\.ts;/,
+        /^Code ref outside graph scope context: apps\/cli\/main\.ts; widen with `threadnote graph scope set context --root packages\/context --root <folder>` and `threadnote graph index --project context`, or select a full-repository project\.$/,
       );
       // An in-scope ref keeps its card; the outside ref adds its gap without marking coverage incomplete.
       const mixed = yield* retrieve([WORKFLOW, outsidePath]);
