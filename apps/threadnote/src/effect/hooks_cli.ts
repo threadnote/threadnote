@@ -4,7 +4,8 @@ import type {AgentClient, HookRunnerOptions, HooksInstallOptions} from '../types
 import type {CursorHookEvent} from '../cursor/hooks.js';
 import {boolean, optionalChoice, optionalString} from './cli/flags.js';
 import type {CliRuntimeRunner} from './cli_runtime_contract.js';
-import {readHookJson} from '../hooks.js';
+import {readHookJson, runClaudeSessionStartHook, runSessionStartHook} from '../hooks.js';
+import {HOOK_CLAUDE_SESSION_START_FLAG} from '../constants.js';
 import {runTestRunHook} from '../test_runs/hook.js';
 
 export function makeInstallHooksCommand<E, R>(
@@ -83,3 +84,17 @@ export const makeTestRunHookCommand = (withRuntime: CliRuntimeRunner) =>
     Command.withDescription('Record a recognized test run after a Bash tool call'),
     Command.unlisted,
   );
+
+/** SessionStart context; the Claude-installed command adds the flag so only Claude's stdin payload is read. */
+export const makeSessionStartHookCommand = (withRuntime: CliRuntimeRunner) =>
+  Command.make(
+    'session-start-hook',
+    {
+      dryRun: boolean('dry-run', 'Print the planned native operation without running it'),
+      claudePayload: boolean(HOOK_CLAUDE_SESSION_START_FLAG, 'Read the Claude SessionStart payload from stdin'),
+    },
+    ({claudePayload, ...options}) =>
+      withRuntime(config =>
+        claudePayload ? runClaudeSessionStartHook(config, options) : runSessionStartHook(config, options),
+      ),
+  ).pipe(Command.withDescription('Print current repo handoff context at session start'), Command.unlisted);

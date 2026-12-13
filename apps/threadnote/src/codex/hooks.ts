@@ -1,7 +1,7 @@
 import {SecureRandom} from 'effect/crypto';
 import {Array as EffectArray} from 'effect';
 import {Console, Effect, FileSystem, Option, Path, PlatformError, Schema} from 'effect';
-import {CODEX_HOOKS_PATH, HOOK_CODEX_RESUME_COMMAND, HOOK_TEST_RUN_COMMAND} from '../constants.js';
+import {CODEX_HOOKS_PATH, HOOK_CODEX_RESUME_COMMAND} from '../constants.js';
 import {expandPath} from '@threadnote/platform/paths';
 import {isJsonObject, parseJsonConfigObject} from '../utils.js';
 import type {HooksInstallOptions} from '../types.js';
@@ -24,22 +24,14 @@ const managedCommand = {
   statusMessage: 'Loading Threadnote continuation context',
 } as const;
 
-/** Records a recognized test run locally after a Bash call; prints nothing and never blocks. */
-const managedTestRunCommand = {type: 'command', command: HOOK_TEST_RUN_COMMAND, timeout: 5} as const;
-
-const MANAGED_CODEX_HOOK_GROUPS = [
-  {event: 'UserPromptSubmit', group: {hooks: [managedCommand]}, command: HOOK_CODEX_RESUME_COMMAND},
-  {event: 'PostToolUse', group: {matcher: 'Bash', hooks: [managedTestRunCommand]}, command: HOOK_TEST_RUN_COMMAND},
-] as const;
-
-function isManagedCommand(value: unknown, command: string = HOOK_CODEX_RESUME_COMMAND): boolean {
-  return isJsonObject(value) && value.type === 'command' && value.command === command;
+function isManagedCommand(value: unknown): boolean {
+  return isJsonObject(value) && value.type === managedCommand.type && value.command === HOOK_CODEX_RESUME_COMMAND;
 }
 
-function withoutManagedCodexHookGroups(entries: readonly unknown[], command: string): unknown[] {
+function withoutManagedCodexResumeHookGroups(entries: readonly unknown[]): unknown[] {
   return EffectArray.flatMap(entries, entry => {
     if (!isJsonObject(entry) || !EffectArray.isArray(entry.hooks)) return [entry];
-    const hooks = EffectArray.filter(entry.hooks, hook => !isManagedCommand(hook, command));
+    const hooks = EffectArray.filter(entry.hooks, hook => !isManagedCommand(hook));
     if (hooks.length === entry.hooks.length) return [entry];
     return hooks.length === 0 ? [] : [{...entry, hooks}];
   });
@@ -48,13 +40,11 @@ function withoutManagedCodexHookGroups(entries: readonly unknown[], command: str
 /** Preserve every unrelated Codex hook and identify Threadnote ownership by its exact command. */
 export function withCodexHooks(input: JsonObject, remove = false): JsonObject {
   const hooks = isJsonObject(input.hooks) ? {...input.hooks} : {};
-  for (const managed of MANAGED_CODEX_HOOK_GROUPS) {
-    const existing = hooks[managed.event];
-    const retained = withoutManagedCodexHookGroups(EffectArray.isArray(existing) ? existing : [], managed.command);
-    if (!remove) retained.push(managed.group);
-    if (retained.length > 0) hooks[managed.event] = retained;
-    else delete hooks[managed.event];
-  }
+  const existing = EffectArray.isArray(hooks.UserPromptSubmit) ? hooks.UserPromptSubmit : [];
+  const retained = withoutManagedCodexResumeHookGroups(existing);
+  if (!remove) retained.push({hooks: [managedCommand]});
+  if (retained.length > 0) hooks.UserPromptSubmit = retained;
+  else delete hooks.UserPromptSubmit;
 
   const next: Record<string, unknown> = {...input};
   if (EffectRecord.keys(hooks).length > 0 || isJsonObject(input.hooks)) next.hooks = hooks;
@@ -96,7 +86,6 @@ export const runCodexHooksInstall = Effect.fn('hooks.installCodex')(function* (o
       ? `  - UserPromptSubmit: ${HOOK_CODEX_RESUME_COMMAND}`
       : `  + UserPromptSubmit: ${HOOK_CODEX_RESUME_COMMAND} (once per session and evidence generation)`,
   );
-  yield* Console.log(`  ${remove ? '-' : '+'} PostToolUse (Bash): ${HOOK_TEST_RUN_COMMAND}`);
   if (!apply) {
     yield* Console.log('\nRe-run with --apply to actually modify the file.');
     return;
@@ -114,7 +103,7 @@ export const runCodexHooksInstall = Effect.fn('hooks.installCodex')(function* (o
     }
     yield* fs.rename(temporary, configPath);
   }).pipe(Effect.ensuring(fs.remove(temporary, {force: true}).pipe(Effect.ignore)));
-  yield* Console.log(`${remove ? 'Removed' : 'Installed'} threadnote-managed Codex hooks.`);
+  yield* Console.log(`${remove ? 'Removed' : 'Installed'} threadnote-managed Codex resume hook.`);
 });
 
 export const hasManagedCodexHooks = Effect.fn('hooks.hasManagedCodexHooks')(function* () {
@@ -125,10 +114,7 @@ export const hasManagedCodexHooks = Effect.fn('hooks.hasManagedCodexHooks')(func
   if (!parsed || !isJsonObject(parsed.hooks) || !EffectArray.isArray(parsed.hooks.UserPromptSubmit)) return false;
   return EffectArray.some(
     parsed.hooks.UserPromptSubmit,
-    entry =>
-      isJsonObject(entry) &&
-      EffectArray.isArray(entry.hooks) &&
-      EffectArray.some(entry.hooks, hook => isManagedCommand(hook)),
+    entry => isJsonObject(entry) && EffectArray.isArray(entry.hooks) && EffectArray.some(entry.hooks, isManagedCommand),
   );
 });
 

@@ -20,7 +20,7 @@ import {Console, Effect, Schema} from 'effect';
 import {Argument, CliError, Command, Flag} from 'effect/cli';
 import {THREADNOTE_MCP_NAME} from '../constants.js';
 import {makeComposerAttachFlags} from './composer/attach_flags.js';
-import {runHooksInstall, runPreCompactHook, runSessionStartHook} from '../hooks.js';
+import {runHooksInstall, runPreCompactHook} from '../hooks.js';
 import {
   runDevelopmentInstallMaintenance,
   runDoctor,
@@ -1235,11 +1235,7 @@ const preCompactHook = hooksCli.makePreCompactHookCommand(options =>
   withRuntimeEffect(config => runPreCompactHook(config, options)),
 );
 
-const sessionStartHook = Command.make(
-  'session-start-hook',
-  {dryRun: boolean('dry-run', 'Print the planned native operation without running it')},
-  options => withRuntimeEffect(config => runSessionStartHook(config, options)),
-).pipe(Command.withDescription('Print current repo handoff context at session start'), Command.unlisted);
+const sessionStartHook = hooksCli.makeSessionStartHookCommand(withRuntimeEffect);
 
 const codeBriefHook = hooksCli.makeCodeBriefHookCommand(options =>
   withRuntimeEffect(config => runCodeBriefEditHook(config, options)),

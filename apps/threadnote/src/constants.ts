@@ -20,6 +20,9 @@ export const THREADNOTE_HOOK_MARKER = '_threadnote';
 export const THREADNOTE_HOOK_MARKER_VALUE = 'managed';
 export const HOOK_PRE_COMPACT_COMMAND = 'threadnote pre-compact-hook';
 export const HOOK_SESSION_START_COMMAND = 'threadnote session-start-hook';
+/** Claude passes its SessionStart payload on stdin; the flag limits the bounded stdin read to that host. */
+export const HOOK_CLAUDE_SESSION_START_FLAG = 'claude-payload';
+export const HOOK_CLAUDE_SESSION_START_COMMAND = `${HOOK_SESSION_START_COMMAND} --${HOOK_CLAUDE_SESSION_START_FLAG}`;
 export const HOOK_CODE_BRIEF_COMMAND = 'threadnote code-brief-hook';
 export const HOOK_CODEX_RESUME_COMMAND = 'threadnote codex-resume-hook';
 export const HOOK_TEST_RUN_COMMAND = 'threadnote test-run-hook';

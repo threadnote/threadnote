@@ -5,7 +5,6 @@ import {compileContextBriefRuntimeProjection} from '../context_brief/index.js';
 import {CODEX_RESUME_ADDITIONAL_CONTEXT_LIMIT} from './hooks.js';
 import {THREADNOTE_CODEX_RESUME_PRELOAD_ENV} from '../constants.js';
 import {readHookPayload} from '../hooks.js';
-import {markTestRunSessionBoundary} from '../test_runs/hook.js';
 import {resolveRepositoryIdentity} from '@threadnote/graph/repository';
 import {worktreeBuildRequestState} from '@threadnote/graph/inventory';
 import {readCanonicalMutationGeneration} from '@threadnote/store/resource/mutation_generation';
@@ -286,10 +285,6 @@ export function runCodexResumeHook(config: RuntimeConfig, options: {readonly dia
     const startedAt = yield* Clock.currentTimeMillis;
     const system = yield* SystemInfo;
     const payload = yield* readHookPayload();
-    // The first prompt of a session writes the test-run session boundary; later prompts leave it unchanged.
-    if (payload?.hookEventName === 'UserPromptSubmit') {
-      yield* markTestRunSessionBoundary(config.agentContextHome, payload);
-    }
     const event = parseCodexResumeHookEvent(payload);
     let result: CodexResumeHookResult;
 

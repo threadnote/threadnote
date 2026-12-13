@@ -5,7 +5,7 @@ import {
   HOOK_CODE_BRIEF_COMMAND,
   HOOK_AUTO_PRECOMPACT_TOPIC,
   HOOK_PRE_COMPACT_COMMAND,
-  HOOK_SESSION_START_COMMAND,
+  HOOK_CLAUDE_SESSION_START_COMMAND,
   HOOK_TEST_RUN_COMMAND,
   THREADNOTE_HOOK_MARKER,
   THREADNOTE_HOOK_MARKER_VALUE,
@@ -57,7 +57,7 @@ const MANAGED_HOOKS: readonly ManagedHookEntry[] = [
   },
   {
     event: 'SessionStart',
-    command: HOOK_SESSION_START_COMMAND,
+    command: HOOK_CLAUDE_SESSION_START_COMMAND,
     description: 'Pre-load the latest handoff for the current repo into the new session context.',
   },
   {
@@ -155,7 +155,7 @@ export function threadnoteHooksAreCurrent(input: JsonObject): boolean {
   return JSON.stringify(input) === JSON.stringify(withThreadnoteHooks(input));
 }
 
-export function withoutThreadnoteHooks(input: JsonObject): JsonObject {
+function withoutThreadnoteHooks(input: JsonObject): JsonObject {
   if (!isJsonObject(input.hooks)) {
     return input;
   }
@@ -277,21 +277,24 @@ export function runPreCompactHook(
   );
 }
 
-export function runSessionStartHook(
-  config: RuntimeConfig,
-  options: HookRunnerOptions & {
-    /** Claude passes its SessionStart payload on stdin; a host whose runner already consumed stdin passes `false`. */
-    readonly readSessionBoundary?: boolean;
-  } = {},
-) {
-  // Hooks must never block session start. Failures fall through quietly so the
-  // user just gets a normal session without injected context.
+/**
+ * The Claude-installed SessionStart entry: it reads Claude's stdin payload within the hook read bounds, writes the
+ * test-run session boundary silently, then prints exactly the shared SessionStart output.
+ */
+export function runClaudeSessionStartHook(config: RuntimeConfig, options: HookRunnerOptions = {}) {
   return Effect.gen(function* () {
-    if (options.readSessionBoundary !== false && options.dryRun !== true) {
-      // The test-run session boundary prints nothing and never fails the hook.
+    if (options.dryRun !== true) {
       const payload = yield* readHookPayload().pipe(Effect.orElseSucceed(() => undefined));
       if (payload !== undefined) yield* markTestRunSessionBoundary(config.agentContextHome, payload);
     }
+    yield* runSessionStartHook(config, options);
+  });
+}
+
+export function runSessionStartHook(config: RuntimeConfig, options: HookRunnerOptions = {}) {
+  // Hooks must never block session start. Failures fall through quietly so the
+  // user just gets a normal session without injected context.
+  return Effect.gen(function* () {
     const banner = yield* sessionStartUpdateBanner(config);
     const queue = yield* sessionStartRecallQueue(config, options).pipe(
       Effect.catch(error =>

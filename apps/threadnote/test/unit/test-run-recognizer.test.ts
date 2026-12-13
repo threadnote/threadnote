@@ -28,8 +28,8 @@ describe('test-run recognizer', () => {
     ['uv run pytest', run('pytest')],
     ['go test ./...', run('go-test')],
     ['go test ./pkg/... -run TestX', run('go-test', ['pkg/...'])],
-    ['go test -count=1 github.com/acme/tool/...', run('go-test', ['github.com/acme/tool/...'])],
-    ['cargo test', run('cargo-test')],
+    ['cargo test --workspace', run('cargo-test')],
+    ['cargo test', run('cargo-test', [], false)],
     ['cargo test parser -- --nocapture', run('cargo-test', [], false)],
     ['bazel test //packages/graph:test', run('bazel-test', ['//packages/graph:test'])],
     ['bazel test //...', run('bazel-test')],
@@ -68,6 +68,47 @@ describe('test-run recognizer', () => {
   });
 
   it.each([
+    ['pytest --api-key s3cr3t tests/a.py', run('pytest', ['tests/a.py'], false), 's3cr3t'],
+    ['jest --env-token sk-live-123 a.test.ts', run('jest', ['a.test.ts'], false), 'sk-live-123'],
+    ['bazel test //x --define KEY=secret', run('bazel-test', ['//x'], false), 'secret'],
+    ['bazel test --remote_header "Authorization: Bearer tok" //x', run('bazel-test', ['//x'], false), 'tok'],
+    ['pytest https://user:pw@host/x', undefined, 'pw'],
+    ['go test -run X ghp_abcdef123', undefined, 'ghp_abcdef123'],
+    ['bazel test @secret_token//x', undefined, 'secret_token'],
+  ])('fails closed on secret-looking words: %s', (command, expected, secret) => {
+    const result = recognize(command);
+    expect(result).toEqual(expected);
+    expect(JSON.stringify(result ?? {})).not.toContain(secret);
+  });
+
+  it.each([
+    ['cd apps/threadnote && bunx vitest run', '/repo', run('vitest', ['apps/threadnote'], false)],
+    ['pushd apps/web && npm test', '/repo', run('npm-test-script', ['apps/web'], false)],
+    ['bunx vitest run', '/repo/apps/web', run('vitest', ['apps/web'], false)],
+    ['export CI=1 && bunx vitest run', '/repo', run('vitest')],
+    ['vitest run --root apps/web', '/repo', run('vitest', [], false)],
+    ['vitest run -c vitest.e2e.config.ts', '/repo', run('vitest', [], false)],
+    ['jest --rootDir web', '/repo', run('jest', [], false)],
+    ['cargo test --manifest-path crates/a/Cargo.toml --workspace', '/repo', run('cargo-test', [], false)],
+    ['cargo test -p core --workspace', '/repo', run('cargo-test', [], false)],
+    ['go test', '/repo', run('go-test', ['.'], false)],
+    ['go test', '/repo/pkg/x', run('go-test', ['pkg/x'], false)],
+    ['go test ./...', '/repo/pkg', run('go-test', ['pkg/...'])],
+    ['go test -C sub ./...', '/repo', run('go-test', [], false)],
+    ['pytest --rootdir sub', '/repo', run('pytest', [], false)],
+    ['pytest -c other.ini', '/repo', run('pytest', [], false)],
+    ['bazel --output_base=/tmp/b test //...', '/repo', run('bazel-test', [], false)],
+    ['bazel test //...', '/repo/packages', run('bazel-test')],
+    ['bunx vitest run', '/elsewhere', undefined],
+  ])('scopes %s from %s', (command, cwd, expected) => {
+    expect(recognize(command, cwd)).toEqual(expected);
+  });
+
+  it.each([
+    'go test -count=1 github.com/acme/tool/...',
+    'echo hi && bunx vitest run',
+    'npm ci; npm test',
+    'cd /elsewhere && bunx vitest run',
     'ls -la',
     'git status',
     'bun run build',

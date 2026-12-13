@@ -25,7 +25,8 @@ const workspace = Effect.gen(function* () {
   const home = path.join(base, 'home');
   const repo = path.join(base, 'checkout-name');
   yield* fs.makeDirectory(path.join(repo, '.git'), {recursive: true});
-  return {fs, path, home, repo, store: path.join(home, TEST_RUN_STORE_DIRECTORY)};
+  // Captures key on the canonical worktree root.
+  return {fs, path, home, repo: yield* fs.realPath(repo), store: path.join(home, TEST_RUN_STORE_DIRECTORY)};
 });
 
 const fixture = (name: string, repo: string) =>
@@ -90,7 +91,7 @@ effectIt.layer(layer)(it => {
 
   it.effect('maps each recorded host payload to its exit status and skips undetermined payloads', () =>
     Effect.gen(function* () {
-      const {home, repo} = yield* workspace;
+      const {path, home, repo} = yield* workspace;
       const claudeSuccess = yield* fixture('claude-post-tool-use-bash.json', repo);
       const claudeFailure = yield* fixture('claude-post-tool-use-failure-bash.json', repo);
       const codex = yield* fixture('codex-post-tool-use-bash.json', repo);
@@ -106,6 +107,15 @@ effectIt.layer(layer)(it => {
       const interrupted = {...claudeSuccess, tool_response: {stdout: '', stderr: '', interrupted: true}};
       expect(yield* captureTestRunFromPayload(home, interrupted)).toBe(false);
       expect(yield* captureTestRunFromPayload(home, {...claudeSuccess, tool_input: {command: 'ls'}})).toBe(false);
+      const command = 'bunx vitest run test/a.test.ts';
+      const background = {...claudeSuccess, tool_input: {command, run_in_background: true}};
+      expect(yield* captureTestRunFromPayload(home, background)).toBe(false);
+      const backgroundTask = {
+        ...claudeSuccess,
+        tool_response: {stdout: '', interrupted: false, backgroundTaskId: 'b1'},
+      };
+      expect(yield* captureTestRunFromPayload(home, backgroundTask)).toBe(false);
+      expect(yield* captureTestRunFromPayload(home, {...claudeSuccess, cwd: path.dirname(repo)})).toBe(false);
 
       const statuses = EffectArray.map(yield* listTestRuns(home, repo), capture => capture.record.exitStatus);
       expect(statuses).toEqual([0, 1, 'nonzero']);
@@ -127,7 +137,7 @@ effectIt.layer(layer)(it => {
 
   it.effect('partitions by session boundary and marks unknown-session captures as unable to verify', () =>
     Effect.gen(function* () {
-      const {path, home, repo, store} = yield* workspace;
+      const {home, repo, store} = yield* workspace;
       const success = yield* fixture('claude-post-tool-use-bash.json', repo);
       const sessionId = String(success.session_id);
 
@@ -149,15 +159,35 @@ effectIt.layer(layer)(it => {
         'unknown',
       ]);
 
-      // Codex writes the marker on every UserPromptSubmit; only the first prompt of a session changes the store.
-      const codexSession = 'codex-session';
-      yield* markTestRunSessionBoundary(home, {cwd: repo, sessionId: codexSession});
-      const markersAfterFirst = yield* boundaryMarkers(store);
-      yield* TestClock.adjust(60_000);
-      yield* markTestRunSessionBoundary(home, {cwd: path.join(repo, 'nested'), sessionId: codexSession});
-      const markersAfterSecond = yield* boundaryMarkers(store);
-      expect(markersAfterSecond).toEqual(markersAfterFirst);
-      expect(markersAfterFirst).toHaveLength(2);
+      // A capture in the matched session refreshes its marker, so an active session outlives the retention window.
+      const sixDays = 6 * 24 * 60 * 60 * 1_000;
+      yield* TestClock.adjust(sixDays);
+      yield* captureTestRunFromPayload(home, success);
+      yield* TestClock.adjust(sixDays);
+      yield* captureTestRunFromPayload(home, success);
+      const active = yield* listTestRuns(home, repo, sessionId);
+      expect(EffectArray.map(active, capture => capture.session)).toEqual(['matched', 'matched']);
+      expect(yield* boundaryMarkers(store)).toHaveLength(1);
+    }),
+  );
+
+  it.effect('replaces an invalid salt and refuses a symbolic-link store', () =>
+    Effect.gen(function* () {
+      const {fs, path, home, repo, store} = yield* workspace;
+      const success = yield* fixture('claude-post-tool-use-bash.json', repo);
+      yield* fs.makeDirectory(store, {recursive: true});
+      yield* fs.writeFileString(path.join(store, 'salt'), 'not-a-salt');
+      expect(yield* captureTestRunFromPayload(home, success)).toBe(true);
+      expect(yield* fs.readFileString(path.join(store, 'salt'))).toMatch(/^[0-9a-f]{64}$/);
+      expect(yield* listTestRuns(home, repo)).toHaveLength(1);
+
+      const linkedHome = path.join(path.dirname(home), 'linked-home');
+      yield* fs.makeDirectory(linkedHome);
+      yield* fs.symlink(store, path.join(linkedHome, TEST_RUN_STORE_DIRECTORY));
+      const refused = yield* captureTestRunFromPayload(linkedHome, success).pipe(Effect.result);
+      expect(refused._tag).toBe('Failure');
+      expect(yield* listTestRuns(linkedHome, repo)).toEqual([]);
+      expect(yield* listTestRuns(home, repo)).toHaveLength(1);
     }),
   );
 

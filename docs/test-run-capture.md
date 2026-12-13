@@ -3,16 +3,22 @@
 `threadnote test-run-hook` observes Bash tool calls after they finish. When a call runs a known test runner, the hook
 stores one local record. It prints nothing to stdout or stderr, never blocks the tool call and exits 0 on every error.
 
-## Installation
+## Hosts in 6.0.0
 
-| Host        | Hook events                                  | Matcher | Installed by                              |
-| ----------- | -------------------------------------------- | ------- | ----------------------------------------- |
-| Claude Code | `PostToolUse`, `PostToolUseFailure`          | `Bash`  | `threadnote install-hooks claude --apply` |
-| Codex       | `PostToolUse` (group beside the resume hook) | `Bash`  | `threadnote install-hooks codex --apply`  |
-| Cursor      | none in 6.0.0                                |         |                                           |
+| Host        | Capture                                                                        | Run status in 6.0.0 |
+| ----------- | ------------------------------------------------------------------------------ | ------------------- |
+| Claude Code | `PostToolUse` and `PostToolUseFailure` with matcher `Bash`, by `install-hooks` | recorded            |
+| Codex       | none installed                                                                 | unknown             |
+| Cursor      | none installed                                                                 | unknown             |
 
-`install-hooks <agent> --remove --apply` removes only the Threadnote-managed entries. Records are local and disposable;
-removing `~/.threadnote/test-runs` loses nothing else.
+Codex run status is unknown because the Codex 0.144.5 `PostToolUse` payload carries no exit status: `tool_response` is
+only the command output, and `true` and `false` produce identical payloads. Cursor has no post-tool hook. Threadnote
+therefore installs no capture for either host, and a Codex payload given to `test-run-hook` stores no record.
+
+`threadnote install-hooks claude --apply` installs the Claude entries and changes the managed SessionStart command to
+`threadnote session-start-hook --claude-payload`, which replaces the earlier managed entry. `install-hooks claude
+--remove --apply` removes only the Threadnote-managed entries. Records are local and disposable; removing
+`~/.threadnote/test-runs` loses nothing else.
 
 ## Host payloads and exit status
 
@@ -22,18 +28,17 @@ Claude Code 2.1.327 through `claude -p --settings <file> --setting-sources ""`, 
 `codex exec --ephemeral --dangerously-bypass-hook-trust -c 'hooks.PostToolUse=[...]'`. No user configuration changed.
 The fixtures replace the recorded command with a test command and the identifiers and paths with placeholders.
 
-| Payload                                                                | Exit information                                                                                                                                                  | Stored `exitStatus` |
-| ---------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------- |
-| Claude `PostToolUse` (`claude-post-tool-use-bash.json`)                | No exit code. `tool_response` holds `stdout`, `stderr` and `interrupted`. Claude sends a nonzero Bash exit as `PostToolUseFailure`, so a completed call exited 0. | `0`                 |
-| Claude `PostToolUse` with `interrupted: true` or a `backgroundTaskId`  | Not a completed foreground call.                                                                                                                                  | no record           |
-| Claude `PostToolUseFailure` (`claude-post-tool-use-failure-bash.json`) | `error` is `"Exit code N"`; `is_interrupt` is false.                                                                                                              | `N`                 |
-| Claude `PostToolUseFailure` with another `error` text                  | Failure without an exit code.                                                                                                                                     | `"nonzero"`         |
-| Claude `PostToolUseFailure` with `is_interrupt: true`                  | The user interrupted the call.                                                                                                                                    | no record           |
-| Codex `PostToolUse` (`codex-post-tool-use-bash.json`)                  | None. `tool_response` is the output string only; `true` and `false` produce the same payload.                                                                     | no record           |
+| Payload                                                                                  | Exit information                                                                                                               | Stored `exitStatus` |
+| ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ | ------------------- |
+| Claude `PostToolUse` (`claude-post-tool-use-bash.json`)                                  | No exit code. `tool_response` holds `stdout`, `stderr` and `interrupted`. Claude sends a nonzero exit as `PostToolUseFailure`. | `0`                 |
+| Claude `PostToolUse` with `interrupted: true`, `backgroundTaskId` or `run_in_background` | Not a completed foreground call.                                                                                               | no record           |
+| Claude `PostToolUseFailure` (`claude-post-tool-use-failure-bash.json`)                   | `error` is `"Exit code N"`; `is_interrupt` is false.                                                                           | `N`                 |
+| Claude `PostToolUseFailure` with another `error` text                                    | Failure without an exit code.                                                                                                  | `"nonzero"`         |
+| Claude `PostToolUseFailure` with `is_interrupt: true`                                    | The user interrupted the call.                                                                                                 | no record           |
+| Codex `PostToolUse` (`codex-post-tool-use-bash.json`)                                    | None. `tool_response` is the output string only.                                                                               | no record           |
 
 A `tool_response` object with an integer `exit_code` or `exitCode` uses that value. Only an integer `0` counts as a
-passed run. Because Codex 0.144.5 sends no exit information, Codex captures produce no records until the payload carries
-one.
+passed run.
 
 ## Recognized commands
 
@@ -45,24 +50,34 @@ The recognizer discards leading environment assignments and these wrappers: `env
 `pnpm|yarn <runner>`, `uv|poetry|pipenv run` and a path to a runner binary such as `./node_modules/.bin/vitest`.
 
 Compound commands are conservative. Segments may be joined only by `&&`, `;` or a newline. Exactly one segment may run
-a test runner, and it must be the last segment so that the shell exit status belongs to it. Earlier segments change the
-working directory only through a literal `cd <path>`. A pipe, `||`, a background job, a subshell, command substitution,
-a heredoc or an unresolved variable produces no record.
+a test runner, and it must be the last segment so that the shell exit status belongs to it. Earlier segments may only
+be `cd <path>`, `pushd <path>` or `export NAME=VALUE`. A pipe, `||`, a background job, a subshell, command
+substitution, a heredoc or an unresolved variable produces no record.
 
-Targets are repo-relative POSIX paths or patterns: file paths, `pytest` node ids, Go package patterns and Bazel labels.
-Absolute paths outside the worktree are dropped; when every target is dropped, there is no record. A run without
-targets is a whole-suite run unless a name filter, project, package, shard or extra script argument narrowed it; then
-`wholeSuite` is false and `targets` is empty.
+Target extraction fails closed. Flags and flag values are never stored. A word after an unknown flag may be its value,
+so the recognizer drops it and treats the run as narrowed. A target survives only when it consists of path and glob
+characters; `pytest` node ids (`path::name`) and Bazel labels (`//pkg:name`, `:name`) are the only exceptions. Go
+packages are kept only as directory-relative patterns (`.`, `./x`, `./x/...`). Words with `=`, `@`, whitespace or a URL
+scheme, external Bazel repositories and paths outside the worktree are dropped. When every candidate target is dropped,
+there is no record.
+
+A run is whole-suite only when it runs from the worktree root, names no target (or `//...`, `./...`, `.`), and has no
+name filter, unknown-flag value, extra script argument or scope-changing flag (configuration, root, project or package).
+`cargo test` is whole-suite only with `--workspace`. From a subdirectory without targets, the record names that
+subdirectory as its target and is not whole-suite; `go test` without packages names the current package. A run whose
+effective directory (after `cd` or `pushd`) is outside the worktree produces no record.
 
 ## Store
 
 Each record holds exactly `runner`, `targets`, `wholeSuite`, `exitStatus` and `observedAt`. The record lives under
-`~/.threadnote/test-runs/<worktree>/<session>/`. Both partition names are salted SHA-256 digests; the salt is a random
-secret in `~/.threadnote/test-runs/salt`, created `0600` on first use. Directories are `0700` and files `0600`. Every
-write and read removes records and session markers older than seven days.
+`~/.threadnote/test-runs/<worktree>/<session>/`. Both partition names are HMAC-SHA256 digests of the canonical Git
+worktree root and the host session id, keyed by a random secret in `~/.threadnote/test-runs/salt`. The salt is created
+`0600` on first use and replaced atomically when invalid. Directories are `0700` and files `0600`. The store refuses a
+symbolic-link store directory or salt. Every write and read removes records and session markers older than seven days
+and then removes empty partitions with a non-recursive rmdir, which keeps any directory in use.
 
-The Claude `SessionStart` hook and the first Codex `UserPromptSubmit` of a session write a session boundary marker.
-A capture goes to its session partition only when that marker exists. A payload without a session id, or a session
-without a marker, goes to the `unknown` partition. `listTestRuns(home, worktreeRoot, sessionId?)` returns the matched
-session's records and every `unknown` record, each marked with its session state; an `unknown` record can never verify
-an outcome (`testRunCaptureVerifies`).
+The Claude SessionStart hook writes the session boundary marker, and each capture in that session refreshes it, so an
+active session does not expire. A capture goes to its session partition only when that marker exists. A payload without
+a session id, or a session without a marker, goes to the `unknown` partition. `listTestRuns(home, worktreeRoot,
+sessionId?)` returns the matched session's records and every `unknown` record, each marked with its session state; an
+`unknown` record can never verify an outcome (`testRunCaptureVerifies`).

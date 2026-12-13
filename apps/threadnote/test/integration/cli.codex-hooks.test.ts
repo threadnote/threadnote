@@ -9,7 +9,7 @@ import {expect, it} from 'vitest';
 const execute = promisify(execFile);
 const entry = join(process.cwd(), 'apps/threadnote/src/standalone.ts');
 
-it('installs, refreshes, and removes only the managed Codex UserPromptSubmit and PostToolUse hooks', async () => {
+it('installs, refreshes, and removes only the managed Codex UserPromptSubmit hook', async () => {
   const root = await mkdtemp(join(tmpdir(), 'threadnote-codex-hooks-cli-'));
   const userHome = join(root, 'user-home');
   const hooksPath = join(userHome, '.codex', 'hooks.json');
@@ -51,9 +51,6 @@ it('installs, refreshes, and removes only the managed Codex UserPromptSubmit and
           },
         ],
       },
-    ]);
-    expect(installedHooks.PostToolUse).toEqual([
-      {matcher: 'Bash', hooks: [{type: 'command', command: 'threadnote test-run-hook', timeout: 5}]},
     ]);
     expect((await stat(hooksPath)).mode & 0o777).toBe(0o600);
     expect(await readdir(join(userHome, '.codex'))).toEqual(['hooks.json']);

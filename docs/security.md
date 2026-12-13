@@ -28,7 +28,7 @@ generated note before atomic replacement. Inbox notes form review candidates but
 The test-run capture hook (`threadnote test-run-hook`) stores only the runner, repo-relative targets, the whole-suite
 flag, the exit status and the observation time of a recognized test command. It never stores the command line,
 environment values or output. Records live under `~/.threadnote/test-runs` in `0700` directories and `0600` files,
-partitioned by salted hashes of the worktree root and the host session id (the salt is a random per-home secret), and
+partitioned by HMAC digests of the worktree root and the Claude session id (keyed by a random per-home secret), and
 expire after seven days. The hook prints nothing and fails open. See [Test-run capture](./test-run-capture.md).
 
 The manager binds to loopback, uses a per-process bearer token, and never exposes a model or memory server. MCP uses

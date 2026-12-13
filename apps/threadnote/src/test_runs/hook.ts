@@ -1,6 +1,7 @@
-import {Effect, FileSystem, Path} from 'effect';
+import {Effect, FileSystem, Option, Path} from 'effect';
 import * as EffectString from 'effect/String';
 import {isJsonObject} from '../utils.js';
+import {resolveWorktreeRoot} from '../semantic/worktree_root.js';
 import {recognizeTestRun} from './recognizer.js';
 import {recordTestRun, writeTestRunSessionBoundary, type TestRunExitStatus} from './store.js';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
@@ -14,9 +15,8 @@ const TEST_RUN_HOOK_TIMEOUT = '3 seconds';
 const SESSION_BOUNDARY_TIMEOUT = '1 second';
 const MAXIMUM_SESSION_ID_LENGTH = 512;
 const MAXIMUM_PATH_LENGTH = 4_096;
-const WORKTREE_SEARCH_DEPTH = 64;
 
-export interface TestRunHookObservation {
+interface TestRunHookObservation {
   readonly command: string;
   readonly cwd: string;
   readonly exitStatus: TestRunExitStatus;
@@ -27,7 +27,7 @@ export interface TestRunHookObservation {
  * Interpret a Claude Code or Codex Bash hook payload. Returns `undefined` when it is not a completed Bash call or the
  * payload cannot determine success or failure.
  */
-export function interpretTestRunHookPayload(payload: unknown): TestRunHookObservation | undefined {
+function interpretTestRunHookPayload(payload: unknown): TestRunHookObservation | undefined {
   if (!isJsonObject(payload) || payload.tool_name !== 'Bash') return undefined;
   const toolInput = payload.tool_input;
   if (!isJsonObject(toolInput) || typeof toolInput.command !== 'string') return undefined;
@@ -62,17 +62,18 @@ function exitStatusFromPayload(payload: Readonly<Record<string, unknown>>): Test
   }
 }
 
-/** Capture one hook payload. Never fails; returns whether a record was stored. */
+/** Capture one hook payload. Returns whether a record was stored. */
 export const captureTestRunFromPayload = Effect.fn('testRuns.capture')(function* (home: string, payload: unknown) {
   const observation = interpretTestRunHookPayload(payload);
   if (observation === undefined) return false;
-  const path = yield* Path.Path;
-  if (!path.isAbsolute(observation.cwd)) return false;
-  const worktreeRoot = yield* findWorktreeRoot(observation.cwd);
-  if (worktreeRoot === undefined) return false;
-  const run = recognizeTestRun(observation.command, observation.cwd, worktreeRoot);
+  const location = yield* resolveLocation(observation.cwd);
+  if (location === undefined) return false;
+  const run = recognizeTestRun(observation.command, location.cwd, location.worktreeRoot);
   if (run === undefined) return false;
-  yield* recordTestRun(home, worktreeRoot, observation.sessionId, {...run, exitStatus: observation.exitStatus});
+  yield* recordTestRun(home, location.worktreeRoot, observation.sessionId, {
+    ...run,
+    exitStatus: observation.exitStatus,
+  });
   return true;
 });
 
@@ -89,13 +90,10 @@ const writeSessionBoundaryForInput = Effect.fn('testRuns.markSessionBoundary')(f
   input: {readonly cwd?: string; readonly sessionId?: string},
 ) {
   const sessionId = boundedText(input.sessionId, MAXIMUM_SESSION_ID_LENGTH);
-  const cwd = boundedText(input.cwd, MAXIMUM_PATH_LENGTH);
-  if (sessionId === undefined || cwd === undefined) return;
-  const path = yield* Path.Path;
-  if (!path.isAbsolute(cwd)) return;
-  const worktreeRoot = yield* findWorktreeRoot(cwd);
-  if (worktreeRoot === undefined) return;
-  yield* writeTestRunSessionBoundary(home, worktreeRoot, sessionId);
+  if (sessionId === undefined) return;
+  const location = yield* resolveLocation(input.cwd);
+  if (location === undefined) return;
+  yield* writeTestRunSessionBoundary(home, location.worktreeRoot, sessionId);
 });
 
 /** The PostToolUse hook entrypoint: bounded stdin, no stdout, no stderr, exit 0. */
@@ -106,18 +104,18 @@ export function runTestRunHook<E, R>(config: RuntimeConfig, readPayload: Effect.
   }).pipe(Effect.timeoutOrElse({duration: TEST_RUN_HOOK_TIMEOUT, orElse: () => Effect.void}), Effect.ignoreCause);
 }
 
-/** The nearest ancestor of `cwd` (inclusive) that contains a `.git` directory or worktree file. */
-export const findWorktreeRoot = Effect.fn('testRuns.findWorktreeRoot')(function* (cwd: string) {
+/** The canonical cwd and its Git worktree root; `undefined` outside a Git worktree. */
+const resolveLocation = Effect.fn('testRuns.resolveLocation')(function* (cwd: unknown) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  let directory = path.resolve(cwd);
-  for (let depth = 0; depth < WORKTREE_SEARCH_DEPTH; depth += 1) {
-    if (yield* fs.exists(path.join(directory, '.git')).pipe(Effect.orElseSucceed(() => false))) return directory;
-    const parent = path.dirname(directory);
-    if (parent === directory) return undefined;
-    directory = parent;
-  }
-  return undefined;
+  const bounded = boundedText(cwd, MAXIMUM_PATH_LENGTH);
+  if (bounded === undefined || !path.isAbsolute(bounded)) return undefined;
+  const resolved = yield* fs.realPath(bounded).pipe(Effect.option);
+  if (Option.isNone(resolved)) return undefined;
+  const canonical = resolved.value;
+  const worktreeRoot = yield* resolveWorktreeRoot(canonical);
+  if (!(yield* fs.exists(path.join(worktreeRoot, '.git')))) return undefined;
+  return {cwd: canonical, worktreeRoot};
 });
 
 function boundedText(value: unknown, maximum: number): string | undefined {
