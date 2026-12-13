@@ -22,7 +22,7 @@ import {
   withCodeGraphLocalAssociationUse,
 } from './local_provenance.js';
 import {compareCodeUnits} from './ordering.js';
-import {selectQuerySeeds} from './query/seed_selection.js';
+import {querySeedStrength, selectQuerySeeds} from './query/seed_selection.js';
 import {sanitizeCodeGraphPresentationText as sanitizeText} from './presentation_text.js';
 import {resolveRepositoryIdentity} from './repository.js';
 import {
@@ -1331,7 +1331,7 @@ export const traversalQuery = Effect.fn('codeGraph.traversalQuery')(function* (
           },
         }
       : {}),
-    ...(impact ? {} : {seedScore: EffectArray.reduce(seeds, 0, (best, seed) => Math.max(best, seed.score))}),
+    ...(impact ? {} : {seedScore: querySeedStrength(seeds, query)}),
     warnings,
   };
 });
