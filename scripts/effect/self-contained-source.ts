@@ -15,8 +15,6 @@ const PYTHON_METADATA_SOURCES = new Set([
   'packages/graph/src/languages/python/navigation_facts.ts',
   'packages/graph/src/navigation_facts.ts',
   'packages/graph/src/query/navigation_facts.ts',
-  // Test-source path conventions per language for navigation roles; it runs no command.
-  'packages/graph/src/test_source_path.ts',
   'packages/graph/src/types.ts',
   'packages/graph/src/languages/tree_sitter_assets.ts',
   'packages/manager/src/memory_editor_languages.ts',

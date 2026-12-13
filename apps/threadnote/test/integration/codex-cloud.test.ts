@@ -272,7 +272,8 @@ describe('Codex Cloud CLI integration', () => {
         );
       }
       for (const args of [[], ['--code-ref', 'greeting.ts']]) {
-        const brief = await f.run(['brief', '--cwd', repo, '--task', 'greeting contract', '--json', ...args]);
+        // A backticked identifier is a text-scan pattern of its own: a strong anchor without a code ref.
+        const brief = await f.run(['brief', '--cwd', repo, '--task', '`greeting` contract', '--json', ...args]);
         const projected = JSON.parse(brief.stdout);
         expect(projected.coverage.graph).toEqual({
           complete: true,
@@ -309,10 +310,8 @@ describe('Codex Cloud CLI integration', () => {
           expect(projected.evidenceState).toBe('partial');
           expect(projected.activeHandoffs).toEqual([]);
         } else {
-          // Without a code ref, `greeting` matches one task word only and no text match supports it, so the weak
-          // search is the leading gap that the compact brief keeps. This unanchored handoff has no source commit, so
-          // its entry reports unknown freshness.
-          expect(projected.coverage.gaps).toEqual([args.length > 0 ? 'memory-freshness-unknown' : 'graph-weak-match']);
+          // This unanchored handoff has no source commit, so selection reports unknown freshness.
+          expect(projected.coverage.gaps).toEqual(['memory-freshness-unknown']);
           expect(projected.evidenceState).toBe('degraded');
           expect(projected.activeHandoffs).toEqual([
             expect.objectContaining({
