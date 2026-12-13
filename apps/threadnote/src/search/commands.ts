@@ -7,7 +7,12 @@ import {recallIndexStatus} from '@threadnote/recall/index';
 import {loadRecallVectorAuthorizationKey, purgeVectorIndex, vectorIndexStatus} from '@threadnote/recall/vector-index';
 import {recallVectorCompactionRunning, recallVectorStorageReport} from '@threadnote/recall/vector/compaction';
 import {formatBytes} from '../code_graph/materialization_output.js';
-import {prepareRecallIndexes, readRecallVectorStatusDetails} from '../lifecycle.js';
+import {
+  prepareLexicalRecallIndex,
+  prepareRecallIndexes,
+  readRecallVectorStatusDetails,
+  usableEmbeddingModel,
+} from '../lifecycle.js';
 
 class SearchCommandError extends Schema.TaggedError<SearchCommandError, {readonly brand: unique symbol}>()(
   'SearchCommandError',
@@ -17,22 +22,32 @@ class SearchCommandError extends Schema.TaggedError<SearchCommandError, {readonl
   },
 ) {}
 
+/** Prepares the lexical index alone and names the step that restores semantic recall. */
+const lexicalOnly = (config: RuntimeConfig, reason: string) =>
+  prepareLexicalRecallIndex(config, {forceRefresh: true, scanSources: false}).pipe(
+    Effect.andThen(
+      Console.error(
+        `Vector recall is unavailable: ${reason}. Lexical recall is ready; run \`threadnote repair\` to install the core embedding model.`,
+      ),
+    ),
+  );
+
 export const runIndexRebuild = Effect.fn('index.command.rebuild')(function* (
   config: RuntimeConfig,
   options: {readonly model?: string},
 ) {
-  const catalog = yield* LocalModelCatalog;
   const selection = yield* readModelSelection(config.agentContextHome);
   const modelId = options.model ?? selectedEmbeddingModelId(selection, 'recall');
-  if (!modelId) {
-    return yield* SearchCommandError.make({
-      message: 'No embedding model is selected. Run `threadnote repair` to provision it.',
-    });
+  if (!modelId) return yield* lexicalOnly(config, 'no embedding model is selected');
+  const usable = yield* usableEmbeddingModel(config, modelId);
+  if (usable === undefined) {
+    if (options.model !== undefined)
+      return yield* SearchCommandError.make({
+        message: `Model ${modelId} is not an installed embedding model. Run \`threadnote repair\` or choose another model.`,
+      });
+    return yield* lexicalOnly(config, `embedding model ${modelId} is not installed`);
   }
-  const manifest = yield* catalog.get(modelId);
-  if (manifest.role !== 'embedding') {
-    return yield* SearchCommandError.make({message: `Model ${modelId} is not an embedding model.`});
-  }
+  const manifest = usable.manifest;
   const authorizationKey = yield* loadRecallVectorAuthorizationKey(config);
   const verifyInputs = Effect.gen(function* () {
     if (
