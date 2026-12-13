@@ -186,6 +186,20 @@ export const resolveWorkflowBinding = Effect.fn('workflowMemory.resolveBinding')
   return {...context, bindingId: yield* sha256Hex(stableJson(context))} satisfies WorkflowBinding;
 });
 
+/**
+ * A run binds one checkout. When only the checkout differs, as in a linked worktree, name the bound checkout and the
+ * parallel-phase route instead of the generic drift text.
+ */
+export function checkoutDrift(current: WorkflowBinding, bound: WorkflowBinding): WorkflowMemoryError | undefined {
+  const rest = (binding: WorkflowBinding) => stableJson({...binding, bindingId: '', repo: ''});
+  if (current.repo === bound.repo || rest(current) !== rest(bound)) return undefined;
+  return workflowError(
+    'binding-drift',
+    `This run is bound to the checkout ${bound.repo}; call it from there. To work on one phase in parallel from ` +
+      'this checkout, start that phase as its own task with workflow_task_compact_start and cite the approved plan phase.',
+  );
+}
+
 export const verifyWorkflowBinding = Effect.fn('workflowMemory.verifyBinding')(function* (
   config: RuntimeConfig,
   binding: WorkflowBinding,
@@ -202,16 +216,8 @@ export const verifyWorkflowBinding = Effect.fn('workflowMemory.verifyBinding')(f
     binding.graphProject === undefined ? baseIdentity : {...baseIdentity, graphProject: binding.graphProject};
   const current = {...identity, bindingId: yield* sha256Hex(stableJson(identity))};
   if (stableJson(current) !== stableJson(binding)) {
-    // Another checkout of the same context, such as a linked worktree, cannot take over the run: name the route.
-    const {bindingId: _currentId, repo: currentRepo, ...currentRest} = current;
-    const {bindingId: _boundId, repo: boundRepo, ...boundRest} = binding;
-    if (currentRepo !== boundRepo && stableJson(currentRest) === stableJson(boundRest))
-      return yield* workflowError(
-        'binding-drift',
-        `This run is bound to the checkout ${boundRepo}; that one checkout admits and advances every phase of the run. ` +
-          `Call this from ${boundRepo}. To work on one phase in parallel from this checkout, start it as its own task ` +
-          'with workflow_task_compact_start and cite the approved plan phase as its intent.',
-      );
+    const checkout = checkoutDrift(current, binding);
+    if (checkout) return yield* checkout;
     return yield* workflowError(
       'binding-drift',
       'Workflow identity, home, checkout, profile or share changed. Resume in the original context; a moved home or checkout resumes through a link left at its original path.',

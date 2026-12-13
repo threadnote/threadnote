@@ -470,8 +470,8 @@ const runNativeCycleRequest = <R>(
             if (Effect2.pipe(yield* git(repo, ['branch', '--show-current']), EffectString.trim) !== selected.branch)
               return yield* fail(
                 'branch-drift',
-                `Phase ${phaseId} starts on its declared branch ${selected.branch}. Run git -C ${repo} switch ` +
-                  `${selected.branch} (add -c to create it from the base), then retry.`,
+                `Phase ${phaseId} starts on its declared branch ${selected.branch}. Run git -C ${JSON.stringify(repo)} ` +
+                  `switch ${selected.branch}, or switch -c ${selected.branch} ${selected.baseBranch} when it does not exist yet, then retry.`,
               );
             const captured = yield* captureNativeCycleSource(repo, 'HEAD');
             return {
