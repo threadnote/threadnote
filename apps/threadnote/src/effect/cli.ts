@@ -1,4 +1,4 @@
-import {Array as EffectArray} from 'effect';
+import {makeCodeGraphContractCommand} from '../code_graph/commands/contract.js';
 import {makeCodexCloudCommand} from './codex_cloud_cli.js';
 import {makeServeCommand} from '../team_memory_server/cli.js';
 import {makeWorkflowMemoryCommand} from './workflow_memory_cli.js';
@@ -16,7 +16,7 @@ import {guidanceCommandMetadata, makeGuidanceCommand} from './guidance_cli.js';
 import {makeDevelopmentInstallRepairCommand} from './development_install_cli.js';
 import {makeRepairCommand, reportRecallCatchingUp} from './repair_cli.js';
 import {runCursorHook} from '../cursor/hook_runner.js';
-import {Console, Effect, Schema} from 'effect';
+import {Array as EffectArray, Console, Effect, Schema} from 'effect';
 import {Argument, CliError, Command, Flag} from 'effect/cli';
 import {THREADNOTE_MCP_NAME} from '../constants.js';
 import {makeComposerAttachFlags} from './composer/attach_flags.js';
@@ -1007,6 +1007,7 @@ const graphCommand = Command.make('graph').pipe(
     graphExplain,
     graphPath,
     graphImpact,
+    makeCodeGraphContractCommand(withRuntimeEffect),
     graphTopology,
     graphAnalyze,
     graphStats,

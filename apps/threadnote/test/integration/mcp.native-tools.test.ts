@@ -3881,7 +3881,7 @@ describe('Threadnote MCP toolsets', () => {
             nodeId: {type: 'string', description: expect.stringMatching(/cgs_.*cgr_/u)},
             nodeLimit: {maximum: 200, minimum: 1, type: 'integer'},
             operation: {
-              enum: ['query', 'node', 'neighbors', 'explain', 'path', 'impact', 'topology'],
+              enum: ['query', 'node', 'neighbors', 'explain', 'path', 'impact', 'topology', 'contract'],
             },
             project: {type: 'string'},
             responseFormat: {enum: ['dual', 'text', 'agent']},
