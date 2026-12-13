@@ -13,7 +13,7 @@ import {uriSegment} from '@threadnote/workspace/manifest';
 import type {CorpusRecord, CorpusSource} from './corpus_inventory.js';
 
 const MAXIMUM_HANDOFF_PROOF_BODY_BYTES = 32 * 1024;
-// The scan reads a large local corpus in well under a second; the timeout below bounds its cost.
+// The scan's 8-second timeout bounds its cost; these caps only bound the tree it walks.
 const MAXIMUM_INBOUND_NAMES = 65_536;
 const MAXIMUM_INBOUND_BYTES = 512 * 1024 * 1024;
 const MAXIMUM_RECORD_BYTES = 8 * 1024 * 1024;

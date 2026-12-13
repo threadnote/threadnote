@@ -1269,20 +1269,22 @@ export const applyCorpusDecision = Effect.fn('corpusChange.apply')(function* (
                 scanInbound: true,
                 beforeFirstWrite,
               });
-            const inbound =
-              releaseArchive && records.length > 0
-                ? yield* corpusHandoffInboundState(config, {
-                    uri: records[0].uri,
-                    memoryId: records[0].metadata.memoryId,
-                  })
-                : 'clear';
-            if (inbound !== 'clear')
-              return yield* corpusChangeError(
-                inbound === 'linked'
-                  ? 'An active memory links to this handoff. Resolve the reference before archival.'
-                  : 'The inbound reference scan is unavailable. Retry the archive later.',
-                beforeFirstWrite,
-              );
+            if (releaseArchive && records.length > 0) {
+              const inbound = yield* corpusHandoffInboundState(config, {
+                uri: records[0].uri,
+                memoryId: records[0].metadata.memoryId,
+              });
+              if (inbound === 'linked')
+                return yield* corpusChangeError(
+                  'An active memory links to this handoff. Resolve the reference before archival.',
+                  beforeFirstWrite,
+                );
+              if (inbound === 'unavailable')
+                return yield* corpusChangeError(
+                  'The inbound reference scan is unavailable. Retry the archive later.',
+                  beforeFirstWrite,
+                );
+            }
             if (workflowArchive && records.length > 0) {
               const inbound = yield* corpusArchiveInboundState(
                 config,
