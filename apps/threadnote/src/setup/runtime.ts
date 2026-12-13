@@ -65,7 +65,7 @@ export const productionSetupDependencies: SetupOrchestratorDependencies<Producti
   doctor: config => verifyDoctor(config),
   ensureCore: (config, apply) => ensureCore(config, apply),
   ensureHooks: (config, adapter, apply) => ensureHooks(config, adapter, apply),
-  ensureManifest: (config, projectRoot, apply) => ensureManifest(config, projectRoot, apply),
+  ensureManifest: (config, projectRoot, apply, graph) => ensureManifest(config, projectRoot, apply, graph),
   ensureSurface: (config, adapter, projectRoot, apply, scope) =>
     ensureSurface(config, adapter, projectRoot, apply, scope),
   indexGraph: (config, projectRoot, apply, graph) => indexGraph(config, projectRoot, apply, graph),
@@ -159,6 +159,7 @@ const ensureManifest = Effect.fn('setup.ensureManifest')(function* (
   config: RuntimeConfig,
   projectRoot: string,
   apply: boolean,
+  graph?: SetupGraphSelectionV1,
 ) {
   const beforeHash = yield* fileHash(config.manifestPath);
   yield* runInitManifest(config, {
@@ -167,6 +168,23 @@ const ensureManifest = Effect.fn('setup.ensureManifest')(function* (
     repo: [projectRoot],
     setupLockHeld: apply,
   });
+  // The scope is part of the manifest, so the manifest step owns it and its hash covers it.
+  if (graph?.roots !== undefined) {
+    if (!apply)
+      yield* Console.log(
+        `Would save graph scope ${graph.project} (roots: ${EffectArray.join(graph.roots, ', ')}) ` +
+          'and build its code graph instead of the full repository.',
+      );
+    else
+      yield* runCodeGraphScopeSet(config, {
+        closure: 'dependencies',
+        include: [],
+        json: false,
+        path: projectRoot,
+        project: graph.project,
+        roots: graph.roots,
+      });
+  }
   const afterHash = apply ? yield* fileHash(config.manifestPath) : undefined;
   return operationOutcome(
     beforeHash === undefined ? 'setup-created' : 'preexisting',
@@ -412,39 +430,21 @@ const indexGraph = Effect.fn('setup.indexGraph')(function* (
   graph?: SetupGraphSelectionV1,
 ) {
   if (!apply) {
-    yield* Console.log(setupGraphPreview(projectRoot, graph));
+    yield* Console.log(
+      graph === undefined
+        ? `Would build a current code graph for ${projectRoot}: the full repository. ` +
+            'To index only one part of a large repository, pass --graph-root <path>.'
+        : `Would build the code graph of graph scope ${graph.project}.`,
+    );
     return {ownership: 'preexisting', status: 'applied'} satisfies SetupOperationOutcome;
   }
-  if (graph?.project !== undefined && graph.roots !== undefined)
-    yield* runCodeGraphScopeSet(config, {
-      closure: 'dependencies',
-      include: [],
-      json: false,
-      path: projectRoot,
-      project: graph.project,
-      roots: graph.roots,
-    });
   yield* runCodeGraphIndex(config, {
-    cwd: graph?.cwd ?? projectRoot,
+    cwd: projectRoot,
     noVectors: true,
-    ...(graph?.project === undefined ? {} : {project: graph.project}),
+    ...(graph === undefined ? {} : {project: graph.project}),
   });
   return {ownership: 'preexisting', status: 'applied'} satisfies SetupOperationOutcome;
 });
-
-/** The preview line of the graph step: which graph setup builds and how to index one part of a monorepo. */
-export function setupGraphPreview(projectRoot: string, graph?: SetupGraphSelectionV1): string {
-  if (graph?.project !== undefined && graph.roots !== undefined)
-    return (
-      `Would save graph scope ${graph.project} (roots: ${EffectArray.join(graph.roots, ', ')}) and build its code graph ` +
-      'instead of the full repository.'
-    );
-  if (graph?.project !== undefined) return `Would build the code graph of the configured project ${graph.project}.`;
-  return (
-    `Would build a current code graph for ${graph?.cwd ?? projectRoot}: the configured graph scope that covers it, ` +
-    'or the full repository. To index only one part of a large repository, pass --graph-root <path>.'
-  );
-}
 
 const verifyDoctor = Effect.fn('setup.verifyDoctor')(function* (config: RuntimeConfig) {
   const system = yield* SystemInfo;
@@ -572,7 +572,7 @@ const verifyContextBrief = Effect.fn('setup.verifyContextBrief')(function* (
       graphLocator: request => retrieveContextBriefGraphEvidence(config, planContextBrief(request).graph),
       guidanceAnchor: setupGuidanceAnchor,
       // A named graph project selects the scoped graph that setup built; the brief only verifies source evidence.
-      resolveProject: root => (graph?.project === undefined ? resolveRepoName(root) : Effect.succeed(graph.project)),
+      resolveProject: root => (graph === undefined ? resolveRepoName(root) : Effect.succeed(graph.project)),
       sourceHash: setupRepositorySourceHash,
     },
     projectRoot,

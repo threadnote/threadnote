@@ -16,9 +16,13 @@ threadnote setup claude --graph-root src/vs/editor --apply
 
 - `--graph-root` saves a scope and indexes only that scope. The scope name is the last folder of the first root
   (`editor` here); give another name with `--graph-project <name>`. Repeat `--graph-root` for more roots.
+- If a project with that name already has other roots, setup stops. To replace its roots, name it with
+  `--graph-project`.
 - `--graph-project <name>` alone selects a scope that is already configured.
 - Without these flags, setup uses the scope that covers the working directory. At the repository root of a repository
-  with several scopes, setup stops before it changes anything and lists the scopes.
+  with several scopes, setup stops before it changes anything and lists the scopes; pass `--graph-project <name>`.
+- `setup --undo` removes the manifest only if setup created it. A scope that setup added to an existing manifest
+  stays; remove it with `threadnote project delete <name> --confirm`.
 
 You can also configure a scope without setup, then index it:
 

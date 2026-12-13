@@ -164,28 +164,49 @@ describe('setup contracts', () => {
     );
   });
 
-  effectIt.effect('selects the setup graph from roots, a named project or the caller directory', () =>
+  effectIt.effect('selects the setup graph from roots, a configured project or the caller directory', () =>
     run(
-      Effect.gen(function* () {
-        const path = yield* Path.Path;
-        const select = (options: Parameters<typeof setupGraphSelection>[0], cwd = '/repo') =>
-          setupGraphSelection(options, cwd, '/repo', path, '/missing/seed-manifest.yaml');
-        expect(yield* select({graphRoots: ['src/vs/editor/']})).toEqual({
-          cwd: '/repo',
-          project: 'editor',
-          roots: ['src/vs/editor'],
-        });
-        expect(yield* select({graphProject: 'core', graphRoots: ['a', 'b']})).toMatchObject({
-          project: 'core',
-          roots: ['a', 'b'],
-        });
-        expect(yield* select({graphProject: 'core'})).toEqual({cwd: '/repo', project: 'core'});
-        // Without options and without configured scopes, the repository root keeps the plan of earlier setups.
-        expect(yield* select({})).toBeUndefined();
-        expect(yield* select({}, '/repo/packages/a')).toEqual({cwd: '/repo/packages/a'});
-        for (const root of ['/abs', '../outside', ''])
-          expect((yield* Effect.flip(select({graphRoots: [root]})))._tag).toBe('SetupOperationError');
-      }),
+      Effect.scoped(
+        Effect.gen(function* () {
+          const path = yield* Path.Path;
+          const fs = yield* FileSystem.FileSystem;
+          const home = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-setup-graph-'});
+          const repository = yield* fs.realPath(home);
+          const config: RuntimeConfig = {
+            account: 'local',
+            agentContextHome: home,
+            agentId: 'threadnote',
+            manifestPath: `${home}/seed-manifest.yaml`,
+            user: 'tester',
+          };
+          const select = (options: Parameters<typeof setupGraphSelection>[1]) =>
+            setupGraphSelection(config, options, repository, repository, path);
+          expect(yield* select({graphRoots: ['src/vs/editor/']})).toEqual({
+            project: 'editor',
+            roots: ['src/vs/editor'],
+          });
+          expect(yield* select({graphProject: 'core', graphRoots: ['a', 'b']})).toEqual({
+            project: 'core',
+            roots: ['a', 'b'],
+          });
+          // Without options and without configured scopes, setup builds the full repository as before.
+          expect(yield* select({})).toBeUndefined();
+          // A named project without roots must already be a configured scope.
+          expect((yield* Effect.flip(select({graphProject: 'core'})))._tag).toBe('SetupOperationError');
+          for (const root of ['/abs', '../outside', '..', '.', ''])
+            expect((yield* Effect.flip(select({graphRoots: [root]})))._tag).toBe('SetupOperationError');
+          // A default name never replaces the roots of an existing project.
+          yield* fs.writeFileString(
+            config.manifestPath,
+            `version: 1\nprojects:\n  - name: editor\n    path: ${repository}\n    uri: threadnote://resources/repos/editor\n    seed: []\n`,
+          );
+          expect((yield* Effect.flip(select({graphRoots: ['src/vs/editor']})))._tag).toBe('SetupOperationError');
+          expect(yield* select({graphProject: 'editor', graphRoots: ['src/vs/editor']})).toEqual({
+            project: 'editor',
+            roots: ['src/vs/editor'],
+          });
+        }),
+      ),
     ),
   );
 

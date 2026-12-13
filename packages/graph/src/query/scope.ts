@@ -73,11 +73,9 @@ export function codeGraphProjectScopeDisclosure(project: string): string {
   return `Results cover the selected project graph (${project}); absence does not establish repository-wide absence.`;
 }
 
-/** True for the warning of codeGraphProjectScopeDisclosure. */
+/** True for the warning of codeGraphProjectScopeDisclosure, also after a consumer shortens it. */
 export function isCodeGraphProjectScopeDisclosure(warning: string): boolean {
-  return /^Results cover the selected project graph \(.+\); absence does not establish repository-wide absence\.$/u.test(
-    warning,
-  );
+  return Effect2.pipe(warning, EffectString.startsWith('Results cover the selected project graph ('));
 }
 
 export function discloseCodeGraphAnalysisProjectCoverage(

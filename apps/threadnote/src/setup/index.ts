@@ -16,6 +16,7 @@ import {SystemInfo} from '@threadnote/platform/system';
 import {getThreadnoteVersion} from '@threadnote/workspace/runtime-version';
 import {resolveRepoRoot} from '../seeding.js';
 import {resolveCodeGraphScopeRoute} from '@threadnote/graph/scope/routing';
+import {readManagerManifestProject} from '../manager/worksets.js';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {errorMessage} from '@threadnote/platform/errors';
 import {readFileIfExists} from '../utils.js';
@@ -109,6 +110,7 @@ export interface SetupOrchestratorDependencies<R> {
     config: RuntimeConfig,
     projectRoot: string,
     apply: boolean,
+    graph?: SetupGraphSelectionV1,
   ) => Effect.Effect<SetupOperationOutcome, unknown, R>;
   readonly ensureSurface: (
     config: RuntimeConfig,
@@ -157,34 +159,41 @@ export const runSetup = Effect.fn('setup.run')(function* (
 });
 
 /**
- * The graph that setup builds. Without options, the caller directory selects it, as for `graph index`: a configured
- * scope that covers the directory, or the full repository. The result is undefined for a full-repository graph at the
- * repository root, so plans of earlier setups keep their hash.
+ * The scoped graph that setup builds. --graph-root saves a scope (named by --graph-project or the last folder of the
+ * first root); --graph-project alone selects a configured scope. Without options, the caller directory selects a
+ * configured scope, as for `graph index`; the result is undefined for the full repository, so plans of earlier setups
+ * keep their hash.
  */
 export const setupGraphSelection = Effect.fn('setup.graphSelection')(function* (
+  config: RuntimeConfig,
   options: Pick<RunSetupOptions, 'graphProject' | 'graphRoots'>,
   callerCwd: string,
   projectRoot: string,
   path: Path.Path,
-  manifestPath: string,
 ) {
-  const roots = options.graphRoots ?? [];
-  for (const root of roots)
-    if (root.length === 0 || path.isAbsolute(root) || Effect2.pipe(path.normalize(root), EffectString.startsWith('..')))
+  const roots: string[] = [];
+  for (const root of options.graphRoots ?? []) {
+    const normalized = trimTrailingSlash(path.normalize(root));
+    if (
+      root.length === 0 ||
+      path.isAbsolute(root) ||
+      normalized === '.' ||
+      normalized === '..' ||
+      Effect2.pipe(normalized, EffectString.startsWith('../'))
+    )
       return yield* SetupOperationError.make({
-        message: `Graph root ${root} must be a path relative to the repository root ${projectRoot}.`,
+        message: `Graph root ${root} must be a folder inside the repository, relative to ${projectRoot}.`,
       });
+    roots.push(normalized);
+  }
   const firstRoot = roots[0];
   const project =
     options.graphProject ??
     (firstRoot === undefined
       ? undefined
-      : Effect2.pipe(
-          path.basename(trimTrailingSlash(path.normalize(firstRoot))),
-          EffectString.replace(/[^A-Za-z0-9._-]/gu, '-'),
-        ));
+      : Effect2.pipe(path.basename(firstRoot), EffectString.replace(/[^A-Za-z0-9._-]/gu, '-')));
   if (project === undefined) {
-    const route = yield* resolveCodeGraphScopeRoute(manifestPath, callerCwd).pipe(
+    const route = yield* resolveCodeGraphScopeRoute(config.manifestPath, callerCwd).pipe(
       Effect.mapError(error =>
         SetupOperationError.make({
           message:
@@ -193,17 +202,39 @@ export const setupGraphSelection = Effect.fn('setup.graphSelection')(function* (
         }),
       ),
     );
-    if (route.state === 'selected')
-      return {cwd: callerCwd, project: route.project.name} satisfies SetupGraphSelectionV1;
-    return path.resolve(callerCwd) === path.resolve(projectRoot)
-      ? undefined
-      : ({cwd: callerCwd} satisfies SetupGraphSelectionV1);
+    return route.state === 'selected' ? ({project: route.project.name} satisfies SetupGraphSelectionV1) : undefined;
   }
-  return {
-    cwd: callerCwd,
-    project,
-    ...(roots.length === 0 ? {} : {roots: EffectArray.map(roots, root => trimTrailingSlash(path.normalize(root)))}),
-  } satisfies SetupGraphSelectionV1;
+  const existing = yield* readManagerManifestProject(config, project).pipe(Effect.option);
+  const fs = yield* FileSystem.FileSystem;
+  const existingRoot =
+    existing._tag === 'Some'
+      ? yield* fs.realPath(existing.value.path).pipe(Effect.orElseSucceed(() => existing.value.path))
+      : undefined;
+  if (existing._tag === 'Some' && existingRoot !== projectRoot)
+    return yield* SetupOperationError.make({
+      message: `Project ${existing.value.name} belongs to ${existing.value.path}. Pass --graph-project <new name>.`,
+    });
+  if (roots.length === 0) {
+    if (existing._tag === 'None' || existing.value.graph === undefined)
+      return yield* SetupOperationError.make({
+        message:
+          `No graph scope named ${project} is configured for this repository. ` +
+          'Add one with --graph-root <path>, or list projects with `threadnote project list`.',
+      });
+    return {project: existing.value.name} satisfies SetupGraphSelectionV1;
+  }
+  // A default name never changes an existing project: the user must name a project to change its scope.
+  if (
+    options.graphProject === undefined &&
+    existing._tag === 'Some' &&
+    JSON.stringify(existing.value.graph?.roots ?? []) !== JSON.stringify(roots)
+  )
+    return yield* SetupOperationError.make({
+      message:
+        `Project ${existing.value.name} already exists with other roots. Pass --graph-project <name> to name the new ` +
+        `scope, or --graph-project ${existing.value.name} to replace its roots.`,
+    });
+  return {project, roots} satisfies SetupGraphSelectionV1;
 });
 
 function trimTrailingSlash(value: string): string {
@@ -243,9 +274,9 @@ export const runSetupWith = Effect.fn('setup.runWith')(function* <R>(
   const callerCwd = yield* fs.realPath(requestedCwd).pipe(Effect.orElseSucceed(() => requestedCwd));
   const projectRoot = yield* resolveRepoRoot(callerCwd);
   const scope = scopeResolution.scope;
-  const graph = yield* setupGraphSelection(options, callerCwd, projectRoot, path, config.manifestPath);
   if (options.undo === true)
     return yield* runSetupUndo(config, adapter, projectRoot, scope, options.apply === true, dependencies);
+  const graph = yield* setupGraphSelection(config, options, callerCwd, projectRoot, path);
   const threadnoteVersion = yield* getThreadnoteVersion();
   const receiptId = yield* setupReceiptIdFor(projectRoot, scope, adapter.catalog.id);
   const receiptPath = setupReceiptPath(path, config.agentContextHome, adapter.catalog.id, receiptId);
@@ -492,7 +523,8 @@ const previewSetup = Effect.fn('setup.preview')(function* <R>(
 ) {
   for (const operation of plan.operations) {
     if (operation.kind === 'core.ensure') yield* dependencies.ensureCore(config, false);
-    else if (operation.kind === 'manifest.ensure') yield* dependencies.ensureManifest(config, plan.projectRoot, false);
+    else if (operation.kind === 'manifest.ensure')
+      yield* dependencies.ensureManifest(config, plan.projectRoot, false, plan.graph);
     else if (operation.kind === 'project.seed') yield* dependencies.seedProject(config, plan.projectRoot, false);
     else if (operation.kind === 'surface.ensure')
       yield* dependencies.ensureSurface(config, adapter, plan.projectRoot, false, plan.scope);
@@ -706,7 +738,8 @@ function executeSetupOperation<R>(
       };
     });
   if (operation.kind === 'core.ensure') return dependencies.ensureCore(config, true);
-  if (operation.kind === 'manifest.ensure') return dependencies.ensureManifest(config, plan.projectRoot, true);
+  if (operation.kind === 'manifest.ensure')
+    return dependencies.ensureManifest(config, plan.projectRoot, true, plan.graph);
   if (operation.kind === 'project.seed') return dependencies.seedProject(config, plan.projectRoot, true);
   if (operation.kind === 'surface.ensure')
     return dependencies.ensureSurface(config, adapter, plan.projectRoot, true, plan.scope);
@@ -1001,7 +1034,7 @@ const completedReceiptEvidenceIsCurrent = Effect.fn('setup.completedReceiptEvide
     Effect.orElseSucceed(() => false),
   );
   if (!healthy) return undefined;
-  return yield* dependencies.contextBrief(config, plan.projectRoot, SETUP_VERIFICATION_TASK).pipe(
+  return yield* dependencies.contextBrief(config, plan.projectRoot, SETUP_VERIFICATION_TASK, plan.graph).pipe(
     Effect.map(outcome =>
       outcome.status === 'verified' &&
       outcome.verification?.repositorySourceHash === receipt.verification?.repositorySourceHash
