@@ -8,16 +8,22 @@ import {TASK_STOP_WORDS} from './task_discovery.js';
 
 /** The score of an exact case-insensitive simple-name match (exact rank 4 of the symbol search, 96 of 100). */
 const EXACT_SIMPLE_NAME_SEED_SCORE = 0.96;
+/** Shorter names (`get`, `run`, `use`) are too common to prove that the task is about that symbol. */
+const EXACT_SIMPLE_NAME_MINIMUM_LENGTH = 4;
 
 /**
  * The strength of the best seed, for the weak-match signal. In a query of several words, a symbol whose name is one
  * whole query word gets only that word's term weight, although it is an exact simple-name match. Such a seed counts
- * with the exact simple-name score. A name that only contains a query word, or shares part of one, keeps its score.
+ * with the exact simple-name score. A name that only contains a query word, or shares part of one, keeps its score,
+ * and so does a name shorter than four characters or a stop word.
  */
 export function querySeedStrength(seeds: readonly Pick<CodeGraphQueryNode, 'name' | 'score'>[], query: string): number {
   const words = new Set(
-    EffectArray.map(EffectString.split(/\s+/u)(query), word =>
-      EffectString.toLowerCase(EffectString.replace(/^[`'"(]+|[`'"),.;:!?]+$/gu, '')(word)),
+    EffectArray.filter(
+      EffectArray.map(EffectString.split(/\s+/u)(query), word =>
+        EffectString.toLowerCase(EffectString.replace(/^[`'"(]+|[`'"(),.;:!?]+$/gu, '')(word)),
+      ),
+      word => word.length >= EXACT_SIMPLE_NAME_MINIMUM_LENGTH && !TASK_STOP_WORDS.has(word),
     ),
   );
   return EffectArray.reduce(seeds, 0, (best, seed) =>
