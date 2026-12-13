@@ -5,7 +5,7 @@ import {it as effectIt} from '@effect/vitest';
 import {describe, expect, it} from 'vitest';
 import type {CodeGraphLayout} from '../../src/layout.js';
 import {traversalQuery, type CodeGraphTraversalQueryStore} from '../../src/query.js';
-import {admitFocusRows, repositoryFocusFolder} from '../../src/query/caller_focus.js';
+import {admitFocusRows, queryFocusPages, repositoryFocusFolder} from '../../src/query/caller_focus.js';
 import {querySeedStrength, selectQuerySeeds} from '../../src/query/seed_selection.js';
 import type {CodeGraphQueryNode} from '../../src/types.js';
 
@@ -39,9 +39,33 @@ describe('caller folder in query seed selection', () => {
       node('copy', 'packages/context/test/model.test.ts', 0.67),
       node('impl2', 'packages/store/src/model.ts', 0.18),
     ];
-    expect(seeds(page, 2, focus)).toEqual(seeds(page, 2));
-    expect(seeds(page, 2, focus).ids).toEqual(['impl0', 'impl1']);
+    const focused = seeds(page, 2, focus);
+    expect(focused).toEqual(seeds(page, 2));
+    expect(focused.ids).toEqual(['impl0', 'impl1']);
   });
+
+  it('admits the strongest caller-folder rows first', () => {
+    const top = [node('A', 'packages/context/a.ts', 0.6), node('B', 'packages/context/b.ts', 0.5)];
+    const wide = [...top, node('f1', `${focus}/f1.ts`, 0.46), node('f2', `${focus}/f2.ts`, 0.56)];
+    expect(EffectArray.map(admitFocusRows(top, wide, 2, focus), row => row.id)).toEqual(['A', 'f2']);
+  });
+
+  it('keeps the documentation tail and drops a tail row that it admits', () => {
+    const top = [node('A', 'packages/context/a.ts', 0.6), node('B', 'packages/context/b.ts', 0.5)];
+    const tail = [node('guide', 'docs/guide.md', 0.1), node('notes', `${focus}/notes.md`, 0.48)];
+    const ids = (folder: string) => EffectArray.map(admitFocusRows([...top, ...tail], tail, 2, folder), row => row.id);
+    expect(ids('packages/none')).toEqual(['A', 'B', 'guide', 'notes']);
+    expect(ids(focus)).toEqual(['A', 'notes', 'guide']);
+  });
+
+  effectIt.effect('pairs each wide page with the page of the same query', () =>
+    Effect.gen(function* () {
+      const pages = [[node('a', 'packages/context/a.ts', 0.5)], [node('b', 'packages/context/b.ts', 0.5)]];
+      const wide = [[node('fa', `${focus}/a.ts`, 0.48)], [node('fb', `${focus}/b.ts`, 0.4)]];
+      const focused = yield* queryFocusPages(pages, 1, focus, () => Effect.succeed(wide));
+      expect(EffectArray.map(focused, page => EffectArray.map(page, row => row.id))).toEqual([['fa'], ['b']]);
+    }),
+  );
 
   it('admits a close caller-folder match in place of the weakest row', () => {
     const page = [

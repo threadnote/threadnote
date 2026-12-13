@@ -1,5 +1,6 @@
 import {Array as EffectArray, Effect, FileSystem, Option, Path} from 'effect';
 import * as EffectString from 'effect/String';
+import {compareCodeUnits} from '../ordering.js';
 import type {CodeGraphQueryNode} from '../types.js';
 
 /** A caller-folder row competes with this multiple of its score. Only for ranking; no node score changes. */
@@ -40,10 +41,8 @@ export const queryFocusFolder = Effect.fn('codeGraph.queryFocusFolder')(function
 });
 
 /**
- * One primary page with caller-folder rows admitted. The primary page is the search without a folder; `wide` is a wider
- * search for the same query. Its caller-folder rows that are not in the first `seedRows` rows replace the weakest
- * non-folder row of them, when the lifted score is higher. The other rows keep their store order, and the
- * documentation rows after `seedRows` stay.
+ * The primary page with the strongest caller-folder rows of `wide` in place of its weakest non-folder rows among the
+ * first `seedRows`, each only when its lifted score is higher. The other rows keep their store order.
  */
 export function admitFocusRows(
   page: readonly CodeGraphQueryNode[],
@@ -54,23 +53,24 @@ export function admitFocusRows(
   const inFocus = (node: CodeGraphQueryNode) => EffectString.startsWith(`${focus}/`)(node.path);
   const top = page.slice(0, seedRows);
   const primary = new Set(EffectArray.map(top, node => node.id));
-  for (const candidate of wide) {
-    if (!inFocus(candidate) || primary.has(candidate.id)) continue;
+  const candidates = EffectArray.filter(wide, node => inFocus(node) && !primary.has(node.id)).sort(
+    (left, right) => right.score - left.score || compareCodeUnits(left.id, right.id),
+  );
+  for (const candidate of candidates) {
     // The weakest non-folder row; on a tie, the later one in store order.
-    const weakest = EffectArray.reduce(top, -1, (found, node, index) =>
-      !inFocus(node) && (found < 0 || node.score <= (top[found]?.score ?? 0)) ? index : found,
-    );
-    const displaced = top[weakest];
-    if (displaced !== undefined && candidate.score * QUERY_FOCUS_LIFT > displaced.score) top[weakest] = candidate;
+    let weakest: number | undefined;
+    for (const [index, node] of top.entries())
+      if (!inFocus(node) && (weakest === undefined || node.score <= (top[weakest]?.score ?? 0))) weakest = index;
+    if (weakest === undefined || candidate.score * QUERY_FOCUS_LIFT <= (top[weakest]?.score ?? 0)) break;
+    top[weakest] = candidate;
   }
   const kept = new Set(EffectArray.map(top, node => node.id));
   return [...top, ...EffectArray.filter(page.slice(seedRows), node => !kept.has(node.id))];
 }
 
 /**
- * The lexical pages of an ordinary query with caller-folder rows admitted (see `admitFocusRows`). `search` runs the
- * same queries with a page of `QUERY_FOCUS_CANDIDATE_FACTOR` times `seedRows`. Without a folder or `seedRows`, there is
- * no extra search and the pages do not change.
+ * The lexical pages with caller-folder rows admitted from one wider `search` (see `admitFocusRows`). Without a folder,
+ * `seedRows`, or a full page, there is no extra search.
  */
 export const queryFocusPages = <E, R>(
   pages: readonly (readonly CodeGraphQueryNode[])[],
@@ -78,7 +78,7 @@ export const queryFocusPages = <E, R>(
   focus: string | undefined,
   search: (limit: number) => Effect.Effect<readonly (readonly CodeGraphQueryNode[])[], E, R>,
 ): Effect.Effect<readonly (readonly CodeGraphQueryNode[])[], E, R> =>
-  !focus || seedRows === undefined
+  !focus || seedRows === undefined || !EffectArray.some(pages, page => page.length >= seedRows)
     ? Effect.succeed(pages)
     : Effect.map(search(Math.min(500, seedRows * QUERY_FOCUS_CANDIDATE_FACTOR)), wide =>
         EffectArray.map(pages, (page, index) => admitFocusRows(page, wide[index] ?? [], seedRows, focus)),
