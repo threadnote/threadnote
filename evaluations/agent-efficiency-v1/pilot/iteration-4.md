@@ -126,8 +126,7 @@ these 8 a run passes.
   session with credentials but not the peer chat. Threadnote reps 3 and 4 did both and passed the most tests (4 and 5).
 - `context_brief` was the first call in all 4 threadnote runs. Its top card was `AgentService._restoreChatOwnerSession`
   in 3 runs and `applySendMessageTool` in 1. Both are relevant.
-- Tokens, mean (median): bare 227.2k (221.7k), threadnote 261.6k (207.4k). Turns: bare 8, 8, 9, 8; threadnote 8, 6, 6,
-  14. Threadnote rep 4 explored the most (14 turns, 461k tokens) and passed the most tests.
+- Tokens, mean (median): bare 227.2k (221.7k), threadnote 261.6k (207.4k). Turns: bare 8, 8, 9, 8; threadnote 8, 6, 6, 14. Threadnote rep 4 explored the most (14 turns, 461k tokens) and passed the most tests.
 - Spend for reps 2 to 4: 1,499,200 tokens. The pilot total is at most about 6.2M of the 25M cap.
 
 ### H12. The pilot runner ignored refused runs (fixed in the setting, not in the runner)
