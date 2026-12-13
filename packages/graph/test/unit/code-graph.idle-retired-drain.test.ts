@@ -1,5 +1,6 @@
 import {describe, expect, it as effectIt} from '@effect/vitest';
-import {Effect} from 'effect';
+import {Effect, Fiber} from 'effect';
+import {TestClock} from 'effect/testing';
 import {
   type BackgroundBatchAuthority,
   type BackgroundInferenceAdmissionShape,
@@ -34,6 +35,7 @@ const AUTHORITY: BackgroundBatchAuthority = {
 const harness = (
   grant: 'completed' | 'deferred' | 'floor',
   pages: ReadonlyArray<CodeGraphRoutineMaintenanceResult>,
+  pageMilliseconds = 100,
 ) => {
   let pageCalls = 0;
   let admissions = 0;
@@ -51,9 +53,16 @@ const harness = (
       );
     },
   };
-  const drain = makeCodeGraphIdleRetiredDrain(admission, () =>
-    Effect.sync(() => pages[Math.min(pageCalls++, pages.length - 1)]),
+  const drainTick = makeCodeGraphIdleRetiredDrain(admission, () =>
+    Effect.sleep(pageMilliseconds).pipe(Effect.as(pages[Math.min(pageCalls++, pages.length - 1)])),
   );
+  // Pages and the pause between them use the test clock; move it past any turn in one step.
+  const drain = (tick: CodeGraphRoutineMaintenanceTick) =>
+    Effect.gen(function* () {
+      const fiber = yield* Effect.forkChild(drainTick(tick));
+      yield* TestClock.adjust(60_000);
+      return yield* Fiber.join(fiber);
+    });
   return {admissions: () => admissions, drain, pageCalls: () => pageCalls};
 };
 
@@ -73,6 +82,16 @@ describe('idle retired-snapshot drain', () => {
       expect(pageCalls()).toBe(4);
       yield* drain(TICK);
       expect(admissions()).toBe(1);
+    }),
+  );
+
+  effectIt.effect('stops an admitted turn before a page could pass the batch deadline', () =>
+    Effect.gen(function* () {
+      const {drain, pageCalls} = harness('completed', [retiredPage(true)], 3_000);
+      yield* drain(TICK);
+      // Pages end at 3.0, 6.05 and 9.1 s; the turn starts no page after 8 s.
+      expect(yield* drain(TICK)).toMatchObject({remaining: true, rowsDeleted: 15_000});
+      expect(pageCalls()).toBe(4);
     }),
   );
 

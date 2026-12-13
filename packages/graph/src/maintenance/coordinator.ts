@@ -23,6 +23,7 @@ import {cleanupCodeGraphRemovedViewBuildStatusUnit} from '../removed_view/build_
 import {codeGraphLayout} from '../layout.js';
 import {CodeGraphStore, type CodeGraphRoutineMaintenanceResult} from '../store.js';
 import {codeGraphRetiredBacklogAfter} from '../store/routine_cleanup.js';
+import {CODE_GRAPH_CLEANUP_YIELD_MILLISECONDS} from '../store/session.js';
 import {classifyCodeGraphStoreFailure, codeGraphStoreBusyFailure, privacySafeOperation} from '../store/failure.js';
 import {
   codeGraphMaintenanceIntentActive,
@@ -575,8 +576,10 @@ export class CodeGraphMaintenanceCoordinator extends Context.Service<
   );
 }
 
-/** Time after which an admitted idle turn starts no further page; one page then still ends inside the batch deadline. */
+/** Time after which an admitted idle turn starts no further page. */
 export const CODE_GRAPH_IDLE_RETIRED_DRAIN_MILLISECONDS = 8_000;
+/** An idle turn starts no page that, at the last page's duration, would end after this point of the 15 s batch. */
+const IDLE_RETIRED_DRAIN_END_MILLISECONDS = 12_000;
 
 /**
  * @internal A retired backlog drains in more ordinary pages per tick only while the background admission grants an
@@ -596,18 +599,23 @@ export function makeCodeGraphIdleRetiredDrain<E, R>(
       const started = yield* Clock.currentTimeMillis;
       let rowsDeleted = 0;
       for (;;) {
+        const pageStarted = yield* Clock.currentTimeMillis;
         const page = yield* routinePage(input);
         if (page.state !== 'completed') return page;
         rowsDeleted += page.rowsDeleted;
-        const elapsed = (yield* Clock.currentTimeMillis) - started;
+        const now = yield* Clock.currentTimeMillis;
+        const elapsed = now - started;
         if (
           authority?.progressFloor === true ||
           page.cleanup !== 'retired-snapshot' ||
           !page.remaining ||
-          elapsed >= CODE_GRAPH_IDLE_RETIRED_DRAIN_MILLISECONDS
+          elapsed >= CODE_GRAPH_IDLE_RETIRED_DRAIN_MILLISECONDS ||
+          elapsed + (now - pageStarted) > IDLE_RETIRED_DRAIN_END_MILLISECONDS
         ) {
           return {...page, rowsDeleted};
         }
+        // Foreground writers poll the writer gate; a pause between pages lets them take it, as in the index closeout.
+        yield* Effect.sleep(CODE_GRAPH_CLEANUP_YIELD_MILLISECONDS);
       }
     });
   return (input: CodeGraphRoutineMaintenanceTick) =>

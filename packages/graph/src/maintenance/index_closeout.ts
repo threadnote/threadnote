@@ -13,7 +13,7 @@ import {codeGraphRetiredBacklogAfter} from '../store/routine_cleanup.js';
  * repository holds millions of rows (pages delete about 5,000 rows each), so a page count limit left most of it in
  * place and its pages never became free. On a large database each small page rewrites index pages of the whole range,
  * at about 1,000 rows per second, so this budget drains a small snapshot only. When a retired backlog remains, the
- * result names `graph compact`, which deletes each table range in one statement and then runs VACUUM.
+ * result names `graph compact`, which deletes retired rows in large statements and then runs VACUUM.
  */
 export const CODE_GRAPH_INDEX_CLOSEOUT_MAINTENANCE_BUDGET_MILLISECONDS = 120_000;
 /** Work time between pauses; a pause lets a foreground writer that polls the writer gate take it. */

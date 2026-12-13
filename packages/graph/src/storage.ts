@@ -355,9 +355,10 @@ export const compactCodeGraphStorage = Effect.fn('codeGraph.compactStorage')(fun
       phase: 'compacting' | 'draining-retired' | 'inspecting' | 'waiting-builders',
     ) => Effect.Effect<void, unknown>;
     /**
-     * Delete the rows of every retired snapshot first, one statement per table, under the exclusive compaction locks.
-     * Small cleanup pages rewrite the same index pages on every commit, so a large retired snapshot takes hours in
-     * pages but minutes in whole-table statements. The space check and VACUUM then size from the live pages only.
+     * Delete the rows of every retired snapshot first, in 500k-row statements with a WAL checkpoint after each, under
+     * the exclusive compaction locks. Small cleanup pages rewrite the same index pages on every commit, so a large
+     * retired snapshot takes hours in pages but minutes in large statements. The space check and VACUUM then size from
+     * the live pages only.
      */
     readonly drainRetired?: boolean;
     /** Directory for VACUUM's temporary database; defaults to the database directory. */
