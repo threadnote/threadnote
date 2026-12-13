@@ -16,6 +16,7 @@ import {
 import {CodeGraphStoreBusyError, type CodeGraphStatus} from '@threadnote/graph/types';
 import {
   makeWorkflowGraphAdapter,
+  prewarmCloseoutGraph,
   requireWorkflowGraphScope,
   warmWorkflowDeliveredCommitGraph,
 } from '../../src/workflow_automation/graph.js';
@@ -510,6 +511,55 @@ describe('native workflow graph adapter', () => {
 });
 
 const deliveredCommit = Effect2.pipe('a', EffectString.repeat(40));
+
+describe('closeout graph prewarm', () => {
+  effectIt.effect('starts one checkout build when a recorded source is clean at HEAD', () =>
+    Effect.gen(function* () {
+      const f = yield* nativeFixture();
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const query = yield* CodeGraphQueryService;
+      const commands = yield* CommandExecutor;
+      const git = (...args: string[]) =>
+        runCommandEffect('git', ['-C', f.repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args]);
+      yield* git('add', '-A');
+      yield* git('commit', '--allow-empty', '-m', 'Validated source');
+      const head = EffectString.trim((yield* git('rev-parse', 'HEAD')).stdout);
+      const spawned: (readonly string[])[] = [];
+      const validation = {command: 'record-validation', runId: 'native-run', callerCwd: f.repo};
+      const prewarm = (result: unknown, input: unknown = validation) =>
+        prewarmCloseoutGraph(f.config, input, result).pipe(
+          released,
+          Effect.provideService(
+            CodeGraphQueryService,
+            CodeGraphQueryService.of({...query, status: () => Effect.succeed(graphStatus(f.repo, {stale: true}))}),
+          ),
+          Effect.provideService(
+            CommandExecutor,
+            CommandExecutor.of({
+              ...commands,
+              spawnDetached: (_executable, args) => Effect.sync(() => spawned.push(args)).pipe(Effect.as(true)),
+            }),
+          ),
+        );
+      // Another HEAD, a refusal-shaped result or another command starts nothing.
+      expect(yield* prewarm({status: 'recorded', validation: {head: EffectString.repeat(40)('f')}})).toBeUndefined();
+      expect(yield* prewarm({status: 'recorded', validation: {head}}, {...validation, command: 'record-review'})).toBe(
+        undefined,
+      );
+      expect(spawned).toEqual([]);
+      const delivery = {...validation, command: 'deliver-pr'};
+      expect(yield* prewarm({status: 'delivered', receipt: {headSha: head}}, delivery)).toMatchObject({
+        state: 'started',
+      });
+      expect(spawned).toEqual([['graph', 'index', '--no-vectors']]);
+      // Uncommitted changes would make a dirty snapshot that closeout cannot use.
+      yield* fs.writeFileString(path.join(f.repo, 'untracked.ts'), 'export {};\n');
+      expect(yield* prewarm({status: 'recorded', validation: {head}})).toBeUndefined();
+      expect(spawned).toHaveLength(1);
+    }).pipe(run),
+  );
+});
 
 describe('delivered commit background index', () => {
   /** Detached spawns are recorded, never run; the test writes what the job would write. */

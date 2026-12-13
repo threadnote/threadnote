@@ -73,7 +73,7 @@ import {
 } from './authoring.js';
 import {initialAuthoringSave} from './authoring_artifacts.js';
 import {makeWorkflowGitAdapter} from './cycle_git.js';
-import {requireWorkflowGraphScope} from './graph.js';
+import {prewarmCloseoutGraph, requireWorkflowGraphScope} from './graph.js';
 import {busyTaskRefusal} from './busy_refusal.js';
 import {readNativeTaskInstalledTarget} from './task_admission.js';
 import {placeExistingNewPaths, runNamedNativeTaskStart} from './task_start_intent.js';
@@ -709,7 +709,10 @@ export const runNativeTaskStart = (config: RuntimeConfig, input: unknown) =>
 
 /** Typed task operations over the existing cycle state; references never authorize a mutation by themselves. */
 export const runNativeTaskAction = (config: RuntimeConfig, input: unknown) =>
-  runNativeTaskActionCore(config, input).pipe(Effect.catch(error => withTaskNext(config, input, error)));
+  runNativeTaskActionCore(config, input).pipe(
+    Effect.tap(result => prewarmCloseoutGraph(config, input, result)),
+    Effect.catch(error => withTaskNext(config, input, error)),
+  );
 
 /**
  * A refusal without a named next command points at the action on the current task card, or at reopen when a deliver

@@ -1,4 +1,4 @@
-import {Array as EffectArray, Clock, Effect, FileSystem, Option, Path, Schema} from 'effect';
+import {Array as EffectArray, Clock, Effect, FileSystem, Option, Path, Predicate, Schema} from 'effect';
 import {readAllCodeGraphBuildStatuses, type ObservedCodeGraphBuildStatus} from '@threadnote/graph/build_status';
 import {CODE_GRAPH_BUILDER_ADMISSION_CLASS_ENV} from '@threadnote/graph/builder/admission';
 import {
@@ -23,6 +23,7 @@ import {resolveWorkflowBinding} from '../workflow_memory/profile.js';
 import {nativeWorkflowError} from './memory.js';
 import {busyRetryCapMilliseconds} from './busy_refusal.js';
 import {shellQuote} from '../utils.js';
+import {readNativeWorkflowState} from './store.js';
 
 /** The first readiness condition this status fails, in plain words; undefined means exact current ready evidence. */
 const notReadyReason = (
@@ -567,3 +568,36 @@ export const requireWorkflowGraphScope = Effect.fn('workflowAutomation.requireGr
       retryable: warming,
     });
 });
+
+/** The source head a successful validation or PR delivery recorded, if the action recorded one. */
+export const recordedCloseoutSourceHead = (input: unknown, result: unknown): string | undefined => {
+  if (!Predicate.isObject(input) || !Predicate.isObject(result)) return undefined;
+  if (input.command === 'record-validation' && result.status === 'recorded' && Predicate.isObject(result.validation))
+    return typeof result.validation.head === 'string' ? result.validation.head : undefined;
+  if (input.command === 'deliver-pr' && result.status === 'delivered' && Predicate.isObject(result.receipt))
+    return typeof result.receipt.headSha === 'string' ? result.receipt.headSha : undefined;
+  return undefined;
+};
+
+/**
+ * Closeout needs a ready graph snapshot of the delivered source, and a clean commit that cannot reuse its base snapshot
+ * builds a full one (#1493). Once validation or PR delivery records that source, start the same throttled background
+ * build that finish would start, so it runs while the PR is published and merged. It starts nothing when the checkout
+ * has other HEAD or uncommitted changes, and it never fails the action that triggered it.
+ */
+export const prewarmCloseoutGraph = Effect.fn('workflowAutomation.prewarmCloseoutGraph')(
+  function* (config: RuntimeConfig, input: unknown, result: unknown) {
+    const head = recordedCloseoutSourceHead(input, result);
+    if (!head || !Predicate.isObject(input) || typeof input.runId !== 'string' || typeof input.callerCwd !== 'string')
+      return undefined;
+    const git = (cwd: string, args: readonly string[]) =>
+      runCommandEffect('git', ['--no-optional-locks', '-C', cwd, ...args], {timeoutMs: 30_000, maxOutputBytes: 4096});
+    const checkout = EffectString.trim((yield* git(input.callerCwd, ['rev-parse', '--show-toplevel'])).stdout);
+    const current = EffectString.trim((yield* git(checkout, ['rev-parse', '--verify', 'HEAD'])).stdout);
+    const changes = (yield* git(checkout, ['status', '--porcelain=v2', '-z', '--ignore-submodules=none'])).stdout;
+    if (current !== head || !EffectString.isEmpty(changes)) return undefined;
+    const stored = yield* readNativeWorkflowState(config, input.runId);
+    return yield* warmWorkflowCheckoutGraph(config, checkout, stored?.state.graphProject, head);
+  },
+  Effect.catchCause(() => Effect.void),
+);
