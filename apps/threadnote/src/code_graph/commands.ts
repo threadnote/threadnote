@@ -13,7 +13,7 @@ import {healAnchorsAfterWorksetPrepare} from '../memory/deferred/code_anchor_rec
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {CodeGraphIndexer} from '@threadnote/graph/indexer';
 import {configuredScopeNames} from './commands/scope_names.js';
-import {codeGraphIndexVectors, graphEmbeddingModelSelected} from './commands/index_vectors.js';
+import {codeGraphIndexVectors, graphEmbeddingModelGap} from './commands/index_vectors.js';
 import {
   formatCodeGraphCompactProgressLine,
   formatCodeGraphPurgeProgressLine,
@@ -927,7 +927,7 @@ export const runCodeGraphIndex = Effect.fn('codeGraph.command.index')(function* 
     const vectors = codeGraphIndexVectors(
       vectorPolicy,
       summary.semantic,
-      yield* graphEmbeddingModelSelected(config, vectorPolicy, summary.semantic),
+      yield* graphEmbeddingModelGap(config, vectorPolicy, summary.semantic),
     );
     const storage = yield* closeOutCodeGraphIndexStorage(storageCloseoutInput);
     yield* writeFinalCliOutput(JSON.stringify({type: 'code-graph-index', version: 1, ...summary, vectors, storage}));
@@ -969,7 +969,7 @@ export const runCodeGraphIndex = Effect.fn('codeGraph.command.index')(function* 
   const vectors = codeGraphIndexVectors(
     vectorPolicy,
     summary.semantic,
-    yield* graphEmbeddingModelSelected(config, vectorPolicy, summary.semantic),
+    yield* graphEmbeddingModelGap(config, vectorPolicy, summary.semantic),
   );
   if (vectors.nextAction !== undefined) yield* Console.log(vectors.nextAction);
   const storage = yield* closeOutCodeGraphIndexStorage(storageCloseoutInput);

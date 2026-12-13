@@ -240,7 +240,7 @@ describe('registered analyze_code_graph snapshot resolution', () => {
       expect(result.isError).toBe(true);
       const message = JSON.stringify(result.content);
       expect(message).toContain('2 configured scopes match');
-      expect(message).toContain('Set project (or CLI --project)');
+      expect(message).toContain('Set project (or CLI --project) to one of these 2:');
       expect(message).toContain('- api: src');
       expect(message).toContain('- web: src');
       expect(harness.observation.statusOptions).toHaveLength(0);
