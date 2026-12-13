@@ -45,7 +45,10 @@ export const resolveRecallScope = Effect.fn('memory.resolveRecallScope')(functio
     input.pinnedUri === undefined &&
     Effect2.pipe(input.query, EffectString.trim).length > 0;
   const explicitProject = normalizeRecallProject(input.project);
-  const manifestExists = yield* fs.exists(config.manifestPath);
+  const manifestExists =
+    infer || input.workset !== undefined || explicitProject !== undefined
+      ? yield* fs.exists(config.manifestPath)
+      : false;
   const manifest =
     (infer || input.workset !== undefined) && manifestExists
       ? yield* readSeedManifest(config.manifestPath).pipe(
@@ -113,8 +116,11 @@ export const resolveRecallScope = Effect.fn('memory.resolveRecallScope')(functio
         : infer && manifest !== undefined
           ? inferProjectFromManifest(manifest, input.query)
           : undefined;
+  // A graph scope ranks the repository's memories first: they are where its decisions are stored.
   const preferredProject =
-    input.pinnedUri !== undefined ? undefined : (explicitProject ?? preferredManifestProject?.name ?? repoName);
+    input.pinnedUri !== undefined
+      ? undefined
+      : (graphScopeRepository ?? explicitProject ?? preferredManifestProject?.name ?? repoName);
   const eligibility = deriveRecallEligibilityPolicy({
     explicitProject: memoryProject,
     originalQuery: input.query,
@@ -135,7 +141,8 @@ export const resolveRecallScope = Effect.fn('memory.resolveRecallScope')(functio
       : workset !== undefined
         ? 'explicit-workset'
         : explicitProject !== undefined
-          ? 'explicit-project'
+          ? // A graph scope is still the caller's explicit choice; its boundary lists the repository project too.
+            'explicit-project'
           : input.inferScope === false
             ? 'inference-disabled'
             : workspaceProjects !== undefined

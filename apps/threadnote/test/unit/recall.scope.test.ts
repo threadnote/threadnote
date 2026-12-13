@@ -140,9 +140,9 @@ effectIt.effect(
           ],
         }),
       );
-      expect((yield* resolve({project: ' UI '})).eligibility).toMatchObject({
-        projects: {projects: ['legacy-repo', 'ui']},
-      });
+      const scoped = yield* resolve({project: ' UI '});
+      expect(scoped.eligibility).toMatchObject({projects: {projects: ['legacy-repo', 'ui']}});
+      expect(scoped.preferredProject).toBe('legacy-repo');
       expect((yield* resolve({project: 'ui', inferScope: false})).eligibility).toMatchObject({
         projects: {projects: ['legacy-repo', 'ui']},
       });
