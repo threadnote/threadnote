@@ -793,6 +793,15 @@ describe('native task actions', () => {
         );
         expect(inspected).toMatchObject({status: 'watch-updated'});
         const noticeRef = String(inspected.noticeRef);
+        // A notice alone names its run; the refusal routes to the view that recovers the watch references.
+        expect(
+          yield* runNativeTaskAction(f.config, {
+            command: 'watch-pr',
+            operation: 'relay',
+            callerCwd: f.repo,
+            noticeRef,
+          }).pipe(Effect.result),
+        ).toMatchObject({failure: {code: 'workflow-watch-refs-required', next: {tool: 'workflow_task_view'}}});
         const relayed = object(
           yield* runNativeTaskAction(f.config, {command: 'watch-pr', operation: 'relay', ...watchRequest, noticeRef}),
         );
@@ -3963,6 +3972,56 @@ describe('native task actions', () => {
       Effect.gen(function* () {
         const f = yield* fixture(['one'], 'pr');
         const published = yield* publishOpenHistoricalPhase(f, 'one', 'main', 74);
+        // A watch whose consumer lapsed before it saw the merge cannot complete; complete names finish instead.
+        const openWatch = yield* readNativeWatch(f.config, published.watchId);
+        const openConsumer = openWatch?.envelope.state.consumer;
+        if (!openWatch || !openConsumer) throw new Error('Expected the published phase watch and its consumer.');
+        const lapsedWatch = yield* writeNativeWatch(
+          f.config,
+          {
+            ...openWatch.envelope,
+            state: {
+              ...openWatch.envelope.state,
+              consumer: {
+                ...openConsumer,
+                lastSeenAt: 1,
+                leaseUntil: 1 + openConsumer.leaseMilliseconds,
+              },
+            },
+          },
+          openWatch.revision,
+        );
+        expect(
+          yield* runNativeTaskAction(f.config, {
+            command: 'watch-pr',
+            operation: 'complete',
+            runId: 'native-run',
+            callerCwd: f.repo,
+            validationRef: published.validationRef,
+            deliveryRef: published.deliveryRef,
+          }).pipe(Effect.result),
+        ).toMatchObject({
+          failure: {
+            code: 'watch-not-ready',
+            message: expect.stringContaining('next poll'),
+            next: {tool: 'workflow_task_finish'},
+          },
+        });
+        yield* writeNativeWatch(f.config, openWatch.envelope, lapsedWatch.revision);
+        const recorded = decodeNativeTaskActionRef(published.deliveryRef)?.delivery;
+        if (!recorded?.pr) throw new Error('Expected the recorded open PR receipt.');
+        const {baseRefBinding: _binding, ...recordedPr} = recorded.pr;
+        // After an admin merge, a merged delivery of the recorded PR names finish instead of a second delivery.
+        expect(
+          yield* runNativeTaskAction(f.config, {
+            command: 'deliver-pr',
+            runId: 'native-run',
+            callerCwd: f.repo,
+            validationRef: published.validationRef,
+            commitEvidence: recorded.commitEvidence,
+            pr: {...recordedPr, state: 'merged'},
+          }).pipe(Effect.result),
+        ).toMatchObject({failure: {code: 'delivery-conflict', next: {tool: 'workflow_task_finish'}}});
         const head = () => f.git(['rev-parse', 'HEAD']).pipe(Effect.map(result => EffectString.trim(result.stdout)));
         const deliveredHead = yield* head();
         yield* f.fs.writeFileString(f.path.join(f.repo, 'source.ts'), 'export const fixture = "maintenance";\n');

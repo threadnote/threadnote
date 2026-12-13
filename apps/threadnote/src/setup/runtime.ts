@@ -438,9 +438,10 @@ const indexGraph = Effect.fn('setup.indexGraph')(function* (
     );
     return {ownership: 'preexisting', status: 'applied'} satisfies SetupOperationOutcome;
   }
+  // Small repositories stay structural-only; a large one shows the vector cost and asks, or skips without a person.
   yield* runCodeGraphIndex(config, {
     cwd: projectRoot,
-    noVectors: true,
+    structuralBelowVectorThreshold: true,
     ...(graph === undefined ? {} : {project: graph.project}),
   });
   return {ownership: 'preexisting', status: 'applied'} satisfies SetupOperationOutcome;

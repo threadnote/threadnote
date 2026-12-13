@@ -311,20 +311,22 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
                       identity.worktreeId,
                       candidate?.scopeId,
                     );
+                    // A large snapshot can defer new demand so the caller asks before any vector work.
+                    const deferred =
+                      request.deferVectorsAtSymbolCount !== undefined &&
+                      candidate !== undefined &&
+                      candidate.symbolCount >= request.deferVectorsAtSymbolCount;
                     yield* unobservedStore.promote(
                       databasePath,
                       identity,
                       snapshotId,
-                      vectorPolicy === 'background'
+                      vectorPolicy === 'background' && !deferred
                         ? {...promotionOptions, backgroundEmbeddingDemand: true}
                         : promotionOptions,
                     );
                     if (previous?.id === snapshotId) return;
-                    if (vectorPolicy === 'background') {
-                      publishedEmbeddingDemand = true;
-                      return;
-                    }
-                    // The promotion has committed; an unreadable lane only skips the best-effort wake.
+                    // The promotion has committed; an unreadable lane only skips the best-effort wake. A declined
+                    // lane stays cancelled, so the worker is not woken for it.
                     const lane = yield* unobservedStore
                       .withSession(
                         databasePath,
