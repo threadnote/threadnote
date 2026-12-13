@@ -32,7 +32,7 @@ import {
 import {assessCodeGraphScopeApplicability, codeGraphScopeAdmissionEvidence} from '../scope/applicability.js';
 import {codeGraphScopeIdentityCompatible} from '../scope/identity.js';
 import {makeCodeGraphBuildReporter, type CodeGraphBuildReporter} from '../build_status.js';
-import {CODE_GRAPH_BUILDER_ADMISSION_CLASS_ENV, withCodeGraphBuilderAdmission} from '../builder/admission.js';
+import {codeGraphBuilderAdmissionClass, withCodeGraphBuilderAdmission} from '../builder/admission.js';
 import type {CodeGraphBuilderAdmissionQueue} from '../builder/admission_scheduler.js';
 import {makeCodeGraphBuildResourceCoordinator} from '../build/resources.js';
 import {isNonResumableCodeGraphBuildFailure} from '../disk/capacity.js';
@@ -54,6 +54,7 @@ import {withSharedCodeGraphRequestGate} from './request/gate.js';
 import {codeGraphSessionAdmissionWaitOptions, withCodeGraphSessionAdmissionWait} from './session_admission.js';
 import {completedConcurrentSnapshot, codeGraphSnapshotExtractorSetCurrent} from './concurrent_snapshot.js';
 import {assessIncrementalOverlay, assessIncrementalOverlayCompatibility} from './incremental.js';
+import {withCodeGraphIncrementalLimitsFor} from '../incremental/limits.js';
 import {attemptSparseReusableOverlay} from './sparse.js';
 import {
   cacheContentBatch,
@@ -1100,7 +1101,7 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
                           startedAt,
                           store,
                           threadnoteHome: options.threadnoteHome,
-                        });
+                        }).pipe(withCodeGraphIncrementalLimitsFor(inventory.files.length));
                       }
                       yield* reclaimBeforeWrite;
                       const scopeResolutionChanged =
@@ -1209,7 +1210,7 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
                             store,
                           },
                           workspace,
-                        );
+                        ).pipe(withCodeGraphIncrementalLimitsFor(inventory.files.length));
                         let preassessment: IncrementalOverlayPreassessment;
                         let incrementalBuilding: CodeGraphSnapshot | undefined;
                         if (Option.isSome(reusableDirtyBase)) {
@@ -1252,7 +1253,7 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
                               store,
                             },
                             workspace,
-                          );
+                          ).pipe(withCodeGraphIncrementalLimitsFor(inventory.files.length));
                           if (preassessment.mode === 'compatible') {
                             committedBase = yield* ensureCommittedBase({
                               buildOwner: reporter.ownerIdentity,
@@ -1276,7 +1277,7 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
                               startedAt,
                               store,
                               threadnoteHome: options.threadnoteHome,
-                            });
+                            }).pipe(withCodeGraphIncrementalLimitsFor(inventory.files.length));
                             if ((yield* observeCodeGraphAdmissionEnvironment(identity)) !== admissionEnvironment) {
                               return yield* WorktreeChangedDuringIndex.make({});
                             }
@@ -1345,7 +1346,7 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
                               },
                               workspace,
                               preassessment,
-                            ),
+                            ).pipe(withCodeGraphIncrementalLimitsFor(inventory.files.length)),
                           );
                         }
                         if (incrementalAssessment.mode === 'eligible') {
@@ -1370,36 +1371,38 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
                             total: incrementalAssessment.files.length,
                             unit: 'files',
                           }) ?? Effect.void;
-                          incrementalPrepared = yield* buildResources.legacyBuildAdmission(
-                            incrementalAssessment.reuse === 'persisted-base'
-                              ? store.preparePersistedIncrementalActivation(
-                                  layout.databasePath,
-                                  committedBase.snapshot.id,
-                                  incrementalAssessment.files,
-                                  incrementalAssessment.facts,
-                                  {
-                                    deletedPaths: incrementalAssessment.deletedPaths,
-                                    ...(committedBase.foldForward
-                                      ? {
-                                          foldForward: {
-                                            snapshotId: committedBase.foldForward.logicalSnapshotId,
-                                            stagedPayloadBytes: committedBase.foldForward.priorStagedPayloadBytes,
-                                            stagedRows: committedBase.foldForward.priorStagedRows,
-                                          },
-                                        }
-                                      : {}),
-                                    resolutionClosure: incrementalAssessment.resolutionClosure,
-                                  },
-                                  incrementalCapacityProtector,
-                                )
-                              : store.replaceStagedModifiedFiles(
-                                  layout.databasePath,
-                                  committedBase.snapshot.id,
-                                  incrementalAssessment.files,
-                                  incrementalAssessment.facts,
-                                  incrementalCapacityProtector,
-                                ),
-                          );
+                          incrementalPrepared = yield* buildResources
+                            .legacyBuildAdmission(
+                              incrementalAssessment.reuse === 'persisted-base'
+                                ? store.preparePersistedIncrementalActivation(
+                                    layout.databasePath,
+                                    committedBase.snapshot.id,
+                                    incrementalAssessment.files,
+                                    incrementalAssessment.facts,
+                                    {
+                                      deletedPaths: incrementalAssessment.deletedPaths,
+                                      ...(committedBase.foldForward
+                                        ? {
+                                            foldForward: {
+                                              snapshotId: committedBase.foldForward.logicalSnapshotId,
+                                              stagedPayloadBytes: committedBase.foldForward.priorStagedPayloadBytes,
+                                              stagedRows: committedBase.foldForward.priorStagedRows,
+                                            },
+                                          }
+                                        : {}),
+                                      resolutionClosure: incrementalAssessment.resolutionClosure,
+                                    },
+                                    incrementalCapacityProtector,
+                                  )
+                                : store.replaceStagedModifiedFiles(
+                                    layout.databasePath,
+                                    committedBase.snapshot.id,
+                                    incrementalAssessment.files,
+                                    incrementalAssessment.facts,
+                                    incrementalCapacityProtector,
+                                  ),
+                            )
+                            .pipe(withCodeGraphIncrementalLimitsFor(inventory.files.length));
                           if (!incrementalPrepared) {
                             incrementalAssessment = {mode: 'fallback', reason: 'staging-identity-mismatch'};
                           }
@@ -1498,6 +1501,7 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
                             .markFailed(layout.databasePath, building.id, messageOf(cause), persistentOwnerToken)
                             .pipe(Effect.andThen(Effect.fail(cause))),
                         ),
+                        withCodeGraphIncrementalLimitsFor(inventory.files.length),
                       );
                     }),
                     writerSessionOptions(
@@ -1874,7 +1878,7 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
                         startedAt: yield* Clock.currentTimeMillis,
                         store,
                         threadnoteHome: options.threadnoteHome,
-                      });
+                      }).pipe(withCodeGraphIncrementalLimitsFor(inventory.files.length));
                       const snapshot = committedBase.snapshot;
                       const leaseToken = yield* store.acquireSnapshotLease(
                         layout.databasePath,
@@ -1988,13 +1992,4 @@ export function codeGraphInventoryNeedsSynchronousReclamation(
     if (retainedSourceBytes >= CODE_GRAPH_SYNCHRONOUS_RECLAMATION_MINIMUM_RETAINED_SOURCE_BYTES) return true;
   }
   return false;
-}
-function codeGraphBuilderAdmissionClass(
-  options: Pick<CodeGraphIndexOptions, 'admissionClass'>,
-  environment: Readonly<Record<string, string | undefined>>,
-) {
-  if (options.admissionClass) return options.admissionClass;
-  return environment[CODE_GRAPH_BUILDER_ADMISSION_CLASS_ENV] === 'background'
-    ? ('background' as const)
-    : ('current-required' as const);
 }

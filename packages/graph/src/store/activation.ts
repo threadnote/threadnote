@@ -10,11 +10,7 @@ import {
   type CodeGraphLanguagePackProvenance,
   type CodeGraphReusableBaseReceiptInput,
 } from './models.js';
-import {
-  CODE_GRAPH_INCREMENTAL_FOLD_FORWARD_MAX_FILES,
-  CODE_GRAPH_INCREMENTAL_FOLD_FORWARD_MAX_PAYLOAD_BYTES,
-  CODE_GRAPH_INCREMENTAL_FOLD_FORWARD_MAX_ROWS,
-} from '../incremental/work.js';
+import {CurrentCodeGraphIncrementalLimits} from '../incremental/limits.js';
 import {encodeCodeGraphInventoryReuseReceipt} from '../inventory/reuse.js';
 import {configureConnection} from './session.js';
 import {type CodeGraphSnapshot, type RepositoryIdentity, CodeGraphStoreError} from '../types.js';
@@ -76,6 +72,7 @@ const recordFoldForwardReceipt = Effect.fn('codeGraph.recordFoldForwardReceipt')
   receipt: CodeGraphReusableBaseReceiptInput,
   createdAt: string,
 ) {
+  const limits = yield* CurrentCodeGraphIncrementalLimits;
   if (
     snapshot.dirty ||
     receipt.inventory === undefined ||
@@ -100,7 +97,7 @@ const recordFoldForwardReceipt = Effect.fn('codeGraph.recordFoldForwardReceipt')
   const pathCount = Number(pathCounts[0]?.paths ?? 0);
   if (
     pathCount <= 0 ||
-    pathCount > CODE_GRAPH_INCREMENTAL_FOLD_FORWARD_MAX_FILES ||
+    pathCount > limits.foldForwardFiles ||
     Number(pathCounts[0]?.current_files ?? -1) !== pathCount ||
     Number(pathCounts[0]?.base_files ?? -1) !== pathCount
   ) {
@@ -136,7 +133,7 @@ const recordFoldForwardReceipt = Effect.fn('codeGraph.recordFoldForwardReceipt')
   if (
     !Number.isSafeInteger(stagedRows) ||
     stagedRows <= 0 ||
-    stagedRows > CODE_GRAPH_INCREMENTAL_FOLD_FORWARD_MAX_ROWS ||
+    stagedRows > limits.foldForwardRows ||
     !Number.isSafeInteger(lookupCount) ||
     lookupCount < 0 ||
     !Number.isSafeInteger(reexportCount) ||
@@ -200,7 +197,7 @@ const recordFoldForwardReceipt = Effect.fn('codeGraph.recordFoldForwardReceipt')
   if (
     !Number.isSafeInteger(stagedPayloadBytes) ||
     stagedPayloadBytes < 0 ||
-    stagedPayloadBytes > CODE_GRAPH_INCREMENTAL_FOLD_FORWARD_MAX_PAYLOAD_BYTES
+    stagedPayloadBytes > limits.foldForwardPayloadBytes
   ) {
     return;
   }
