@@ -81,7 +81,9 @@ for (const entry of schedule.runs) {
   ]);
   // run.ts exits non-zero only when it refuses a run or crashes; a finished run, even a failed one, exits 0.
   if (exitCode !== 0) {
-    console.error(`stopped: run refused or crashed for ${entry.taskId} ${entry.arm} rep ${entry.repetition} (exit ${exitCode})`);
+    console.error(
+      `stopped: run refused or crashed for ${entry.taskId} ${entry.arm} rep ${entry.repetition} (exit ${exitCode})`,
+    );
     process.exit(1);
   }
 }

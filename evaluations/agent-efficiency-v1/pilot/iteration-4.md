@@ -11,7 +11,7 @@ Quick try 4 on task `vscode#348805`, with 1 run per arm. This is not an effect e
 | Threadnote | `v6.0.0-beta.2.local.g96248153b6bded324ca131d9a0597dc719dd7b18`, SHA-256 `02a464164e72c2c50a524fac86e34cd03fb114de5e17d8b93cf4de3130ab6ae3` |
 | Index      | Updated from the g8027ebff home: 4.5 min wall, structure ready at 16 s. Load average about 26 on 10 cores                                   |
 | Prompt     | Requires the test run, and names `pnpm run test-node --run <file>` (H11). The same text in both arms                                        |
-| Records    | `iterations/4/` (runs, report, analysis, selection). The run stopped by the user's pause is in `iterations/4-paused/`                                         |
+| Records    | `iterations/4/` (runs, report, analysis, selection). The run stopped by the user's pause is in `iterations/4-paused/`                       |
 
 Spend: 594,162 tokens for the two runs, 45,886 for the fixed-cost turns, and up to about 0.53M for the paused run
 and its fixed-cost turns on g8027ebff. The pilot total is at most about 4.7M of the 25M cap.
@@ -174,7 +174,7 @@ table above.
 | Arm        | Mean tokens | Fixed overhead | Mean price-weighted | Price-weighted overhead |
 | ---------- | ----------: | -------------: | ------------------: | ----------------------: |
 | bare       |     227,190 |              0 |              41,815 |                       0 |
-| threadnote |     261,585 |  10,880 (4.2%) |              50,600 |             2,560 (5.1%) |
+| threadnote |     261,585 |  10,880 (4.2%) |              50,600 |            2,560 (5.1%) |
 
 - Price-weighted tokens count each token at its relative list price, in input-token units (cache write 1.25, cache
   read 0.1, output 5; `tokenPriceWeights` in `study.json`). They are about 18% of the raw count, because about 95% of

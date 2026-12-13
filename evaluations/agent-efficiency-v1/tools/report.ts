@@ -82,7 +82,12 @@ const weights = study.tokenPriceWeights ?? {input: 1, cacheWrite: 1.25, cacheRea
 
 /** Tokens weighted by relative list price, in input-token units. Cache reads cost a fraction of fresh input. */
 function priceWeighted(u: Usage): number {
-  return u.input * weights.input + u.cacheWrite * weights.cacheWrite + u.cacheRead * weights.cacheRead + u.output * weights.output;
+  return (
+    u.input * weights.input +
+    u.cacheWrite * weights.cacheWrite +
+    u.cacheRead * weights.cacheRead +
+    u.output * weights.output
+  );
 }
 
 /** Fixed prompt-token overhead per turn of the Threadnote arm, from results/fixed-cost/<task>.json (medians). */
