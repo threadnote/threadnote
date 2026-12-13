@@ -199,6 +199,7 @@
     "./progress/telemetry": "./src/progress/telemetry.ts",
     "./query": "./src/query.ts",
     "./query/contract": "./src/query/contract.ts",
+    "./query/contract_evidence": "./src/query/contract_evidence.ts",
     "./query/diagram": "./src/query/diagram.ts",
     "./query/diagram_contract": "./src/query/diagram_contract.ts",
     "./query/diagram_evidence": "./src/query/diagram_evidence.ts",

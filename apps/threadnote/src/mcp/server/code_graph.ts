@@ -1,4 +1,4 @@
-import {Array as EffectArray} from 'effect';
+import {Array as EffectArray, Record as EffectRecord} from 'effect';
 import {
   codeGraphAnalysisReadMetadata,
   codeGraphAnalysisReadStateResponse,
@@ -89,6 +89,7 @@ import {
   completeCodeGraphReadyReadRefresh,
 } from './code_graph/ready_read.js';
 import {compactPersonalMemoryReferences} from './common.js';
+import {codeGraphContractMcpResult} from './code_graph/contract.js';
 import {argumentError, mcpErrorResult, requiredText, type RuntimeConfig} from './common.js';
 import {
   anonymousTelemetryDiagnosticFromCodeGraphRefreshFailure,
@@ -293,11 +294,20 @@ export function registerCodeGraphTool(
           minimum: 1,
           maximum: MCP_CODE_GRAPH_MAXIMUM_NODE_LIMIT,
         }),
-        operation: McpInput.requiredLiterals(['query', 'node', 'neighbors', 'explain', 'path', 'impact', 'topology']),
+        operation: McpInput.requiredLiterals([
+          'query',
+          'node',
+          'neighbors',
+          'explain',
+          'path',
+          'impact',
+          'topology',
+          'contract',
+        ]),
         output: McpInput.literals(['mermaid'], 'Mermaid for a local query. Read parts if supplied.'),
         package: McpInput.string('Exact query package'),
         project: McpInput.string(MCP_CODE_GRAPH_PROJECT_SELECTOR_DESCRIPTION),
-        query: McpInput.string('Query/path/impact target; neighbors seed when nodeId omitted'),
+        query: McpInput.string('Query/path/impact target; contract file; neighbors seed when nodeId omitted'),
         relationTypes: McpInput.literalsOrLiterals(CODE_GRAPH_RELATIONS, 'Neighbors relation filter', {
           maximumItems: CODE_GRAPH_RELATIONS.length,
         }),
@@ -305,7 +315,7 @@ export function registerCodeGraphTool(
           ['dual', 'text', 'agent'],
           'Default local agent; Workset text; dual structure.',
         ),
-        symbol: McpInput.string('Explain symbol/query'),
+        symbol: McpInput.string('Explain/contract symbol or path#symbol'),
         to: McpInput.string('Path target/ID'),
         workset: McpInput.string(),
       },
@@ -366,6 +376,36 @@ export function registerCodeGraphTool(
         return argumentError(
           'inspect_code_graph requires operation. Example: {"operation":"query","callerCwd":"/workspace/project","query":"exclusive file lock"}',
         );
+      }
+      if (operation === 'contract') {
+        const unsupported = {
+          base,
+          cursor,
+          depth,
+          diagramType,
+          direction,
+          edgeLimit,
+          from,
+          includeHeuristic,
+          includeModelAssociations,
+          nodeId,
+          nodeLimit,
+          output,
+          package: packageName,
+          relationTypes,
+          to,
+          workset,
+        };
+        return codeGraphContractMcpResult(config, {
+          budgetTokens,
+          callerCwd: checkedCwd.value,
+          executionBudgetMilliseconds: requestExecutionBudget,
+          project,
+          query,
+          responseFormat,
+          symbol,
+          unsupported: EffectArray.filter(EffectRecord.keys(unsupported), key => unsupported[key] !== undefined),
+        });
       }
       const mermaid = output === 'mermaid';
       const effectiveRequest = codeGraphMcpRequestDefaults(operation, {
