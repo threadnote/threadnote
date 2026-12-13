@@ -77,18 +77,14 @@ describe('agent instructions', () => {
       'before repo search',
       'for context',
       'only for unfamiliar source relationships, unresolved evidence gaps, or repo instructions',
-      'for memory retrieval and closeout',
-      'After it, exact-path/literal checks need no graph',
       'Repository files',
       'authoritative',
-      'proposals are never auto-applied/auto-shared',
+      '`remember_context(kind=handoff)`',
       'secrets, credentials, customer data, or raw production logs',
-      'Confirm before durable sharing',
       '`threadnote context brief --cwd <cwd> --task <task>`',
     ]) {
       expect(normalized).toContain(requiredText);
     }
-    expect(normalized).toContain('Follow the selected skill');
     expect(normalized).not.toContain('non-trivial');
     expect(normalized).not.toContain('threadnote context brief --caller-cwd');
     expect(normalized).not.toContain('use the installed threadnote skills');

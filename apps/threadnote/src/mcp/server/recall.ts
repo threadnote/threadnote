@@ -907,28 +907,28 @@ export function registerSearchTool(
     name,
     {
       annotations: {readOnlyHint: true, destructiveHint: false},
-      description: `${description} Defaults to compact TN-RECALL/1 text.`,
+      description,
       inputSchema: {
-        budgetTokens: McpInput.integer('Response tokens: 700-1500; default 1500', {
+        budgetTokens: McpInput.integer('Default 1500', {
           minimum: RECALL_MCP_RESPONSE_MINIMUM_ESTIMATED_TOKENS,
           maximum: RECALL_MCP_RESPONSE_MAXIMUM_ESTIMATED_TOKENS,
         }),
-        query: McpInput.string('Query; optional when memoryRefs seeds navigation'),
+        query: McpInput.string('Query; optional when memoryRefs set'),
         uri: McpInput.string('Scope subtree'),
-        callerCwd: McpInput.string('Absolute workspace cwd'),
-        inferScope: McpInput.boolean('Default true; false disables implicit project/repo/URI/workset selection'),
-        project: McpInput.string('Exact project + projectless; default all configured projects in caller checkout'),
-        nodeLimit: McpInput.integer('Max results', {minimum: 1, maximum: 100}),
-        includeArchived: McpInput.boolean('Include archived'),
+        callerCwd: McpInput.string('Absolute cwd'),
+        inferScope: McpInput.boolean('false disables implicit scope selection'),
+        project: McpInput.string('Exact project + projectless; default checkout projects'),
+        nodeLimit: McpInput.integer(undefined, {minimum: 1, maximum: 100}),
+        includeArchived: McpInput.boolean(),
         memoryRefs: McpInput.stringOrStrings('One-hop memory IDs/URIs', {
           maximumItems: 8,
         }),
         relationTypes: McpInput.literalsOrLiterals(MEMORY_RELATION_TYPES, 'Relation-type filter', {
           maximumItems: 5,
         }),
-        responseFormat: McpInput.literals(['dual', 'agent'], 'Default agent; dual adds structured content.'),
+        responseFormat: McpInput.literals(['dual', 'agent'], 'dual adds structured content'),
         explain: McpInput.boolean('Include reasons and warnings'),
-        threshold: McpInput.number('Relevance floor; env or 0.3', {
+        threshold: McpInput.number('Relevance floor; default 0.3', {
           minimum: 0,
           maximum: 1,
         }),
@@ -939,7 +939,7 @@ export function registerSearchTool(
               handoffScope: McpInput.string('Branch name or run ID; returns the active handoff of project with it'),
             }
           : {}),
-        workset: McpInput.string('Named workset'),
+        workset: McpInput.string(),
       },
     },
     Effect.fn('mcp_server.recall')(function* (
@@ -1609,13 +1609,13 @@ export function registerReadTool(
     {
       nativeFree: true,
       annotations: {readOnlyHint: true, destructiveHint: false},
-      description: `${description} Max ${MEMORY_READ_MAXIMUM_CONTENT_BYTES} bytes. Default agent; text=canonical; dual=structured. Oversize: mode=outline or section, or offsetBytes=0.`,
+      description: `${description} Max ${MEMORY_READ_MAXIMUM_CONTENT_BYTES} bytes. Oversize: mode=outline or section, or offsetBytes=0.`,
       inputSchema: {
         mode: McpInput.literals(['content', 'outline']),
-        offsetBytes: McpInput.integer('UTF-8 byte offset for an explicit bounded page; start at 0', {minimum: 0}),
+        offsetBytes: McpInput.integer('UTF-8 byte offset of a bounded page; start at 0', {minimum: 0}),
         responseFormat: McpInput.literals(['agent', 'dual', 'text'], 'Default agent; text=canonical; dual=structured.'),
         section: McpInput.string(),
-        sourceHash: McpInput.string('SHA-256 from the first page; required when offsetBytes > 0'),
+        sourceHash: McpInput.string('First page SHA-256; required when offsetBytes > 0'),
         uri: McpInput.string('Memory pointer'),
         uris: McpInput.stringOrStrings('Memory pointers'),
         ...storeReadMinSequenceInput(serverReads !== undefined),

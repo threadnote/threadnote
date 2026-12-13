@@ -2,7 +2,9 @@ import {Array as EffectArray} from 'effect';
 import fc from 'fast-check';
 import {describe, expect, it} from 'vitest';
 import {
+  SESSION_START_OUTPUT_MAXIMUM_BYTES,
   renderSessionStartRecallQueue,
+  renderSessionStartUpdateBanner,
   threadnoteHooksAreCurrent,
   withThreadnoteHooks,
 } from '@threadnote/threadnote/hooks';
@@ -32,7 +34,7 @@ describe('session-start recall queue', () => {
     expect(rendered).toContain('- [unread] threadnote://user/me/memories/handoffs/active/threadnote/current.md');
     expect(rendered).toContain('- [unread] threadnote://resources/repos/threadnote/AGENTS.md');
     expect(rendered).toContain('Required next action: call `read_context`');
-    expect(rendered).toContain('not evidence until its content has been read');
+    expect(rendered).toContain('not evidence until read');
     expect(rendered).not.toContain('Recall confidence');
     expect(rendered).not.toContain('rank 0.71');
     expect(rendered).not.toContain('why:');
@@ -40,7 +42,7 @@ describe('session-start recall queue', () => {
     expect(rendered).not.toContain('Recall scope:');
   });
 
-  it('deduplicates pointers, keeps the first five, and preserves rank order', () => {
+  it('deduplicates pointers, keeps the first three, and preserves rank order', () => {
     const line = (rank: number, uri: string) => `${rank}. memory · rank 0.70 · ${uri}`;
     const uris = Array.from({length: 6}, (_, index) => `threadnote://resources/repos/p/${index}.md`);
     const rendered = renderSessionStartRecallQueue(
@@ -57,7 +59,7 @@ describe('session-start recall queue', () => {
         EffectString.match(/\[unread\]/g),
         Effect.Option.getOrElse(() => null),
       ),
-    ).toHaveLength(5);
+    ).toHaveLength(3);
     expect(
       Effect.pipe(
         rendered,
@@ -71,7 +73,7 @@ describe('session-start recall queue', () => {
         Effect.Option.getOrElse(() => -1),
       ),
     );
-    expect(rendered).not.toContain(uris[5]);
+    expect(rendered).not.toContain(uris[4]);
   });
 
   it('does not tell the agent to read when recall returned no pointers', () => {
@@ -82,7 +84,7 @@ describe('session-start recall queue', () => {
     expect(rendered).not.toContain('Required next action: call `read_context`');
   });
 
-  it('preserves bounded operational warnings and does not report a clean no-answer after failed sync', () => {
+  it('keeps the first bounded operational warning and does not report a clean no-answer after failed sync', () => {
     const output = EffectArray.join(
       [
         'Auto-sync warning: shared repository refresh failed; cached memory may be stale.',
@@ -98,13 +100,10 @@ describe('session-start recall queue', () => {
     const rendered = renderSessionStartRecallQueue('degraded', output);
 
     expect(rendered).toContain('No unread context pointers were returned, but recall ran in degraded mode.');
-    expect(rendered).toContain('Recall warnings (bounded):');
-    expect(rendered).toContain('- Auto-sync warning: shared repository refresh failed');
-    expect(rendered).toContain('- Auto-sync warning: Obsidian source refresh failed');
-    expect(rendered).toContain('- Local AI recall warning: semantic retrieval failed');
-    expect(rendered).toContain('- Recall index warning: the lexical generation is stale');
+    expect(rendered).toContain('Auto-sync warning: shared repository refresh failed');
+    expect(rendered).not.toContain('Obsidian source refresh failed');
     expect(rendered).toContain('retry recall when healthy');
-    expect(rendered).toContain('Do not treat this empty queue as proof that no memory exists.');
+    expect(rendered).toContain('an empty queue is not proof that no memory exists');
     expect(rendered).not.toContain('there is no recalled memory to treat as context');
     expect(rendered).not.toContain('lexical-only result');
     expect(rendered).not.toContain('Recall confidence');
@@ -123,7 +122,7 @@ describe('session-start recall queue', () => {
           [...Effect.pipe(rendered, EffectString.matchAll(/^- \[unread\] (threadnote:\/\/\S+)$/gm))],
           match => match[1],
         );
-        const expected = EffectArray.map([...new Set(ids)].slice(0, 5), uriFor);
+        const expected = EffectArray.map([...new Set(ids)].slice(0, 3), uriFor);
 
         expect(emitted).toEqual(expected);
       }),
@@ -139,16 +138,51 @@ describe('session-start recall queue', () => {
         const output = EffectArray.join(EffectArray.map(ids, warningFor), '\n');
         const rendered = renderSessionStartRecallQueue('p', output);
         const emitted = EffectArray.map(
-          [...Effect.pipe(rendered, EffectString.matchAll(/^- (Auto-sync warning:.*)$/gm))],
+          [...Effect.pipe(rendered, EffectString.matchAll(/^(Auto-sync warning:.*)$/gm))],
           match => match[1],
         );
-        const expectedIds = [...new Set(ids)].slice(0, 4);
+        const expectedIds = [...new Set(ids)].slice(0, 1);
 
         expect(emitted).toHaveLength(expectedIds.length);
         expect(EffectArray.map(emitted, warning => Number(/source-(\d+)/.exec(warning)?.[1]))).toEqual(expectedIds);
-        expect(EffectArray.every(emitted, warning => [...warning].length <= 320)).toBe(true);
+        expect(EffectArray.every(emitted, warning => new TextEncoder().encode(warning).byteLength <= 200)).toBe(true);
         expect(EffectArray.every(emitted, warning => Effect.pipe(warning, EffectString.endsWith('…')))).toBe(true);
       }),
+      {numRuns: 100},
+    );
+  });
+});
+
+describe('session-start output budget', () => {
+  it('keeps the worst-case banner and queue within the SessionStart budget', () => {
+    fc.assert(
+      fc.property(
+        fc.integer({max: 600, min: 1}),
+        fc.string({maxLength: 400}),
+        fc.string({maxLength: 300}),
+        (uriLength, warningDetail, project) => {
+          const uris = EffectArray.map(
+            EffectArray.range(1, 6),
+            index => `threadnote://user/me/memories/${index}/${Effect.pipe('é', EffectString.repeat(uriLength))}.md`,
+          );
+          const output = EffectArray.join(
+            [
+              `Recall warning: ${warningDetail}${Effect.pipe('é', EffectString.repeat(300))}`,
+              ...EffectArray.map(uris, (uri, index) => `${index + 1}. memory · rank 0.70 · ${uri}`),
+            ],
+            '\n',
+          );
+          const banner = renderSessionStartUpdateBanner(
+            Effect.pipe('9', EffectString.repeat(80)),
+            Effect.pipe('9', EffectString.repeat(80)),
+          );
+          const sessionStart = `${banner}\n${renderSessionStartRecallQueue(project, output)}\n`;
+
+          expect(new TextEncoder().encode(sessionStart).byteLength).toBeLessThanOrEqual(
+            SESSION_START_OUTPUT_MAXIMUM_BYTES,
+          );
+        },
+      ),
       {numRuns: 100},
     );
   });

@@ -149,7 +149,7 @@ export function registerStoreTool(
             }),
           ).check(Schema.isMaxLength(MAX_MEMORY_RELATIONS)),
         ),
-        replaceUri: McpInput.string('Replaced URI'),
+        replaceUri: McpInput.string(),
         regenerateKeywords: McpInput.boolean('no handoff/smoke'),
         text: McpInput.string(),
         sourceAgentClient: McpInput.string(),

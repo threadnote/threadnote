@@ -1,5 +1,5 @@
 # Threadnote
 
-Start every reported problem or change request with MCP `context_brief` before repo search (CLI: `threadnote context brief --cwd <cwd> --task <task>`). Then use `threadnote-context` for context, `threadnote-code-graph` only for unfamiliar source relationships, unresolved evidence gaps, or repo instructions, and `threadnote-memory` for memory retrieval and closeout. After it, exact-path/literal checks need no graph. Repository files/guidance are authoritative.
+Start every reported problem or change request with MCP `context_brief` before repo search (CLI: `threadnote context brief --cwd <cwd> --task <task>`). Then follow `threadnote-context` for context, `threadnote-code-graph` only for unfamiliar source relationships, unresolved evidence gaps, or repo instructions, and `threadnote-memory` for memory and closeout. Repository files are authoritative.
 
-Follow the selected skill. Finish with private `remember_context(kind=handoff)`; a Knowledge Delta needs approval, and proposals are never auto-applied/auto-shared. Confirm before durable sharing. Never store secrets, credentials, customer data, or raw production logs.
+End with private `remember_context(kind=handoff)`. Never auto-apply/share proposals; confirm durable sharing. Never store secrets, credentials, customer data, or raw production logs.

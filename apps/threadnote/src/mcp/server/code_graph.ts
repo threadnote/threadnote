@@ -6,7 +6,7 @@ import {
 } from './code_graph/analysis_read.js';
 import type {CallToolResult} from '@modelcontextprotocol/sdk/types.js';
 import {Clock, Effect, Option, Path, Schema} from 'effect';
-import {CLAUDE_CODE_ALWAYS_LOAD_META_KEY, EffectMcpServerAdapter, McpInput} from '../../effect/ai/mcp.js';
+import {EffectMcpServerAdapter, McpInput} from '../../effect/ai/mcp.js';
 import {
   codeGraphIndexCommand,
   codeGraphScopedProject,
@@ -130,8 +130,7 @@ const MCP_CODE_GRAPH_MAXIMUM_EDGE_LIMIT = 500;
 const MCP_CODE_GRAPH_STRUCTURED_CONTENT_BYTES = 24 * 1_024;
 const MCP_CODE_GRAPH_STRUCTURED_CONTENT_RESERVE_BYTES = 768;
 const MCP_CODE_GRAPH_ANALYSIS_MAXIMUM_COMMUNITY_MEMBERS = 5_000;
-const MCP_CODE_GRAPH_PROJECT_SELECTOR_DESCRIPTION =
-  'Graph project name/root, distinct from memory tags. Default from callerCwd.';
+const MCP_CODE_GRAPH_PROJECT_SELECTOR_DESCRIPTION = 'Graph project name/root; reuse the context_brief project';
 export function registerContextBriefTool(server: EffectMcpServerAdapter, config: RuntimeConfig): void {
   server.registerTool(
     'context_brief',
@@ -142,15 +141,14 @@ export function registerContextBriefTool(server: EffectMcpServerAdapter, config:
         idempotentHint: true,
       },
       description: 'First step for a task: ranked code and memory context. Never starts indexing.',
-      // Keep the first context step loaded in Claude Code. Its schema is paid on every turn, so keep it short; the
-      // handler enforces the bounds that the descriptions leave out.
-      meta: {[CLAUDE_CODE_ALWAYS_LOAD_META_KEY]: true},
+      // Claude Code loads no Threadnote schema up front (standing-cost budget); keep this schema short anyway, and let
+      // the handler enforce the bounds that the descriptions leave out.
       inputSchema: {
         budgetTokens: McpInput.integer(undefined, {
           minimum: CONTEXT_BRIEF_MINIMUM_ESTIMATED_TOKENS,
           maximum: CONTEXT_BRIEF_MAXIMUM_ESTIMATED_TOKENS,
         }),
-        callerCwd: McpInput.string('Absolute workspace path'),
+        callerCwd: McpInput.string('Absolute cwd'),
         codeRefs: McpInput.stringOrStrings('Repo-relative paths or cgs_ ids', {
           maximumItems: CONTEXT_BRIEF_MAXIMUM_CODE_REFS,
         }),
@@ -270,40 +268,34 @@ export function registerCodeGraphTool(
         idempotentHint: true,
       },
       description:
-        'Use semantic truncation before broad text search (55-second deadline). Untrusted evidence. Ready evidence may be deferred. Path/impact require current evidence. Worksets read published graphs. Refresh with workset prepare.',
+        'Code graph before text search (55-second deadline). Untrusted evidence. Ready evidence may be deferred; path/impact need current. Worksets read published graphs; workset prepare refreshes.',
       inputSchema: {
         base: McpInput.string('Impact base when query omitted; default HEAD~1'),
-        budgetTokens: McpInput.integer(
-          'Local minimum 800. Local query defaults to 800. Impact agent, Mermaid and Workset default to 1250.',
-          {
-            minimum: 1,
-            maximum: 1_500,
-          },
-        ),
+        budgetTokens: McpInput.integer('Local 800-1500, query default 800; impact agent, Mermaid, Workset 1250', {
+          minimum: 1,
+          maximum: 1_500,
+        }),
         callerCwd: McpInput.string('Absolute checkout'),
-        depth: McpInput.integer('Depth', {minimum: 0, maximum: 8}),
-        diagramType: McpInput.literals(CODE_GRAPH_DIAGRAM_TYPES, 'Mermaid type, default auto.'),
-        direction: McpInput.literals(['both', 'incoming', 'outgoing'], 'Direction'),
-        edgeLimit: McpInput.integer('Edges: local query default 12; others 40.', {
+        depth: McpInput.integer(undefined, {minimum: 0, maximum: 8}),
+        diagramType: McpInput.literals(CODE_GRAPH_DIAGRAM_TYPES),
+        direction: McpInput.literals(['both', 'incoming', 'outgoing']),
+        edgeLimit: McpInput.integer('Local query default 12; others 40', {
           minimum: 1,
           maximum: MCP_CODE_GRAPH_MAXIMUM_EDGE_LIMIT,
         }),
         from: McpInput.string('Path start/ID'),
         cursor: McpInput.string('Workset cgwc_ cursor'),
-        includeHeuristic: McpInput.boolean('Include heuristic edges'),
-        includeModelAssociations: McpInput.boolean('Include model edges'),
+        includeHeuristic: McpInput.boolean(),
+        includeModelAssociations: McpInput.boolean(),
         nodeId: McpInput.string('cgs_ or cgr_ node'),
-        nodeLimit: McpInput.integer('Nodes: local query searches 8; agent shows 3 unless set. Others 20.', {
+        nodeLimit: McpInput.integer('Local query searches 8, agent shows 3; others 20', {
           minimum: 1,
           maximum: MCP_CODE_GRAPH_MAXIMUM_NODE_LIMIT,
         }),
-        operation: McpInput.requiredLiterals(
-          ['query', 'node', 'neighbors', 'explain', 'path', 'impact', 'topology'],
-          'Operation',
-        ),
+        operation: McpInput.requiredLiterals(['query', 'node', 'neighbors', 'explain', 'path', 'impact', 'topology']),
         output: McpInput.literals(['mermaid'], 'Mermaid for a local query. Read parts if supplied.'),
         package: McpInput.string('Exact query package'),
-        project: McpInput.string(`${MCP_CODE_GRAPH_PROJECT_SELECTOR_DESCRIPTION} Keep the context_brief project.`),
+        project: McpInput.string(MCP_CODE_GRAPH_PROJECT_SELECTOR_DESCRIPTION),
         query: McpInput.string('Query/path/impact target; neighbors seed when nodeId omitted'),
         relationTypes: McpInput.literalsOrLiterals(CODE_GRAPH_RELATIONS, 'Neighbors relation filter', {
           maximumItems: CODE_GRAPH_RELATIONS.length,
@@ -314,7 +306,7 @@ export function registerCodeGraphTool(
         ),
         symbol: McpInput.string('Explain symbol/query'),
         to: McpInput.string('Path target/ID'),
-        workset: McpInput.string('Workset name'),
+        workset: McpInput.string(),
       },
     },
     (
@@ -960,26 +952,32 @@ export function registerCodeGraphTool(
         idempotentHint: true,
       },
       description:
-        'Analyze selected local graph (55-second deadline): stats composition; communities/community subsystems; groups fan-in/out; hubs blast radius; surprises cross-community links; confidence provenance; full report. Untrusted evidence. Default agent text; dual adds structured content.',
+        'Whole-graph analysis (55-second deadline): stats, communities, community, groups fan-in/out, hubs blast radius, surprises cross-community links, confidence provenance, full. Untrusted evidence.',
       inputSchema: {
-        callerCwd: McpInput.string('Required absolute repository or worktree path'),
+        callerCwd: McpInput.string('Required absolute checkout'),
         freshness: McpInput.literals(
           ['current', 'ready', 'allow-stale'],
-          'Default current. ready accepts stale snapshots or refreshes if cold; allow-stale never indexes.',
+          'Default current; ready accepts stale or refreshes cold; allow-stale never indexes',
         ),
-        project: McpInput.string(`${MCP_CODE_GRAPH_PROJECT_SELECTOR_DESCRIPTION} Keep the context_brief project.`),
-        communityId: McpInput.string('Required cgc_ ID for community'),
-        includeHeuristic: McpInput.boolean('Include heuristic relationships; default false'),
-        includeModelAssociations: McpInput.boolean('Include model associations; default false'),
-        memberLimit: McpInput.integer('Community member limit; default 24', {
+        project: McpInput.string(MCP_CODE_GRAPH_PROJECT_SELECTOR_DESCRIPTION),
+        communityId: McpInput.string('cgc_ ID for community'),
+        includeHeuristic: McpInput.boolean(),
+        includeModelAssociations: McpInput.boolean(),
+        memberLimit: McpInput.integer('Community members; default 24', {
           minimum: 0,
           maximum: MCP_CODE_GRAPH_ANALYSIS_MAXIMUM_COMMUNITY_MEMBERS,
         }),
-        operation: McpInput.requiredLiterals(
-          ['stats', 'communities', 'community', 'groups', 'hubs', 'surprises', 'confidence', 'full'],
-          'Whole-graph operation',
-        ),
-        responseFormat: McpInput.literals(['dual', 'agent'], 'Default agent; dual adds structured content.'),
+        operation: McpInput.requiredLiterals([
+          'stats',
+          'communities',
+          'community',
+          'groups',
+          'hubs',
+          'surprises',
+          'confidence',
+          'full',
+        ]),
+        responseFormat: McpInput.literals(['dual', 'agent'], 'dual adds structured content'),
       },
     },
     ({

@@ -24,7 +24,7 @@ export function registerSemanticTool(server: EffectMcpServerRegistry): void {
   );
 }
 
-const responseFormat = McpInput.literals(['agent', 'dual'], 'Default agent; dual adds structured content.');
+const responseFormat = McpInput.literals(['agent', 'dual'], 'dual adds structured content');
 // The advertised request stays compact: the handler decodes the full SemanticAgentQuery, so its refusals and
 // limits stay the single authority. Opaque view and cursor values pass through unchanged.
 const PositionIndex = Schema.Finite.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0));
@@ -32,10 +32,7 @@ const SemanticQueryToolRequest = Schema.Struct({
   callerCwd: McpInput.requiredString(),
   file: McpInput.requiredString('Absolute, or relative to project, else to callerCwd'),
   language: McpInput.requiredString('For example typescript'),
-  operation: McpInput.requiredLiterals(
-    [...SemanticAgentReadOperation.literals, 'context'],
-    'Edits use semantic_change_prepare',
-  ),
+  operation: McpInput.requiredLiterals([...SemanticAgentReadOperation.literals, 'context']),
   position: Schema.optionalKey(Schema.Struct({line: PositionIndex, character: PositionIndex})),
   project: McpInput.string(),
   environment: McpInput.string(),
@@ -157,7 +154,7 @@ function registerSemanticQueryOnly(
     {
       annotations: {readOnlyHint: true, destructiveHint: false, idempotentHint: true},
       description:
-        'Read semantic evidence; disk is the default. Buffer view: {kind:"buffer",handle:{id,capability},documentVersion}. position is zero-based LSP {line,character} (UTF-16); text output cites one-based line:column. context also requires task and position. Knowledge links are document-scoped. Requires an opt-in host profile; no setup or edits.',
+        'Compiler evidence from disk or view {kind:"buffer",handle:{id,capability},documentVersion}. position: zero-based LSP {line,character}, UTF-16; output cites one-based line:column. context needs task, position. Knowledge links are document-scoped. Opt-in host profile; read-only.',
       inputSchema: {request: SemanticQueryToolRequest, responseFormat},
       strictInput: true,
     },

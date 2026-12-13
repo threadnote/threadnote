@@ -1213,13 +1213,13 @@ describe('Threadnote MCP toolsets', () => {
       async client => {
         const {tools} = await client.listTools();
         const names = EffectArray.map(tools, tool => tool.name);
-        // Claude Code loads only this tool's schema upfront; the rest stay behind ToolSearch.
+        // Claude Code loads no Threadnote tool schema upfront; every tool stays behind ToolSearch.
         expect(
           EffectArray.map(
             EffectArray.filter(tools, tool => tool._meta?.[CLAUDE_CODE_ALWAYS_LOAD_META_KEY] === true),
             tool => tool.name,
           ),
-        ).toEqual(['context_brief']);
+        ).toEqual([]);
         expect([...names].sort()).toEqual([
           'analyze_code_graph',
           'context_brief',
@@ -1431,7 +1431,7 @@ describe('Threadnote MCP toolsets', () => {
           },
           relationTypes: {
             anyOf: [
-              {enum: MEMORY_RELATION_TYPES, type: 'string'},
+              {type: 'string'},
               {items: {enum: MEMORY_RELATION_TYPES, type: 'string'}, maxItems: 5, type: 'array'},
             ],
           },
@@ -1491,7 +1491,6 @@ describe('Threadnote MCP toolsets', () => {
             },
             relations: {
               items: {
-                additionalProperties: true,
                 properties: {
                   type: {enum: MEMORY_RELATION_TYPES, type: 'string'},
                   uri: {type: 'string'},
@@ -2098,7 +2097,7 @@ describe('Threadnote MCP toolsets', () => {
         expect(text).toContain('Recall returned 0/0 unread pointer(s)');
         const hookQueue = renderSessionStartRecallQueue('threadnote', text);
         expect(hookQueue).toContain('recall ran in degraded mode');
-        expect(hookQueue).toContain('Do not treat this empty queue as proof that no memory exists.');
+        expect(hookQueue).toContain('an empty queue is not proof that no memory exists');
         expect(hookQueue).not.toContain('there is no recalled memory to treat as context');
       },
       {toolset: 'core'},

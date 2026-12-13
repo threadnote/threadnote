@@ -50,6 +50,7 @@
     "./agent_integration/index": "./src/agent_integration/index.ts",
     "./agent_integration/json_config": "./src/agent_integration/json_config.ts",
     "./agent_integration/registry": "./src/agent_integration/registry.ts",
+    "./agent_integration/standing_cost": "./src/agent_integration/standing_cost.ts",
     "./agent_integration/surface_plan": "./src/agent_integration/surface_plan.ts",
     "./agent_integration/surfaces": "./src/agent_integration/surfaces.ts",
     "./cli_ui": "./src/cli_ui.ts",

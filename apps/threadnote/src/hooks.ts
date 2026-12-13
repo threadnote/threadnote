@@ -284,52 +284,59 @@ export function runSessionStartHook(config: RuntimeConfig, options: HookRunnerOp
   }).pipe(
     Effect.catch(error =>
       Console.error(
-        `threadnote session-start-hook: recall skipped (${error instanceof Error ? error.message : String(error)})`,
+        `threadnote session-start-hook: recall skipped (${truncateToBytes(error instanceof Error ? error.message : String(error), SESSION_START_RECALL_WARNING_MAXIMUM_BYTES)})`,
       ),
     ),
   );
 }
 
 /**
- * The session-start hook is an action queue, not a second recall UI. It keeps
- * ranking diagnostics out of the always-injected surface and makes the
- * required pointer-follow explicit. The full explainable recall remains
- * available through recall_context and the interactive CLI.
+ * The session-start hook is an action queue, not a second recall UI. It keeps ranking diagnostics out of the
+ * always-injected surface and makes the required pointer-follow explicit. The full explainable recall remains
+ * available through recall_context and the interactive CLI. The queue fits its standing-cost byte budget by
+ * construction: it bounds the project name and the one warning, then adds ranked pointers only while they fit.
  */
 export function renderSessionStartRecallQueue(project: string, recallOutput: string): string {
   const uris = rankedRecallUris(recallOutput).slice(0, SESSION_START_RECALL_POINTER_LIMIT);
-  const warnings = operationalRecallWarnings(recallOutput);
-  const queue =
+  const warning = operationalRecallWarnings(recallOutput)[0];
+  const header = `## Threadnote — unread context queue for ${truncateToBytes(project, SESSION_START_PROJECT_MAXIMUM_BYTES)}`;
+  const warningLines = warning === undefined ? [] : [warning];
+  const closing =
     uris.length > 0
-      ? EffectArray.map(uris, uri => `- [unread] ${uri}`)
-      : warnings.length > 0
-        ? ['No unread context pointers were returned, but recall ran in degraded mode.']
-        : ['No unread context pointers were recalled for this workspace.'];
-  const warningSection =
-    warnings.length > 0
-      ? ['', 'Recall warnings (bounded):', ...EffectArray.map(warnings, warning => `- ${warning}`)]
-      : [];
-  return EffectArray.join(
-    [
-      `## Threadnote — unread context queue for ${project}`,
-      '',
-      ...queue,
-      ...warningSection,
-      '',
-      uris.length > 0
-        ? 'Required next action: call `read_context` for the relevant URI above before relying on memory-backed claims.'
-        : warnings.length > 0
-          ? 'Required next action: continue with repository evidence, follow the warning remediation, and retry recall when healthy. Do not treat this empty queue as proof that no memory exists.'
-          : 'Continue with current repository evidence; there is no recalled memory to treat as context.',
-      'A ranked recall pointer is not evidence until its content has been read.',
-    ],
-    '\n',
-  );
+      ? 'Required next action: call `read_context` for a relevant URI before relying on memory-backed claims; a pointer is not evidence until read.'
+      : warning !== undefined
+        ? 'Continue with repository evidence, follow the warning, and retry recall when healthy; an empty queue is not proof that no memory exists.'
+        : 'Continue with current repository evidence; there is no recalled memory to treat as context.';
+  const render = (queue: readonly string[]) => EffectArray.join([header, ...queue, ...warningLines, closing], '\n');
+  const pointers: string[] = [];
+  for (const uri of uris) {
+    const candidate = [...pointers, `- [unread] ${uri}`];
+    if (utf8Bytes(render(candidate)) > SESSION_START_RECALL_QUEUE_MAXIMUM_BYTES) break;
+    pointers.push(`- [unread] ${uri}`);
+  }
+  const queue =
+    pointers.length > 0
+      ? pointers
+      : uris.length > 0
+        ? ['Recalled pointers are too long to list here; call `recall_context` to see them.']
+        : warning !== undefined
+          ? ['No unread context pointers were returned, but recall ran in degraded mode.']
+          : ['No unread context pointers were recalled for this workspace.'];
+  return render(queue);
 }
 
-const SESSION_START_RECALL_POINTER_LIMIT = 5;
-const SESSION_START_RECALL_WARNING_LIMIT = 4;
-const SESSION_START_RECALL_WARNING_MAX_CHARACTERS = 320;
+/** SessionStart-class output budget: the update banner plus the queue, as the host injects them. */
+export const SESSION_START_OUTPUT_MAXIMUM_BYTES = 1_024;
+/** Worst-case update banner, including its blank line and the console newline. */
+export const SESSION_START_UPDATE_BANNER_MAXIMUM_BYTES = 128;
+/** The queue keeps the rest of the budget, less its own console newline. */
+export const SESSION_START_RECALL_QUEUE_MAXIMUM_BYTES =
+  SESSION_START_OUTPUT_MAXIMUM_BYTES - SESSION_START_UPDATE_BANNER_MAXIMUM_BYTES - 1;
+export const SESSION_START_RECALL_POINTER_LIMIT = 3;
+const SESSION_START_PROJECT_MAXIMUM_BYTES = 64;
+const SESSION_START_RECALL_WARNING_LIMIT = 1;
+const SESSION_START_RECALL_WARNING_MAXIMUM_BYTES = 200;
+const SESSION_START_UPDATE_VERSION_MAXIMUM_BYTES = 24;
 const SESSION_START_RECALL_WARNING_PREFIXES = [
   'Auto-sync warning:',
   'Local AI recall warning:',
@@ -337,6 +344,13 @@ const SESSION_START_RECALL_WARNING_PREFIXES = [
   'Recall warning:',
   'Recall error:',
 ] as const;
+
+/** The notify-mode update banner, with both versions bounded so the banner stays within its reserve. */
+export function renderSessionStartUpdateBanner(latestVersion: string, currentVersion: string): string {
+  const latest = truncateToBytes(latestVersion, SESSION_START_UPDATE_VERSION_MAXIMUM_BYTES);
+  const current = truncateToBytes(currentVersion, SESSION_START_UPDATE_VERSION_MAXIMUM_BYTES);
+  return `[threadnote] v${latest} available (current v${current}). Run: threadnote update\n`;
+}
 
 function operationalRecallWarnings(output: string): readonly string[] {
   const seen = new Set<string>();
@@ -349,7 +363,7 @@ function operationalRecallWarnings(output: string): readonly string[] {
       )
     )
       continue;
-    const bounded = boundedRecallWarning(normalized);
+    const bounded = truncateToBytes(normalized, SESSION_START_RECALL_WARNING_MAXIMUM_BYTES);
     if (seen.has(bounded)) continue;
     seen.add(bounded);
     warnings.push(bounded);
@@ -358,11 +372,30 @@ function operationalRecallWarnings(output: string): readonly string[] {
   return warnings;
 }
 
-function boundedRecallWarning(warning: string): string {
-  const characters = [...warning];
-  return characters.length <= SESSION_START_RECALL_WARNING_MAX_CHARACTERS
-    ? warning
-    : `${EffectArray.join(characters.slice(0, SESSION_START_RECALL_WARNING_MAX_CHARACTERS - 1), '')}…`;
+/** Final guard for a host that injects everything the hook printed, including a skipped-recall message. */
+export function boundSessionStartOutput(output: string): string {
+  return truncateToBytes(output, SESSION_START_OUTPUT_MAXIMUM_BYTES);
+}
+
+const utf8Encoder = new TextEncoder();
+
+function utf8Bytes(text: string): number {
+  return utf8Encoder.encode(text).byteLength;
+}
+
+/** Keeps whole code points and marks a cut with an ellipsis, so the result never exceeds `maximumBytes`. */
+function truncateToBytes(text: string, maximumBytes: number): string {
+  if (utf8Bytes(text) <= maximumBytes) return text;
+  const ellipsis = '…';
+  let kept = '';
+  let bytes = utf8Bytes(ellipsis);
+  for (const character of text) {
+    const size = utf8Bytes(character);
+    if (bytes + size > maximumBytes) break;
+    kept += character;
+    bytes += size;
+  }
+  return `${kept}${ellipsis}`;
 }
 
 function rankedRecallUris(output: string): readonly string[] {
@@ -481,8 +514,6 @@ function emitUpdateBannerIfOutdated(config: RuntimeConfig) {
     if (!result || !result.outdated) {
       return;
     }
-    yield* Console.log(
-      `[threadnote] v${result.latestVersion} available (current v${result.currentVersion}). Run: threadnote update\n`,
-    );
+    yield* Console.log(renderSessionStartUpdateBanner(result.latestVersion, result.currentVersion));
   }).pipe(Effect.ignore);
 }
