@@ -2,7 +2,11 @@ import {describe, expect, it} from '@effect/vitest';
 import {Effect} from 'effect';
 import * as EffectString from 'effect/String';
 import {compileContextBriefWith} from '../../src/compiler.js';
-import {CONTEXT_BRIEF_SYMBOL_VECTORS_ABSENT_GAP, withSymbolVectorsAbsentGap} from '../../src/graph/evidence.js';
+import {
+  CONTEXT_BRIEF_ENABLE_SYMBOL_VECTORS_COMMAND,
+  CONTEXT_BRIEF_SYMBOL_VECTORS_ABSENT_GAP,
+  withSymbolVectorsAbsentGap,
+} from '../../src/graph/evidence.js';
 import type {ContextBriefGraphEvidenceV1} from '../../src/types.js';
 import type {CodeGraphSnapshot} from '@threadnote/graph/types';
 
@@ -24,9 +28,10 @@ const readySnapshot: CodeGraphSnapshot = {
 describe('context brief without symbol vectors', () => {
   it('adds the gap only for a ready graph whose symbol vectors were declined', () => {
     const declined = {state: 'not-requested', snapshotId, reason: 'vectors-declined'} as const;
-    expect(withSymbolVectorsAbsentGap(graphEvidence(), {readySnapshot, semantic: declined}).gaps).toEqual([
-      CONTEXT_BRIEF_SYMBOL_VECTORS_ABSENT_GAP,
-    ]);
+    const gaps = withSymbolVectorsAbsentGap(graphEvidence(), {readySnapshot, semantic: declined}).gaps;
+    expect(gaps).toHaveLength(2);
+    expect(gaps[0]).toBe(CONTEXT_BRIEF_SYMBOL_VECTORS_ABSENT_GAP);
+    expect(gaps[1]).toContain(CONTEXT_BRIEF_ENABLE_SYMBOL_VECTORS_COMMAND);
     expect(
       withSymbolVectorsAbsentGap(graphEvidence(), {readySnapshot, semantic: {state: 'ready', snapshotId}}).gaps,
     ).toEqual([]);
@@ -61,6 +66,11 @@ describe('context brief without symbol vectors', () => {
       expect(result.structuredContent.graph.cards).toHaveLength(1);
       expect(result.structuredContent.coverage.gaps).toContain(CONTEXT_BRIEF_SYMBOL_VECTORS_ABSENT_GAP);
       expect(result.structuredContent.coverage.gaps).not.toContain('graph-query-warning');
+      expect(result.structuredContent.coverage.graph.complete).toBe(true);
+      expect(JSON.stringify(result.structuredContent.coverage.gaps)).toContain(
+        CONTEXT_BRIEF_ENABLE_SYMBOL_VECTORS_COMMAND,
+      );
+      expect(result.text).toContain(CONTEXT_BRIEF_ENABLE_SYMBOL_VECTORS_COMMAND);
     }),
   );
 });
