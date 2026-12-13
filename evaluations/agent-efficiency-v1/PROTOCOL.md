@@ -17,11 +17,15 @@ use. The protocol does not script tool calls.
 
 The hypotheses are fixed before any run.
 
-- **H1 (primary):** On cross-file tasks, the Threadnote arm uses fewer provider tokens per verified completion than the
+- **H1 (primary):** On cross-file tasks, the verified completion rate of the Threadnote arm is higher than that of the
   bare arm.
-- **H2:** On cross-file tasks, the Threadnote arm uses less wall time per verified completion than the bare arm.
-- **H3:** On all tasks, the verified completion rate of the Threadnote arm is not lower than the bare arm by more than
+- **H2:** On cross-file tasks, the Threadnote arm uses fewer provider tokens per verified completion than the bare arm.
+- **H3:** On cross-file tasks, the Threadnote arm uses less wall time per verified completion than the bare arm.
+- **H4:** On all tasks, the verified completion rate of the Threadnote arm is not lower than the bare arm by more than
   10 percentage points (non-inferiority).
+
+The result comes first: more tokens for more correct fixes is an acceptable trade. The token and time hypotheses are
+per verified completion, so a failed run counts as a cost without a result (pilot change of 2026-12-13, see `DEVIATIONS.md`).
 
 Local tasks (section 4.3) are reported for each metric, but the study makes no claim for them. We expect a tie or a
 small loss there, because each turn carries the fixed cost of the tool definitions.
@@ -143,16 +147,21 @@ removed. The verifier adds those tests again after the run.
 
 ### 6.1 Primary metric
 
-**Provider tokens per verified completion** for each arm: the sum of all tokens of all runs in the arm (input, cache
-read, cache write and output), divided by the number of verified completions. Failed runs count in the numerator. The tokens of a run come from the per-model usage in the final `result` event of
-the stream, which includes background models. When a run has no `result` event (a budget stop), the tokens are the sum
-of the usage of each distinct assistant message.
+**Verified completion rate** for each arm: verified completions (section 6.4) divided by runs.
 
 ### 6.2 Secondary metrics
 
+- **Provider tokens per verified completion** for each arm: the sum of all tokens of all runs in the arm (input, cache
+read, cache write and output), divided by the number of verified completions. Failed runs count in the numerator. The tokens of a run come from the per-model usage in the final `result` event of
+the stream, which includes background models. When a run has no `result` event (a budget stop), the tokens are the sum
+of the usage of each distinct assistant message.
+- **Price-weighted tokens** per verified completion: each token counted at its relative list price, in input-token
+  units (`tokenPriceWeights` in `study.json`). Cache reads cost a fraction of fresh input, so this is close to the
+  money cost.
+- **Fail-to-pass fraction** for each run: the share of fail-to-pass tests (section 6.4) that pass. It shows partial
+  fixes, which the pass or fail result hides. It counts only the tests that qualification matched to the issue text.
 - Wall time per verified completion (from the start to the end of the agent process).
 - Cache-adjusted cost per verified completion, with the provider's public price table on the freeze date.
-- Verified completion rate.
 - Agent turns and tool calls for each run.
 - Turns until the agent first reads a file from the reference patch: the turn of the first tool call whose input
   names a non-test file of the reference patch.
@@ -164,7 +173,9 @@ These costs are reported apart and are not in the primary metric:
 
 - **Fixed cost for each turn:** the tokens of the system prompt and tool definitions in each arm, measured with a
   one-turn run that asks for the reply `OK`. The value is the input, cache-write and cache-read tokens of that run,
-  median of 3 measurements.
+  median of 3 measurements. The report also shows the estimated fixed overhead of each Threadnote run (the
+  difference between the arms times the turns of the run, raw and price-weighted). The overhead stays in the
+  token metrics; it is shown apart only to explain them.
 - **Index cost:** the wall time, CPU time and disk use to build the code graph and the semantic index for each
   repository, measured one time for each base commit. The wall time includes the wait until the graph and its vectors
   are ready. Semantic setup only turns on the compiler-backed analysis (TypeScript only in this release); the compiler
@@ -208,8 +219,11 @@ The verifier runs without the agent and without network access. A model does not
 
 - Results are paired by task. For each metric, the effect is the ratio of the Threadnote arm to the bare arm.
 - Confidence intervals: 95% bootstrap with 10,000 resamples, clustered by task.
-- H1 and H2 pass when the upper bound of the interval for cross-file tasks is below 1.0.
-- H3 passes when the lower bound of the completion-rate difference is above −10 percentage points.
+- H1 passes when the lower bound of the completion-rate difference for cross-file tasks is above 0.
+- H2 and H3 pass when the upper bound of the interval for cross-file tasks is below 1.0.
+- H4 passes when the lower bound of the completion-rate difference for all tasks is above −10 percentage points.
+- The fail-to-pass fraction is reported as the mean difference between the arms, with the same bootstrap. It has no
+  pass rule.
 - Results are reported for cross-file tasks, local tasks and all tasks, and for each task.
 - The report shows every run, including failures and runs again.
 

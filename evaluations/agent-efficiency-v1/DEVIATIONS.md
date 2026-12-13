@@ -90,3 +90,17 @@ The protocol is not frozen yet. The entries below are pilot changes.
 - Selected: `vscode#348788`, "Automations: Create with Agent omits the /automate argument placeholder". The issue
   describes one expected behavior (both entry points show the same placeholder) and names no code. The fail-to-pass
   common test checks that resolving a slash command keeps its `argumentHint`. Qualified; verifier 13 s.
+
+## 2026-12-13, sections 2, 6 and 8 (before the freeze): the completion rate is the primary hypothesis
+
+- Change: the user decided that more tokens for more correct fixes is an acceptable trade. The primary hypothesis is
+  now a higher verified completion rate on cross-file tasks (new H1). Tokens and wall time per verified completion
+  become H2 and H3. The non-inferiority test on all tasks becomes H4. Two secondary metrics are added:
+  price-weighted tokens, and the fail-to-pass fraction (the share of fail-to-pass tests that pass, for partial fixes).
+  The fixed overhead of each Threadnote run is shown apart, but stays in the token metrics.
+- Reason: in pilot iteration 4 the Threadnote arm made better partial fixes (fair tests passed 1, 1, 4, 5 of 5 against
+  3, 3, 1, 1) at about 15% more mean tokens. A token-only primary metric hides that trade.
+- Not done yet: the fail-to-pass fraction needs a per-test result from the verifier and a per-test match to the issue
+  in qualification (H13). `tools/report.ts` already reports price-weighted tokens and the new hypothesis numbers.
+- Risk: a superiority test on the completion rate needs more tasks than a token ratio. Section 9 and the sample size
+  must be checked before the freeze.

@@ -240,9 +240,10 @@ const perTask = [...new Set(counted.map(r => r.taskId))].sort().map(taskId => {
 const cross = analyses.find(a => a.subset === 'cross-file');
 const everything = analyses.find(a => a.subset === 'all')!;
 const hypotheses = {
-  H1: cross ? cross.effects.tokensPerCompletionRatio.upper < 1 : null,
-  H2: cross ? cross.effects.wallTimePerCompletionRatio.upper < 1 : null,
-  H3: everything.effects.completionRateDifference.lower > -0.1,
+  H1: cross ? cross.effects.completionRateDifference.lower > 0 : null,
+  H2: cross ? cross.effects.tokensPerCompletionRatio.upper < 1 : null,
+  H3: cross ? cross.effects.wallTimePerCompletionRatio.upper < 1 : null,
+  H4: everything.effects.completionRateDifference.lower > -0.1,
 };
 const runs = all.map(r => ({
   path: r.path,
@@ -276,9 +277,10 @@ const lines = [
   '',
   `Seed \`${seed}\`, ${resamples} bootstrap resamples clustered by task. Ratios are Threadnote / bare.`,
   '',
-  `- H1 (cross-file tokens per completion, upper bound < 1): ${hypotheses.H1 ?? 'n/a'}`,
-  `- H2 (cross-file wall time per completion, upper bound < 1): ${hypotheses.H2 ?? 'n/a'}`,
-  `- H3 (completion rate difference, lower bound > -0.10): ${hypotheses.H3}`,
+  `- H1 (cross-file completion rate difference, lower bound > 0): ${hypotheses.H1 ?? 'n/a'}`,
+  `- H2 (cross-file tokens per completion, upper bound < 1): ${hypotheses.H2 ?? 'n/a'}`,
+  `- H3 (cross-file wall time per completion, upper bound < 1): ${hypotheses.H3 ?? 'n/a'}`,
+  `- H4 (completion rate difference, lower bound > -0.10): ${hypotheses.H4}`,
   '',
   '| Subset | Tasks | Tokens ratio | Wall ratio | Cost ratio | Rate difference | Rate bare | Rate Threadnote |',
   '| --- | ---: | --- | --- | --- | --- | ---: | ---: |',

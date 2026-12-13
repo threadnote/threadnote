@@ -2,9 +2,10 @@
 
 Seed `20992fa9e7547aaab21132da2fa57d9821ad0a88290d3fbf006190ac72fe512c`, 10000 bootstrap resamples clustered by task. Ratios are Threadnote / bare.
 
-- H1 (cross-file tokens per completion, upper bound < 1): false
-- H2 (cross-file wall time per completion, upper bound < 1): false
-- H3 (completion rate difference, lower bound > -0.10): true
+- H1 (cross-file completion rate difference, lower bound > 0): false
+- H2 (cross-file tokens per completion, upper bound < 1): false
+- H3 (cross-file wall time per completion, upper bound < 1): false
+- H4 (completion rate difference, lower bound > -0.10): true
 
 | Subset | Tasks | Tokens ratio | Wall ratio | Cost ratio | Rate difference | Rate bare | Rate Threadnote |
 | --- | ---: | --- | --- | --- | --- | ---: | ---: |
