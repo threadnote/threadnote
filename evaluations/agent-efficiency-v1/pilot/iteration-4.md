@@ -184,3 +184,11 @@ table above.
   (34k raw); most of the difference comes from threadnote rep 4 (14 turns).
 - The overhead grows with turns but its share falls as the context grows; it is reported apart, not removed from the
   primary metric.
+
+### Index for vscode#348788 (prepared, arms not run)
+
+- g96248153b, seeded from the vscode#348805 index (another base commit: b3efde0409 against fd0ba3bb04). Graph index
+  1,541 s (25.7 min), structure ready at 1,024 s; 1-minute load 10 at the start, 5 at the end. Home 34.7 GB.
+- A reseed at the same commit took 270 s, so the seed gives little when the base commit differs. This is product
+  evidence for P7 and index reuse across commits (P14, to route).
+- Free disk space after it: 20 GB. Both task homes are kept: the semantic session reads the vscode#348805 home.
