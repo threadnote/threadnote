@@ -11,9 +11,15 @@ stores one local record. It prints nothing to stdout or stderr, never blocks the
 | Codex       | none installed                                                                 | unknown             |
 | Cursor      | none installed                                                                 | unknown             |
 
-Codex run status is unknown because the Codex 0.144.5 `PostToolUse` payload carries no exit status: `tool_response` is
-only the command output, and `true` and `false` produce identical payloads. Cursor has no post-tool hook. Threadnote
-therefore installs no capture for either host, and a Codex payload given to `test-run-hook` stores no record.
+Codex run status is unknown because the Codex `PostToolUse` payload carries no exit status: `tool_response` is only the
+command output, and `true` and `false` produce identical payloads. Codex 0.166.0 still behaves this way. It sends
+`PostToolUse` for `exit 3` with an empty `tool_response`, and it does not send `PostToolUseFailure`. Cursor has no
+post-tool hook. Threadnote therefore installs no capture for either host, and a Codex payload given to `test-run-hook`
+stores no record.
+
+This is a deviation from the approved 6.0.0 plan, which included a Codex `PostToolUse` capture and a Codex first
+`UserPromptSubmit` session boundary. The plan contract stores no record when a payload cannot determine success or
+failure. A Codex capture would therefore never store a record, so Threadnote does not install it or its boundary.
 
 `threadnote install-hooks claude --apply` installs the Claude entries and changes the managed SessionStart command to
 `threadnote session-start-hook --claude-payload`, which replaces the earlier managed entry. `install-hooks claude
@@ -27,6 +33,8 @@ from one headless session that ran `true` and then `false` with a temporary hook
 Claude Code 2.1.327 through `claude -p --settings <file> --setting-sources ""`, and Codex 0.144.5 through
 `codex exec --ephemeral --dangerously-bypass-hook-trust -c 'hooks.PostToolUse=[...]'`. No user configuration changed.
 The fixtures replace the recorded command with a test command and the identifiers and paths with placeholders.
+A later recording with Codex 0.166.0 used the same method. It also registered `PostToolUseFailure` and ran `exit 3`.
+All Codex payloads were `PostToolUse` with an empty `tool_response` and no exit field.
 
 | Payload                                                                                  | Exit information                                                                                                               | Stored `exitStatus` |
 | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ | ------------------- |
