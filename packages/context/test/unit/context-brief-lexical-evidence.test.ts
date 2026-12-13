@@ -138,6 +138,30 @@ describe('Context Brief lexical hits', () => {
     ]);
   });
 
+  it('anchors a hit on an explicit identifier or three joined task words, never on two or in a data file', () => {
+    const matches = parseContextBriefLexicalGrepOutput(
+      EffectArray.join(
+        [
+          'src/pair.ts\x001\x00SandboxBlock',
+          'src/triple.ts\x001\x00SandboxBlockWriter',
+          'src/explicit.ts\x001\x00extension-data',
+          'syntaxes/lang.tmLanguage.json\x001\x00SandboxBlockWriter',
+          '',
+        ],
+        '\n',
+      ),
+    );
+    const hits = rankContextBriefLexicalHits(matches, ['extension-data', 'sandbox', 'block', 'writer'], 5, [
+      'extension-data',
+    ]);
+    expect(EffectArray.map(hits, hit => [hit.path, hit.anchored === true] as const).sort()).toEqual([
+      ['src/explicit.ts', true],
+      ['src/pair.ts', false],
+      ['src/triple.ts', true],
+      ['syntaxes/lang.tmLanguage.json', false],
+    ]);
+  });
+
   it('puts code before its tests and documentation when the text matches tie', () => {
     const matches = parseContextBriefLexicalGrepOutput(
       EffectArray.join(

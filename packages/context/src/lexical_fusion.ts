@@ -179,8 +179,8 @@ export function withContextBriefLiteralCallers(
 }
 
 /**
- * A weak task search stays weak only when a complete text scan found no match: a text match is a lead of its own,
- * and a scan that did not run or did not finish proves nothing. Only a brief or locate passes the scan here; other
+ * A weak task search stays weak only when a complete text scan found no anchored match: an anchored text match is a
+ * lead of its own, and a scan that did not run or did not finish proves nothing. Only a brief or locate passes the scan here; other
  * modes keep their contracts. A weak brief keeps the first path leads and no contracts, so it stays short.
  */
 export function withContextBriefWeakMatch(
@@ -188,7 +188,7 @@ export function withContextBriefWeakMatch(
   lexical: ContextBriefLexicalEvidenceV1 | undefined,
 ): ContextBriefGraphEvidenceV1 {
   if (!graph.gaps.includes(CONTEXT_BRIEF_GRAPH_WEAK_MATCH_GAP)) return graph;
-  if (lexical === undefined || lexical.gaps.length > 0 || lexical.hits.length > 0)
+  if (lexical === undefined || lexical.gaps.length > 0 || EffectArray.some(lexical.hits, hit => hit.anchored === true))
     return {...graph, gaps: EffectArray.filter(graph.gaps, gap => gap !== CONTEXT_BRIEF_GRAPH_WEAK_MATCH_GAP)};
   return {...graph, cards: graph.cards.slice(0, CONTEXT_BRIEF_WEAK_MATCH_LEADS), contracts: []};
 }

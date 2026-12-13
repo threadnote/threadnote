@@ -298,6 +298,8 @@ export interface ContextBriefLexicalHitV1 {
   readonly rank: number;
   /** Distinct matched texts, as written in the file. */
   readonly terms: readonly string[];
+  /** The hit names an explicit task identifier or joins three or more task words, so it can lead a weak search. */
+  readonly anchored?: boolean;
 }
 
 export interface ContextBriefLexicalEvidenceV1 {
