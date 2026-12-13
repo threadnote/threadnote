@@ -254,7 +254,7 @@ function projectContextBriefCore(
     logical.mode === 'locate' &&
     EffectArray.some(requiredItems, item => item.lane === 'graph-card' || item.lane === 'graph-contract') &&
     logical.coverage.memory.codeAnchors === undefined &&
-    (logical.graph.sourceExcerpts?.length ?? 0) === 0;
+    (logical.sourceDetail !== true || (logical.graph.sourceExcerpts?.length ?? 0) === 0);
   const requiredKeys = new Set(EffectArray.map(requiredItems, projectionItemKey));
   const eligibleOptionalItems = EffectArray.filter(items, item => {
     const key = projectionItemKey(item);
@@ -268,7 +268,7 @@ function projectContextBriefCore(
           suppressOptionalAgentLocate
             ? EffectArray.filter(
                 eligibleOptionalItems,
-                item => item.lane === 'graph-card' || item.lane === 'lexical-hit',
+                item => item.lane === 'graph-card' || item.lane === 'source-excerpt' || item.lane === 'lexical-hit',
               )
             : eligibleOptionalItems,
           requiredItems,

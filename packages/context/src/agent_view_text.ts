@@ -87,11 +87,15 @@ export function renderContextBriefAgentViewText(view: ContextBriefAgentViewV1): 
       lines.push(
         `${index + 1}. ${card.ref} — ${inlineContextBriefText(card.kind)} ${inlineContextBriefText(card.qualifiedName)} — ${inlineContextBriefText(card.path)}:${card.line} — ${inlineContextBriefText(card.repositoryKey)}`,
       );
-      // A card shows its exact indexed source span when one is included; otherwise its path:line is the pointer.
+      // A card shows the included span that contains its own line; otherwise its path:line is the pointer.
       const source = EffectOption.getOrUndefined(
         EffectArray.findFirst(
           sources,
-          candidate => !attachedSourceIds.has(candidate.id) && candidate.coveredGraphRefs.includes(card.ref),
+          candidate =>
+            !attachedSourceIds.has(candidate.id) &&
+            candidate.path === card.path &&
+            candidate.startLine <= card.line &&
+            card.line <= candidate.endLine,
         ),
       );
       if (source === undefined) continue;
@@ -111,7 +115,7 @@ export function renderContextBriefAgentViewText(view: ContextBriefAgentViewV1): 
     lines.push('Sources');
     for (const [index, source] of unattachedSources.entries()) {
       lines.push(
-        `${index + 1}. ${inlineContextBriefText(source.path)}:${source.startLine}-${source.endLine} — ${source.evidenceKind}${source.truncated ? '; truncated' : ''} — ${EffectArray.join(source.coveredGraphRefs, ', ')}`,
+        `${index + 1}. ${inlineContextBriefText(source.path)}:${source.startLine}-${source.endLine} — ${source.evidenceKind} — ${EffectArray.join(source.coveredGraphRefs, ', ')}`,
         ...contextBriefSourceLines(source),
       );
     }
@@ -190,20 +194,17 @@ function contextBriefSourceLines(source: ContextBriefSourceExcerptV1): readonly 
 /** Keeps source bytes, indentation and tabs included; only other control characters become spaces. */
 function verbatimSourceLine(line: string): string {
   let output = '';
-  for (const character of line) {
-    const codePoint = Effect.pipe(
-      character,
-      EffectString.codePointAt(0),
-      EffectOption.getOrElse(() => 0),
-    );
-    const control =
-      (codePoint <= 0x1f && codePoint !== 0x09) ||
-      (codePoint >= 0x7f && codePoint <= 0x9f) ||
-      codePoint === 0x2028 ||
-      codePoint === 0x2029;
-    output += control ? ' ' : character;
-  }
+  for (const character of line) output += character !== '\t' && isControlCharacter(character) ? ' ' : character;
   return output;
+}
+
+function isControlCharacter(character: string): boolean {
+  const codePoint = Effect.pipe(
+    character,
+    EffectString.codePointAt(0),
+    EffectOption.getOrElse(() => 0),
+  );
+  return codePoint <= 0x1f || (codePoint >= 0x7f && codePoint <= 0x9f) || codePoint === 0x2028 || codePoint === 0x2029;
 }
 
 export function renderAgentViewMemories(
@@ -268,14 +269,7 @@ function inlineContextBriefText(value: string): string {
   let output = '';
   let replacingControl = false;
   for (const character of value) {
-    const codePoint =
-      Effect.pipe(
-        character,
-        EffectString.codePointAt(0),
-        Effect.Option.getOrElse(() => undefined),
-      ) ?? 0;
-    const control =
-      codePoint <= 0x1f || (codePoint >= 0x7f && codePoint <= 0x9f) || codePoint === 0x2028 || codePoint === 0x2029;
+    const control = isControlCharacter(character);
     if (!control) output += character;
     else if (!replacingControl) output += ' ';
     replacingControl = control;

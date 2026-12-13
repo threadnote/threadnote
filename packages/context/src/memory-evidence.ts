@@ -601,9 +601,27 @@ function resumeAlignmentTerms(value: string): {
   };
 }
 
-/** The stored body text as written, bounded by a UTF-8 prefix that ends with the `…` truncation marker. */
+/** A bounded prefix ends with the `…` truncation marker. */
 export function memoryEvidenceExcerpt(body: string): string {
   return utf8Prefix(Effect.pipe(body, EffectString.trim), MEMORY_EXCERPT_BYTES);
+}
+
+/** A handoff without a continuation card keeps its first three normalized lines, not its raw stored text. */
+function handoffProseExcerpt(body: string): string {
+  const evidence = Effect.pipe(
+    EffectArray.join(
+      EffectArray.filter(
+        EffectArray.map(Effect.pipe(body, EffectString.split(/\r?\n/gu)), line =>
+          Effect.pipe(line, EffectString.replace(/^\s{0,3}(?:#{1,6}\s+|[-*+]\s+|\d+[.)]\s+)/u, ''), EffectString.trim),
+        ),
+        line => Boolean(line) && !Effect.pipe(line, EffectString.startsWith('```')),
+      ).slice(0, 3),
+      ' ',
+    ),
+    EffectString.replace(/\s+/gu, ' '),
+    EffectString.trim,
+  );
+  return utf8Prefix(evidence, MEMORY_EXCERPT_BYTES);
 }
 
 /** Select only explicit handoff workflow fields; local paths and raw diffs stay out of the brief. */
@@ -612,7 +630,7 @@ export function handoffEvidenceExcerpt(
   parsedCard: ContextBriefContinuationCardV1 | undefined = parseContextBriefContinuationCard(body),
 ): string {
   const card = parsedCard;
-  if (card === undefined) return memoryEvidenceExcerpt(body);
+  if (card === undefined) return handoffProseExcerpt(body);
   return utf8Prefix(
     EffectArray.join(
       EffectArray.filter(
