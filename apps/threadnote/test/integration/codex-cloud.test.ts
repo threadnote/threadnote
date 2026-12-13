@@ -272,7 +272,8 @@ describe('Codex Cloud CLI integration', () => {
         );
       }
       for (const args of [[], ['--code-ref', 'greeting.ts']]) {
-        const brief = await f.run(['brief', '--cwd', repo, '--task', 'greeting contract', '--json', ...args]);
+        // A backticked identifier is a text-scan pattern of its own: a strong anchor without a code ref.
+        const brief = await f.run(['brief', '--cwd', repo, '--task', '`greeting` contract', '--json', ...args]);
         const projected = JSON.parse(brief.stdout);
         expect(projected.coverage.graph).toEqual({
           complete: true,
