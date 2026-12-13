@@ -404,11 +404,6 @@ export interface CodeGraphRoutineMaintenanceOptions {
   readonly threadnoteHome?: string;
   /** Checkout-wide writer gate. Production callers pass the path from CodeGraphLayout. */
   readonly writerLockPath?: string;
-  /**
-   * Rows per retired-snapshot delete statement. Only an admitted idle turn raises it: one statement then deletes a
-   * whole table range of one retired snapshot, which is far faster per row than small pages on a large database.
-   */
-  readonly retiredStatementRows?: number;
 }
 
 export interface CodeGraphRetiredSnapshotCleanupProgress {

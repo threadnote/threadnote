@@ -53,7 +53,7 @@ export function makeCodeGraphStoreMaintenanceMethods(runtime: CodeGraphStoreRunt
         if (!(yield* fs.exists(databasePath))) {
           return {reason: 'database-missing', state: 'skipped'} as const;
         }
-        const routinePage = runRoutineMaintenancePage(options?.retiredStatementRows).pipe(
+        const routinePage = runRoutineMaintenancePage().pipe(
           Effect.tap(() => sweepOrphanMaterializationSpools(databasePath)),
         );
         const runPage = Effect.gen(function* () {

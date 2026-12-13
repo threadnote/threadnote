@@ -19,9 +19,8 @@ import {retireExcessReadySnapshotsPage} from '../snapshot/retention.js';
 
 const pruneRoutinePhysicalRowsPage = Effect.fn('codeGraph.pruneRoutinePhysicalRowsPage')(function* (
   sql: SqlClient.SqlClient,
-  retiredStatementRows?: number,
 ) {
-  const retired = yield* pruneRetiredSnapshotRowsPage(sql, undefined, retiredStatementRows);
+  const retired = yield* pruneRetiredSnapshotRowsPage(sql);
   if (retired.deleted > 0 || retired.remaining) {
     if (retired.deleted > 0 && !retired.remaining) yield* resetRoutineCacheCleanupState(sql);
     return {
@@ -35,9 +34,7 @@ const pruneRoutinePhysicalRowsPage = Effect.fn('codeGraph.pruneRoutinePhysicalRo
   return yield* pruneRoutineCacheRowsPage(sql);
 });
 
-const runRoutineMaintenancePage = Effect.fn('codeGraph.runRoutineMaintenancePage')(function* (
-  retiredStatementRows?: number,
-) {
+const runRoutineMaintenancePage = Effect.fn('codeGraph.runRoutineMaintenancePage')(function* () {
   const sql = yield* SqlClient.SqlClient;
   if (!(yield* initializeRoutineMaintenanceSchema(sql))) {
     return {reason: 'schema-unavailable', state: 'skipped'} as const;
@@ -88,7 +85,7 @@ const runRoutineMaintenancePage = Effect.fn('codeGraph.runRoutineMaintenancePage
       state: 'completed',
     } satisfies CodeGraphRoutineMaintenanceResult;
   }
-  const physical: RoutinePhysicalCleanupPage = yield* pruneRoutinePhysicalRowsPage(sql, retiredStatementRows);
+  const physical: RoutinePhysicalCleanupPage = yield* pruneRoutinePhysicalRowsPage(sql);
   return {
     cleanup: physical.cleanup,
     expiredLeases: leasePage.deleted,

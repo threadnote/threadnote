@@ -272,6 +272,13 @@ const removeActiveView = Effect.fn('codeGraph.removeActiveView')(function* (
 /** @internal Exact indexed cleanup statement retained for query-plan regression tests. */
 
 /**
+ * Rows per statement when explicit compaction drains retired snapshots under its exclusive locks. Small
+ * routine pages rewrite the same index pages on every commit, at about 1,000 rows per second on a large database;
+ * large statements run many times faster. The bound keeps one statement's WAL growth limited and gives interrupt points.
+ */
+export const CODE_GRAPH_RETIRED_DRAIN_STATEMENT_ROWS = 500_000;
+
+/**
  * Reclaim at most one bounded table page. Lease acquisition and a release that
  * actually retires a snapshot use this foreground step, while pointer promotion
  * schedules the same state machine as a best-effort detached collector. Query
@@ -279,17 +286,10 @@ const removeActiveView = Effect.fn('codeGraph.removeActiveView')(function* (
  * while repeated ordinary use still makes durable progress if a short-lived CLI
  * interrupts the detached fiber.
  */
-/**
- * Rows per statement when a drain (explicit compaction, or an admitted idle turn) deletes retired snapshots. Small
- * routine pages rewrite the same index pages on every commit, at about 1,000 rows per second on a large database;
- * large statements run many times faster. The bound keeps one statement's WAL growth and writer hold limited.
- */
-export const CODE_GRAPH_RETIRED_DRAIN_STATEMENT_ROWS = 500_000;
-
 const pruneRetiredSnapshotRowsPage = Effect.fn('codeGraph.pruneRetiredSnapshotRowsPage')(function* (
   providedSql?: SqlClient.SqlClient,
   snapshotId?: string,
-  /** Rows per table statement; explicit compaction drains a whole table range in one statement. */
+  /** Rows per table statement; explicit compaction raises it to CODE_GRAPH_RETIRED_DRAIN_STATEMENT_ROWS. */
   batchRowsOverride?: number,
 ) {
   const sql = providedSql ?? (yield* SqlClient.SqlClient);
