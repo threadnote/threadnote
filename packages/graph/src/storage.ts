@@ -15,7 +15,7 @@ import {
 } from './maintenance/gate.js';
 import {CODE_GRAPH_SCHEMA_VERSION, type CodeGraphSnapshot} from './types.js';
 import {CODE_GRAPH_WAL_JOURNAL_SIZE_LIMIT_BYTES, configureConnection, useDatabaseDirect} from './store/session.js';
-import {pruneRetiredSnapshotRowsPage} from './store/view_cleanup.js';
+import {CODE_GRAPH_RETIRED_DRAIN_STATEMENT_ROWS, pruneRetiredSnapshotRowsPage} from './store/view_cleanup.js';
 import * as SqlClient from 'effect/sql/SqlClient';
 import {
   CODE_GRAPH_STORAGE_SEMANTIC_OBJECT_LIMIT,
@@ -905,12 +905,14 @@ function readCompactionReceipt(databasePath: string): Effect.Effect<CodeGraphCom
   });
 }
 
-/** Whole-range statements: no LIMIT short of the table size. */
-const RETIRED_DRAIN_STATEMENT_ROWS = 2_147_483_647;
 /** Page cache for the drain connection; the deleted ranges of several indexes stay hot across statements. */
 const RETIRED_DRAIN_CACHE_KIB = 512 * 1024;
 
-/** Deletes every retired snapshot, one statement per table and snapshot; the caller holds the writer lock. */
+/**
+ * Deletes every retired snapshot in bounded large statements; the caller holds the writer lock. A TRUNCATE checkpoint
+ * after each statement keeps the WAL near one statement's pages on a nearly full volume, and leaves the space check that
+ * follows with the live pages only.
+ */
 const drainRetiredSnapshotRows = (databasePath: string) =>
   useDatabaseDirect(
     databasePath,
@@ -920,8 +922,10 @@ const drainRetiredSnapshotRows = (databasePath: string) =>
       yield* sql.unsafe(`PRAGMA cache_size = -${RETIRED_DRAIN_CACHE_KIB}`);
       let deleted = 0;
       for (;;) {
-        const page = yield* pruneRetiredSnapshotRowsPage(sql, undefined, RETIRED_DRAIN_STATEMENT_ROWS);
+        const page = yield* pruneRetiredSnapshotRowsPage(sql, undefined, CODE_GRAPH_RETIRED_DRAIN_STATEMENT_ROWS);
         deleted += page.deleted;
+        // A busy checkpoint (a reader holds an old mark) only leaves the WAL larger; the next one retries.
+        yield* sql.unsafe('PRAGMA wal_checkpoint(TRUNCATE)');
         // A retired snapshot that cannot be removed (no rows deleted) stays for routine maintenance.
         if (!page.remaining || page.deleted === 0) return deleted;
       }

@@ -80,6 +80,10 @@ describe('explicit code graph compaction', () => {
         });
 
         expect(summary).toMatchObject({action: 'compacted', retiredRowsDeleted: ROWS + 1});
+        // The space check inspects storage after the drain: the freed retired pages are on the freelist.
+        const before = 'before' in summary ? summary.before : undefined;
+        expect(before?.pageStorage.state === 'available' ? before.pageStorage.freelistPages : 0).toBeGreaterThan(0);
+        expect('after' in summary ? summary.after?.walBytes : -1).toBe(0);
         expect(yield* useDatabaseDirect(databasePath, remaining, true)).toEqual({
           readyRows: ROWS,
           retiredRows: 0,

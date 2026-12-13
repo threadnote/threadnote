@@ -2,6 +2,10 @@ import {SecureRandom} from 'effect/crypto';
 import {Array as EffectArray, Option as EffectOption} from 'effect';
 import {Clock, Context, Deferred, Effect, Exit, FileSystem, Layer, Path, SynchronizedRef, Schema} from 'effect';
 import {CommandExecutor} from '@threadnote/platform/command';
+import {
+  BackgroundInferenceAdmission,
+  type BackgroundInferenceAdmissionShape,
+} from '@threadnote/inference/background/admission';
 import {isFileLockTimeout} from '@threadnote/platform/file/lock';
 import {SystemInfo} from '@threadnote/platform/system';
 import {maintainCodeGraphBuildHistoryUnit} from '../build_status.js';
@@ -17,6 +21,8 @@ import {
 import {cleanupCodeGraphRemovedViewBuildStatusUnit} from '../removed_view/build_cleanup.js';
 import {codeGraphLayout} from '../layout.js';
 import {CodeGraphStore, type CodeGraphRoutineMaintenanceResult} from '../store.js';
+import {CODE_GRAPH_RETIRED_DRAIN_STATEMENT_ROWS} from '../store/view_cleanup.js';
+import {codeGraphRetiredBacklogAfter} from '../store/routine_cleanup.js';
 import {classifyCodeGraphStoreFailure, codeGraphStoreBusyFailure, privacySafeOperation} from '../store/failure.js';
 import {
   codeGraphMaintenanceIntentActive,
@@ -255,12 +261,15 @@ export class CodeGraphMaintenanceCoordinator extends Context.Service<
       const system = yield* SystemInfo;
       const reconciler = yield* makeLiveCodeGraphWorktreeReconciler();
       const orphanProvenanceCleaner = yield* makeLiveCodeGraphOrphanProvenanceCleaner();
-      const runRoutineMaintenance = (input: CodeGraphRoutineMaintenanceTick) =>
+      const admission = yield* Effect.serviceOption(BackgroundInferenceAdmission);
+      const routinePage = (input: CodeGraphRoutineMaintenanceTick, retiredStatementRows?: number) =>
         store.runRoutineMaintenance(input.databasePath, {
           checkoutId: input.checkoutId,
           threadnoteHome: input.threadnoteHome,
           writerLockPath: input.writerLockPath,
+          ...(retiredStatementRows === undefined ? {} : {retiredStatementRows}),
         });
+      const runRoutineMaintenance = makeCodeGraphIdleRetiredDrain(EffectOption.getOrUndefined(admission), routinePage);
       const runBuildHistoryMaintenance: CodeGraphRoutineMaintenanceRun = input => {
         const identity = input.anchorIdentity;
         if (identity === undefined || identity.checkoutId !== input.checkoutId) {
@@ -565,6 +574,42 @@ export class CodeGraphMaintenanceCoordinator extends Context.Service<
       );
     }),
   );
+}
+
+/**
+ * @internal A retired backlog drains in whole-range statements (one table of one retired snapshot per turn) only when
+ * the background admission grants an idle turn, the same admission as background vectors. Otherwise the ordinary small
+ * page runs, so foreground work never waits behind a large statement it did not admit. The index closeout does not use
+ * this path. Only a page that deleted retired rows and left more marks a backlog, so other ticks pay no admission sample.
+ */
+export function makeCodeGraphIdleRetiredDrain<E, R>(
+  admission: Pick<BackgroundInferenceAdmissionShape, 'runBatch'> | undefined,
+  routinePage: (
+    input: CodeGraphRoutineMaintenanceTick,
+    retiredStatementRows?: number,
+  ) => Effect.Effect<CodeGraphRoutineMaintenanceResult, E, R>,
+) {
+  const retiredBacklog = new Set<string>();
+  return (input: CodeGraphRoutineMaintenanceTick) =>
+    Effect.gen(function* () {
+      const idle =
+        admission !== undefined && retiredBacklog.has(input.databasePath)
+          ? yield* admission
+              .runBatch(input.threadnoteHome, 'graph', routinePage(input, CODE_GRAPH_RETIRED_DRAIN_STATEMENT_ROWS))
+              .pipe(
+                Effect.catchTag('BackgroundInferenceAdmissionUnavailable', () =>
+                  Effect.succeed({reason: 'admission-unavailable', state: 'deferred'} as const),
+                ),
+              )
+          : undefined;
+      const result = idle !== undefined && idle.state === 'completed' ? idle.value : yield* routinePage(input);
+      if (codeGraphRetiredBacklogAfter(retiredBacklog.has(input.databasePath), result)) {
+        retiredBacklog.add(input.databasePath);
+      } else {
+        retiredBacklog.delete(input.databasePath);
+      }
+      return result;
+    });
 }
 
 function residualMaintenanceResult(result: CodeGraphRemovedViewCleanupWorkerResult): CodeGraphRoutineMaintenanceResult {

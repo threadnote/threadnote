@@ -6,6 +6,7 @@ import {classifyCodeGraphStoreFailure} from '../store/failure.js';
 import {type CodeGraphStoreFailureCode} from '../types.js';
 import {CodeGraphStore} from '../store.js';
 import {CODE_GRAPH_CLEANUP_YIELD_MILLISECONDS} from '../store/session.js';
+import {codeGraphRetiredBacklogAfter} from '../store/routine_cleanup.js';
 
 /**
  * Time budget for the routine drain that one index closeout runs before compaction. A retired snapshot of a large
@@ -159,7 +160,7 @@ export const closeOutCodeGraphIndexStorage = Effect.fn('codeGraph.closeOutIndexS
       continue;
     }
     deferredSince = undefined;
-    retiredBacklog = result.cleanup === 'retired-snapshot';
+    retiredBacklog = codeGraphRetiredBacklogAfter(retiredBacklog, result);
     maintenancePages += 1;
     retiredSnapshots += result.retiredSnapshots;
     rowsDeleted += result.rowsDeleted;
@@ -184,7 +185,7 @@ export const closeOutCodeGraphIndexStorage = Effect.fn('codeGraph.closeOutIndexS
   const backlogRemains = maintenanceRemaining && retiredBacklog;
   // The space check sized VACUUM with the retired rows still in place; `graph compact` deletes them first.
   const compaction =
-    backlogRemains && outcome.compactionReason === 'insufficient-disk-space'
+    backlogRemains && outcome.compactionNext === 'free-disk-space'
       ? {...outcome, compactionNext: 'run-graph-compact' as const}
       : outcome;
   return {

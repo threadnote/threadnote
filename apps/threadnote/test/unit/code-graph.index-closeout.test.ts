@@ -187,6 +187,18 @@ describe('index closeout stop reasons', () => {
         maintenanceRemaining: true,
         maintenanceStop: 'time-budget',
       });
+      // A cache scan follows the last retired row: the backlog is gone, so detached maintenance continues.
+      const scan = Effect.sleep(CODE_GRAPH_INDEX_CLOSEOUT_MAINTENANCE_BUDGET_MILLISECONDS).pipe(
+        Effect.as({...completed(1_000, true), cleanup: 'file-blob-cache' as const}),
+      );
+      const scanning = yield* closeOutWith(
+        [Effect.succeed(completed(5_000, true)), scan, scan],
+        2 * CODE_GRAPH_INDEX_CLOSEOUT_MAINTENANCE_BUDGET_MILLISECONDS,
+      );
+      expect(scanning.closeout).toMatchObject({
+        maintenanceNext: 'detached-maintenance-continues',
+        maintenanceStop: 'time-budget',
+      });
     }),
   );
 

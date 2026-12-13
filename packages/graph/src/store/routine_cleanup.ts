@@ -19,8 +19,9 @@ import {retireExcessReadySnapshotsPage} from '../snapshot/retention.js';
 
 const pruneRoutinePhysicalRowsPage = Effect.fn('codeGraph.pruneRoutinePhysicalRowsPage')(function* (
   sql: SqlClient.SqlClient,
+  retiredStatementRows?: number,
 ) {
-  const retired = yield* pruneRetiredSnapshotRowsPage(sql);
+  const retired = yield* pruneRetiredSnapshotRowsPage(sql, undefined, retiredStatementRows);
   if (retired.deleted > 0 || retired.remaining) {
     if (retired.deleted > 0 && !retired.remaining) yield* resetRoutineCacheCleanupState(sql);
     return {
@@ -34,7 +35,9 @@ const pruneRoutinePhysicalRowsPage = Effect.fn('codeGraph.pruneRoutinePhysicalRo
   return yield* pruneRoutineCacheRowsPage(sql);
 });
 
-const runRoutineMaintenancePage = Effect.fn('codeGraph.runRoutineMaintenancePage')(function* () {
+const runRoutineMaintenancePage = Effect.fn('codeGraph.runRoutineMaintenancePage')(function* (
+  retiredStatementRows?: number,
+) {
   const sql = yield* SqlClient.SqlClient;
   if (!(yield* initializeRoutineMaintenanceSchema(sql))) {
     return {reason: 'schema-unavailable', state: 'skipped'} as const;
@@ -85,7 +88,7 @@ const runRoutineMaintenancePage = Effect.fn('codeGraph.runRoutineMaintenancePage
       state: 'completed',
     } satisfies CodeGraphRoutineMaintenanceResult;
   }
-  const physical: RoutinePhysicalCleanupPage = yield* pruneRoutinePhysicalRowsPage(sql);
+  const physical: RoutinePhysicalCleanupPage = yield* pruneRoutinePhysicalRowsPage(sql, retiredStatementRows);
   return {
     cleanup: physical.cleanup,
     expiredLeases: leasePage.deleted,
@@ -97,4 +100,15 @@ const runRoutineMaintenancePage = Effect.fn('codeGraph.runRoutineMaintenancePage
   } satisfies CodeGraphRoutineMaintenanceResult;
 });
 
-export {pruneRoutinePhysicalRowsPage, runRoutineMaintenancePage};
+/**
+ * Whether retired-snapshot rows remain after one routine result. Lease, retention and build pages fall between retired
+ * pages, so only the cache scan (which runs after the last retired row) or a finished round proves the backlog gone.
+ */
+function codeGraphRetiredBacklogAfter(previous: boolean, result: CodeGraphRoutineMaintenanceResult): boolean {
+  if (result.state !== 'completed') return previous;
+  if (!result.remaining) return false;
+  if (result.cleanup === 'retired-snapshot') return true;
+  return previous && result.cleanup !== 'file-blob-cache' && result.cleanup !== 'materialized-shard-cache';
+}
+
+export {codeGraphRetiredBacklogAfter, pruneRoutinePhysicalRowsPage, runRoutineMaintenancePage};
