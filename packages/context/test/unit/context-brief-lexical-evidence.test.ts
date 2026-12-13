@@ -121,6 +121,23 @@ describe('Context Brief lexical hits', () => {
     expect(hits[1]).toMatchObject({line: 36, terms: ['editor.limit', 'EditorGroup']});
   });
 
+  it('ranks a data file such as a language grammar after code, also when it covers more task words', () => {
+    const matches = parseContextBriefLexicalGrepOutput(
+      EffectArray.join(
+        [
+          'extensions/objective-c/syntaxes/objective-c.tmLanguage.json\x00303\x00BeforeStarting',
+          'src/agentService.ts\x0012\x00starting',
+          '',
+        ],
+        '\n',
+      ),
+    );
+    expect(EffectArray.map(rankContextBriefLexicalHits(matches, ['before', 'starting']), hit => hit.path)).toEqual([
+      'src/agentService.ts',
+      'extensions/objective-c/syntaxes/objective-c.tmLanguage.json',
+    ]);
+  });
+
   it('puts code before its tests and documentation when the text matches tie', () => {
     const matches = parseContextBriefLexicalGrepOutput(
       EffectArray.join(
