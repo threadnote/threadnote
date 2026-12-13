@@ -13,7 +13,8 @@ import {
 import {runBinaryCommandEffect} from '@threadnote/platform/command';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import {SystemInfo} from '@threadnote/platform/system';
-import {codeGraphIndexVectors, runCodeGraphIndex} from '@threadnote/threadnote/code_graph/commands';
+import {runCodeGraphIndex} from '@threadnote/threadnote/code_graph/commands';
+import {codeGraphIndexVectors} from '@threadnote/threadnote/code_graph/commands/index_vectors';
 import {CliOutput} from '@threadnote/threadnote/effect/cli/output';
 import {prepareManagerGraphIndexScope} from '@threadnote/threadnote/manager/graph/projects';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
@@ -185,6 +186,15 @@ describe('graph scope manifest revision fencing', () => {
         state: 'ready',
       });
       expect(codeGraphIndexVectors('off', undefined)).toEqual({policy: 'off', state: 'not-requested'});
+      // Without a graph embedding model no vectors are requested: name the reason and the repair step.
+      expect(codeGraphIndexVectors('wait', {state: 'not-requested'}, false)).toMatchObject({
+        policy: 'wait',
+        state: 'not-requested',
+        reason: 'no-graph-embedding-model',
+        nextAction: expect.stringContaining('threadnote repair'),
+      });
+      expect(codeGraphIndexVectors('off', undefined, false)).toEqual({policy: 'off', state: 'not-requested'});
+      expect(codeGraphIndexVectors('wait', {state: 'ready'}, false)).toEqual({policy: 'wait', state: 'ready'});
     }).pipe(TestClock.withLive, provideTestLayer(layer)),
   );
 

@@ -56,6 +56,7 @@
     "./code_graph/anonymous_telemetry": "./src/code_graph/anonymous_telemetry.ts",
     "./code_graph/checkpoint/commands": "./src/code_graph/checkpoint/commands.ts",
     "./code_graph/commands": "./src/code_graph/commands.ts",
+    "./code_graph/commands/index_vectors": "./src/code_graph/commands/index_vectors.ts",
     "./code_graph/commands/inventory": "./src/code_graph/commands/inventory.ts",
     "./code_graph/query/anonymous_telemetry": "./src/code_graph/query/anonymous_telemetry.ts",
     "./code_graph/runtime_adapters": "./src/code_graph/runtime_adapters.ts",
