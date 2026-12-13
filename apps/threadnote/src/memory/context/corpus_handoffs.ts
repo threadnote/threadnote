@@ -13,8 +13,9 @@ import {uriSegment} from '@threadnote/workspace/manifest';
 import type {CorpusRecord, CorpusSource} from './corpus_inventory.js';
 
 const MAXIMUM_HANDOFF_PROOF_BODY_BYTES = 32 * 1024;
-const MAXIMUM_INBOUND_NAMES = 16_384;
-const MAXIMUM_INBOUND_BYTES = 96 * 1024 * 1024;
+// The scan's 8-second timeout bounds its cost; these caps only bound the tree it walks.
+const MAXIMUM_INBOUND_NAMES = 65_536;
+const MAXIMUM_INBOUND_BYTES = 512 * 1024 * 1024;
 const MAXIMUM_RECORD_BYTES = 8 * 1024 * 1024;
 const decoder = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true});
 const releaseStage = '(?:prep(?:aration)?(?:-pr)?|publication-progress|prepublication)';
