@@ -84,7 +84,6 @@ import {
   CODE_GRAPH_EDGE_HYDRATION_BATCH_SIZE,
   codeGraphEdgesByIdsQueryStatement,
   codeGraphTraversalQueryStatement,
-  codeGraphUnresolvedEdgesToNamesQueryStatement,
 } from './query/traversal.js';
 import {selectSnapshotPackProvenance} from './pack_provenance.js';
 import * as EffectString from 'effect/String';
@@ -1830,20 +1829,6 @@ const selectEdgesForNodes = Effect.fn('codeGraph.selectEdgesForNodes')(function*
   return EffectArray.map(rows, edgeFromRow);
 });
 
-const selectHasUnresolvedEdgesToNames = Effect.fn('codeGraph.selectHasUnresolvedEdgesToNames')(function* (
-  snapshotId: string,
-  names: readonly string[],
-  relations: readonly CodeGraphRelation[],
-) {
-  if (names.length === 0 || relations.length === 0) return false;
-  const sql = yield* SqlClient.SqlClient;
-  yield* configureConnection(sql);
-  const baseSnapshotId = yield* selectBaseSnapshotId(sql, snapshotId);
-  const statement = codeGraphUnresolvedEdgesToNamesQueryStatement(snapshotId, baseSnapshotId, names, relations);
-  const rows = yield* sql.unsafe<{readonly found: number}>(statement.text, statement.parameters);
-  return rows[0]?.found === 1;
-});
-
 const selectTraversalEdgesForNodes = Effect.fn('codeGraph.selectTraversalEdgesForNodes')(function* (
   snapshotId: string,
   nodeIds: readonly string[],
@@ -1992,7 +1977,6 @@ export {
   selectSearchSymbolsMany,
   selectSymbolsByIds,
   selectEdgesForNodes,
-  selectHasUnresolvedEdgesToNames,
   selectTraversalEdgesForNodes,
   selectEdgesByIds,
   selectDirectEdgeBetweenNodes,

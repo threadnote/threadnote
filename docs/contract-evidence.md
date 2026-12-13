@@ -12,9 +12,13 @@ function signature, a constructor, or a file that other code calls.
 - CLI: `threadnote graph contract --symbol <symbol>` or `--path <file>`, with optional `--cwd`, `--project` and
   `--json`.
 
-The operation reads a compatible ready graph. It does not start indexing and does not use symbol vectors. If no
-compatible ready graph exists, the MCP result is an error and the CLI exits with a non-zero code. Give one selector:
-MCP rejects `symbol` with `query`, and the CLI rejects `--symbol` with `--path` or neither.
+The operation reads a compatible ready graph. It does not start indexing and does not use symbol vectors. Give one
+selector: MCP rejects `symbol` with `query`, and the CLI rejects `--symbol` with `--path` or neither.
+
+If no compatible ready graph exists, the MCP result is an error. It names `analyze_code_graph` with `freshness:
+"ready"` as the route that builds the graph, and the CLI command second. A CLI failure exits with code 1 and writes
+the message to stderr; with `--json` it writes no JSON to stdout. A symbol that matches no declaration is not a
+failure: the read exits 0 and returns a warning.
 
 ## What it returns
 
@@ -27,17 +31,21 @@ MCP rejects `symbol` with `query`, and the CLI rejects `--symbol` with `--path` 
 - **mayHaveUnresolvedCalls**: true when callers that the graph did not link may exist. The reasons are:
   - `unresolved-edge`: an incoming call is syntactic or heuristic, not resolved, or an unresolved call in the
     snapshot names a target. The second case covers a method call through an unknown receiver, for example
-    `anyValue.restoreSession(x)`: the graph matches the last segment of the callee name with the simple name of a
-    target.
+    `anyValue.restoreSession(x)`. The callee name matches when it equals the simple name of a target or ends with
+    that name after `.`, `:` or `#`.
   - `value-reference`: a file that calls, imports or declares a target uses the name as a value, so a dynamic call is
     possible.
   - `indirect-import`: a module re-exports the target, or a package manifest lists the target file as its main entry or
     an `exports` target. Importers through the package name may not be linked.
   - `edge-limit`: the relationship read reached its bound. Call edges are read first, and the caller total shows as
-    `at least N`.
+    `at least N`. The unresolved-call scan does not run in this case.
+  - `scan-limit`: the unresolved-call scan reached its bound and found no match. The scan reads at most 300,000 edge
+    rows from the snapshot and from its base, and checks at most 64 target names.
 - **symbolVectors**: `absent` when the graph has no symbol vectors. The read does not depend on them.
-- **Warnings**: a symbol that matches no declaration, or more than one, gives the first warning. An ambiguous symbol
-  lists up to 3 candidates as `path#symbol`; narrow the selector to one of them.
+- **Warnings**: a symbol that matches no declaration gives the first warning. So does a symbol without a path that
+  matches more than one declaration, or a `path#symbol` that matches declarations in more than one file. The warning
+  gives the count, as `at least N` at the search limit of 20. Narrow the selector to one of the targets with
+  `path#symbol`.
 
 ## Limits
 

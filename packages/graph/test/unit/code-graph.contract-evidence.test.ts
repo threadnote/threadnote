@@ -8,7 +8,7 @@ import {Context, Effect, FileSystem, Layer, Order, Path} from 'effect';
 import {TestClock} from 'effect/testing';
 import * as FetchHttpClient from 'effect/http/FetchHttpClient';
 import {CodeGraphIndexer} from '@threadnote/graph/indexer';
-import {CodeGraphStore} from '@threadnote/graph/store';
+import {CodeGraphStore, type CodeGraphStoreShape} from '@threadnote/graph/store';
 import {CodeGraphLanguagePackRegistry} from '@threadnote/graph/languages/registry';
 import {CodeGraphMaintenanceCoordinator} from '@threadnote/graph/maintenance/coordinator';
 import {CodeGraphParserPool} from '@threadnote/graph/parser_worker';
@@ -79,13 +79,21 @@ type Files = Readonly<Record<string, string>>;
 type ContractOptions = Omit<
   Parameters<typeof readCodeGraphContractEvidence>[0],
   'databasePath' | 'identity' | 'layout' | 'selector' | 'snapshot' | 'store' | 'threadnoteHome'
-> & {readonly path?: string; readonly query?: string; readonly symbol?: string};
+> & {
+  readonly path?: string;
+  readonly query?: string;
+  readonly symbol?: string;
+  readonly wrapStore?: (store: CodeGraphStoreShape) => CodeGraphStoreShape;
+};
 
 /** Index a committed fixture repository with vectors off, then run `use` with a contract reader over it. */
 const withIndexedFixture = <A, E>(
   files: Files,
   use: (fixture: {
     readonly contract: (options: ContractOptions) => Effect.Effect<CodeGraphContractEvidence, unknown>;
+    readonly scanUnresolved: (
+      names: readonly string[],
+    ) => Effect.Effect<{readonly found: boolean; readonly bounded: boolean}, unknown>;
     readonly write: (path: string, content: string) => Effect.Effect<void, unknown>;
   }) => Effect.Effect<A, E>,
 ) =>
@@ -127,7 +135,7 @@ const withIndexedFixture = <A, E>(
             const summary = yield* indexer.index({cwd, threadnoteHome: home, sourceOnly: true, vectorPolicy: 'off'});
             const layout = codeGraphLayout(path, home, summary.identity.checkoutId, summary.identity.worktreeId);
             return yield* use({
-              contract: ({path: file, query, symbol, ...options}) =>
+              contract: ({path: file, query, symbol, wrapStore, ...options}) =>
                 readCodeGraphContractEvidence({
                   ...options,
                   selector:
@@ -140,9 +148,14 @@ const withIndexedFixture = <A, E>(
                   identity: summary.identity,
                   layout,
                   snapshot: summary.snapshot,
-                  store,
+                  store: wrapStore === undefined ? store : wrapStore(store),
                   threadnoteHome: home,
                 }).pipe(Effect.provideContext(services)),
+              scanUnresolved: names =>
+                store.scanUnresolvedEdgesToNames(layout.databasePath, summary.snapshot.id, names, [
+                  'calls',
+                  'constructs',
+                ]),
               write: (file, content) => fs.writeFileString(path.join(cwd, file), content),
             });
           }).pipe(Effect.provideContext(services));
@@ -470,20 +483,34 @@ effectIt.layer(citationPlatformLayer)(it => {
             'src/callers.ts': CALLERS_TS,
             'src/proxy.ts':
               'export function forward(anyValue: any, token: string): string {\n  return anyValue.restoreSession(token);\n}\n',
+            'src/queue.ts':
+              'export class Queue {\n  #drain(): number {\n    return 1;\n  }\n  run(other: any): number {\n    return other.#drain();\n  }\n}\n',
           },
-          ({contract}) =>
+          ({contract, scanUnresolved}) =>
             Effect.gen(function* () {
               const evidence = yield* contract({symbol: 'src/session.ts#restoreSession'});
               expect(evidence.callers.total).toBe(6);
               expect(evidence.mayHaveUnresolvedCalls).toBe(true);
               expect(evidence.unresolvedReasons).toEqual(['unresolved-edge']);
+              expect(yield* scanUnresolved(['drain'])).toEqual({found: true, bounded: false});
+              const bounded = yield* contract({
+                symbol: 'src/callers.ts#loadCredentials',
+                wrapStore: store => ({
+                  ...store,
+                  scanUnresolvedEdgesToNames: (databasePath, snapshotId, names, relations) =>
+                    store.scanUnresolvedEdgesToNames(databasePath, snapshotId, names, relations, 1),
+                }),
+              });
+              expect(bounded.unresolvedReasons).toEqual(['scan-limit']);
+              const unbounded = yield* contract({symbol: 'src/callers.ts#loadCredentials'});
+              expect(unbounded.mayHaveUnresolvedCalls).toBe(false);
             }),
         ),
       60_000,
     );
 
     it.effect(
-      'leads with an ambiguity warning that lists path#symbol candidates for a name declared in two files',
+      'leads with an ambiguity warning that asks for path#symbol when a name is declared in two files',
       () =>
         withIndexedFixture(
           {
@@ -494,9 +521,10 @@ effectIt.layer(citationPlatformLayer)(it => {
             Effect.gen(function* () {
               const evidence = yield* contract({symbol: 'restore_session'});
               expect(evidence.targets).toHaveLength(2);
+              expect(EffectArray.map(evidence.targets, target => target.path)).toEqual(
+                expect.arrayContaining(['legacy/session.py', 'session.py']),
+              );
               expect(evidence.warnings[0]).toContain('matched 2 declarations');
-              expect(evidence.warnings[0]).toContain('legacy/session.py#restore_session');
-              expect(evidence.warnings[0]).toContain('session.py#restore_session');
               expect(evidence.warnings[0]).toContain('path#symbol');
               const narrowed = yield* contract({symbol: 'legacy/session.py#restore_session'});
               expect(narrowed.targets).toHaveLength(1);

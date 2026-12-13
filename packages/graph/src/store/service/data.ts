@@ -41,11 +41,11 @@ import {
   selectStoredSymbols,
   selectEdgePage,
   selectEdgesForNodes,
-  selectHasUnresolvedEdgesToNames,
   selectTraversalEdgesForNodes,
   selectEdgesByIds,
   selectDirectEdgeBetweenNodes,
 } from '../queries.js';
+import {selectUnresolvedEdgeScan} from '../query/unresolved_edges.js';
 import {
   selectDiagramAdjacentCandidates,
   selectDiagramAdjacentPage,
@@ -128,7 +128,7 @@ type CodeGraphStoreDataMethods = Pick<
   | 'cachedCommittedFileKeys'
   | 'discardInvalidCachedFacts'
   | 'edgesForNodes'
-  | 'hasUnresolvedEdgesToNames'
+  | 'scanUnresolvedEdgesToNames'
   | 'diagramAdjacentCandidates'
   | 'diagramAdjacentPage'
   | 'diagramSubjectPage'
@@ -481,12 +481,12 @@ export function makeCodeGraphStoreDataMethods(runtime: CodeGraphStoreRuntime): C
         ),
         Effect.mapError(cause => storeError('load code graph adjacency', cause)),
       ),
-    hasUnresolvedEdgesToNames: (databasePath, snapshotId, names, relations) =>
+    scanUnresolvedEdgesToNames: (databasePath, snapshotId, names, relations, rowLimit) =>
       prepare(databasePath).pipe(
         Effect.andThen(
-          useReadOnlyDatabase(databasePath, selectHasUnresolvedEdgesToNames(snapshotId, names, relations)),
+          useReadOnlyDatabase(databasePath, selectUnresolvedEdgeScan(snapshotId, names, relations, rowLimit)),
         ),
-        Effect.mapError(cause => storeError('find unresolved code graph edges', cause)),
+        Effect.mapError(cause => storeError('scan unresolved code graph edges', cause)),
       ),
     diagramAdjacentCandidates: (databasePath, snapshotId, nodeIds, direction, relations) =>
       useReadOnlyDatabase(

@@ -26,14 +26,14 @@ import {CodeGraphCommandError} from './error.js';
 
 type CodeGraphContractRead =
   | {readonly evidence: CodeGraphContractEvidence; readonly text: string}
-  | {readonly unavailable: string; readonly missingSnapshot?: {readonly indexCommand: string}};
+  | {readonly unavailable: string; readonly indexCommand?: string};
 
 const present = (value: string | undefined) => value !== undefined && EffectString.isNonEmpty(EffectString.trim(value));
 
 /**
  * Read contract evidence from the ready graph of a checkout, in the configured project scope. It reads only a
  * compatible ready snapshot and current source files; it never starts indexing and never needs symbol vectors.
- * `missingSnapshot` names the index command that builds the graph; each surface adds its own route to it.
+ * `indexCommand` names the CLI command that builds a missing graph; each surface adds its own route to it.
  */
 export const readCodeGraphContract = Effect.fn('codeGraph.contract.forCheckout')(function* (
   config: RuntimeConfig,
@@ -75,7 +75,7 @@ export const readCodeGraphContract = Effect.fn('codeGraph.contract.forCheckout')
       unavailable: incompatibleSnapshotObserved
         ? 'The ready graph has a different project definition or dependency closure. Rebuild the selected project graph.'
         : `No ready code graph snapshot exists${projectScope === undefined ? '' : ` for project "${projectScope.project.name}"`}.`,
-      missingSnapshot: {indexCommand: `${codeGraphIndexCommand(projectScope?.project.name)} --no-vectors`},
+      indexCommand: `${codeGraphIndexCommand(projectScope?.project.name)} --no-vectors`,
     } satisfies CodeGraphContractRead;
   const runtimeStaleReason = yield* codeGraphSnapshotRuntimeStaleReason(
     store,
@@ -93,7 +93,7 @@ export const readCodeGraphContract = Effect.fn('codeGraph.contract.forCheckout')
     ...(runtimeStaleReason === undefined
       ? []
       : [
-          `Graph snapshot is stale for this runtime (${runtimeStaleReason}); run \`${codeGraphIndexCommand(projectScope?.project.name)}\` for current evidence.`,
+          `Graph snapshot is stale for this runtime (${runtimeStaleReason}); run \`${codeGraphIndexCommand(projectScope?.project.name)} --no-vectors\` for current evidence.`,
         ]),
   ];
   const evidence = yield* readCodeGraphContractEvidence({
@@ -136,9 +136,7 @@ const runCodeGraphContract = Effect.fn('codeGraph.command.contract')(function* (
   if ('unavailable' in read)
     return yield* CodeGraphCommandError.make({
       message:
-        read.missingSnapshot === undefined
-          ? read.unavailable
-          : `${read.unavailable} Run \`${read.missingSnapshot.indexCommand}\` first.`,
+        read.indexCommand === undefined ? read.unavailable : `${read.unavailable} Run \`${read.indexCommand}\` first.`,
     });
   yield* writeFinalCliOutput(options.json ? JSON.stringify(read.evidence) : read.text);
 });

@@ -89,9 +89,9 @@ export function codeGraphContractMcpResult(
           {
             type: 'text' as const,
             text:
-              read.missingSnapshot === undefined
+              read.indexCommand === undefined
                 ? read.unavailable
-                : `${read.unavailable} Run inspect_code_graph with operation=query to build or refresh the graph, then retry. CLI: \`${read.missingSnapshot.indexCommand}\`.`,
+                : `${read.unavailable} Run analyze_code_graph with operation "stats" and freshness "ready"${project === undefined ? '' : ` and project "${project}"`} to build the graph, then retry. CLI: \`${read.indexCommand}\`.`,
           },
         ],
         isError: true,

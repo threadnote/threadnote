@@ -23,6 +23,7 @@ import type {
   RepositoryIdentity,
 } from '../types.js';
 import {
+  CODE_GRAPH_ENDPOINT_MATCH_LIMIT,
   exactCodeGraphImpactSelectorMatches,
   exactFirstCodeGraphEndpointMatches,
   parseCodeGraphEndpointSelector,
@@ -40,7 +41,6 @@ const TARGET_LIMIT = 200;
 const SHOWN_TARGET_LIMIT = 8;
 /** Declarations read from one file in file mode. */
 const FILE_DECLARATION_LIMIT = 500;
-const AMBIGUOUS_CANDIDATE_LIMIT = 3;
 const EDGE_READ_LIMIT = 5_000;
 const LINE_CHARACTER_LIMIT = 200;
 const SOURCE_BYTES_LIMIT = 16 * 1_048_576;
@@ -52,17 +52,17 @@ const REQUEST_PARSE_CHARACTER_LIMIT = 4 * 1_048_576;
 const VALUE_SCAN_FILE_LIMIT = 32;
 /** Spelled target names checked in one Go, Python or Rust file; more matches leave the file unscanned. */
 const VALUE_MATCH_LIMIT = 256;
-/** Unresolved-call names checked in one request. */
-const UNRESOLVED_NAME_LIMIT = 64;
 const CALLER_RELATIONS = ['calls', 'constructs'] as const;
 const TEST_RELATIONS = ['calls', 'constructs', 'references', 'tests'] as const;
 const READ_RELATIONS = [...TEST_RELATIONS, 'imports', 'reexports'] as const;
 
 /**
- * Why unlinked callers may exist: the edge read reached its bound, an incoming call is not resolved, a caller or
- * importer file uses the name as a value, or importers can reach the target through a re-export or a package entry.
+ * Why unlinked callers may exist: the edge read reached its bound, an incoming call is not resolved, the unresolved-call
+ * scan reached its bound, a caller or importer file uses the name as a value, or importers can reach the target
+ * through a re-export or a package entry.
  */
-type CodeGraphContractUnresolvedReason = 'edge-limit' | 'indirect-import' | 'unresolved-edge' | 'value-reference';
+type CodeGraphContractUnresolvedReason =
+  'edge-limit' | 'indirect-import' | 'scan-limit' | 'unresolved-edge' | 'value-reference';
 const AUTHORITATIVE_PROVENANCES = new Set(['declared', 'resolved']);
 const TEST_CALLEE = /^(?:it|test|describe|suite|context|specify|bench|effectIt)$/u;
 
@@ -71,7 +71,7 @@ type CodeGraphContractStore = Pick<
   | 'edgesForNodes'
   | 'effectiveSnapshotFilesByPaths'
   | 'findSymbolsByPathAndName'
-  | 'hasUnresolvedEdgesToNames'
+  | 'scanUnresolvedEdgesToNames'
   | 'searchSymbols'
   | 'searchSymbolsByPaths'
   | 'symbolsByIds'
@@ -603,14 +603,15 @@ export const readCodeGraphContractEvidence = Effect.fn('codeGraph.contract.read'
         ? `No indexed declarations were found in "${capLine(selector.value)}".`
         : `Symbol "${capLine(selector.value)}" did not match an indexed declaration; run a graph query first.`,
     );
-  if (selector.kind === 'symbol' && allTargets.length > 1) {
-    const candidates = EffectArray.map(allTargets.slice(0, AMBIGUOUS_CANDIDATE_LIMIT), target =>
-      capLine(`${target.path}#${target.qualifiedName}`),
-    );
+  const ambiguous =
+    selector.kind === 'symbol' &&
+    allTargets.length > 1 &&
+    (parseCodeGraphEndpointSelector(selector.value).path === undefined ||
+      new Set(EffectArray.map(allTargets, target => target.path)).size > 1);
+  if (ambiguous)
     leadingWarnings.push(
-      `Symbol "${capLine(selector.value)}" matched ${allTargets.length} declarations; narrow it with path#symbol. Candidates: ${EffectArray.join(candidates, ', ')}${allTargets.length > AMBIGUOUS_CANDIDATE_LIMIT ? ` (+${allTargets.length - AMBIGUOUS_CANDIDATE_LIMIT} more)` : ''}.`,
+      `Symbol "${capLine(selector.value)}" matched ${allTargets.length >= CODE_GRAPH_ENDPOINT_MATCH_LIMIT ? 'at least ' : ''}${allTargets.length} declarations; narrow it to one target with path#symbol.`,
     );
-  }
   const targetIds = new Set(EffectArray.map(targets, target => target.id));
   const edges =
     targets.length === 0
@@ -630,17 +631,18 @@ export const readCodeGraphContractEvidence = Effect.fn('codeGraph.contract.read'
   const unresolvedReasons = new Set<CodeGraphContractUnresolvedReason>();
   if (edges.length >= EDGE_READ_LIMIT) unresolvedReasons.add('edge-limit');
   const isCall = (edge: CodeGraphEdge) => (CALLER_RELATIONS as readonly string[]).includes(edge.relation);
-  if (
-    EffectArray.some(incoming, edge => isCall(edge) && !AUTHORITATIVE_PROVENANCES.has(edge.provenance)) ||
-    (names.size > 0 &&
-      (yield* input.store.hasUnresolvedEdgesToNames(
-        input.databasePath,
-        input.snapshot.id,
-        EffectArray.take([...names], UNRESOLVED_NAME_LIMIT),
-        [...CALLER_RELATIONS],
-      )))
-  )
+  if (EffectArray.some(incoming, edge => isCall(edge) && !AUTHORITATIVE_PROVENANCES.has(edge.provenance)))
     unresolvedReasons.add('unresolved-edge');
+  if (names.size > 0 && !unresolvedReasons.has('edge-limit')) {
+    const scan = yield* input.store.scanUnresolvedEdgesToNames(
+      input.databasePath,
+      input.snapshot.id,
+      [...names],
+      [...CALLER_RELATIONS],
+    );
+    if (scan.found) unresolvedReasons.add('unresolved-edge');
+    else if (scan.bounded) unresolvedReasons.add('scan-limit');
+  }
   if (
     EffectArray.some(incoming, edge => edge.relation === 'reexports') ||
     (yield* isPackageEntryTarget(input, targets))
@@ -737,13 +739,12 @@ export const readCodeGraphContractEvidence = Effect.fn('codeGraph.contract.read'
       // The parsers are synchronous; yielding between files lets the request deadline interrupt the read.
       yield* Effect.yieldNow;
     }
-    const facts =
-      language === undefined || !parseable
-        ? undefined
-        : yield* parseSource(language, path, content, index, spans, testSpans, names, scanValues).pipe(
-            Effect.option,
-            Effect.map(Option.getOrUndefined),
-          );
+    const facts = !parseable
+      ? undefined
+      : yield* parseSource(language, path, content, index, spans, testSpans, names, scanValues).pipe(
+          Effect.option,
+          Effect.map(Option.getOrUndefined),
+        );
     if (scanPaths.has(path) && (!scanValues || facts?.valueScanComplete === true)) scanned += 1;
     if (facts?.valueReference === true) unresolvedReasons.add('value-reference');
     parsed.set(path, {content, index, ...(facts === undefined ? {} : {facts})});

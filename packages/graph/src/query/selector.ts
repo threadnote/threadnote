@@ -11,6 +11,9 @@ export interface CodeGraphEndpointSelector {
   readonly symbol: string;
 }
 
+/** Symbols that one endpoint search returns at most. */
+export const CODE_GRAPH_ENDPOINT_MATCH_LIMIT = 20;
+
 export function codeGraphEndpointMatches(
   store: Pick<CodeGraphStoreShape, 'findSymbolsByPathAndName' | 'searchSymbols' | 'symbolsByIds'>,
   databasePath: string,
@@ -24,7 +27,7 @@ export function codeGraphEndpointMatches(
   }
   return selector.path
     ? store.findSymbolsByPathAndName(databasePath, snapshotId, selector.path, selector.symbol)
-    : store.searchSymbols(databasePath, snapshotId, selector.symbol, 20);
+    : store.searchSymbols(databasePath, snapshotId, selector.symbol, CODE_GRAPH_ENDPOINT_MATCH_LIMIT);
 }
 
 /** Prefer exact name, qualified-name or path matches; fuzzy search only supplies candidates. */
@@ -37,7 +40,13 @@ export function exactFirstCodeGraphEndpointMatches(
   return Effect.gen(function* () {
     const exactMatches =
       selector.path === undefined && !isStableCodeGraphNodeId(selector.symbol)
-        ? yield* store.searchSymbols(databasePath, snapshotId, selector.symbol, 20, 'exact-preview')
+        ? yield* store.searchSymbols(
+            databasePath,
+            snapshotId,
+            selector.symbol,
+            CODE_GRAPH_ENDPOINT_MATCH_LIMIT,
+            'exact-preview',
+          )
         : [];
     return exactMatches.length > 0
       ? exactMatches
