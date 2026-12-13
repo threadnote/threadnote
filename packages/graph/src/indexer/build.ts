@@ -25,6 +25,7 @@ import {
   assessReusableCleanBaseCompatibility,
   createCachedCodeGraphFactsAttributor,
   currentSnapshotReusableBaseReceipt,
+  cleanFullMaterializationDiagnostic,
   overlayFallbackDescription,
   reusableBaseFileSetFingerprint,
   reusableBaseComponentRankingJson,
@@ -1936,7 +1937,9 @@ const buildAndActivateInternal = Effect.fn('codeGraph.buildAndActivate')(functio
           ]
         : incrementalApplied
           ? [`Clean snapshot reused persisted base for ${materializedFiles.toLocaleString()} modified file(s).`]
-          : []),
+          : fallbackReason === undefined
+            ? []
+            : [cleanFullMaterializationDiagnostic(fallbackReason, fallbackBoundary)]),
       ...(materializedShardFilesReused > 0
         ? [`Reused content-addressed materialized shards for ${materializedShardFilesReused.toLocaleString()} file(s).`]
         : []),
