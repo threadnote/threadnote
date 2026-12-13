@@ -1,9 +1,7 @@
 import {it as effectIt} from '@effect/vitest';
-import {Array as EffectArray, Effect} from 'effect';
-import * as EffectString from 'effect/String';
+import {Effect} from 'effect';
 import {describe, expect, it} from 'vitest';
 import {
-  BUILD_SYMBOL_VECTORS_COMMAND,
   decideSymbolVectorGate,
   estimateSymbolVectorCost,
   LARGE_REPOSITORY_SYMBOL_THRESHOLD,
@@ -13,35 +11,31 @@ import {
 
 const LARGE = 900_000;
 
-/** Records the order of log lines, questions and persisted choices; `answer` is the injected reply. */
-function recorder(answer: boolean) {
-  const events: string[] = [];
-  return {
-    events,
-    dependencies: {
-      ask: (question: string) => Effect.sync(() => events.push(`ask:${question}`)).pipe(Effect.as(answer)),
-      choose: (choice: 'decline' | 'request') =>
-        Effect.sync(() => events.push(`choose:${choice}`)).pipe(Effect.as(true)),
-      log: (line: string) => Effect.sync(() => void events.push(`log:${line}`)),
-    },
-  };
-}
-
+/** Runs the gate with an injected answer and records log lines, questions and persisted choices in order. */
 const gate = (
   answer: boolean,
-  input: {readonly request?: SymbolVectorRequest; readonly symbolCount?: number; readonly interactive: boolean},
+  input: {
+    readonly request?: SymbolVectorRequest;
+    readonly symbolCount?: number;
+    readonly interactive: boolean;
+    readonly semantic?: {readonly state: string; readonly reason?: string};
+  },
 ) => {
-  const recorded = recorder(answer);
+  const events: string[] = [];
   return runSymbolVectorGate(
     decideSymbolVectorGate({
       request: input.request ?? 'default',
       symbolCount: input.symbolCount ?? LARGE,
-      semantic: {state: 'not-requested'},
+      semantic: input.semantic ?? {state: 'not-requested'},
       interactive: input.interactive,
       dimensions: 768,
     }),
-    recorded.dependencies,
-  ).pipe(Effect.map(outcome => ({outcome, events: recorded.events})));
+    {
+      ask: () => Effect.sync(() => events.push('ask')).pipe(Effect.as(answer)),
+      choose: choice => Effect.sync(() => events.push(`choose:${choice}`)).pipe(Effect.as(true)),
+      log: line => Effect.sync(() => void events.push(`log:${line}`)),
+    },
+  ).pipe(Effect.map(outcome => ({outcome, events})));
 };
 
 describe('large repository symbol vector gate', () => {
@@ -56,71 +50,52 @@ describe('large repository symbol vector gate', () => {
   effectIt.effect('on a terminal shows the count and estimates, then asks before any vector work', () =>
     Effect.gen(function* () {
       const declined = yield* gate(false, {interactive: true});
-      expect(declined.outcome).toMatchObject({kind: 'declined', asked: true, persisted: true});
-      const [cost, question, choice, skipped] = declined.events;
-      expect(cost).toContain('900,000 symbols');
-      expect(cost).toContain('estimated time about');
-      expect(cost).toContain('estimated disk about');
-      expect(question).toMatch(/^ask:/u);
-      expect(choice).toBe('choose:decline');
-      expect(skipped).toContain(BUILD_SYMBOL_VECTORS_COMMAND);
-      expect(declined.events).toHaveLength(4);
+      expect(declined.outcome.kind).toBe('declined');
+      expect(declined.events).toHaveLength(3);
+      expect(declined.events[0]).toContain('900,000 symbols');
+      expect(declined.events[0]).toContain('estimated time about');
+      expect(declined.events[0]).toContain('estimated disk about');
+      expect(declined.events.slice(1)).toEqual(['ask', 'choose:decline']);
 
       const accepted = yield* gate(true, {interactive: true});
       expect(accepted.outcome).toMatchObject({kind: 'accepted', requested: true});
-      expect(EffectArray.map(accepted.events.slice(0, 3), event => EffectString.split(':')(event)[0])).toEqual([
-        'log',
-        'ask',
-        'choose',
-      ]);
-      expect(accepted.events[2]).toBe('choose:request');
-      expect(accepted.events).not.toContain('choose:decline');
+      expect(accepted.events.slice(1)).toEqual(['ask', 'choose:request']);
     }),
   );
 
-  effectIt.effect('without a terminal skips, persists the decline and prints the build command', () =>
+  effectIt.effect('without a terminal skips and persists the decline without asking', () =>
     Effect.gen(function* () {
       const skipped = yield* gate(true, {interactive: false});
-      expect(skipped.outcome).toMatchObject({kind: 'declined', asked: false, persisted: true});
-      expect(EffectArray.some(skipped.events, EffectString.startsWith('ask:'))).toBe(false);
-      expect(skipped.events).not.toContain('choose:request');
-      expect(skipped.events).toContain('choose:decline');
-      expect(skipped.events.at(-1)).toContain(BUILD_SYMBOL_VECTORS_COMMAND);
+      expect(skipped.outcome.kind).toBe('declined');
+      expect(skipped.events).not.toContain('ask');
+      expect(skipped.events.at(-1)).toBe('choose:decline');
     }),
   );
 
-  effectIt.effect('keeps current behavior for a small repository and for explicit flags', () =>
+  effectIt.effect('keeps current behavior for a small repository, explicit flags and requested vectors', () =>
     Effect.gen(function* () {
       for (const input of [
         {interactive: true, symbolCount: LARGE_REPOSITORY_SYMBOL_THRESHOLD - 1},
         {interactive: true, request: 'wait' as const},
         {interactive: true, request: 'off' as const},
-        {interactive: false, request: 'wait' as const},
+        {interactive: true, request: 'background' as const},
+        {interactive: true, semantic: {state: 'ready'}},
       ]) {
         const result = yield* gate(true, input);
-        expect(result.events).toEqual([]);
+        expect(result).toEqual({outcome: {kind: 'unchanged'}, events: []});
       }
     }),
   );
 
-  effectIt.effect('does not ask again after a recorded decline or when vectors are already requested', () =>
+  effectIt.effect('reports a recorded decline at any size without asking again, except for --wait-vectors', () =>
     Effect.gen(function* () {
-      const recorded = recorder(true);
-      const previous = yield* runSymbolVectorGate(
-        decideSymbolVectorGate({
-          request: 'default',
-          symbolCount: LARGE,
-          semantic: {state: 'not-requested', reason: 'vectors-declined'},
-          interactive: true,
-        }),
-        recorded.dependencies,
-      );
-      expect(previous.kind).toBe('previously-declined');
-      expect(recorded.events).toHaveLength(1);
-      expect(recorded.events[0]).toContain(BUILD_SYMBOL_VECTORS_COMMAND);
-      expect(
-        decideSymbolVectorGate({request: 'default', symbolCount: LARGE, semantic: {state: 'ready'}, interactive: true}),
-      ).toEqual({kind: 'already-requested'});
+      const semantic = {state: 'not-requested', reason: 'vectors-declined'};
+      for (const symbolCount of [10, LARGE]) {
+        const result = yield* gate(true, {interactive: true, symbolCount, semantic});
+        expect(result.outcome.kind).toBe('declined');
+        expect(result.events).toEqual([]);
+      }
+      expect((yield* gate(true, {interactive: true, request: 'wait', semantic})).outcome.kind).toBe('unchanged');
     }),
   );
 });

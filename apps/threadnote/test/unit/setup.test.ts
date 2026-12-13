@@ -1259,7 +1259,7 @@ describe('setup graph vectors', () => {
         expect(EffectArray.map(requests, request => request.vectorPolicy)).toEqual(['off']);
         expect(result.output).toContain('900,000 symbols');
         expect(result.output).toContain('estimated disk about');
-        expect(result.output).toContain('Symbol vectors skipped (no interactive terminal)');
+        expect(result.output).toContain('Symbol vectors skipped: no interactive terminal.');
         expect(result.output).toContain('threadnote graph index --wait-vectors');
       }),
     ).pipe(TestClock.withLive, run),

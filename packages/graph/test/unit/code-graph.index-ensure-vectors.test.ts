@@ -11,6 +11,7 @@ import {codeGraphLayout} from '../../src/layout.js';
 import {CodeGraphStore} from '../../src/store.js';
 import type {CodeGraphSnapshot, RepositoryIdentity} from '../../src/types.js';
 import {
+  cancelCodeGraphEmbeddingDemandSql,
   claimCodeGraphEmbeddingDemand,
   clearCodeGraphEmbeddingDemandDeclineSql,
   CODE_GRAPH_VECTORS_DECLINED_REASON,
@@ -102,6 +103,9 @@ effectIt.layer(declineDependencies)(it => {
       expect(declined).toMatchObject({state: 'cancelled', reason: CODE_GRAPH_VECTORS_DECLINED_REASON});
       expect(declined?.snapshotId).toBe(refreshed.id);
       expect(codeGraphEmbeddingDemandDeclined(declined)).toBe(true);
+      // Removing the view keeps the decline, so a restored view keeps it too.
+      yield* write(sql => cancelCodeGraphEmbeddingDemandSql(sql, lane));
+      expect((yield* readLane)?.reason).toBe(CODE_GRAPH_VECTORS_DECLINED_REASON);
       const claimed = yield* write(sql =>
         claimCodeGraphEmbeddingDemand(sql, {
           ...lane,

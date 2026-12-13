@@ -39,22 +39,15 @@ Use `threadnote graph status` or diagnostics for bounded inspection.
 
 ## Symbol vectors in large repositories
 
-Structural indexing is the same for every repository: graph queries work as soon as the snapshot is promoted. After
-promotion, `threadnote setup` and `threadnote graph index` count the symbols. At 100,000 symbols or more they print the
-symbol count, an estimated embedding time and an estimated disk cost (from the selected graph embedding model's
-dimensions), and ask before they build symbol vectors. Both values are estimates.
+Structural indexing does not change: graph queries work when the snapshot is promoted. At 100,000 symbols or more,
+`threadnote setup` and `threadnote graph index` then print the symbol count, an estimated embedding time and an
+estimated disk cost, and ask before they build symbol vectors. Without an interactive terminal (or with `--json`), they
+skip the vectors.
 
-- On an interactive terminal, the answer decides: yes requests the vectors in the background; no skips them.
-- Without a person (stdin or stdout is not a terminal, or `--json`), the command skips the vectors.
-- A skip is recorded for the worktree view in its embedding demand lane (`vectors-declined`). Later promotions,
-  including watcher and query-triggered background refresh, then enqueue no embedding work.
-- `--wait-vectors` builds the vectors without asking and clears the recorded skip. `--no-vectors` skips without asking
-  and records nothing. `--background-vectors` (the refresh child route) keeps the background policy without asking.
-
-When vectors were skipped, `threadnote graph status` says that symbol vectors are absent and Context Brief reports the
-`symbol-vectors-absent` gap. Semantic ranking then uses structural and lexical matches only. Build the vectors later with
-`threadnote graph index --wait-vectors`. Repositories below the threshold keep the previous behavior: graph index embeds
-in the background, and setup builds the structural graph only.
+A skip is recorded for the worktree view, so background refresh does not build the vectors. Graph index and status
+then say that symbol vectors are absent, and Context Brief reports the `symbol-vectors-absent` gap. Run
+`threadnote graph index --wait-vectors` to build them; this also clears the recorded skip. `--no-vectors` skips without
+asking and records nothing. Smaller repositories keep the previous behavior.
 
 ## Memory writes
 

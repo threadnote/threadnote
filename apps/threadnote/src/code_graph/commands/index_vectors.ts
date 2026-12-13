@@ -2,9 +2,12 @@ import {Effect, FileSystem, Option, Path} from 'effect';
 import {codeGraphLayout} from '@threadnote/graph/layout';
 import type {CodeGraphIndexSummary} from '@threadnote/graph/types';
 import {CODE_GRAPH_VECTORS_DECLINED_REASON} from '@threadnote/graph/vector/demand';
-import {applyCodeGraphVectorChoice} from '@threadnote/graph/vector/opt_out';
+import {applyCodeGraphVectorChoice} from '@threadnote/graph/vector/worker';
+import {CODE_GRAPH_ISOLATED_BUILDER_ENV} from '@threadnote/graph/scope/routing';
+import {SystemInfo} from '@threadnote/platform/system';
 import {promptForConfirmation} from '../../cli_ui.js';
 import {
+  BUILD_SYMBOL_VECTORS_COMMAND,
   decideSymbolVectorGate,
   LARGE_REPOSITORY_SYMBOL_THRESHOLD,
   runSymbolVectorGate,
@@ -89,7 +92,7 @@ export const graphEmbeddingModelGap = (
       }).pipe(Effect.orElseSucceed(() => undefined));
 
 /** Dimensions of the selected graph embedding model for the vector cost estimate; undefined when not readable. */
-export const selectedGraphEmbeddingDimensions = (
+const selectedGraphEmbeddingDimensions = (
   config: RuntimeConfig,
 ): Effect.Effect<number | undefined, never, FileSystem.FileSystem | Path.Path> =>
   Effect.gen(function* () {
@@ -131,58 +134,11 @@ export function codeGraphIndexVectorRequest(options: {
   return {vectorRequest, vectorPolicy, deferVectors} as const;
 }
 
-/** Runs the large-repository gate after promotion; --wait-vectors first clears a recorded decline. */
-export const applyCodeGraphIndexVectorGate = Effect.fn('codeGraph.command.indexVectorGate')(function* (
-  config: RuntimeConfig,
-  input: {
-    readonly summary: CodeGraphIndexSummary;
-    readonly vectorRequest: SymbolVectorRequest;
-    readonly interactive: boolean;
-    readonly log: (line: string) => Effect.Effect<void>;
-  },
-) {
-  const {summary} = input;
-  const layout = codeGraphLayout(
-    yield* Path.Path,
-    config.agentContextHome,
-    summary.identity.checkoutId,
-    summary.identity.worktreeId,
-    summary.snapshot.scopeId,
-  );
-  const choose = (choice: 'decline' | 'request' | 'clear') =>
-    applyCodeGraphVectorChoice({threadnoteHome: config.agentContextHome, layout, choice}).pipe(
-      Effect.orElseSucceed(() => false),
-    );
-  // An explicit vector build clears a recorded decline, so background refresh maintains the vectors again.
-  if (input.vectorRequest === 'wait') yield* choose('clear');
-  const decision = decideSymbolVectorGate({
-    request: input.vectorRequest,
-    symbolCount: summary.snapshot.symbolCount,
-    ...(summary.semantic === undefined ? {} : {semantic: summary.semantic}),
-    interactive: input.interactive,
-    dimensions:
-      summary.snapshot.symbolCount >= LARGE_REPOSITORY_SYMBOL_THRESHOLD
-        ? yield* selectedGraphEmbeddingDimensions(config)
-        : undefined,
-  });
-  return yield* runSymbolVectorGate(decision, {
-    ask: question => promptForConfirmation(question, false),
-    choose,
-    log: input.log,
-  });
-});
-
-export const vectorsSkippedByGate = (gate: SymbolVectorGateOutcome) =>
-  gate.kind === 'declined' || gate.kind === 'previously-declined';
-
 /** The semantic state after the gate: an accepted request is queued; a skip is not requested and says why. */
-export function summaryAfterVectorGate(
-  summary: CodeGraphIndexSummary,
-  gate: SymbolVectorGateOutcome,
-): CodeGraphIndexSummary {
+function summaryAfterVectorGate(summary: CodeGraphIndexSummary, gate: SymbolVectorGateOutcome): CodeGraphIndexSummary {
   if (gate.kind === 'accepted' && gate.requested)
     return {...summary, semantic: {state: 'queued', snapshotId: summary.snapshot.id}};
-  if (vectorsSkippedByGate(gate))
+  if (gate.kind === 'declined')
     return {
       ...summary,
       semantic: {state: 'not-requested', snapshotId: summary.snapshot.id, reason: CODE_GRAPH_VECTORS_DECLINED_REASON},
@@ -190,43 +146,72 @@ export function summaryAfterVectorGate(
   return summary;
 }
 
-/** JSON vectors with the gate's reason, estimates and the build command when vectors were skipped. */
-export function vectorsAfterGate(vectors: ReturnType<typeof codeGraphIndexVectors>, gate: SymbolVectorGateOutcome) {
-  if (gate.kind !== 'declined' && gate.kind !== 'previously-declined' && gate.kind !== 'accepted') return vectors;
-  const estimate = {
-    symbolCount: gate.estimate.symbolCount,
-    estimatedSeconds: gate.estimate.estimatedSeconds,
-    estimatedBytes: gate.estimate.estimatedBytes,
-    dimensions: gate.estimate.dimensions,
-  };
-  return gate.kind === 'accepted'
-    ? {...vectors, largeRepository: {...estimate, decision: 'accepted' as const}}
+/** The vectors report with the gate's reason, next step and estimate; the build command appears only here. */
+function vectorsAfterGate(vectors: ReturnType<typeof codeGraphIndexVectors>, gate: SymbolVectorGateOutcome) {
+  if (gate.kind === 'unchanged') return vectors;
+  const {symbolCount, estimatedSeconds, estimatedBytes, dimensions} = gate.estimate;
+  const estimate = {symbolCount, estimatedSeconds, estimatedBytes, dimensions};
+  if (gate.kind === 'declined')
+    return {
+      policy: vectors.policy,
+      state: 'not-requested',
+      reason: CODE_GRAPH_VECTORS_DECLINED_REASON,
+      nextAction: SYMBOL_VECTORS_SKIPPED_NEXT_ACTION,
+      estimate,
+    };
+  return gate.requested
+    ? {...vectors, estimate}
     : {
-        policy: vectors.policy,
-        state: 'not-requested',
-        reason: CODE_GRAPH_VECTORS_DECLINED_REASON,
-        nextAction: SYMBOL_VECTORS_SKIPPED_NEXT_ACTION,
-        largeRepository: {
-          ...estimate,
-          decision: gate.kind === 'previously-declined' ? ('previously-declined' as const) : ('declined' as const),
-          ...(gate.kind === 'declined' ? {asked: gate.asked, persisted: gate.persisted} : {}),
-        },
+        ...vectors,
+        nextAction: `Symbol vectors could not be requested now. Run \`${BUILD_SYMBOL_VECTORS_COMMAND}\` to build them.`,
+        estimate,
       };
 }
 
-/** Gate, semantic state and vectors report of one index run; `printNextAction` is false when the gate printed it. */
+/**
+ * Runs the large-repository gate after promotion and returns the semantic state and vectors report. Only a user's
+ * --wait-vectors clears a recorded decline; an isolated builder child (manager or refresh) never does. The question
+ * is asked only on an interactive terminal outside JSON output.
+ */
 export const codeGraphIndexVectorOutcome = Effect.fn('codeGraph.command.indexVectorOutcome')(function* (
   config: RuntimeConfig,
   input: {
     readonly indexed: CodeGraphIndexSummary;
     readonly vectorRequest: SymbolVectorRequest;
     readonly vectorPolicy: 'wait' | 'background' | 'off';
-    readonly interactive: boolean;
+    readonly json: boolean;
     readonly log: (line: string) => Effect.Effect<void>;
   },
 ) {
-  const gate = yield* applyCodeGraphIndexVectorGate(config, {...input, summary: input.indexed});
-  const summary = summaryAfterVectorGate(input.indexed, gate);
+  const {indexed} = input;
+  const system = yield* SystemInfo;
+  const layout = codeGraphLayout(
+    yield* Path.Path,
+    config.agentContextHome,
+    indexed.identity.checkoutId,
+    indexed.identity.worktreeId,
+    indexed.snapshot.scopeId,
+  );
+  const choose = (choice: 'decline' | 'request' | 'clear') =>
+    applyCodeGraphVectorChoice({threadnoteHome: config.agentContextHome, layout, choice}).pipe(
+      Effect.orElseSucceed(() => false),
+    );
+  if (input.vectorRequest === 'wait' && system.environment()[CODE_GRAPH_ISOLATED_BUILDER_ENV] !== '1')
+    yield* choose('clear');
+  const gate = yield* runSymbolVectorGate(
+    decideSymbolVectorGate({
+      request: input.vectorRequest,
+      symbolCount: indexed.snapshot.symbolCount,
+      ...(indexed.semantic === undefined ? {} : {semantic: indexed.semantic}),
+      interactive: !input.json && system.stdinIsTTY && system.stdoutIsTTY,
+      dimensions:
+        indexed.snapshot.symbolCount >= LARGE_REPOSITORY_SYMBOL_THRESHOLD
+          ? yield* selectedGraphEmbeddingDimensions(config)
+          : undefined,
+    }),
+    {ask: question => promptForConfirmation(question, false), choose, log: input.log},
+  );
+  const summary = summaryAfterVectorGate(indexed, gate);
   const vectors = vectorsAfterGate(
     codeGraphIndexVectors(
       input.vectorPolicy,
@@ -235,7 +220,7 @@ export const codeGraphIndexVectorOutcome = Effect.fn('codeGraph.command.indexVec
     ),
     gate,
   );
-  return {summary, vectors, printNextAction: !vectorsSkippedByGate(gate)};
+  return {summary, vectors};
 });
 
 /** The status line suffix of skipped symbol vectors: they are absent, and how to build them. */

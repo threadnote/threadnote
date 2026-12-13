@@ -346,24 +346,15 @@ export const clearCodeGraphEmbeddingDemandDeclineSql = Effect.fn('codeGraph.clea
   return true;
 });
 
-/**
- * Requests symbol vectors for the view's active snapshot after an explicit acceptance, replacing a declined record.
- * Returns false when the view has no active ready snapshot.
- */
+/** Requests symbol vectors for the view's active snapshot, replacing a decline; false without an active view. */
 export const requestCodeGraphEmbeddingDemandSql = Effect.fn('codeGraph.requestEmbeddingDemandSql')(function* (
   sql: SqlClient.SqlClient,
   lane: CodeGraphEmbeddingDemandLaneIdentity,
 ) {
-  yield* requireDemandSchema(sql, true);
   const target = yield* activeTarget(sql, lane);
   if (target === undefined) return false;
-  const previous = yield* readLane(sql, lane);
-  const next = enqueueCodeGraphEmbeddingDemandLane(previous?.state === 'cancelled' ? undefined : previous, {
-    ...target,
-    worktreeId: lane.worktreeId,
-    scopeId: scopeOf(lane),
-  });
-  if (next !== previous) yield* writeLane(sql, next);
+  yield* clearCodeGraphEmbeddingDemandDeclineSql(sql, lane);
+  yield* enqueueCodeGraphEmbeddingDemandSql(sql, {...lane, ...target});
   return true;
 });
 export const readCodeGraphEmbeddingDemandPage = Effect.fn('codeGraph.readEmbeddingDemandPage')(function* (
@@ -503,8 +494,15 @@ export const cancelCodeGraphEmbeddingDemandSql = Effect.fn('codeGraph.cancelEmbe
 ) {
   if (!(yield* requireDemandSchema(sql, false))) return;
   yield* sql.unsafe(
-    `UPDATE embedding_demand SET state='cancelled', reason='removed', active_json=NULL WHERE worktree_id=? AND scope_id=? AND (? IS NULL OR snapshot_id=?)`,
-    [input.worktreeId, scopeOf(input), input.snapshotId ?? null, input.snapshotId ?? null],
+    // A recorded decline survives removal, so a restored view keeps it.
+    `UPDATE embedding_demand SET state='cancelled', reason=CASE WHEN state='cancelled' AND reason=? THEN reason ELSE 'removed' END, active_json=NULL WHERE worktree_id=? AND scope_id=? AND (? IS NULL OR snapshot_id=?)`,
+    [
+      CODE_GRAPH_VECTORS_DECLINED_REASON,
+      input.worktreeId,
+      scopeOf(input),
+      input.snapshotId ?? null,
+      input.snapshotId ?? null,
+    ],
   );
 });
 

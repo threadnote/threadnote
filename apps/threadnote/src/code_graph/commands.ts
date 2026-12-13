@@ -887,8 +887,6 @@ export const runCodeGraphIndex = Effect.fn('codeGraph.command.index')(function* 
       readonly project?: string;
       /** Setup: structural-only below the large-repository threshold; the vector gate applies above it. */
       readonly structuralBelowVectorThreshold?: boolean;
-      /** Overrides terminal detection for the large-repository vector question. */
-      readonly interactive?: boolean;
     },
 ) {
   const indexer = yield* CodeGraphIndexer;
@@ -909,7 +907,6 @@ export const runCodeGraphIndex = Effect.fn('codeGraph.command.index')(function* 
   }
   // Structure is queryable when it is promoted; by default the embedding continues in a background worker.
   const {vectorRequest, vectorPolicy, deferVectors} = codeGraphIndexVectorRequest(options);
-  const interactive = options.json !== true && (options.interactive ?? (system.stdinIsTTY && system.stdoutIsTTY));
   const withInterruptionReport = withCodeGraphIndexInterruptionReport(options, codeGraphRuntimeReplaced);
   const storageCloseoutInput = {
     checkoutId: identity.checkoutId,
@@ -919,7 +916,7 @@ export const runCodeGraphIndex = Effect.fn('codeGraph.command.index')(function* 
   const vectorOutcome = (
     indexed: Effect.Success<ReturnType<typeof indexer.index>>,
     log: (line: string) => Effect.Effect<void>,
-  ) => codeGraphIndexVectorOutcome(config, {indexed, vectorRequest, vectorPolicy, interactive, log});
+  ) => codeGraphIndexVectorOutcome(config, {indexed, vectorRequest, vectorPolicy, json: options.json === true, log});
   if (options.json) {
     const reportProgress = yield* makeCodeGraphJsonProgressReporter({
       displayName: identity.displayName,
@@ -975,9 +972,9 @@ export const runCodeGraphIndex = Effect.fn('codeGraph.command.index')(function* 
       `${indexed.snapshot.symbolCount} symbol(s), ${indexed.snapshot.edgeCount} relationship(s); ` +
       `${indexed.reusedFiles} file(s) reused.`,
   );
-  const {summary, vectors, printNextAction} = yield* vectorOutcome(indexed, line => Console.log(line));
+  const {summary, vectors} = yield* vectorOutcome(indexed, line => Console.log(line));
   if (summary.semantic !== undefined) yield* Console.log(`Semantic vectors: ${summary.semantic.state}`);
-  if (vectors.nextAction !== undefined && printNextAction) yield* Console.log(vectors.nextAction);
+  if (vectors.nextAction !== undefined) yield* Console.log(vectors.nextAction);
   const storage = yield* closeOutCodeGraphIndexStorage(storageCloseoutInput);
   if (storage.retiredSnapshots > 0 || storage.reclaimedBytes > 0) {
     yield* Console.log(
