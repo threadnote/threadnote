@@ -120,6 +120,28 @@ export const observeCodeGraphQueryScope = Effect.fn('codeGraph.observeQueryScope
   } satisfies CodeGraphQueryScope;
 });
 
+/**
+ * The stale reason for a scope applicability mismatch. Changed source inside an unchanged scope is a commit or worktree
+ * change, not a scope change.
+ */
+export function codeGraphScopeApplicabilityStaleReason(
+  mismatch: string,
+  sameCommit: boolean,
+): 'commit-changed' | 'worktree-changed' | 'extractor-changed' | 'scope-changed' {
+  switch (mismatch) {
+    case 'overlayFingerprint':
+      return 'worktree-changed';
+    case 'inventoryFingerprint':
+    case 'observedCommit':
+      return sameCommit ? 'worktree-changed' : 'commit-changed';
+    case 'extractorSet':
+    case 'policyFingerprint':
+      return 'extractor-changed';
+    default:
+      return 'scope-changed';
+  }
+}
+
 /** Why a scoped snapshot is not current for this selection; undefined means it is current. */
 export const codeGraphQueryScopeStaleReason = Effect.fn('codeGraph.queryScopeStaleReason')(function* (
   selection: CodeGraphQueryScope | CodeGraphReadyScopeReceipt,
@@ -135,12 +157,13 @@ export const codeGraphQueryScopeStaleReason = Effect.fn('codeGraph.queryScopeSta
     identity.worktreeId,
     selection.scope.scopeKey,
   );
-  if (
-    active === undefined ||
-    active.snapshotId !== snapshot.id ||
-    assessCodeGraphScopeApplicability(active, selection.evidence).buildRequired
-  )
-    return 'scope-changed' as const;
+  if (active === undefined || active.snapshotId !== snapshot.id) return 'scope-changed' as const;
+  const applicability = assessCodeGraphScopeApplicability(active, selection.evidence);
+  if (applicability.buildRequired)
+    return codeGraphScopeApplicabilityStaleReason(
+      applicability.reason,
+      active.observedCommit === selection.evidence.observedCommit,
+    );
   if (!(yield* codeGraphSnapshotExtractorSetCurrent(store, layout.databasePath, snapshot, languagePacks)))
     return 'extractor-changed' as const;
   // The persisted admission receipt proves the older snapshot. The new observation

@@ -1103,7 +1103,10 @@ export function makeContextBriefCommand<E, R>(
         'continuation',
         'Navigate only: opaque continuation from a prior navigate answer, for the write-boundary follow-up',
       ),
-      project: optionalString('project', 'Optional memory project scope, at most 256 UTF-8 bytes'),
+      project: optionalString(
+        'project',
+        'Configured project: selects its scoped graph when several match the cwd and limits memory recall to that project; at most 256 UTF-8 bytes',
+      ),
       surface: optionalString('surface', 'Agent catalog surface selector used for compatible procedure admission'),
       task: requiredString('task', 'Engineering task or question, 1-4096 UTF-8 bytes without control characters'),
       workset: optionalString('workset', 'Prepared workset scope, at most 256 UTF-8 bytes, instead of the repository'),
