@@ -33,6 +33,7 @@ import {
   isCorpusPreservationCandidate,
 } from '../../src/memory/context/corpus_changes.js';
 import {validateCorpusDraft} from '../../src/memory/context/corpus_draft.js';
+import {validateCorpusDecision} from '../../src/memory/context/corpus_judgment.js';
 import {
   corpusChangeError,
   corpusPrivateUri,
@@ -803,6 +804,42 @@ effectIt.effect('archives a superseded record and retains the exact active succe
       memoryId: stale.memoryId,
       references: [current.uri],
     });
+  }).pipe(provide),
+);
+
+effectIt.effect('archives an unlinked superseded release handoff without a successor and refuses a linked one', () =>
+  Effect.gen(function* () {
+    const f = yield* fixture();
+    const handoff = {kind: 'handoff', topic: 'release-4-2-gate'} as const;
+    const archiveIn = (record: CorpusRecord) => {
+      const input = f.createInput('health', [record]);
+      const candidate = {...input.case, id: `case-${record.topic}`, category: 'superseded-release-handoff'};
+      const decision = {
+        caseId: candidate.id,
+        evidenceRevision: revision,
+        action: 'archive' as const,
+        support: [],
+        rationale: 'The user approved the archive.',
+      };
+      expect(validateCorpusDecision(candidate, [], decision)).toEqual(decision);
+      expect(validateCorpusDecision({...candidate, category: 'completed-handoff'}, [], decision)).toBeUndefined();
+      return applyCorpusDecision(f.config, {...input, case: candidate, decision});
+    };
+    const unlinked = yield* f.seed('release-4-2-gate', 'An old release gate.', handoff);
+    const archived = yield* archiveIn(unlinked);
+    expect(yield* readCorpusResource(f.config, unlinked.uri)).toBeUndefined();
+    expect(
+      parseMemoryDocument(archived.uris[0], (yield* readCorpusResource(f.config, archived.uris[0]))!)?.metadata,
+    ).toMatchObject({status: 'archived', memoryId: unlinked.memoryId});
+    const linked = yield* f.seed('release-4-3-gate', 'Another old release gate.', {
+      ...handoff,
+      topic: 'release-4-3-gate',
+    });
+    yield* f.seed('current-plan', 'Cites the old gate.', {references: [linked.uri]});
+    expect(yield* Effect.flip(archiveIn(linked))).toMatchObject({
+      message: expect.stringContaining('links to this handoff'),
+    });
+    expect(yield* readCorpusResource(f.config, linked.uri)).toContain('Another old release gate.');
   }).pipe(provide),
 );
 
