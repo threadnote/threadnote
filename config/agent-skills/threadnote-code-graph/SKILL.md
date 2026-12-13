@@ -17,12 +17,17 @@ partial. Examples:
 - `analyze_code_graph({"callerCwd":"/abs/repo","operation":"stats","freshness":"allow-stale"})`
 
 Selectors: `query` -> `query`; `node`/`neighbors` -> `nodeId`; `explain` -> `symbol` or `query`; `path` -> `from` + `to`;
-`impact` normally -> `query`; `contract` -> `symbol`, or `query` with a file path; analysis `community` also needs `communityId`. Fix the same payload when validation names
-a missing key.
+`impact` normally -> `query`; `contract` -> `symbol`, or `query` with a file path; analysis `community` also needs
+`communityId`. Fix the same payload when validation names a missing key.
 
 `query` discovers; `node`/`neighbors` round-trip `cgs_`/`cgr_`; `explain` expands symbols; `path` connects local `cgs_` or
-qualified Workset endpoints; `impact` finds reverse dependencies; `contract` shows call sites with call text and structural covering tests; `topology` summarizes Worksets. `analyze_code_graph`
-supports `stats`, `communities`, `community`, `groups`, `hubs`, `surprises`, `confidence`, and `full`.
+qualified Workset endpoints; `impact` finds reverse dependencies; `contract` shows call sites with call text and
+structural covering tests; `topology` summarizes Worksets. `analyze_code_graph` supports `stats`, `communities`,
+`community`, `groups`, `hubs`, `surprises`, `confidence`, and `full`.
+
+Before you change the signature or behavior of one symbol or file, use `contract` for its direct call sites and
+covering tests; use `impact` for the transitive or changed-file blast radius. `contract` reads only a ready graph;
+prefer `path#symbol`.
 
 Freshness defaults to `current`. `ready` can use stale evidence or refresh. `allow-stale` never indexes.
 A missing graph needs `threadnote graph index` or `analyze_code_graph` with `freshness: "ready"`. Structural queries work when `graph index` returns; embedding runs later.

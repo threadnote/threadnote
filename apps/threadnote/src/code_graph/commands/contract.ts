@@ -11,8 +11,10 @@ import {
   type CodeGraphContractRequest,
   type CodeGraphContractSelector,
 } from '@threadnote/graph/query/contract_evidence';
+import {codeGraphIndexCommand} from '@threadnote/graph/query/render';
 import {selectCompatibleReadyCodeGraphSnapshot} from '@threadnote/graph/query/ready_snapshot';
 import {observeCodeGraphQueryScope} from '@threadnote/graph/query/scope';
+import {codeGraphSnapshotRuntimeStaleReason} from '@threadnote/graph/query/snapshot_runtime';
 import {resolveRepositoryIdentity} from '@threadnote/graph/repository';
 import {CodeGraphStore} from '@threadnote/graph/store';
 import type {RepositoryIdentity} from '@threadnote/graph/types';
@@ -20,39 +22,38 @@ import {SystemInfo} from '@threadnote/platform/system';
 import {writeFinalCliOutput} from '../../effect/cli/output.js';
 import {boolean, optionalPath, optionalString} from '../../effect/cli/flags.js';
 import type {CliRuntimeRunner} from '../../effect/cli_runtime_contract.js';
+import {CodeGraphCommandError} from './error.js';
 
-export interface CodeGraphContractInput {
-  readonly cwd: string;
-  readonly maximumTokens?: number;
-  readonly output?: CodeGraphContractRequest['output'];
-  readonly project?: string;
-  readonly selector: CodeGraphContractSelector;
-  /** Returns a reason to refuse the read, for example a refresh that must finish first. */
-  readonly beforeRead?: (identity: RepositoryIdentity) => Effect.Effect<string | undefined, unknown>;
-}
-
-export type CodeGraphContractRead =
-  {readonly evidence: CodeGraphContractEvidence; readonly text: string} | {readonly unavailable: string};
+type CodeGraphContractRead =
+  | {readonly evidence: CodeGraphContractEvidence; readonly text: string}
+  | {readonly unavailable: string; readonly missingSnapshot?: {readonly indexCommand: string}};
 
 const present = (value: string | undefined) => value !== undefined && EffectString.isNonEmpty(EffectString.trim(value));
 
 /**
  * Read contract evidence from the ready graph of a checkout, in the configured project scope. It reads only a
  * compatible ready snapshot and current source files; it never starts indexing and never needs symbol vectors.
+ * `missingSnapshot` names the index command that builds the graph; each surface adds its own route to it.
  */
 export const readCodeGraphContract = Effect.fn('codeGraph.contract.forCheckout')(function* (
   config: RuntimeConfig,
-  input: CodeGraphContractInput,
+  input: {
+    readonly cwd: string;
+    readonly maximumTokens?: number;
+    readonly output?: CodeGraphContractRequest['output'];
+    readonly project?: string;
+    readonly selector: CodeGraphContractSelector;
+    /** Returns a reason to refuse the read, for example a refresh that must finish first. */
+    readonly beforeRead?: (identity: RepositoryIdentity) => Effect.Effect<string | undefined, unknown>;
+  },
 ) {
   const path = yield* Path.Path;
   const identity = yield* resolveRepositoryIdentity(input.cwd);
-  const projectScope = yield* observeCodeGraphQueryScope(
-    config.agentContextHome,
-    input.cwd,
-    identity,
-    yield* CodeGraphLanguagePackRegistry,
-    {manifestPath: config.manifestPath, ...(input.project === undefined ? {} : {project: input.project})},
-  );
+  const languagePacks = yield* CodeGraphLanguagePackRegistry;
+  const projectScope = yield* observeCodeGraphQueryScope(config.agentContextHome, input.cwd, identity, languagePacks, {
+    manifestPath: config.manifestPath,
+    ...(input.project === undefined ? {} : {project: input.project}),
+  });
   const refused = input.beforeRead === undefined ? undefined : yield* input.beforeRead(identity);
   if (refused !== undefined) return {unavailable: refused} satisfies CodeGraphContractRead;
   const layout = codeGraphLayout(
@@ -63,7 +64,7 @@ export const readCodeGraphContract = Effect.fn('codeGraph.contract.forCheckout')
     projectScope?.scope?.scopeKey,
   );
   const store = yield* CodeGraphStore;
-  const {snapshot} = yield* selectCompatibleReadyCodeGraphSnapshot({
+  const {snapshot, incompatibleSnapshotObserved} = yield* selectCompatibleReadyCodeGraphSnapshot({
     databasePath: layout.databasePath,
     identity,
     projectScope,
@@ -71,14 +72,30 @@ export const readCodeGraphContract = Effect.fn('codeGraph.contract.forCheckout')
   });
   if (snapshot === undefined)
     return {
-      unavailable: `No ready code graph snapshot exists${projectScope === undefined ? '' : ` for project "${projectScope.project.name}"`}. Run \`threadnote graph index --no-vectors\` first.`,
+      unavailable: incompatibleSnapshotObserved
+        ? 'The ready graph has a different project definition or dependency closure. Rebuild the selected project graph.'
+        : `No ready code graph snapshot exists${projectScope === undefined ? '' : ` for project "${projectScope.project.name}"`}.`,
+      missingSnapshot: {indexCommand: `${codeGraphIndexCommand(projectScope?.project.name)} --no-vectors`},
     } satisfies CodeGraphContractRead;
-  const notes =
-    snapshot.commit === identity.headCommit
+  const runtimeStaleReason = yield* codeGraphSnapshotRuntimeStaleReason(
+    store,
+    layout.databasePath,
+    snapshot,
+    languagePacks,
+    projectScope === undefined ? {layout, identity} : undefined,
+  );
+  const notes = [
+    ...(snapshot.commit === identity.headCommit
       ? []
       : [
           `Graph snapshot ${EffectString.slice(0, 12)(snapshot.commit)} is not HEAD ${EffectString.slice(0, 12)(identity.headCommit)}; sites in changed files are marked stale.`,
-        ];
+        ]),
+    ...(runtimeStaleReason === undefined
+      ? []
+      : [
+          `Graph snapshot is stale for this runtime (${runtimeStaleReason}); run \`${codeGraphIndexCommand(projectScope?.project.name)}\` for current evidence.`,
+        ]),
+  ];
   const evidence = yield* readCodeGraphContractEvidence({
     databasePath: layout.databasePath,
     identity,
@@ -94,7 +111,7 @@ export const readCodeGraphContract = Effect.fn('codeGraph.contract.forCheckout')
   return {evidence, text: renderCodeGraphContractEvidence(evidence)} satisfies CodeGraphContractRead;
 });
 
-export const runCodeGraphContract = Effect.fn('codeGraph.command.contract')(function* (
+const runCodeGraphContract = Effect.fn('codeGraph.command.contract')(function* (
   config: RuntimeConfig,
   options: {
     readonly cwd?: string;
@@ -104,11 +121,8 @@ export const runCodeGraphContract = Effect.fn('codeGraph.command.contract')(func
     readonly symbol?: string;
   },
 ) {
-  if (present(options.symbol) === present(options.path)) {
-    const message = 'Contract evidence needs exactly one of --symbol or --path.';
-    yield* writeFinalCliOutput(options.json ? JSON.stringify({unavailable: message}) : message);
-    return;
-  }
+  if (present(options.symbol) === present(options.path))
+    return yield* CodeGraphCommandError.make({message: 'Contract evidence needs exactly one of --symbol or --path.'});
   const system = yield* SystemInfo;
   const cwd = present(options.cwd) ? EffectString.trim(options.cwd ?? '') : system.currentDirectory();
   const read: CodeGraphContractRead = yield* readCodeGraphContract(config, {
@@ -119,10 +133,13 @@ export const runCodeGraphContract = Effect.fn('codeGraph.command.contract')(func
       : {kind: 'symbol', value: options.symbol ?? ''},
     ...(present(options.project) ? {project: EffectString.trim(options.project ?? '')} : {}),
   });
-  if ('unavailable' in read) {
-    yield* writeFinalCliOutput(options.json ? JSON.stringify({unavailable: read.unavailable}) : read.unavailable);
-    return;
-  }
+  if ('unavailable' in read)
+    return yield* CodeGraphCommandError.make({
+      message:
+        read.missingSnapshot === undefined
+          ? read.unavailable
+          : `${read.unavailable} Run \`${read.missingSnapshot.indexCommand}\` first.`,
+    });
   yield* writeFinalCliOutput(options.json ? JSON.stringify(read.evidence) : read.text);
 });
 

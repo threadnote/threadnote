@@ -27,6 +27,24 @@ export function codeGraphEndpointMatches(
     : store.searchSymbols(databasePath, snapshotId, selector.symbol, 20);
 }
 
+/** Prefer exact name, qualified-name or path matches; fuzzy search only supplies candidates. */
+export function exactFirstCodeGraphEndpointMatches(
+  store: Pick<CodeGraphStoreShape, 'findSymbolsByPathAndName' | 'searchSymbols' | 'symbolsByIds'>,
+  databasePath: string,
+  snapshotId: string,
+  selector: CodeGraphEndpointSelector,
+): Effect.Effect<readonly CodeGraphQueryNode[], unknown> {
+  return Effect.gen(function* () {
+    const exactMatches =
+      selector.path === undefined && !isStableCodeGraphNodeId(selector.symbol)
+        ? yield* store.searchSymbols(databasePath, snapshotId, selector.symbol, 20, 'exact-preview')
+        : [];
+    return exactMatches.length > 0
+      ? exactMatches
+      : yield* codeGraphEndpointMatches(store, databasePath, snapshotId, selector);
+  });
+}
+
 /** A neighbors query that is a repository-qualified cgr_ handle selects that node, like a node ID. */
 export function neighborSeedNodeId(nodeId: string | undefined, query: string | undefined): string | undefined {
   const trimmedNodeId = nodeId === undefined ? '' : EffectString.trim(nodeId);

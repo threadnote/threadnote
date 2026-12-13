@@ -41,6 +41,7 @@ import {
   selectStoredSymbols,
   selectEdgePage,
   selectEdgesForNodes,
+  selectHasUnresolvedEdgesToNames,
   selectTraversalEdgesForNodes,
   selectEdgesByIds,
   selectDirectEdgeBetweenNodes,
@@ -127,6 +128,7 @@ type CodeGraphStoreDataMethods = Pick<
   | 'cachedCommittedFileKeys'
   | 'discardInvalidCachedFacts'
   | 'edgesForNodes'
+  | 'hasUnresolvedEdgesToNames'
   | 'diagramAdjacentCandidates'
   | 'diagramAdjacentPage'
   | 'diagramSubjectPage'
@@ -478,6 +480,13 @@ export function makeCodeGraphStoreDataMethods(runtime: CodeGraphStoreRuntime): C
           ),
         ),
         Effect.mapError(cause => storeError('load code graph adjacency', cause)),
+      ),
+    hasUnresolvedEdgesToNames: (databasePath, snapshotId, names, relations) =>
+      prepare(databasePath).pipe(
+        Effect.andThen(
+          useReadOnlyDatabase(databasePath, selectHasUnresolvedEdgesToNames(snapshotId, names, relations)),
+        ),
+        Effect.mapError(cause => storeError('find unresolved code graph edges', cause)),
       ),
     diagramAdjacentCandidates: (databasePath, snapshotId, nodeIds, direction, relations) =>
       useReadOnlyDatabase(

@@ -372,7 +372,8 @@ effectIt.layer(citationPlatformLayer)(it => {
               new TextEncoder().encode(JSON.stringify(long)).byteLength;
             expect(longBytes).toBeLessThanOrEqual(800 * AGENT_RESPONSE_ESTIMATED_BYTES_PER_TOKEN);
             expect(long.selector.value.length).toBeLessThan(300);
-            expect(long.warnings[0]).toBe('Graph snapshot is not HEAD.');
+            expect(long.warnings[0]).toContain('did not match an indexed declaration');
+            expect(long.warnings[1]).toBe('Graph snapshot is not HEAD.');
           }),
         );
       },
@@ -455,6 +456,51 @@ effectIt.layer(citationPlatformLayer)(it => {
               const internal = yield* contract({symbol: 'src/internal.ts#internalHelper'});
               expect(internal.callers.total).toBe(1);
               expect(internal.mayHaveUnresolvedCalls).toBe(false);
+            }),
+        ),
+      60_000,
+    );
+
+    it.effect(
+      'flags an unresolved method call through an unknown receiver that spells the target name',
+      () =>
+        withIndexedFixture(
+          {
+            'src/session.ts': SESSION_TS,
+            'src/callers.ts': CALLERS_TS,
+            'src/proxy.ts':
+              'export function forward(anyValue: any, token: string): string {\n  return anyValue.restoreSession(token);\n}\n',
+          },
+          ({contract}) =>
+            Effect.gen(function* () {
+              const evidence = yield* contract({symbol: 'src/session.ts#restoreSession'});
+              expect(evidence.callers.total).toBe(6);
+              expect(evidence.mayHaveUnresolvedCalls).toBe(true);
+              expect(evidence.unresolvedReasons).toEqual(['unresolved-edge']);
+            }),
+        ),
+      60_000,
+    );
+
+    it.effect(
+      'leads with an ambiguity warning that lists path#symbol candidates for a name declared in two files',
+      () =>
+        withIndexedFixture(
+          {
+            'session.py': SESSION_PY,
+            'legacy/session.py': SESSION_PY,
+          },
+          ({contract}) =>
+            Effect.gen(function* () {
+              const evidence = yield* contract({symbol: 'restore_session'});
+              expect(evidence.targets).toHaveLength(2);
+              expect(evidence.warnings[0]).toContain('matched 2 declarations');
+              expect(evidence.warnings[0]).toContain('legacy/session.py#restore_session');
+              expect(evidence.warnings[0]).toContain('session.py#restore_session');
+              expect(evidence.warnings[0]).toContain('path#symbol');
+              const narrowed = yield* contract({symbol: 'legacy/session.py#restore_session'});
+              expect(narrowed.targets).toHaveLength(1);
+              expect(narrowed.warnings).toEqual([]);
             }),
         ),
       60_000,

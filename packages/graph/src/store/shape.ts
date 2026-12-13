@@ -518,6 +518,13 @@ export interface CodeGraphStoreShape {
     /** Optional relations ranked ahead of the default adjacency priority. */
     preferredRelations?: readonly CodeGraphRelation[],
   ) => Effect.Effect<readonly CodeGraphEdge[], CodeGraphStoreFailure>;
+  /** True when an unresolved edge of one of the relations names one of the simple names in its last segment. */
+  readonly hasUnresolvedEdgesToNames: (
+    databasePath: string,
+    snapshotId: string,
+    names: readonly string[],
+    relations: readonly CodeGraphRelation[],
+  ) => Effect.Effect<boolean, CodeGraphStoreFailure>;
   readonly diagramAdjacentCandidates: (
     databasePath: string,
     snapshotId: string,

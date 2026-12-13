@@ -307,7 +307,7 @@ export function registerCodeGraphTool(
         output: McpInput.literals(['mermaid'], 'Mermaid for a local query. Read parts if supplied.'),
         package: McpInput.string('Exact query package'),
         project: McpInput.string(MCP_CODE_GRAPH_PROJECT_SELECTOR_DESCRIPTION),
-        query: McpInput.string('Query/path/impact target; neighbors seed when nodeId omitted'),
+        query: McpInput.string('Query/path/impact target; contract file; neighbors seed when nodeId omitted'),
         relationTypes: McpInput.literalsOrLiterals(CODE_GRAPH_RELATIONS, 'Neighbors relation filter', {
           maximumItems: CODE_GRAPH_RELATIONS.length,
         }),
@@ -315,7 +315,7 @@ export function registerCodeGraphTool(
           ['dual', 'text', 'agent'],
           'Default local agent; Workset text; dual structure.',
         ),
-        symbol: McpInput.string('Explain symbol/query'),
+        symbol: McpInput.string('Explain/contract symbol or path#symbol'),
         to: McpInput.string('Path target/ID'),
         workset: McpInput.string(),
       },
@@ -377,13 +377,6 @@ export function registerCodeGraphTool(
           'inspect_code_graph requires operation. Example: {"operation":"query","callerCwd":"/workspace/project","query":"exclusive file lock"}',
         );
       }
-      const mermaid = output === 'mermaid';
-      const effectiveRequest = codeGraphMcpRequestDefaults(operation, {
-        budgetTokens,
-        edgeLimit,
-        nodeLimit,
-        workset,
-      });
       if (operation === 'contract') {
         const unsupported = {
           base,
@@ -404,7 +397,7 @@ export function registerCodeGraphTool(
           workset,
         };
         return codeGraphContractMcpResult(config, {
-          budgetTokens: effectiveRequest.budgetTokens,
+          budgetTokens,
           callerCwd: checkedCwd.value,
           executionBudgetMilliseconds: requestExecutionBudget,
           project,
@@ -414,6 +407,13 @@ export function registerCodeGraphTool(
           unsupported: EffectArray.filter(EffectRecord.keys(unsupported), key => unsupported[key] !== undefined),
         });
       }
+      const mermaid = output === 'mermaid';
+      const effectiveRequest = codeGraphMcpRequestDefaults(operation, {
+        budgetTokens,
+        edgeLimit,
+        nodeLimit,
+        workset,
+      });
       const queryTelemetry = makeCodeGraphQueryAnonymousTelemetryReporter({
         requestKind: codeGraphInspectAnonymousTelemetryRequestKind(operation),
         requestScope: Effect2.pipe(workset, effectOptionalString =>

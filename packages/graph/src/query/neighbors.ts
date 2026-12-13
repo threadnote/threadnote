@@ -11,9 +11,8 @@ import type {
 } from '../types.js';
 import {QUERY_TRAVERSAL_TIME_BUDGET_MILLISECONDS} from './path.js';
 import {
-  codeGraphEndpointMatches,
   exactCodeGraphImpactSelectorMatches,
-  isStableCodeGraphNodeId,
+  exactFirstCodeGraphEndpointMatches,
   parseCodeGraphEndpointSelector,
   selectCodeGraphEndpoint,
 } from './selector.js';
@@ -91,13 +90,7 @@ export const resolveNeighborSeed = Effect.fn('codeGraph.resolveNeighborSeed')(fu
       },
     } as const;
   const selector = parseCodeGraphEndpointSelector(selectorText);
-  // Prefer exact name, qualified-name or path matches; fuzzy search only supplies candidates.
-  const exactMatches =
-    selector.path === undefined && !isStableCodeGraphNodeId(selector.symbol)
-      ? yield* store.searchSymbols(databasePath, snapshotId, selector.symbol, 20, 'exact-preview')
-      : [];
-  const matches =
-    exactMatches.length > 0 ? exactMatches : yield* codeGraphEndpointMatches(store, databasePath, snapshotId, selector);
+  const matches = yield* exactFirstCodeGraphEndpointMatches(store, databasePath, snapshotId, selector);
   const selection = selectCodeGraphEndpoint(matches, selector);
   if (selection.node !== undefined) return {kind: 'resolved', nodeId: selection.node.id} as const;
   // List the exact-name candidates when there are several; otherwise the ranked matches.

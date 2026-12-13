@@ -1,5 +1,5 @@
 import {Array as EffectArray} from 'effect';
-import {type CodeGraphProvenance} from '../../types.js';
+import {type CodeGraphProvenance, type CodeGraphRelation} from '../../types.js';
 import {type CodeGraphSqlQueryStatement} from '../visualization_sql.js';
 import {edgePriorityOrder, effectiveAdjacentEdgesCte} from './core.js';
 
@@ -59,5 +59,59 @@ export function codeGraphEdgesByIdsQueryStatement(
           SELECT 1 FROM snapshot_edge_deletions AS deletions
           WHERE deletions.snapshot_id = ? AND deletions.edge_id = base_edges.id
         )`,
+  };
+}
+
+const UNRESOLVED_NAME_LIMIT = 200;
+
+/**
+ * Whether an unresolved edge of one relation names one of the simple names: its whole target name or the last
+ * `.`- or `:`-separated segment, so that `obj.restore` and `Type::restore` match `restore`.
+ */
+export function codeGraphUnresolvedEdgesToNamesQueryStatement(
+  snapshotId: string,
+  baseSnapshotId: string | undefined,
+  names: readonly string[],
+  relations: readonly CodeGraphRelation[],
+): CodeGraphSqlQueryStatement {
+  const nameList = [...new Set(names)].slice(0, UNRESOLVED_NAME_LIMIT);
+  const relationList = [...new Set(relations)];
+  const placeholders = (values: readonly string[]) =>
+    EffectArray.join(
+      EffectArray.map(values, () => '?'),
+      ', ',
+    );
+  const filter = (alias: string) => {
+    const dotted = `replace(${alias}.target_name, ':', '.')`;
+    return `${alias}.target_id IS NULL
+        AND ${alias}.relation IN (${placeholders(relationList)})
+        AND substr(${dotted}, length(rtrim(${dotted}, replace(${dotted}, '.', ''))) + 1) IN (${placeholders(nameList)})`;
+  };
+  return {
+    parameters: [
+      snapshotId,
+      ...relationList,
+      ...nameList,
+      baseSnapshotId ?? '',
+      ...relationList,
+      ...nameList,
+      snapshotId,
+      snapshotId,
+    ],
+    text: `SELECT EXISTS (
+        SELECT 1 FROM edges AS current_edges
+        WHERE current_edges.snapshot_id = ? AND ${filter('current_edges')}
+      ) OR EXISTS (
+        SELECT 1 FROM edges AS base_edges
+        WHERE base_edges.snapshot_id = ? AND ${filter('base_edges')}
+          AND NOT EXISTS (
+            SELECT 1 FROM edges AS overrides
+            WHERE overrides.snapshot_id = ? AND overrides.id = base_edges.id
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM snapshot_edge_deletions AS deletions
+            WHERE deletions.snapshot_id = ? AND deletions.edge_id = base_edges.id
+          )
+      ) AS found`,
   };
 }

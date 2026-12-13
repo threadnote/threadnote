@@ -7,7 +7,7 @@ import {CodeGraphWatcher} from '@threadnote/graph/watcher';
 import {readCodeGraphContract} from '../../../code_graph/commands/contract.js';
 import {MCP_CODE_GRAPH_MINIMUM_ESTIMATED_TOKENS} from '../../code_graph_projection.js';
 import {argumentError, mcpErrorResult} from '../common.js';
-import {codeGraphRefreshBlocksReadyInspection} from './ready_read.js';
+import {codeGraphRefreshNeedsReconnect} from './ready_read.js';
 
 const trimmed = (value: string | undefined) => (value === undefined ? '' : EffectString.trim(value));
 
@@ -41,6 +41,8 @@ export function codeGraphContractMcpResult(
     return Effect.succeed(
       argumentError('inspect_code_graph operation=contract requires symbol, or query with a repository file path.'),
     );
+  if (symbol !== '' && query !== '')
+    return Effect.succeed(argumentError('inspect_code_graph operation=contract uses symbol or query, not both.'));
   if (
     input.budgetTokens !== undefined &&
     (input.budgetTokens < MCP_CODE_GRAPH_MINIMUM_ESTIMATED_TOKENS ||
@@ -75,17 +77,25 @@ export function codeGraphContractMcpResult(
           })
           .pipe(
             Effect.map(status =>
-              codeGraphRefreshBlocksReadyInspection(
-                {readySnapshot: true, stale: false},
-                Option.getOrUndefined(status),
-                true,
-              )
+              codeGraphRefreshNeedsReconnect(Option.getOrUndefined(status))
                 ? 'The code graph refresh needs the Threadnote runtime to reconnect before contract evidence can be read. Restart the MCP client, then retry.'
                 : undefined,
             ),
           ),
     });
-    if ('unavailable' in read) return {content: [{type: 'text' as const, text: read.unavailable}]};
+    if ('unavailable' in read)
+      return {
+        content: [
+          {
+            type: 'text' as const,
+            text:
+              read.missingSnapshot === undefined
+                ? read.unavailable
+                : `${read.unavailable} Run inspect_code_graph with operation=query to build or refresh the graph, then retry. CLI: \`${read.missingSnapshot.indexCommand}\`.`,
+          },
+        ],
+        isError: true,
+      };
     if (output === 'json') return {content: [{type: 'text' as const, text: JSON.stringify(read.evidence)}]};
     if (output === 'text-and-json')
       return {content: [{type: 'text' as const, text: read.text}], structuredContent: {...read.evidence}};

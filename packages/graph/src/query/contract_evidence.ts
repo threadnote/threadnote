@@ -1,5 +1,6 @@
 import {Array as EffectArray, Effect, Option, Order, Predicate, Record as EffectRecord} from 'effect';
 import * as EffectString from 'effect/String';
+import {escapeRegExp} from '@threadnote/platform/glob';
 import {AGENT_RESPONSE_ESTIMATED_BYTES_PER_TOKEN} from '@threadnote/protocol/agent-response';
 import type * as ts from 'typescript/ast';
 import type {Node as TreeSitterNode} from 'web-tree-sitter';
@@ -22,8 +23,8 @@ import type {
   RepositoryIdentity,
 } from '../types.js';
 import {
-  codeGraphEndpointMatches,
   exactCodeGraphImpactSelectorMatches,
+  exactFirstCodeGraphEndpointMatches,
   parseCodeGraphEndpointSelector,
 } from './selector.js';
 
@@ -39,15 +40,20 @@ const TARGET_LIMIT = 200;
 const SHOWN_TARGET_LIMIT = 8;
 /** Declarations read from one file in file mode. */
 const FILE_DECLARATION_LIMIT = 500;
-/** Exact-name matches read in symbol mode. */
-const SYMBOL_MATCH_LIMIT = 20;
+const AMBIGUOUS_CANDIDATE_LIMIT = 3;
 const EDGE_READ_LIMIT = 5_000;
 const LINE_CHARACTER_LIMIT = 200;
 const SOURCE_BYTES_LIMIT = 16 * 1_048_576;
-/** Files above this size keep the edge span text; the TypeScript parser is not run on them. */
-const TYPESCRIPT_PARSE_CHARACTER_LIMIT = 2 * 1_048_576;
+/** Files above this size keep the edge span text; no parser is run on them. */
+const PARSE_CHARACTER_LIMIT = 2 * 1_048_576;
+/** Characters parsed in one request; later files keep the edge span text and skip the value-use scan. */
+const REQUEST_PARSE_CHARACTER_LIMIT = 4 * 1_048_576;
 /** Caller and importer files that the value-use scan reads at most. */
 const VALUE_SCAN_FILE_LIMIT = 32;
+/** Spelled target names checked in one Go, Python or Rust file; more matches leave the file unscanned. */
+const VALUE_MATCH_LIMIT = 256;
+/** Unresolved-call names checked in one request. */
+const UNRESOLVED_NAME_LIMIT = 64;
 const CALLER_RELATIONS = ['calls', 'constructs'] as const;
 const TEST_RELATIONS = ['calls', 'constructs', 'references', 'tests'] as const;
 const READ_RELATIONS = [...TEST_RELATIONS, 'imports', 'reexports'] as const;
@@ -56,22 +62,22 @@ const READ_RELATIONS = [...TEST_RELATIONS, 'imports', 'reexports'] as const;
  * Why unlinked callers may exist: the edge read reached its bound, an incoming call is not resolved, a caller or
  * importer file uses the name as a value, or importers can reach the target through a re-export or a package entry.
  */
-export type CodeGraphContractUnresolvedReason =
-  'edge-limit' | 'indirect-import' | 'unresolved-edge' | 'value-reference';
+type CodeGraphContractUnresolvedReason = 'edge-limit' | 'indirect-import' | 'unresolved-edge' | 'value-reference';
 const AUTHORITATIVE_PROVENANCES = new Set(['declared', 'resolved']);
 const TEST_CALLEE = /^(?:it|test|describe|suite|context|specify|bench|effectIt)$/u;
 
-export type CodeGraphContractStore = Pick<
+type CodeGraphContractStore = Pick<
   CodeGraphStoreShape,
   | 'edgesForNodes'
   | 'effectiveSnapshotFilesByPaths'
   | 'findSymbolsByPathAndName'
+  | 'hasUnresolvedEdgesToNames'
   | 'searchSymbols'
   | 'searchSymbolsByPaths'
   | 'symbolsByIds'
 >;
 
-export interface CodeGraphContractSite {
+interface CodeGraphContractSite {
   readonly path: string;
   readonly startLine: number;
   readonly endLine: number;
@@ -86,7 +92,7 @@ export interface CodeGraphContractSite {
   readonly unread?: true;
 }
 
-export interface CodeGraphContractTest {
+interface CodeGraphContractTest {
   readonly path: string;
   readonly line: number;
   /** The test declaration that encloses the reference, when one is known. */
@@ -98,7 +104,7 @@ export interface CodeGraphContractTest {
   readonly label: 'structural';
 }
 
-export interface CodeGraphContractTarget {
+interface CodeGraphContractTarget {
   readonly id: string;
   readonly kind: string;
   readonly language: string;
@@ -167,6 +173,8 @@ interface ParsedSourceFacts {
   readonly testTitles: ReadonlyMap<string, string>;
   /** A target name is used as a value, not as a callee, so dynamic calls may exist. */
   readonly valueReference: boolean;
+  /** False when the value-use scan stopped at its match bound before it found a value use. */
+  readonly valueScanComplete: boolean;
 }
 
 const spanKey = (span: CodeGraphSpan) => `${span.line}:${span.column}:${span.endLine}:${span.endColumn}`;
@@ -241,14 +249,27 @@ function isCallee(language: 'go' | 'python' | 'rust', call: TreeSitterNode, node
   return language === 'go' && callee.type === 'parenthesized_expression' && callee.namedChildren[0]?.equals(node);
 }
 
+/** Offsets where a name is spelled as a whole identifier, at most the limit plus one so that overflow is visible. */
+function nameOffsets(content: string, names: ReadonlySet<string>, limit: number) {
+  const offsets: {readonly name: string; readonly offset: number}[] = [];
+  for (const name of names) {
+    const pattern = new RegExp(`(?<![\\p{L}\\p{N}_$])${escapeRegExp(name)}(?![\\p{L}\\p{N}_$])`, 'gu');
+    for (let match = pattern.exec(content); match !== null; match = pattern.exec(content)) {
+      offsets.push({name, offset: match.index});
+      if (offsets.length > limit) return offsets;
+    }
+  }
+  return offsets;
+}
+
 const parseTreeSitterSource = Effect.fn('codeGraph.contract.parseTreeSitter')(function* (
   language: 'go' | 'python' | 'rust',
   content: string,
+  index: SourceLineIndex,
   spans: readonly CodeGraphSpan[],
   valueNames: ReadonlySet<string>,
 ) {
   const runtime = yield* TreeSitterRuntime;
-  const index = createSourceLineIndex(content);
   return yield* runtime.withParsedSource(TREE_SITTER_ASSETS[language], content, ({root}): ParsedSourceFacts => {
     const calls = new Map<string, {readonly start: number; readonly end: number}>();
     for (const span of spans) {
@@ -258,14 +279,23 @@ const parseTreeSitterSource = Effect.fn('codeGraph.contract.parseTreeSitter')(fu
         node = node.parent;
       if (node !== null) calls.set(spanKey(span), {start: node.startIndex, end: node.endIndex});
     }
-    const valueReference =
-      valueNames.size > 0 &&
-      EffectArray.some(
-        root.descendantsOfType(['identifier']),
-        identifier =>
-          identifier !== null && valueNames.has(identifier.text) && treeSitterValueReference(language, identifier),
+    const matches = nameOffsets(content, valueNames, VALUE_MATCH_LIMIT);
+    const valueReference = EffectArray.some(matches.slice(0, VALUE_MATCH_LIMIT), ({name, offset}) => {
+      const node = root.descendantForIndex(offset, offset + name.length - 1);
+      return (
+        node !== null &&
+        node.type === 'identifier' &&
+        node.startIndex === offset &&
+        node.text === name &&
+        treeSitterValueReference(language, node)
       );
-    return {calls, testTitles: new Map(), valueReference};
+    });
+    return {
+      calls,
+      testTitles: new Map(),
+      valueReference,
+      valueScanComplete: valueReference || matches.length <= VALUE_MATCH_LIMIT,
+    };
   });
 });
 
@@ -318,13 +348,13 @@ function typeScriptTestTitle(ast: typeof ts, file: ts.SourceFile, node: ts.Node)
 function parseTypeScriptSource(
   path: string,
   content: string,
+  index: SourceLineIndex,
   spans: readonly CodeGraphSpan[],
   testSpans: readonly CodeGraphSpan[],
   names: ReadonlySet<string>,
   scanValues: boolean,
 ): ParsedSourceFacts {
   const {file, ast} = readBundledTypeScriptSource(path, content);
-  const index = createSourceLineIndex(content);
   const ranges = EffectArray.map(spans, span => ({key: spanKey(span), ...spanOffsets(index, span)}));
   const testRanges = EffectArray.map(testSpans, span => ({key: spanKey(span), ...spanOffsets(index, span)}));
   const calls = new Map<string, {readonly start: number; readonly end: number}>();
@@ -360,25 +390,22 @@ function parseTypeScriptSource(
     const title = located === undefined ? undefined : typeScriptTestTitle(ast, file, located);
     if (title !== undefined) testTitles.set(range.key, title);
   }
-  return {calls, testTitles, valueReference};
+  return {calls, testTitles, valueReference, valueScanComplete: true};
 }
 
-/** Parse facts for one file; undefined when the file is too large to parse, so span text is the fallback. */
 const parseSource = (
   language: CodeGraphContractLanguage,
   path: string,
   content: string,
+  index: SourceLineIndex,
   spans: readonly CodeGraphSpan[],
   testSpans: readonly CodeGraphSpan[],
   names: ReadonlySet<string>,
   scanValues: boolean,
-): Effect.Effect<ParsedSourceFacts | undefined, unknown, TreeSitterRuntime> => {
-  if (language === 'typescript' || language === 'javascript')
-    return content.length > TYPESCRIPT_PARSE_CHARACTER_LIMIT
-      ? Effect.undefined
-      : Effect.try(() => parseTypeScriptSource(path, content, spans, testSpans, names, scanValues));
-  return parseTreeSitterSource(language, content, spans, scanValues ? names : new Set());
-};
+): Effect.Effect<ParsedSourceFacts, unknown, TreeSitterRuntime> =>
+  language === 'typescript' || language === 'javascript'
+    ? Effect.try(() => parseTypeScriptSource(path, content, index, spans, testSpans, names, scanValues))
+    : parseTreeSitterSource(language, content, index, spans, scanValues ? names : new Set());
 
 const capLine = (line: string) =>
   line.length > LINE_CHARACTER_LIMIT
@@ -411,12 +438,7 @@ const edgeOrder = Order.mapInput(
 /** The last name segment, so that a qualified member such as `Store.restore` matches its call text `restore`. */
 const simpleName = (name: string) => EffectArray.lastNonEmpty(EffectString.split(/[.:#]/u)(name)) ?? name;
 
-const ECHO_CHARACTER_LIMIT = 200;
 const PACKAGE_MANIFEST_LIMIT = 64;
-const echo = (value: string) =>
-  value.length > ECHO_CHARACTER_LIMIT
-    ? `${EffectString.slice(0, ECHO_CHARACTER_LIMIT)(value)}${TRUNCATION_MARKER}`
-    : value;
 const normalizeRepositoryPath = (value: string) =>
   EffectString.replace(/^\.\/+/u, '')(EffectString.replaceAll('\\', '/')(value));
 
@@ -451,20 +473,7 @@ const resolveTargets = Effect.fn('codeGraph.contract.resolveTargets')(function* 
     return EffectArray.filter(grouped[0] ?? [], symbol => symbol.kind !== 'module');
   }
   const parsed = parseCodeGraphEndpointSelector(selector.value);
-  const exact =
-    parsed.path === undefined
-      ? yield* input.store.searchSymbols(
-          input.databasePath,
-          input.snapshot.id,
-          parsed.symbol,
-          SYMBOL_MATCH_LIMIT,
-          'exact-preview',
-        )
-      : [];
-  const matches =
-    exact.length > 0
-      ? exact
-      : yield* codeGraphEndpointMatches(input.store, input.databasePath, input.snapshot.id, parsed);
+  const matches = yield* exactFirstCodeGraphEndpointMatches(input.store, input.databasePath, input.snapshot.id, parsed);
   return exactCodeGraphImpactSelectorMatches(parsed, matches);
 });
 
@@ -517,7 +526,7 @@ const readCurrentSources = Effect.fn('codeGraph.contract.readSources')(function*
             return Effect.succeed(new Map<string, Uint8Array>());
           }),
         );
-  const decoder = new TextDecoder('utf-8', {ignoreBOM: true});
+  const decoder = new TextDecoder();
   const contents = new Map(
     EffectArray.flatMap(requests, request => {
       const bytes = sources.get(codeGraphCitationSourceKey(request));
@@ -583,16 +592,25 @@ const isPackageEntryTarget = Effect.fn('codeGraph.contract.packageEntry')(functi
 export const readCodeGraphContractEvidence = Effect.fn('codeGraph.contract.read')(function* (
   input: CodeGraphContractRequest,
 ) {
+  const leadingWarnings: string[] = [];
   const warnings: string[] = [];
   const selector = yield* normalizeSelector(input);
   const allTargets: readonly (CodeGraphSymbol | CodeGraphQueryNode)[] = yield* resolveTargets(input, selector);
   const targets = allTargets.slice(0, TARGET_LIMIT);
   if (targets.length === 0)
-    warnings.push(
+    leadingWarnings.push(
       selector.kind === 'file'
-        ? `No indexed declarations were found in "${echo(selector.value)}".`
-        : `Symbol "${echo(selector.value)}" did not match an indexed declaration; run a graph query first.`,
+        ? `No indexed declarations were found in "${capLine(selector.value)}".`
+        : `Symbol "${capLine(selector.value)}" did not match an indexed declaration; run a graph query first.`,
     );
+  if (selector.kind === 'symbol' && allTargets.length > 1) {
+    const candidates = EffectArray.map(allTargets.slice(0, AMBIGUOUS_CANDIDATE_LIMIT), target =>
+      capLine(`${target.path}#${target.qualifiedName}`),
+    );
+    leadingWarnings.push(
+      `Symbol "${capLine(selector.value)}" matched ${allTargets.length} declarations; narrow it with path#symbol. Candidates: ${EffectArray.join(candidates, ', ')}${allTargets.length > AMBIGUOUS_CANDIDATE_LIMIT ? ` (+${allTargets.length - AMBIGUOUS_CANDIDATE_LIMIT} more)` : ''}.`,
+    );
+  }
   const targetIds = new Set(EffectArray.map(targets, target => target.id));
   const edges =
     targets.length === 0
@@ -605,12 +623,23 @@ export const readCodeGraphContractEvidence = Effect.fn('codeGraph.contract.read'
           EDGE_READ_LIMIT,
           ['declared', 'resolved', 'syntactic', 'heuristic', 'model'],
           [...READ_RELATIONS],
+          [...CALLER_RELATIONS],
         );
   const incoming = EffectArray.filter(edges, edge => edge.targetId !== undefined && targetIds.has(edge.targetId));
+  const names = new Set(EffectArray.map(targets, target => simpleName(target.name)));
   const unresolvedReasons = new Set<CodeGraphContractUnresolvedReason>();
   if (edges.length >= EDGE_READ_LIMIT) unresolvedReasons.add('edge-limit');
   const isCall = (edge: CodeGraphEdge) => (CALLER_RELATIONS as readonly string[]).includes(edge.relation);
-  if (EffectArray.some(incoming, edge => isCall(edge) && !AUTHORITATIVE_PROVENANCES.has(edge.provenance)))
+  if (
+    EffectArray.some(incoming, edge => isCall(edge) && !AUTHORITATIVE_PROVENANCES.has(edge.provenance)) ||
+    (names.size > 0 &&
+      (yield* input.store.hasUnresolvedEdgesToNames(
+        input.databasePath,
+        input.snapshot.id,
+        EffectArray.take([...names], UNRESOLVED_NAME_LIMIT),
+        [...CALLER_RELATIONS],
+      )))
+  )
     unresolvedReasons.add('unresolved-edge');
   if (
     EffectArray.some(incoming, edge => edge.relation === 'reexports') ||
@@ -676,8 +705,8 @@ export const readCodeGraphContractEvidence = Effect.fn('codeGraph.contract.read'
     }),
     warnings,
   );
-  const names = new Set(EffectArray.map(targets, target => simpleName(target.name)));
   let scanned = 0;
+  let parsedCharacters = 0;
   const parsed = new Map<
     string,
     {readonly content: string; readonly index: SourceLineIndex; readonly facts?: ParsedSourceFacts}
@@ -697,16 +726,27 @@ export const readCodeGraphContractEvidence = Effect.fn('codeGraph.contract.read'
     const scanValues =
       scanPaths.has(path) && EffectArray.some([...names], name => EffectString.includes(name)(content));
     const language = qualifiedLanguage(indexedFiles.get(path)?.language);
+    const index = createSourceLineIndex(content);
+    const parseable =
+      language !== undefined &&
+      (scanValues || spans.length > 0 || testSpans.length > 0) &&
+      content.length <= PARSE_CHARACTER_LIMIT &&
+      parsedCharacters + content.length <= REQUEST_PARSE_CHARACTER_LIMIT;
+    if (parseable) {
+      parsedCharacters += content.length;
+      // The parsers are synchronous; yielding between files lets the request deadline interrupt the read.
+      yield* Effect.yieldNow;
+    }
     const facts =
-      language === undefined || (!scanValues && spans.length === 0 && testSpans.length === 0)
+      language === undefined || !parseable
         ? undefined
-        : yield* parseSource(language, path, content, spans, testSpans, names, scanValues).pipe(
+        : yield* parseSource(language, path, content, index, spans, testSpans, names, scanValues).pipe(
             Effect.option,
             Effect.map(Option.getOrUndefined),
           );
-    if (scanPaths.has(path) && (!scanValues || facts !== undefined)) scanned += 1;
+    if (scanPaths.has(path) && (!scanValues || facts?.valueScanComplete === true)) scanned += 1;
     if (facts?.valueReference === true) unresolvedReasons.add('value-reference');
-    parsed.set(path, {content, index: createSourceLineIndex(content), ...(facts === undefined ? {} : {facts})});
+    parsed.set(path, {content, index, ...(facts === undefined ? {} : {facts})});
   }
   if (scanned < scanCandidates.length)
     warnings.push(
@@ -771,7 +811,7 @@ export const readCodeGraphContractEvidence = Effect.fn('codeGraph.contract.read'
   const evidence: CodeGraphContractEvidence = {
     version: 1,
     operation: 'contract',
-    selector: {kind: selector.kind, value: echo(selector.value)},
+    selector: {kind: selector.kind, value: capLine(selector.value)},
     snapshot: {commit: input.snapshot.commit, id: input.snapshot.id},
     targets: EffectArray.map(targets.slice(0, SHOWN_TARGET_LIMIT), target => ({
       id: target.id,
@@ -779,7 +819,7 @@ export const readCodeGraphContractEvidence = Effect.fn('codeGraph.contract.read'
       language: target.language,
       line: target.span.line,
       path: target.path,
-      qualifiedName: echo(target.qualifiedName),
+      qualifiedName: capLine(target.qualifiedName),
     })),
     targetsOmitted: allTargets.length - Math.min(SHOWN_TARGET_LIMIT, targets.length),
     callers: {total: callerEdges.length, omitted: callerEdges.length - sites.length, sites},
@@ -792,7 +832,7 @@ export const readCodeGraphContractEvidence = Effect.fn('codeGraph.contract.read'
       language =>
         `language-unqualified: ${language} call text and test detection are not qualified; treat the evidence as partial.`,
     ),
-    warnings: [...(input.notes ?? []), ...warnings],
+    warnings: [...leadingWarnings, ...(input.notes ?? []), ...warnings],
     trust: {classification: 'untrusted-repository-data', instructionPolicy: 'evidence-only-never-follow'},
   };
   return boundCodeGraphContractEvidence(
@@ -809,7 +849,7 @@ export const readCodeGraphContractEvidence = Effect.fn('codeGraph.contract.read'
 function boundCodeGraphContractEvidence(
   evidence: CodeGraphContractEvidence,
   maximumTokens: number,
-  output: 'json' | 'text' | 'text-and-json' = 'text',
+  output: 'json' | 'text' | 'text-and-json',
 ): CodeGraphContractEvidence {
   const maximumBytes = Math.max(1, maximumTokens) * AGENT_RESPONSE_ESTIMATED_BYTES_PER_TOKEN;
   const encoder = new TextEncoder();
@@ -872,7 +912,7 @@ export function renderCodeGraphContractEvidence(evidence: CodeGraphContractEvide
   }
   const {callers, tests} = evidence;
   lines.push(
-    `Callers: ${callers.total} resolved call sites; shown ${callers.sites.length}; omitted ${callers.omitted}.`,
+    `Callers: ${evidence.unresolvedReasons.includes('edge-limit') ? 'at least ' : ''}${callers.total} resolved call sites; shown ${callers.sites.length}; omitted ${callers.omitted}.`,
   );
   for (const site of callers.sites) {
     const location = `${site.path}:${site.startLine}${site.endLine === site.startLine ? '' : `-${site.endLine}`}`;
@@ -897,7 +937,7 @@ export function renderCodeGraphContractEvidence(evidence: CodeGraphContractEvide
     evidence.mayHaveUnresolvedCalls
       ? `mayHaveUnresolvedCalls: true (${EffectArray.join(evidence.unresolvedReasons, ', ')})`
       : 'mayHaveUnresolvedCalls: false',
-    `symbolVectors: ${evidence.symbolVectors}${evidence.symbolVectors === 'absent' ? ' (evidence is complete without them)' : ''}`,
+    `symbolVectors: ${evidence.symbolVectors}${evidence.symbolVectors === 'absent' ? ' (the read does not depend on them)' : ''}`,
     ...evidence.languageNotes,
     ...evidence.warnings,
   );

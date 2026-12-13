@@ -12,7 +12,9 @@ function signature, a constructor, or a file that other code calls.
 - CLI: `threadnote graph contract --symbol <symbol>` or `--path <file>`, with optional `--cwd`, `--project` and
   `--json`.
 
-The operation reads a compatible ready graph. It does not start indexing and does not use symbol vectors.
+The operation reads a compatible ready graph. It does not start indexing and does not use symbol vectors. If no
+compatible ready graph exists, the MCP result is an error and the CLI exits with a non-zero code. Give one selector:
+MCP rejects `symbol` with `query`, and the CLI rejects `--symbol` with `--path` or neither.
 
 ## What it returns
 
@@ -23,19 +25,26 @@ The operation reads a compatible ready graph. It does not start indexing and doe
   known, and the line text.
 - **Totals**: the total and the omitted count of call sites and test sites.
 - **mayHaveUnresolvedCalls**: true when callers that the graph did not link may exist. The reasons are:
-  - `unresolved-edge`: an incoming call is syntactic or heuristic, not resolved.
+  - `unresolved-edge`: an incoming call is syntactic or heuristic, not resolved, or an unresolved call in the
+    snapshot names a target. The second case covers a method call through an unknown receiver, for example
+    `anyValue.restoreSession(x)`: the graph matches the last segment of the callee name with the simple name of a
+    target.
   - `value-reference`: a file that calls, imports or declares a target uses the name as a value, so a dynamic call is
     possible.
   - `indirect-import`: a module re-exports the target, or a package manifest lists the target file as its main entry or
     an `exports` target. Importers through the package name may not be linked.
-  - `edge-limit`: the relationship read reached its bound.
-- **symbolVectors**: `absent` when the graph has no symbol vectors. The evidence is complete without them.
+  - `edge-limit`: the relationship read reached its bound. Call edges are read first, and the caller total shows as
+    `at least N`.
+- **symbolVectors**: `absent` when the graph has no symbol vectors. The read does not depend on them.
+- **Warnings**: a symbol that matches no declaration, or more than one, gives the first warning. An ambiguous symbol
+  lists up to 3 candidates as `path#symbol`; narrow the selector to one of them.
 
 ## Limits
 
 - At most 12 call sites and 8 test sites, within the token cap for text and structured output together. A call shows
   at most 6 lines; longer text ends with `…[truncated]`.
-- The value-use scan reads at most 32 files. A warning gives the count when it reads fewer.
+- The value-use scan reads at most 32 files. A warning gives the count when it reads fewer. In a Go, Python or Rust
+  file the scan checks at most 256 spellings of a target name; a file with more is counted as not scanned.
 - Callers through a workspace package subpath import can be missing, because the graph does not link them yet
   (threadnote/threadnote#1503).
 
@@ -48,7 +57,9 @@ the file again and takes the smallest call or `new` expression that encloses the
 
 - A changed or missing file is marked `stale`. Old text is never shown as current text.
 - A file past the 16 MiB read limit is marked `unread`.
-- A TypeScript or JavaScript file larger than 2 MiB is not parsed; the site shows the span text.
+- A file larger than 2 MiB is not parsed, in every qualified language. One request parses at most 4 MiB in total.
+  A site in a file that is not parsed shows the span text. The value-use scan skips that file and counts it in its
+  warning.
 
 ## Covering tests are structural
 
