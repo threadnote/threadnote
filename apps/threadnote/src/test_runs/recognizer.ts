@@ -10,9 +10,9 @@
  *   Pipes, `||`, background jobs, subshells, command substitution, heredocs and unresolved variables yield no
  *   recognition.
  * - A name or selection filter yields no recognition, because a record cannot say that only part of a target ran.
- * - Flags match by normalized name, so `--name=value`, attached short values, kebab-case aliases and Go's `--name` and
- *   `-test.name` spellings are filters too.
- * - An unknown flag counts as narrowing the run. A word after it may be its value, so that word is dropped.
+ * - Flags match by normalized name, so `--name=value`, kebab-case aliases and Go's `--name` and `-test.name` spellings
+ *   are filters too. Outside Go, a single-dash group such as `-vk` is read letter by letter, getopt-style.
+ * - An unknown flag or short letter yields no recognition, because it may be a filter.
  * - Every stored target must consist of conservative path, pattern, pytest node or Bazel label characters, or the run
  *   yields no recognition.
  * - A run is whole-suite only from the worktree root, without targets or scope-changing flags.
@@ -96,18 +96,15 @@ interface RecognizedInvocation {
   readonly runner: TestRunner;
   /** Raw positional target candidates in command order. */
   readonly words: readonly Word[];
-  /** A name or selection filter ran only part of the selected targets. */
-  readonly filtered: boolean;
   /**
-   * An unknown flag, an extra script argument or a flag that changed the root, configuration, project or package may
-   * have narrowed the run, so no target-free run is the whole suite.
+   * An extra script argument or a flag that changed the root, configuration, project or package may have narrowed the
+   * run, so no target-free run is the whole suite.
    */
   readonly narrowed: boolean;
   readonly targetKind: 'bazel-label' | 'go-package' | 'path';
 }
 
 function finish(invocation: RecognizedInvocation, cwd: string, root: string): RecognizedTestRun | undefined {
-  if (invocation.filtered) return undefined;
   const shaped = shapeRun(invocation, cwd, root);
   if (shaped === undefined) return undefined;
   return EffectArray.every(shaped.targets, target => isStorableTarget(invocation.targetKind, target))
@@ -622,11 +619,9 @@ function positional(
   words: readonly Word[],
   grammar: FlagGrammar,
   targetKind: RecognizedInvocation['targetKind'],
-): RecognizedInvocation {
+): RecognizedInvocation | undefined {
+  const flags = flagSets(runner, grammar);
   const targets: Word[] = [];
-  const refused = (): RecognizedInvocation => ({runner, words: targets, filtered: true, narrowed: true, targetKind});
-  const matches = (list: readonly string[], name: string) =>
-    EffectArray.some(list, flag => flagKey(runner, flag) === flagKey(runner, name));
   let narrowed = false;
   let index = 0;
   let optionsEnded = false;
@@ -638,36 +633,71 @@ function positional(
       optionsEnded = true;
       continue;
     }
-    if (runner === 'go-test' && value === '-args') return refused();
+    if (runner === 'go-test' && value === '-args') return undefined;
     // A negative target pattern excludes part of the run.
-    if (targetKind === 'bazel-label' && (startsWith(value, '-/') || startsWith(value, '-:'))) return refused();
+    if (targetKind === 'bazel-label' && (startsWith(value, '-/') || startsWith(value, '-:'))) return undefined;
     if (optionsEnded || !startsWith(value, '-') || value === '-') {
       targets.push(word);
       continue;
     }
     const equals = indexOfText(value, '=');
-    const name = equals >= 0 ? sliceText(value, 0, equals) : value;
-    if (matches(grammar.filters, name)) return refused();
-    // Go flags have no attached short values.
-    const short = runner !== 'go-test' && equals < 0 && name.length > 2 && name[1] !== '-' ? sliceText(name, 0, 2) : '';
-    const attached =
-      short !== '' &&
-      !matches(grammar.booleans, name) &&
-      !matches(grammar.valued, name) &&
-      (matches(grammar.filters, short) || matches(grammar.valued, short) || matches(grammar.scopes, short));
-    if (attached && matches(grammar.filters, short)) return refused();
-    if (matches(grammar.scopes, attached ? short : name)) narrowed = true;
-    if (attached || matches(grammar.booleans, name)) continue;
-    if (matches(grammar.valued, name)) {
+    const name = flagKey(runner, equals >= 0 ? sliceText(value, 0, equals) : value);
+    if (flags.filters.has(name)) return undefined;
+    if (flags.scopes.has(name)) narrowed = true;
+    if (flags.booleans.has(name)) continue;
+    if (flags.valued.has(name)) {
       if (equals < 0) index += 1;
       continue;
     }
-    narrowed = true;
-    // An unknown flag may take the next word as its value: drop that word rather than store it.
-    const next = words[index]?.value;
-    if (equals < 0 && next !== undefined && !startsWith(next, '-')) index += 1;
+    // Go flags are single-dash words, so only other runners group single-letter flags.
+    if (runner === 'go-test' || startsWith(value, '--')) return undefined;
+    const group = shortGroup(value, flags);
+    if (group === undefined) return undefined;
+    if (group.scoped) narrowed = true;
+    if (group.valueFollows) index += 1;
   }
-  return {runner, words: targets, filtered: false, narrowed, targetKind};
+  return {runner, words: targets, narrowed, targetKind};
+}
+
+/**
+ * Read `-abc` getopt-style: boolean letters continue, a valued letter takes the rest of the group or the next word, and
+ * a filter or unknown letter refuses the run.
+ */
+function shortGroup(
+  group: string,
+  flags: FlagSets,
+): {readonly scoped: boolean; readonly valueFollows: boolean} | undefined {
+  let scoped = false;
+  for (let letter = 1; letter < group.length; letter += 1) {
+    const flag = `-${group[letter]}`;
+    if (flags.scopes.has(flag)) scoped = true;
+    if (flags.valued.has(flag)) return {scoped, valueFollows: letter === group.length - 1};
+    if (!flags.booleans.has(flag)) return undefined;
+  }
+  return {scoped, valueFollows: false};
+}
+
+interface FlagSets {
+  readonly valued: ReadonlySet<string>;
+  readonly booleans: ReadonlySet<string>;
+  readonly filters: ReadonlySet<string>;
+  readonly scopes: ReadonlySet<string>;
+}
+
+const FLAG_SETS = new Map<FlagGrammar, FlagSets>();
+
+function flagSets(runner: TestRunner, grammar: FlagGrammar): FlagSets {
+  const cached = FLAG_SETS.get(grammar);
+  if (cached !== undefined) return cached;
+  const normalize = (list: readonly string[]) => new Set(EffectArray.map(list, flag => flagKey(runner, flag)));
+  const sets: FlagSets = {
+    valued: normalize(grammar.valued),
+    booleans: normalize(grammar.booleans),
+    filters: normalize(grammar.filters),
+    scopes: normalize(grammar.scopes),
+  };
+  FLAG_SETS.set(grammar, sets);
+  return sets;
 }
 
 /** Go accepts `--name` and `-test.name`; long flags also match their kebab-case or differently cased aliases. */
@@ -683,7 +713,7 @@ function flagKey(runner: TestRunner, flag: string): string {
 
 const CARGO_HARNESS_FILTERS = ['--skip', '--exact', '--ignored', '--list'];
 
-function cargoTest(words: readonly Word[]): RecognizedInvocation {
+function cargoTest(words: readonly Word[]): RecognizedInvocation | undefined {
   const separator = Option.getOrElse(
     EffectArray.findFirstIndex(words, word => word.value === '--'),
     () => -1,
@@ -691,6 +721,7 @@ function cargoTest(words: readonly Word[]): RecognizedInvocation {
   const own = separator >= 0 ? words.slice(0, separator) : words;
   const harness = separator >= 0 ? words.slice(separator + 1) : [];
   const parsed = positional('cargo-test', own, CARGO_TEST_FLAGS, 'path');
+  if (parsed === undefined) return undefined;
   // Without --workspace, a workspace root tests only its root package; positional arguments are name filters.
   const workspace = EffectArray.some(own, word => word.value === '--workspace' || word.value === '--all');
   const harnessFilter = EffectArray.some(
@@ -699,12 +730,8 @@ function cargoTest(words: readonly Word[]): RecognizedInvocation {
       !startsWith(word.value, '-') ||
       EffectArray.contains(CARGO_HARNESS_FILTERS, EffectString.split('=')(word.value)[0]),
   );
-  return {
-    ...parsed,
-    words: [],
-    filtered: parsed.filtered || parsed.words.length > 0 || harnessFilter,
-    narrowed: parsed.narrowed || !workspace,
-  };
+  if (parsed.words.length > 0 || harnessFilter) return undefined;
+  return {...parsed, narrowed: parsed.narrowed || !workspace};
 }
 
 function bazelTest(words: readonly Word[]): RecognizedInvocation | undefined {
@@ -714,7 +741,7 @@ function bazelTest(words: readonly Word[]): RecognizedInvocation | undefined {
   if (words[index]?.value !== 'test') return undefined;
   const startup = index > 0;
   const parsed = positional('bazel-test', words.slice(index + 1), BAZEL_TEST_FLAGS, 'bazel-label');
-  return startup ? {...parsed, narrowed: true} : parsed;
+  return startup && parsed !== undefined ? {...parsed, narrowed: true} : parsed;
 }
 
 function packageScript(
@@ -737,7 +764,6 @@ function packageScript(
   return {
     runner: `${manager}-test-script`,
     words: [],
-    filtered: false,
     narrowed: scoped || extra.length > 0,
     targetKind: 'path',
   };

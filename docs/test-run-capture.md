@@ -30,9 +30,10 @@ the capture hooks. There is no capture-only opt-out. Records are local and dispo
 The two capture entries run `threadnote test-run-hook >/dev/null 2>&1 || true`, so they fail open. An older binary
 rejects `test-run-hook`, but the capture entries still exit 0 and print nothing. Install or repair migrates an existing
 capture entry to this command. `threadnote update --stable` is one downgrade path, because it can install an older
-binary. Before you downgrade Threadnote to a version without `test-run-hook`, run
-`threadnote install-hooks claude --remove --apply`. Otherwise, each Bash call still starts a capture command that does
-nothing.
+binary. The managed SessionStart entry does not fail open. An older binary rejects
+`session-start-hook --claude-payload` with exit 1, so Claude shows a SessionStart hook error. The error stops when the
+older binary's repair rewrites that entry or when you run `threadnote install-hooks claude --remove --apply`. Before
+you downgrade Threadnote to a version without `test-run-hook`, run `threadnote install-hooks claude --remove --apply`.
 
 ## Host payloads and exit status
 
@@ -76,20 +77,21 @@ after a successful command but before a failed one, so the recognizer cannot kno
 A name or selection filter produces no record, even when the command names targets. A record cannot say that only part
 of a target ran. Examples are `go test -run`, `pytest -k`, `pytest --lf`, `vitest -t`, `vitest --related`,
 `jest --findRelatedTests`, `jest -o`, Cargo test-name arguments and Bazel `--test_filter`. The recognizer matches a
-filter in every spelling that it knows: `--name=value`, an attached short value such as `-kslow`, a kebab-case alias
-such as `--test-name-pattern`, and Go's `--run` and `-test.run` forms.
+filter in every spelling that it knows: `--name=value`, a kebab-case alias such as `--test-name-pattern`, and Go's
+`--run` and `-test.run` forms. Except for `go test`, a single-dash group such as `-xvs` is read letter by letter, as
+getopt does. A boolean letter continues the group. A valued letter takes the rest of the group or the next word as its
+value, so `-n4` is `-n 4`. A filter letter, as in `-kslow` or `-vk`, produces no record.
 
-Target extraction fails closed. Flags and flag values are never stored. An unknown flag treats the run as narrowed,
-also in the `--name=value` or attached short form. A word after an unknown flag may be its value, so the recognizer
-drops it. A target survives only when it consists of path and glob
-characters; `pytest` node ids (`path::name`) and Bazel labels (`//pkg:name`, `:name`) are the only exceptions. Go
+Target extraction fails closed. Flags and flag values are never stored. An unknown flag produces no record because it
+may be a filter. This includes an unknown `--name=value` form, an unknown Go flag and an unknown letter in a short
+group. A target survives only when it consists of path and glob characters; `pytest` node ids (`path::name`) and Bazel labels (`//pkg:name`, `:name`) are the only exceptions. Go
 packages are kept only as directory-relative patterns (`.`, `./x`, `./x/...`, `../x`) inside the worktree. Words with
 `=`, `@`, whitespace or a URL scheme, external Bazel repositories and paths outside the worktree are dropped. When
 every candidate target is dropped, there is no record. Before the recognizer produces a record, it checks every final
 target against the same character rules. If one target fails, there is no record.
 
 A run is whole-suite only when it runs from the worktree root, names no target (or `//...`, `./...`, or `.` for a
-path-based runner), and has no unknown flag, extra script argument or scope-changing flag (configuration, root,
+path-based runner), and has no extra script argument or scope-changing flag (configuration, root,
 project or package). `cargo test` is whole-suite only with `--workspace`. For `go test`, `.` at the root is the root
 package target and is not whole-suite. From a subdirectory without targets, the record names that subdirectory as its
 target and is not whole-suite; `go test` without packages names the current package. `bazel test` without a target
