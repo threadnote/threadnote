@@ -195,6 +195,11 @@ describe('CLI production log policy', () => {
     expect(inspectCliInvocation(['processes'])).toMatchObject({writeAnonymousTelemetry: true});
     expect(inspectCliInvocation(['report-issue'])).toMatchObject({writeAnonymousTelemetry: true});
     expect(inspectCliInvocation(['telemetry', 'status'])).toMatchObject({writeAnonymousTelemetry: false});
+    expect(inspectCliInvocation(['test-run-hook'])).toMatchObject({
+      operation: 'test-run-hook',
+      writeAnonymousTelemetry: false,
+      writeProductionLog: false,
+    });
     expect(inspectCliInvocation(['image-projection', '--enable'])).toMatchObject({
       operation: 'image-projection',
       writeAnonymousTelemetry: true,

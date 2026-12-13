@@ -19,18 +19,21 @@ describe('test-run recognizer', () => {
     ['vitest run', run('vitest')],
     ['npx --yes vitest run --reporter dot test/a.test.ts test/a.test.ts', run('vitest', ['test/a.test.ts'])],
     ['./node_modules/.bin/vitest run test/b.test.ts', run('vitest', ['test/b.test.ts'])],
-    ['pnpm exec vitest run -t "parses input"', run('vitest', [], false)],
+    [
+      'bun --bun vitest run apps/threadnote/test/unit/a.test.ts',
+      run('vitest', ['apps/threadnote/test/unit/a.test.ts']),
+    ],
+    ['bun --bun jest src/x.test.js', run('jest', ['src/x.test.js'])],
     ['jest src/x.test.js', run('jest', ['src/x.test.js'])],
     ['yarn jest --selectProjects web', run('jest', [], false)],
     ['bun test test/c.test.ts', run('bun-test', ['test/c.test.ts'])],
     ['pytest tests/test_a.py::test_one -q', run('pytest', ['tests/test_a.py::test_one'])],
-    ['python3 -m pytest -k slow', run('pytest', [], false)],
     ['uv run pytest', run('pytest')],
     ['go test ./...', run('go-test')],
-    ['go test ./pkg/... -run TestX', run('go-test', ['pkg/...'])],
+    ['go test .', run('go-test', ['.'], false)],
     ['cargo test --workspace', run('cargo-test')],
+    ['cargo test --workspace -- --nocapture', run('cargo-test')],
     ['cargo test', run('cargo-test', [], false)],
-    ['cargo test parser -- --nocapture', run('cargo-test', [], false)],
     ['bazel test //packages/graph:test', run('bazel-test', ['//packages/graph:test'])],
     ['bazel test //...', run('bazel-test')],
     ['bun run bazel -- test //packages/graph:test --test_output=errors', run('bazel-test', ['//packages/graph:test'])],
@@ -57,7 +60,7 @@ describe('test-run recognizer', () => {
     expect(recognize('vitest run test/a.test.ts', '/repo/apps/threadnote')).toEqual(
       run('vitest', ['apps/threadnote/test/a.test.ts']),
     );
-    expect(recognize('cd apps/threadnote && bunx vitest run ./test/../test/a.test.ts')).toEqual(
+    expect(recognize('bunx vitest run ./test/../test/a.test.ts', '/repo/apps/threadnote')).toEqual(
       run('vitest', ['apps/threadnote/test/a.test.ts']),
     );
     expect(recognize('vitest run /repo/test/a.test.ts /elsewhere/b.test.ts')).toEqual(
@@ -82,8 +85,47 @@ describe('test-run recognizer', () => {
   });
 
   it.each([
-    ['cd apps/threadnote && bunx vitest run', '/repo', run('vitest', ['apps/threadnote'], false)],
-    ['pushd apps/web && npm test', '/repo', run('npm-test-script', ['apps/web'], false)],
+    'cd apps/threadnote && bunx vitest run',
+    "cd 'TOKEN=abc123' ; vitest run",
+    "cd 'https://user:pw@example.com' && vitest run",
+    'cd x && vitest run a.test.ts',
+    'pushd x && jest',
+    'export CI=1 && cd x && vitest run',
+  ])('refuses a directory change: %s', command => {
+    expect(recognize(command)).toBeUndefined();
+  });
+
+  it.each([
+    ['vitest run', '/repo/TOKEN=abc123'],
+    ['go test', '/repo/user@host'],
+    ['bazel test :unit', '/repo/a=b'],
+  ])('refuses an unsafe stored target for %s from %s', (command, cwd) => {
+    expect(recognize(command, cwd)).toBeUndefined();
+  });
+
+  it.each([
+    'go test ./pkg/... -run TestX',
+    'pytest tests/a.py -k slow',
+    'python3 -m pytest -k slow',
+    'vitest run test/a.test.ts -t "one case"',
+    'pnpm exec vitest run -t "parses input"',
+    'vitest run --related src/a.ts',
+    'jest --findRelatedTests src/a.ts',
+    'jest -o src/a.test.ts',
+    'jest --onlyChanged',
+    'pytest --lf tests/a.py',
+    'pytest --sw tests/a.py',
+    'pytest --co tests/a.py',
+    'cargo test parser -- --nocapture',
+    'cargo test --workspace -- --skip slow',
+    'cargo test --workspace --lib',
+    'bazel test //... -//slow:test',
+    'bazel test //x --test_filter=Case',
+  ])('refuses a name or selection filter: %s', command => {
+    expect(recognize(command)).toBeUndefined();
+  });
+
+  it.each([
     ['bunx vitest run', '/repo/apps/web', run('vitest', ['apps/web'], false)],
     ['export CI=1 && bunx vitest run', '/repo', run('vitest')],
     ['vitest run --root apps/web', '/repo', run('vitest', [], false)],
@@ -127,6 +169,7 @@ describe('test-run recognizer', () => {
     'go build ./...',
     'cargo build',
     'bazel build //...',
+    'bazel test',
     'bunx vitest run "unterminated',
   ])('does not recognize %s', command => {
     expect(recognize(command)).toBeUndefined();

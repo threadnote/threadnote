@@ -1,18 +1,19 @@
 import {SecureRandom} from 'effect/crypto';
 import {Hex} from 'effect/encoding';
-import {Array as EffectArray, Clock, DateTime, Effect, FileSystem, Option, Order, Path, Result, Schema} from 'effect';
+import {Array as EffectArray, Clock, DateTime, Effect, FileSystem, Option, Order, Path, Schema} from 'effect';
 import * as EffectString from 'effect/String';
 import {hmacSha256Hex} from '@threadnote/platform/hmac';
 import {runtimeNativeDescriptorOperations} from '@threadnote/platform/system';
-import {isJsonObject} from '../utils.js';
+import {parseJsonConfigObject} from '../utils.js';
 import {isTestRunner, type TestRunner} from './recognizer.js';
 
 /**
  * Local, disposable store of recognized test runs. Records live under `<home>/test-runs/<worktree>/<session>/`, where
  * both partition names are HMAC-SHA256 digests keyed by a random per-home salt, or the literal `unknown` session. A
- * record holds exactly the five recognized fields; no command line, environment value or output is stored. Records
- * and session boundary markers older than seven days are pruned on every write and read; directories are removed only
- * by a non-recursive rmdir, which keeps any directory that is not empty.
+ * record holds exactly the five recognized fields; no command line, environment value or output is stored. Records,
+ * session boundary markers and leftover temporary files older than seven days are pruned on every write and read;
+ * directories are removed only by a non-recursive rmdir, which keeps any directory that is not empty. The store
+ * refuses a symbolic link at the root, the salt and each partition directory.
  */
 
 /** `0` is the only passing status; `nonzero` means the host signalled failure without an exit code. */
@@ -41,6 +42,7 @@ const UNKNOWN_SESSION = 'unknown';
 const SALT_FILE = 'salt';
 const BOUNDARY_FILE = 'boundary.json';
 const RECORD_SUFFIX = '.run.json';
+const TEMPORARY_SUFFIX = '.tmp';
 const PARTITION_NAME = /^[0-9a-f]{32}$/;
 const SALT = /^[0-9a-f]{64}$/;
 const DIRECTORY_MODE = 0o700;
@@ -62,7 +64,6 @@ export const writeTestRunSessionBoundary = Effect.fn('testRuns.writeSessionBound
   worktreeRoot: string,
   hostSessionId: string,
 ) {
-  const path = yield* Path.Path;
   const now = yield* Clock.currentTimeMillis;
   const store = yield* openStore(home, 'create');
   yield* pruneStore(store.root, now);
@@ -71,7 +72,7 @@ export const writeTestRunSessionBoundary = Effect.fn('testRuns.writeSessionBound
     partitionName(store.salt, 'worktree', worktreeRoot),
     partitionName(store.salt, 'session', hostSessionId),
   );
-  yield* writeAtomically(path.join(directory, BOUNDARY_FILE), `${JSON.stringify({lastSeenAt: isoTime(now)})}\n`);
+  yield* writeBoundary(directory, now);
 });
 
 /**
@@ -112,10 +113,13 @@ export const recordTestRun = Effect.fn('testRuns.record')(function* (
   const directory = yield* write.pipe(
     Effect.catchTag('PlatformError', error => (error.reason._tag === 'NotFound' ? write : Effect.fail(error))),
   );
-  if (matched) {
-    yield* writeAtomically(path.join(directory, BOUNDARY_FILE), `${JSON.stringify({lastSeenAt: isoTime(now)})}\n`);
-  }
+  if (matched) yield* writeBoundary(directory, now);
   return record;
+});
+
+const writeBoundary = Effect.fn('testRuns.writeBoundary')(function* (directory: string, now: number) {
+  const path = yield* Path.Path;
+  yield* writeAtomically(path.join(directory, BOUNDARY_FILE), `${JSON.stringify({lastSeenAt: isoTime(now)})}\n`);
 });
 
 /**
@@ -178,7 +182,12 @@ const openStore = Effect.fn('testRuns.openStore')(function* (home: string, mode:
     ? // An invalid salt is replaced atomically.
       fs.rename(temporary, saltPath)
     : // A hard link publishes the first salt atomically and fails if a concurrent writer already published one.
-      fs.link(temporary, saltPath).pipe(Effect.ignore);
+      fs.link(temporary, saltPath).pipe(
+        Effect.catchIf(
+          error => error.reason._tag === 'AlreadyExists',
+          () => Effect.void,
+        ),
+      );
   yield* publish.pipe(Effect.ensuring(fs.remove(temporary, {force: true}).pipe(Effect.ignore)));
   yield* refuseSymbolicLink(saltPath);
   const salt = yield* readSalt(saltPath);
@@ -219,6 +228,7 @@ const ensurePartition = Effect.fn('testRuns.ensurePartition')(function* (
 
 const makePrivateDirectory = Effect.fn('testRuns.makePrivateDirectory')(function* (directory: string) {
   const fs = yield* FileSystem.FileSystem;
+  yield* refuseSymbolicLink(directory);
   yield* fs.makeDirectory(directory, {recursive: true, mode: DIRECTORY_MODE});
   yield* fs.chmod(directory, DIRECTORY_MODE);
 });
@@ -237,7 +247,7 @@ const writeAtomically = Effect.fn('testRuns.writeAtomically')(function* (file: s
   yield* fs.rename(temporary, file).pipe(Effect.ensuring(fs.remove(temporary, {force: true}).pipe(Effect.ignore)));
 });
 
-/** Remove expired records and boundary markers, then empty partitions with a non-recursive rmdir. */
+/** Remove expired records, boundary markers and temporary files, then empty partitions with a non-recursive rmdir. */
 const pruneStore = Effect.fn('testRuns.prune')(function* (root: string, now: number) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -255,7 +265,9 @@ const pruneStore = Effect.fn('testRuns.prune')(function* (root: string, now: num
             ? yield* boundaryTime(filePath)
             : EffectString.endsWith(RECORD_SUFFIX)(file)
               ? recordTime(file)
-              : now;
+              : EffectString.endsWith(TEMPORARY_SUFFIX)(file)
+                ? yield* modifiedTime(filePath)
+                : now;
         if (observed === undefined || observed < cutoff) yield* fs.remove(filePath, {force: true}).pipe(Effect.ignore);
       }
       yield* removeEmptyDirectory(directory);
@@ -276,13 +288,18 @@ function recordTime(name: string): number | undefined {
   return match === null ? undefined : Number(match[1]);
 }
 
+const modifiedTime = Effect.fn('testRuns.modifiedTime')(function* (file: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const info = yield* fs.stat(file).pipe(Effect.option);
+  if (Option.isNone(info) || Option.isNone(info.value.mtime)) return undefined;
+  return info.value.mtime.value.getTime();
+});
+
 const boundaryTime = Effect.fn('testRuns.boundaryTime')(function* (file: string) {
   const fs = yield* FileSystem.FileSystem;
   const raw = yield* fs.readFileString(file).pipe(Effect.option);
   if (Option.isNone(raw)) return undefined;
-  const parsed = Result.try((): unknown => JSON.parse(raw.value));
-  if (Result.isFailure(parsed) || !isJsonObject(parsed.success)) return undefined;
-  const lastSeenAt = parsed.success.lastSeenAt;
+  const lastSeenAt = parseJsonConfigObject(raw.value)?.lastSeenAt;
   if (typeof lastSeenAt !== 'string') return undefined;
   const time = DateTime.make(lastSeenAt);
   return Option.isSome(time) ? DateTime.toEpochMillis(time.value) : undefined;
@@ -293,7 +310,7 @@ const readPartition = Effect.fn('testRuns.readPartition')(function* (directory: 
   const path = yield* Path.Path;
   if (!(yield* fs.exists(directory))) return [] satisfies readonly TestRunRecord[];
   const records: TestRunRecord[] = [];
-  for (const entry of EffectArray.sort(yield* fs.readDirectory(directory), Order.String)) {
+  for (const entry of yield* fs.readDirectory(directory)) {
     if (!EffectString.endsWith(RECORD_SUFFIX)(entry)) continue;
     const raw = yield* fs.readFileString(path.join(directory, entry)).pipe(Effect.option);
     if (Option.isNone(raw)) continue;
@@ -304,9 +321,8 @@ const readPartition = Effect.fn('testRuns.readPartition')(function* (directory: 
 });
 
 function parseRecord(raw: string): TestRunRecord | undefined {
-  const parsed = Result.try((): unknown => JSON.parse(raw));
-  if (Result.isFailure(parsed) || !isJsonObject(parsed.success)) return undefined;
-  const value = parsed.success;
+  const value = parseJsonConfigObject(raw);
+  if (value === undefined) return undefined;
   const exitStatus = value.exitStatus;
   if (
     !isTestRunner(value.runner) ||

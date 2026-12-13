@@ -122,11 +122,16 @@ effectIt.layer(layer)(it => {
     }),
   );
 
-  it.effect('prunes records older than seven days on read and removes their files', () =>
+  it.effect('prunes records and orphaned temporary files older than seven days on read', () =>
     Effect.gen(function* () {
-      const {path, home, repo, store} = yield* workspace;
+      const {fs, path, home, repo, store} = yield* workspace;
       yield* captureTestRunFromPayload(home, yield* fixture('claude-post-tool-use-bash.json', repo));
+      const [record] = EffectArray.filter(yield* listFiles(store), file => EffectString.endsWith('.run.json')(file));
+      const orphan = path.join(path.dirname(record), 'boundary.json.0123456789abcdef.tmp');
+      yield* fs.writeFileString(orphan, '{}');
+      yield* fs.utimes(orphan, 0, 0);
       expect(yield* listTestRuns(home, repo)).toHaveLength(1);
+      expect(yield* fs.exists(orphan)).toBe(true);
 
       yield* TestClock.adjust(TEST_RUN_RETENTION_MILLISECONDS + 1);
       expect(yield* listTestRuns(home, repo)).toEqual([]);
@@ -188,6 +193,16 @@ effectIt.layer(layer)(it => {
       expect(refused._tag).toBe('Failure');
       expect(yield* listTestRuns(linkedHome, repo)).toEqual([]);
       expect(yield* listTestRuns(home, repo)).toHaveLength(1);
+
+      const [record] = EffectArray.filter(yield* listFiles(store), file => EffectString.endsWith('.run.json')(file));
+      const partition = path.dirname(record);
+      const elsewhere = path.join(path.dirname(home), 'elsewhere');
+      yield* fs.makeDirectory(elsewhere);
+      yield* fs.remove(partition, {recursive: true});
+      yield* fs.symlink(elsewhere, partition);
+      const refusedPartition = yield* captureTestRunFromPayload(home, success).pipe(Effect.result);
+      expect(refusedPartition._tag).toBe('Failure');
+      expect(yield* fs.readDirectory(elsewhere)).toEqual([]);
     }),
   );
 

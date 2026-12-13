@@ -22,9 +22,14 @@ This is a deviation from the approved 6.0.0 plan, which included a Codex `PostTo
 failure. A Codex capture would therefore never store a record, so Threadnote does not install it or its boundary.
 
 `threadnote install-hooks claude --apply` installs the Claude entries and changes the managed SessionStart command to
-`threadnote session-start-hook --claude-payload`, which replaces the earlier managed entry. `install-hooks claude
---remove --apply` removes only the Threadnote-managed entries. Records are local and disposable; removing
+`threadnote session-start-hook --claude-payload`, which replaces the earlier managed entry. To stop capture, run
+`threadnote install-hooks claude --remove --apply`. This command removes all Threadnote-managed Claude hooks, not only
+the capture hooks. There is no capture-only opt-out. Records are local and disposable; removing
 `~/.threadnote/test-runs` loses nothing else.
+
+Before you downgrade Threadnote to a version without `test-run-hook`, run
+`threadnote install-hooks claude --remove --apply`. An older binary rejects `test-run-hook` and
+`session-start-hook --claude-payload` with exit 1, and Claude shows that exit as a hook error.
 
 ## Host payloads and exit status
 
@@ -54,26 +59,35 @@ Runners: `vitest`, `jest`, `bun test`, `pytest` (also `python -m pytest`), `go t
 (also `bazelisk` and `bun run bazel [--] test`), and the `test` script of npm, pnpm, yarn and bun.
 
 The recognizer discards leading environment assignments and these wrappers: `env`, `time`, `nice`, `nohup`,
-`timeout`, `command`, `exec`, `npx`, `bunx`, `pnpx`, `bun x`, `npm exec`, `pnpm exec|dlx`, `yarn exec|dlx`,
-`pnpm|yarn <runner>`, `uv|poetry|pipenv run` and a path to a runner binary such as `./node_modules/.bin/vitest`.
+`timeout`, `command`, `exec`, `npx`, `bunx`, `pnpx`, `bun x`, `bun --bun vitest|jest`, `npm exec`,
+`pnpm exec|dlx`, `yarn exec|dlx`, `pnpm|yarn <runner>`, `uv|poetry|pipenv run` and a path to a runner binary such as
+`./node_modules/.bin/vitest`. For example, the recognizer records this repository's focused-test command
+`bun --bun vitest run <file>` as a `vitest` run.
 
 Compound commands are conservative. Segments may be joined only by `&&`, `;` or a newline. Exactly one segment may run
 a test runner, and it must be the last segment so that the shell exit status belongs to it. Earlier segments may only
-be `cd <path>`, `pushd <path>` or `export NAME=VALUE`. A pipe, `||`, a background job, a subshell, command
-substitution, a heredoc or an unresolved variable produces no record.
+be `export NAME=VALUE`. A command with a `cd` or `pushd` segment produces no record. Claude reports the shell directory
+after a successful command but before a failed one, so the recognizer cannot know where the runner started. A pipe,
+`||`, a background job, a subshell, command substitution, a heredoc or an unresolved variable also produces no record.
+
+A name or selection filter produces no record, even when the command names targets. A record cannot say that only part
+of a target ran. Examples are `go test -run`, `pytest -k`, `pytest --lf`, `vitest -t`, `vitest --related`,
+`jest --findRelatedTests`, `jest -o`, Cargo test-name arguments and Bazel `--test_filter`.
 
 Target extraction fails closed. Flags and flag values are never stored. A word after an unknown flag may be its value,
 so the recognizer drops it and treats the run as narrowed. A target survives only when it consists of path and glob
 characters; `pytest` node ids (`path::name`) and Bazel labels (`//pkg:name`, `:name`) are the only exceptions. Go
-packages are kept only as directory-relative patterns (`.`, `./x`, `./x/...`). Words with `=`, `@`, whitespace or a URL
-scheme, external Bazel repositories and paths outside the worktree are dropped. When every candidate target is dropped,
-there is no record.
+packages are kept only as directory-relative patterns (`.`, `./x`, `./x/...`, `../x`) inside the worktree. Words with
+`=`, `@`, whitespace or a URL scheme, external Bazel repositories and paths outside the worktree are dropped. When
+every candidate target is dropped, there is no record. Before the recognizer produces a record, it checks every final
+target against the same character rules. If one target fails, there is no record.
 
-A run is whole-suite only when it runs from the worktree root, names no target (or `//...`, `./...`, `.`), and has no
-name filter, unknown-flag value, extra script argument or scope-changing flag (configuration, root, project or package).
-`cargo test` is whole-suite only with `--workspace`. From a subdirectory without targets, the record names that
-subdirectory as its target and is not whole-suite; `go test` without packages names the current package. A run whose
-effective directory (after `cd` or `pushd`) is outside the worktree produces no record.
+A run is whole-suite only when it runs from the worktree root, names no target (or `//...`, `./...`, or `.` for a
+path-based runner), and has no unknown-flag value, extra script argument or scope-changing flag (configuration, root,
+project or package). `cargo test` is whole-suite only with `--workspace`. For `go test`, `.` at the root is the root
+package target and is not whole-suite. From a subdirectory without targets, the record names that subdirectory as its
+target and is not whole-suite; `go test` without packages names the current package. `bazel test` without a target
+produces no record. A run whose directory is outside the worktree produces no record.
 
 ## Store
 
@@ -81,8 +95,12 @@ Each record holds exactly `runner`, `targets`, `wholeSuite`, `exitStatus` and `o
 `~/.threadnote/test-runs/<worktree>/<session>/`. Both partition names are HMAC-SHA256 digests of the canonical Git
 worktree root and the host session id, keyed by a random secret in `~/.threadnote/test-runs/salt`. The salt is created
 `0600` on first use and replaced atomically when invalid. Directories are `0700` and files `0600`. The store refuses a
-symbolic-link store directory or salt. Every write and read removes records and session markers older than seven days
-and then removes empty partitions with a non-recursive rmdir, which keeps any directory in use.
+symbolic link at the store directory, the salt, and each worktree or session partition, and then stores no record.
+Every write and read removes records and session markers older than seven days. It also removes leftover temporary
+files whose modification time is older than seven days. It then removes empty partitions with a non-recursive rmdir,
+which keeps any directory in use.
+
+`test-run-hook` runs after every Bash call, so it writes no production log entry and no anonymous telemetry.
 
 The Claude SessionStart hook writes the session boundary marker, and each capture in that session refreshes it, so an
 active session does not expire. A capture goes to its session partition only when that marker exists. A payload without
