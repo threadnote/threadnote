@@ -272,6 +272,13 @@ const removeActiveView = Effect.fn('codeGraph.removeActiveView')(function* (
 /** @internal Exact indexed cleanup statement retained for query-plan regression tests. */
 
 /**
+ * Rows per statement when explicit compaction drains retired snapshots under its exclusive locks. Small
+ * routine pages rewrite the same index pages on every commit, at about 1,000 rows per second on a large database;
+ * large statements run many times faster. The bound keeps one statement's WAL growth limited and gives interrupt points.
+ */
+export const CODE_GRAPH_RETIRED_DRAIN_STATEMENT_ROWS = 500_000;
+
+/**
  * Reclaim at most one bounded table page. Lease acquisition and a release that
  * actually retires a snapshot use this foreground step, while pointer promotion
  * schedules the same state machine as a best-effort detached collector. Query
@@ -282,6 +289,8 @@ const removeActiveView = Effect.fn('codeGraph.removeActiveView')(function* (
 const pruneRetiredSnapshotRowsPage = Effect.fn('codeGraph.pruneRetiredSnapshotRowsPage')(function* (
   providedSql?: SqlClient.SqlClient,
   snapshotId?: string,
+  /** Rows per table statement; explicit compaction raises it to CODE_GRAPH_RETIRED_DRAIN_STATEMENT_ROWS. */
+  batchRowsOverride?: number,
 ) {
   const sql = providedSql ?? (yield* SqlClient.SqlClient);
   const targetSnapshotId = snapshotId ?? null;
@@ -322,7 +331,7 @@ const pruneRetiredSnapshotRowsPage = Effect.fn('codeGraph.pruneRetiredSnapshotRo
           const statement = compactLexicalCleanupPageStatement(
             spec,
             compactSnapshotKey,
-            spec.batchRows,
+            batchRowsOverride ?? spec.batchRows,
             Option.some(compactTarget.snapshot_id),
           );
           yield* sql.unsafe(statement.text, statement.parameters);
@@ -389,7 +398,7 @@ const pruneRetiredSnapshotRowsPage = Effect.fn('codeGraph.pruneRetiredSnapshotRo
              )}
              LIMIT ?
            )`,
-          [targetSnapshotId, targetSnapshotId, spec.batchRows],
+          [targetSnapshotId, targetSnapshotId, batchRowsOverride ?? spec.batchRows],
         );
         return yield* lastStatementChangeCount(sql);
       }),

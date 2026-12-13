@@ -14,7 +14,9 @@ import {
   withCodeGraphReportedMaintenanceIntent,
 } from './maintenance/gate.js';
 import {CODE_GRAPH_SCHEMA_VERSION, type CodeGraphSnapshot} from './types.js';
-import {CODE_GRAPH_WAL_JOURNAL_SIZE_LIMIT_BYTES} from './store/session.js';
+import {CODE_GRAPH_WAL_JOURNAL_SIZE_LIMIT_BYTES, configureConnection, useDatabaseDirect} from './store/session.js';
+import {CODE_GRAPH_RETIRED_DRAIN_STATEMENT_ROWS, pruneRetiredSnapshotRowsPage} from './store/view_cleanup.js';
+import * as SqlClient from 'effect/sql/SqlClient';
 import {
   CODE_GRAPH_STORAGE_SEMANTIC_OBJECT_LIMIT,
   readCodeGraphStorageSemanticAttribution,
@@ -225,6 +227,8 @@ export interface CodeGraphCompactionSummary {
   readonly dryRun: boolean;
   readonly reason?: 'active-build' | 'active-maintenance';
   readonly reclaimedBytes: number;
+  /** Rows of retired snapshots that `drainRetired` deleted before the space check and VACUUM. */
+  readonly retiredRowsDeleted?: number;
 }
 
 interface CodeGraphFileIdentity {
@@ -347,7 +351,16 @@ export const compactCodeGraphStorage = Effect.fn('codeGraph.compactStorage')(fun
     readonly interlock?: CodeGraphCompactionInterlock;
     /** Automatic sidecar candidates must never promote structural slack to VACUUM. */
     readonly operation?: 'automatic-journal';
-    readonly onProgress?: (phase: 'compacting' | 'inspecting' | 'waiting-builders') => Effect.Effect<void, unknown>;
+    readonly onProgress?: (
+      phase: 'compacting' | 'draining-retired' | 'inspecting' | 'waiting-builders',
+    ) => Effect.Effect<void, unknown>;
+    /**
+     * Delete the rows of every retired snapshot first, in 500k-row statements with a WAL checkpoint after each, under
+     * the exclusive compaction locks. Small cleanup pages rewrite the same index pages on every commit, so a large
+     * retired snapshot takes hours in pages but minutes in large statements. The space check and VACUUM then size from
+     * the live pages only.
+     */
+    readonly drainRetired?: boolean;
     /** Directory for VACUUM's temporary database; defaults to the database directory. */
     readonly temporaryDirectory?: string;
   },
@@ -387,6 +400,13 @@ export const compactCodeGraphStorage = Effect.fn('codeGraph.compactStorage')(fun
         Effect.gen(function* () {
           yield* options.onProgress?.('inspecting') ?? Effect.void;
           yield* reportMaintenance({completed: 2, phase: 'verifying-graph', total: 3});
+          const retiredRowsDeleted =
+            options.drainRetired === true && !options.dryRun && (yield* fs.exists(databasePath))
+              ? yield* (options.onProgress?.('draining-retired') ?? Effect.void).pipe(
+                  Effect.andThen(drainRetiredSnapshotRows(databasePath)),
+                )
+              : 0;
+          const drained = retiredRowsDeleted > 0 ? {retiredRowsDeleted} : {};
           const before = yield* inspectCodeGraphStorage(threadnoteHome, checkoutId, {
             measureFragmentation: true,
             openWhileLocked: true,
@@ -420,6 +440,7 @@ export const compactCodeGraphStorage = Effect.fn('codeGraph.compactStorage')(fun
               databasePath,
               dryRun: options.dryRun,
               reclaimedBytes: 0,
+              ...drained,
             } satisfies CodeGraphCompactionSummary;
           }
           const identity = yield* requireRegularFileIdentity(fs, databasePath);
@@ -473,6 +494,7 @@ export const compactCodeGraphStorage = Effect.fn('codeGraph.compactStorage')(fun
             databasePath,
             dryRun: false,
             reclaimedBytes: Math.max(0, before.filesystemBytes - after.filesystemBytes),
+            ...drained,
           } satisfies CodeGraphCompactionSummary;
           yield* recordCodeGraphAutomaticCompactionAttempt(
             threadnoteHome,
@@ -883,6 +905,37 @@ function readCompactionReceipt(databasePath: string): Effect.Effect<CodeGraphCom
       }),
   });
 }
+
+/** Page cache for the drain connection; the deleted ranges of several indexes stay hot across statements. */
+const RETIRED_DRAIN_CACHE_KIB = 512 * 1024;
+
+/**
+ * Deletes every retired snapshot in bounded large statements; the caller holds the writer lock. A TRUNCATE checkpoint
+ * after each statement keeps the WAL near one statement's pages on a nearly full volume, and leaves the space check that
+ * follows with the live pages only.
+ */
+const drainRetiredSnapshotRows = (databasePath: string) =>
+  useDatabaseDirect(
+    databasePath,
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* configureConnection(sql);
+      yield* sql.unsafe(`PRAGMA cache_size = -${RETIRED_DRAIN_CACHE_KIB}`);
+      let deleted = 0;
+      for (;;) {
+        const page = yield* pruneRetiredSnapshotRowsPage(sql, undefined, CODE_GRAPH_RETIRED_DRAIN_STATEMENT_ROWS);
+        deleted += page.deleted;
+        // A busy checkpoint (a reader holds an old mark) only leaves the WAL larger; the next one retries.
+        yield* sql.unsafe('PRAGMA wal_checkpoint(TRUNCATE)');
+        // A retired snapshot that cannot be removed (no rows deleted) stays for routine maintenance.
+        if (!page.remaining || page.deleted === 0) return deleted;
+      }
+    }),
+  ).pipe(
+    Effect.mapError(cause =>
+      CodeGraphStorageOperationError.make({message: `Retired snapshot cleanup failed: ${errorText(cause)}`}),
+    ),
+  );
 
 function vacuumDatabase(databasePath: string, temporaryDirectory: string): Effect.Effect<void, Error> {
   return Effect.try({

@@ -1843,7 +1843,12 @@ export const runCodeGraphCompact = Effect.fn('codeGraph.command.compact')(functi
       message: 'Repository identity does not match the requested graph target.',
     });
   }
-  const compactOptions = {dryRun: options.dryRun === true, force: options.force, temporaryDirectory};
+  const compactOptions = {
+    drainRetired: true,
+    dryRun: options.dryRun === true,
+    force: options.force,
+    temporaryDirectory,
+  };
   const summary = options.json
     ? yield* compactCodeGraphStorage(config.agentContextHome, identity.checkoutId, compactOptions).pipe(
         Effect.catchIf(Schema.is(CodeGraphCompactionSpaceError), error =>

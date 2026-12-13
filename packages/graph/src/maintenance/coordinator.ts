@@ -2,6 +2,11 @@ import {SecureRandom} from 'effect/crypto';
 import {Array as EffectArray, Option as EffectOption} from 'effect';
 import {Clock, Context, Deferred, Effect, Exit, FileSystem, Layer, Path, SynchronizedRef, Schema} from 'effect';
 import {CommandExecutor} from '@threadnote/platform/command';
+import {
+  BackgroundInferenceAdmission,
+  type BackgroundInferenceAdmissionShape,
+  CurrentBackgroundBatchAuthority,
+} from '@threadnote/inference/background/admission';
 import {isFileLockTimeout} from '@threadnote/platform/file/lock';
 import {SystemInfo} from '@threadnote/platform/system';
 import {maintainCodeGraphBuildHistoryUnit} from '../build_status.js';
@@ -17,6 +22,8 @@ import {
 import {cleanupCodeGraphRemovedViewBuildStatusUnit} from '../removed_view/build_cleanup.js';
 import {codeGraphLayout} from '../layout.js';
 import {CodeGraphStore, type CodeGraphRoutineMaintenanceResult} from '../store.js';
+import {codeGraphRetiredBacklogAfter} from '../store/routine_cleanup.js';
+import {CODE_GRAPH_CLEANUP_YIELD_MILLISECONDS} from '../store/session.js';
 import {classifyCodeGraphStoreFailure, codeGraphStoreBusyFailure, privacySafeOperation} from '../store/failure.js';
 import {
   codeGraphMaintenanceIntentActive,
@@ -255,12 +262,14 @@ export class CodeGraphMaintenanceCoordinator extends Context.Service<
       const system = yield* SystemInfo;
       const reconciler = yield* makeLiveCodeGraphWorktreeReconciler();
       const orphanProvenanceCleaner = yield* makeLiveCodeGraphOrphanProvenanceCleaner();
-      const runRoutineMaintenance = (input: CodeGraphRoutineMaintenanceTick) =>
+      const admission = yield* Effect.serviceOption(BackgroundInferenceAdmission);
+      const routinePage = (input: CodeGraphRoutineMaintenanceTick) =>
         store.runRoutineMaintenance(input.databasePath, {
           checkoutId: input.checkoutId,
           threadnoteHome: input.threadnoteHome,
           writerLockPath: input.writerLockPath,
         });
+      const runRoutineMaintenance = makeCodeGraphIdleRetiredDrain(EffectOption.getOrUndefined(admission), routinePage);
       const runBuildHistoryMaintenance: CodeGraphRoutineMaintenanceRun = input => {
         const identity = input.anchorIdentity;
         if (identity === undefined || identity.checkoutId !== input.checkoutId) {
@@ -565,6 +574,71 @@ export class CodeGraphMaintenanceCoordinator extends Context.Service<
       );
     }),
   );
+}
+
+/** Time after which an admitted idle turn starts no further page. */
+export const CODE_GRAPH_IDLE_RETIRED_DRAIN_MILLISECONDS = 8_000;
+/** An idle turn starts no page that, at the last page's duration, would end after this point of the 15 s batch. */
+const IDLE_RETIRED_DRAIN_END_MILLISECONDS = 12_000;
+
+/**
+ * @internal A retired backlog drains in more ordinary pages per tick only while the background admission grants an
+ * idle turn, the same admission as background vectors. Each page keeps today's short writer hold (a whole-range
+ * statement does not fit the batch deadline), and a progress-floor turn runs one page. Without a grant the ordinary
+ * single page runs. The index closeout does not use this path. Only a page that deleted retired rows and left more
+ * marks a backlog, so other ticks pay no admission sample.
+ */
+export function makeCodeGraphIdleRetiredDrain<E, R>(
+  admission: Pick<BackgroundInferenceAdmissionShape, 'runBatch'> | undefined,
+  routinePage: (input: CodeGraphRoutineMaintenanceTick) => Effect.Effect<CodeGraphRoutineMaintenanceResult, E, R>,
+) {
+  const retiredBacklog = new Set<string>();
+  const idleTurn = (input: CodeGraphRoutineMaintenanceTick) =>
+    Effect.gen(function* () {
+      const authority = yield* CurrentBackgroundBatchAuthority;
+      const started = yield* Clock.currentTimeMillis;
+      let rowsDeleted = 0;
+      for (;;) {
+        const pageStarted = yield* Clock.currentTimeMillis;
+        const page = yield* routinePage(input);
+        if (page.state !== 'completed') return page;
+        rowsDeleted += page.rowsDeleted;
+        const now = yield* Clock.currentTimeMillis;
+        const elapsed = now - started;
+        if (
+          authority?.progressFloor === true ||
+          page.cleanup !== 'retired-snapshot' ||
+          !page.remaining ||
+          elapsed >= CODE_GRAPH_IDLE_RETIRED_DRAIN_MILLISECONDS ||
+          elapsed + (now - pageStarted) > IDLE_RETIRED_DRAIN_END_MILLISECONDS
+        ) {
+          return {...page, rowsDeleted};
+        }
+        // Foreground writers poll the writer gate; a pause between pages lets them take it, as in the index closeout.
+        yield* Effect.sleep(CODE_GRAPH_CLEANUP_YIELD_MILLISECONDS);
+      }
+    });
+  return (input: CodeGraphRoutineMaintenanceTick) =>
+    Effect.gen(function* () {
+      const idle =
+        admission !== undefined && retiredBacklog.has(input.databasePath)
+          ? yield* admission
+              .runBatch(input.threadnoteHome, 'graph', idleTurn(input))
+              .pipe(
+                Effect.catchTag('BackgroundInferenceAdmissionUnavailable', () =>
+                  Effect.succeed({reason: 'admission-unavailable', state: 'deferred'} as const),
+                ),
+              )
+          : undefined;
+      // A deadline deferral can follow committed pages; the extra ordinary page is then the usual single step.
+      const result = idle !== undefined && idle.state === 'completed' ? idle.value : yield* routinePage(input);
+      if (codeGraphRetiredBacklogAfter(retiredBacklog.has(input.databasePath), result)) {
+        retiredBacklog.add(input.databasePath);
+      } else {
+        retiredBacklog.delete(input.databasePath);
+      }
+      return result;
+    });
 }
 
 function residualMaintenanceResult(result: CodeGraphRemovedViewCleanupWorkerResult): CodeGraphRoutineMaintenanceResult {
