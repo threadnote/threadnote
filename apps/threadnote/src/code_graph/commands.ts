@@ -13,7 +13,11 @@ import {healAnchorsAfterWorksetPrepare} from '../memory/deferred/code_anchor_rec
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {CodeGraphIndexer} from '@threadnote/graph/indexer';
 import {configuredScopeNames} from './commands/scope_names.js';
-import {codeGraphIndexVectors, graphEmbeddingModelGap} from './commands/index_vectors.js';
+import {
+  codeGraphIndexVectorOutcome,
+  codeGraphIndexVectorRequest,
+  symbolVectorsAbsentSuffix,
+} from './commands/index_vectors.js';
 import {
   formatCodeGraphCompactProgressLine,
   formatCodeGraphPurgeProgressLine,
@@ -878,9 +882,13 @@ export const runCodeGraphIndex = Effect.fn('codeGraph.command.index')(function* 
       readonly json?: boolean;
       readonly noVectors?: boolean;
       readonly waitVectors?: boolean;
-      /** Accepted alias for the default background policy, so old scripts still work. */
+      /** Background policy without the large-repository vector question; the refresh child route passes it. */
       readonly backgroundVectors?: boolean;
       readonly project?: string;
+      /** Setup: structural-only below the large-repository threshold; the vector gate applies above it. */
+      readonly structuralBelowVectorThreshold?: boolean;
+      /** Overrides terminal detection for the large-repository vector question. */
+      readonly interactive?: boolean;
     },
 ) {
   const indexer = yield* CodeGraphIndexer;
@@ -900,23 +908,28 @@ export const runCodeGraphIndex = Effect.fn('codeGraph.command.index')(function* 
     });
   }
   // Structure is queryable when it is promoted; by default the embedding continues in a background worker.
-  // --no-vectors takes priority over --wait-vectors; --background-vectors is the default and changes nothing.
-  const vectorPolicy = options.noVectors === true ? 'off' : options.waitVectors === true ? 'wait' : 'background';
+  const {vectorRequest, vectorPolicy, deferVectors} = codeGraphIndexVectorRequest(options);
+  const interactive = options.json !== true && (options.interactive ?? (system.stdinIsTTY && system.stdoutIsTTY));
   const withInterruptionReport = withCodeGraphIndexInterruptionReport(options, codeGraphRuntimeReplaced);
   const storageCloseoutInput = {
     checkoutId: identity.checkoutId,
     threadnoteHome: config.agentContextHome,
     worktreeId: identity.worktreeId,
   };
+  const vectorOutcome = (
+    indexed: Effect.Success<ReturnType<typeof indexer.index>>,
+    log: (line: string) => Effect.Effect<void>,
+  ) => codeGraphIndexVectorOutcome(config, {indexed, vectorRequest, vectorPolicy, interactive, log});
   if (options.json) {
     const reportProgress = yield* makeCodeGraphJsonProgressReporter({
       displayName: identity.displayName,
       repositoryId: identity.repositoryId,
     });
-    const summary = yield* indexer
+    const indexed = yield* indexer
       .index({
         cwd,
         vectorPolicy,
+        ...deferVectors,
         ...(options.expectedIdentity ? {expectedIdentity: options.expectedIdentity} : {}),
         force: options.full,
         onProgress: reportProgress,
@@ -924,11 +937,7 @@ export const runCodeGraphIndex = Effect.fn('codeGraph.command.index')(function* 
         threadnoteHome: config.agentContextHome,
       })
       .pipe(withInterruptionReport);
-    const vectors = codeGraphIndexVectors(
-      vectorPolicy,
-      summary.semantic,
-      yield* graphEmbeddingModelGap(config, vectorPolicy, summary.semantic),
-    );
+    const {summary, vectors} = yield* vectorOutcome(indexed, () => Effect.void);
     const storage = yield* closeOutCodeGraphIndexStorage(storageCloseoutInput);
     yield* writeFinalCliOutput(JSON.stringify({type: 'code-graph-index', version: 1, ...summary, vectors, storage}));
     return;
@@ -936,7 +945,7 @@ export const runCodeGraphIndex = Effect.fn('codeGraph.command.index')(function* 
   yield* Console.log(`Indexing code graph: ${identity.displayName}`);
   const progressSession = yield* makeCodeGraphHumanProgressSession();
   const formatProgress = progressSession.format;
-  const summary = yield* withProgressLine('Scanning repository source from Git.', update =>
+  const indexed = yield* withProgressLine('Scanning repository source from Git.', update =>
     withCodeGraphProgressHeartbeat(
       progressSession,
       update,
@@ -944,6 +953,7 @@ export const runCodeGraphIndex = Effect.fn('codeGraph.command.index')(function* 
         .index({
           cwd,
           vectorPolicy,
+          ...deferVectors,
           ...(options.expectedIdentity ? {expectedIdentity: options.expectedIdentity} : {}),
           force: options.full,
           onProgress: state => formatProgress(state).pipe(Effect.flatMap(update)),
@@ -961,17 +971,13 @@ export const runCodeGraphIndex = Effect.fn('codeGraph.command.index')(function* 
     ),
   ).pipe(withInterruptionReport);
   yield* Console.log(
-    `Code graph ready for ${summary.identity.displayName}: ${summary.snapshot.fileCount} file(s), ` +
-      `${summary.snapshot.symbolCount} symbol(s), ${summary.snapshot.edgeCount} relationship(s); ` +
-      `${summary.reusedFiles} file(s) reused.`,
+    `Code graph ready for ${indexed.identity.displayName}: ${indexed.snapshot.fileCount} file(s), ` +
+      `${indexed.snapshot.symbolCount} symbol(s), ${indexed.snapshot.edgeCount} relationship(s); ` +
+      `${indexed.reusedFiles} file(s) reused.`,
   );
+  const {summary, vectors, printNextAction} = yield* vectorOutcome(indexed, line => Console.log(line));
   if (summary.semantic !== undefined) yield* Console.log(`Semantic vectors: ${summary.semantic.state}`);
-  const vectors = codeGraphIndexVectors(
-    vectorPolicy,
-    summary.semantic,
-    yield* graphEmbeddingModelGap(config, vectorPolicy, summary.semantic),
-  );
-  if (vectors.nextAction !== undefined) yield* Console.log(vectors.nextAction);
+  if (vectors.nextAction !== undefined && printNextAction) yield* Console.log(vectors.nextAction);
   const storage = yield* closeOutCodeGraphIndexStorage(storageCloseoutInput);
   if (storage.retiredSnapshots > 0 || storage.reclaimedBytes > 0) {
     yield* Console.log(
@@ -1054,7 +1060,7 @@ export function formatSemanticVectors(semantic: NonNullable<CodeGraphStatus['sem
     );
   if (turns?.lastGrantFloor === true && turns.lastGrantedAt !== undefined)
     parts.push(`last turn ran on the progress floor at ${iso(turns.lastGrantedAt)}`);
-  return EffectArray.join(parts, ', ');
+  return EffectArray.join(parts, ', ') + symbolVectorsAbsentSuffix(semantic);
 }
 
 export const runCodeGraphWorksetPrepare = Effect.fn('codeGraph.command.worksetPrepare')(function* (

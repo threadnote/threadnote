@@ -6,7 +6,11 @@ import type {CodeGraphEmbeddingCheck, CodeGraphEmbeddingIndexShape} from '../emb
 import {CODE_GRAPH_FULL_REPOSITORY_SCOPE_KEY} from '../index_scope.js';
 import type {CodeGraphLayout} from '../layout.js';
 import type {CodeGraphSemanticStatus, CodeGraphSnapshot} from '../types.js';
-import {readCodeGraphEmbeddingDemandLane} from './demand.js';
+import {
+  CODE_GRAPH_VECTORS_DECLINED_REASON,
+  codeGraphEmbeddingDemandDeclined,
+  readCodeGraphEmbeddingDemandLane,
+} from './demand.js';
 import {readBackgroundInferenceTurns} from '@threadnote/inference/background/admission';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
@@ -107,6 +111,13 @@ export const observeCodeGraphSemanticStatus = Effect.fn('codeGraph.observeSemant
         snapshotId: snapshot.id,
         modelId: check.modelId,
         completedSymbols: check.reused,
+      } satisfies CodeGraphSemanticStatus;
+    // A declined lane follows the active view, so it is read by worktree and scope, not by the exact target.
+    if (codeGraphEmbeddingDemandDeclined(observed.lane))
+      return {
+        state: 'not-requested',
+        snapshotId: snapshot.id,
+        reason: CODE_GRAPH_VECTORS_DECLINED_REASON,
       } satisfies CodeGraphSemanticStatus;
     if (!lane || lane.state === 'cancelled')
       return {state: 'not-requested', snapshotId: snapshot.id} satisfies CodeGraphSemanticStatus;

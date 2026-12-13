@@ -46,6 +46,10 @@ import {
   verifySetupSourceVerificationWith,
 } from '@threadnote/threadnote/setup/runtime';
 import {SystemInfo} from '@threadnote/platform/system';
+import {CodeGraphIndexer} from '@threadnote/graph/indexer';
+import type {CodeGraphIndexOptions} from '@threadnote/graph/indexer/types';
+import {resolveRepositoryIdentity} from '@threadnote/graph/repository';
+import type {CodeGraphIndexSummary} from '@threadnote/graph/types';
 import {runOmpHooksInstall} from '@threadnote/threadnote/omp_hooks';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {readLocalValueEvents} from '@threadnote/threadnote/value_report/events';
@@ -1197,6 +1201,70 @@ function verifiedContextBrief(anchor: string) {
     },
   };
 }
+
+describe('setup graph vectors', () => {
+  effectIt.effect('skips symbol vectors for a large repository without a terminal and prints the build command', () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseSystem = yield* SystemInfo;
+        const root = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-setup-large-vectors-'});
+        const repository = `${root}/repository`;
+        yield* fs.makeDirectory(repository, {recursive: true});
+        yield* runCommand('git', ['init', '-q'], {cwd: repository});
+        const identity = yield* resolveRepositoryIdentity(repository);
+        const config: RuntimeConfig = {
+          account: 'local',
+          agentContextHome: `${root}/home`,
+          agentId: 'threadnote',
+          manifestPath: `${root}/manifest.yaml`,
+          user: 'tester',
+        };
+        const requests: CodeGraphIndexOptions[] = [];
+        const summary: CodeGraphIndexSummary = {
+          diagnostics: [],
+          durationMs: 1,
+          identity,
+          reusedFiles: 0,
+          skippedFiles: 0,
+          semantic: {state: 'not-requested'},
+          snapshot: {
+            id: `cgsn_${Effect2.pipe('e', EffectString.repeat(40))}`,
+            repositoryId: identity.repositoryId,
+            worktreeId: identity.worktreeId,
+            commit: identity.headCommit,
+            extractorSet: 'fixture',
+            dirty: false,
+            fileCount: 40_000,
+            symbolCount: 900_000,
+            edgeCount: 1,
+            state: 'ready',
+            completedAt: '2026-11-01T00:00:00.000Z',
+          },
+        };
+        const result = yield* captureConsole(
+          productionSetupDependencies.indexGraph(config, repository, true).pipe(
+            Effect.provideService(
+              CodeGraphIndexer,
+              CodeGraphIndexer.of({
+                index: request => Effect.sync(() => void requests.push(request)).pipe(Effect.as(summary)),
+                ensureCommit: () => Effect.die('unexpected ensure'),
+              }),
+            ),
+            Effect.provideService(SystemInfo, SystemInfo.of({...baseSystem, stdinIsTTY: false})),
+          ),
+        );
+        expect(result.value?.status).toBe('applied');
+        // Setup stays structural-only; the gate decides about vectors after promotion.
+        expect(EffectArray.map(requests, request => request.vectorPolicy)).toEqual(['off']);
+        expect(result.output).toContain('900,000 symbols');
+        expect(result.output).toContain('estimated disk about');
+        expect(result.output).toContain('Symbol vectors skipped (no interactive terminal)');
+        expect(result.output).toContain('threadnote graph index --wait-vectors');
+      }),
+    ).pipe(TestClock.withLive, run),
+  );
+});
 
 function validReceipt() {
   return {

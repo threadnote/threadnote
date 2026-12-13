@@ -18,6 +18,7 @@ import {
 } from '@threadnote/graph/types';
 import {repositoryIdentityWords, taskSearchQuery} from '@threadnote/graph/query/task_discovery';
 import {codeGraphOutsideScopeWarning} from '@threadnote/graph/query/scope';
+import {CODE_GRAPH_VECTORS_DECLINED_REASON} from '@threadnote/graph/vector/demand';
 import {queryCodeGraphWorksetV2, type QueryCodeGraphWorksetV2OptionsV1} from '@threadnote/graph/workset/query_v2';
 import type {CodeGraphWorksetEvidenceProjectionV2} from '@threadnote/graph/workset/evidence';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
@@ -227,15 +228,35 @@ const retrieveRepositoryGraphEvidence = Effect.fn('contextBrief.retrieveReposito
         read,
       );
   // A large checkout's skipped worktree observation leaves the status deferred: never present it as current.
-  return status.freshness === 'deferred' &&
+  const observedEvidence =
+    status.freshness === 'deferred' &&
     (status.readySnapshot?.fileCount ?? 0) > CONTEXT_BRIEF_WORKTREE_OBSERVATION_FILE_LIMIT
-    ? {
-        ...evidence,
-        gaps: stableGraphStrings([...evidence.gaps, 'graph-worktree-unverified']),
-        warnings: stableGraphStrings([...evidence.warnings, CONTEXT_BRIEF_WORKTREE_UNVERIFIED_WARNING]).slice(0, 16),
-      }
-    : evidence;
+      ? {
+          ...evidence,
+          gaps: stableGraphStrings([...evidence.gaps, 'graph-worktree-unverified']),
+          warnings: stableGraphStrings([...evidence.warnings, CONTEXT_BRIEF_WORKTREE_UNVERIFIED_WARNING]).slice(0, 16),
+        }
+      : evidence;
+  return withSymbolVectorsAbsentGap(observedEvidence, status);
 });
+
+/** Coverage gap of a graph whose symbol vectors were skipped: structural evidence only, no vector ranking. */
+export const CONTEXT_BRIEF_SYMBOL_VECTORS_ABSENT_GAP = 'symbol-vectors-absent';
+
+/**
+ * States declined symbol vectors as a coverage gap. The brief still uses the structural graph; the gap is a code,
+ * not a warning, so it does not mark the graph query itself as partial.
+ */
+export function withSymbolVectorsAbsentGap(
+  evidence: ContextBriefGraphEvidenceV1,
+  status: Pick<CodeGraphStatus, 'readySnapshot' | 'semantic'>,
+): ContextBriefGraphEvidenceV1 {
+  return status.readySnapshot !== undefined &&
+    status.semantic?.state === 'not-requested' &&
+    status.semantic.reason === CODE_GRAPH_VECTORS_DECLINED_REASON
+    ? {...evidence, gaps: stableGraphStrings([...evidence.gaps, CONTEXT_BRIEF_SYMBOL_VECTORS_ABSENT_GAP])}
+    : evidence;
+}
 
 const retrieveScopedReadyPreview = Effect.fn('contextBrief.retrieveScopedReadyPreview')(function* (
   query: ReturnType<typeof CodeGraphQueryService.of>,

@@ -37,6 +37,25 @@ Agents should keep making bounded progress with stale cards and exact source ver
 current or relationship claim, or when no usable cards survive; do not tight-poll an active, queued, or deferred state.
 Use `threadnote graph status` or diagnostics for bounded inspection.
 
+## Symbol vectors in large repositories
+
+Structural indexing is the same for every repository: graph queries work as soon as the snapshot is promoted. After
+promotion, `threadnote setup` and `threadnote graph index` count the symbols. At 100,000 symbols or more they print the
+symbol count, an estimated embedding time and an estimated disk cost (from the selected graph embedding model's
+dimensions), and ask before they build symbol vectors. Both values are estimates.
+
+- On an interactive terminal, the answer decides: yes requests the vectors in the background; no skips them.
+- Without a person (stdin or stdout is not a terminal, or `--json`), the command skips the vectors.
+- A skip is recorded for the worktree view in its embedding demand lane (`vectors-declined`). Later promotions,
+  including watcher and query-triggered background refresh, then enqueue no embedding work.
+- `--wait-vectors` builds the vectors without asking and clears the recorded skip. `--no-vectors` skips without asking
+  and records nothing. `--background-vectors` (the refresh child route) keeps the background policy without asking.
+
+When vectors were skipped, `threadnote graph status` says that symbol vectors are absent and Context Brief reports the
+`symbol-vectors-absent` gap. Semantic ranking then uses structural and lexical matches only. Build the vectors later with
+`threadnote graph index --wait-vectors`. Repositories below the threshold keep the previous behavior: graph index embeds
+in the background, and setup builds the structural graph only.
+
 ## Memory writes
 
 An active private cited memory can store now, anchor privately, and finalize after a current graph is ready. Pending

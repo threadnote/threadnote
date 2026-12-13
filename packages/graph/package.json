@@ -417,6 +417,7 @@
     "./typescript_runtime": "./src/typescript_runtime.ts",
     "./vector/demand": "./src/vector/demand.ts",
     "./vector/demand_scheduler": "./src/vector/demand_scheduler.ts",
+    "./vector/opt_out": "./src/vector/opt_out.ts",
     "./vector/worker": "./src/vector/worker.ts",
     "./vector/identity": "./src/vector/identity.ts",
     "./vector/generation": "./src/vector/generation.ts",
