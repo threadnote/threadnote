@@ -1030,7 +1030,12 @@ export const runNativeTaskPrWatch = (
         const bound = watchReady(watch, now, hasRetainedWatch, canonicalTerminalEvidence);
         // After a merge the watch sees the merge only at its next poll, and a stopped watch never sees it. Finish
         // verifies the merge with the provider, so it is the route that does not wait for the watch.
-        if (!bound && request.operation === 'complete' && watch.envelope.state.prState === 'open')
+        if (
+          !bound &&
+          request.operation === 'complete' &&
+          canonicalReceipt?.delivery === 'pr' &&
+          watch.envelope.state.prState === 'open'
+        )
           return yield* nativeRefusal(
             'watch-not-ready',
             watch.envelope.stopRequested || !watch.envelope.collector

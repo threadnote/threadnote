@@ -224,7 +224,7 @@ export const runStandalonePrWatch = (
       if (noticeRunId)
         return yield* nativeRefusal(
           'workflow-watch-refs-required',
-          'This notice belongs to a workflow-bound watch. Call workflow_task_view with runId, phaseId, callerCwd and the arrived Route as noticeRoute; then relay with the returned runId, phaseId, validationRef, deliveryRef and noticeRef.',
+          'This notice belongs to a workflow-bound watch. Recover its references with workflow_task_view and the arrived Route as noticeRoute, then relay with them.',
           {next: nativeNext.view({runId: noticeRunId, callerCwd: checkout})},
         );
       if (!request.prUrl || (request.operation === 'start' && !request.wakeup))

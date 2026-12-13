@@ -624,7 +624,6 @@ describe('native watch domain', () => {
       reason: 'Needs fix',
       evidence: 'review link',
     };
-    // Closeout can settle work before the owner records its disposition; a settled disposition keeps that record.
     const settledFirst = recordNativeWatchDispositions(
       relayed,
       'consumer-1',
