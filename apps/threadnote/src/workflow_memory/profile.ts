@@ -201,11 +201,22 @@ export const verifyWorkflowBinding = Effect.fn('workflowMemory.verifyBinding')(f
   const identity =
     binding.graphProject === undefined ? baseIdentity : {...baseIdentity, graphProject: binding.graphProject};
   const current = {...identity, bindingId: yield* sha256Hex(stableJson(identity))};
-  if (stableJson(current) !== stableJson(binding))
+  if (stableJson(current) !== stableJson(binding)) {
+    // Another checkout of the same context, such as a linked worktree, cannot take over the run: name the route.
+    const {bindingId: _currentId, repo: currentRepo, ...currentRest} = current;
+    const {bindingId: _boundId, repo: boundRepo, ...boundRest} = binding;
+    if (currentRepo !== boundRepo && stableJson(currentRest) === stableJson(boundRest))
+      return yield* workflowError(
+        'binding-drift',
+        `This run is bound to the checkout ${boundRepo}; that one checkout admits and advances every phase of the run. ` +
+          `Call this from ${boundRepo}. To work on one phase in parallel from this checkout, start it as its own task ` +
+          'with workflow_task_compact_start and cite the approved plan phase as its intent.',
+      );
     return yield* workflowError(
       'binding-drift',
       'Workflow identity, home, checkout, profile or share changed. Resume in the original context; a moved home or checkout resumes through a link left at its original path.',
     );
+  }
 });
 
 export interface WorkflowOperationReadiness {

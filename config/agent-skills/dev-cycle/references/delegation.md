@@ -12,6 +12,8 @@ The orchestrator owns memory/state updates, reviews, and delivery. Those coordin
 
 Do not duplicate ownership of a checkout or mutate shared plan state concurrently. The coordinator alone advances phase state, accepts evidence, records delivery, and integrates results.
 
+A run is bound to the one checkout where it was started; another checkout, including a linked worktree of the same repository, cannot view, admit or advance its phases. To run one phase in parallel from another worktree, start that phase there as its own compact task whose intent cites the approved plan phase, and start it only after the phases it depends on have delivered. A `sharedPlanRef` is the `portableplan-v2.` reference from `workflow_task_author` `share`, never a memory URI; it starts a separate run for a recipient checkout.
+
 Worker prompts must require results and artifact links back to the orchestrator, with no handoff-memory writes. The orchestrator records the task handoff once.
 
 Background reviewers check source and evidence against the task, current graph, and approved intent. A reviewer cannot approve for the user, authorize publication, or substitute for tests. Keep messages concise; relay blockers with exact evidence and next action.
