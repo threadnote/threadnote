@@ -95,7 +95,7 @@ export function decideSymbolVectorGate(input: {
 
 export type SymbolVectorGateOutcome =
   | {readonly kind: 'unchanged'}
-  | {readonly kind: 'declined'; readonly estimate: SymbolVectorCostEstimate}
+  | {readonly kind: 'declined'; readonly estimate: SymbolVectorCostEstimate; readonly byPerson?: true}
   | {readonly kind: 'accepted'; readonly estimate: SymbolVectorCostEstimate; readonly requested: boolean};
 
 /**
@@ -127,6 +127,10 @@ export const runSymbolVectorGate = <RAsk, RChoose, RLog>(
       const requested = yield* dependencies.choose('request');
       return {kind: 'accepted', estimate, requested};
     }
-    yield* dependencies.choose(answer === false ? 'decline-by-person' : 'decline');
+    if (answer === false) {
+      yield* dependencies.choose('decline-by-person');
+      return {kind: 'declined', estimate, byPerson: true};
+    }
+    yield* dependencies.choose('decline');
     return {kind: 'declined', estimate};
   });

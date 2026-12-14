@@ -632,7 +632,8 @@ export const runCodeGraphEmbeddingWorker = Effect.fn('codeGraph.embeddingWorker'
 
 /**
  * Applies one symbol vector choice to the view's demand lane: `decline` records a skip that promotion and background
- * refresh honor (`decline-by-person` marks a person's refusal, which an interactive run does not ask again), `clear` removes it, and `request` enqueues demand for the active snapshot and wakes the worker.
+ * refresh honor (`decline-by-person` marks a person's refusal, which an interactive run does not ask again), `clear`
+ * removes it, and `request` enqueues demand for the active snapshot and wakes the worker.
  * Returns false when there is no database, store or active view to record it on.
  */
 export const applyCodeGraphVectorChoice = Effect.fn('codeGraph.applyVectorChoice')(function* (input: {
@@ -646,17 +647,6 @@ export const applyCodeGraphVectorChoice = Effect.fn('codeGraph.applyVectorChoice
     worktreeId: input.layout.worktreeId,
     ...(input.layout.scopeId === undefined ? {} : {scopeId: input.layout.scopeId}),
   };
-  const change =
-    input.choice === 'decline' || input.choice === 'decline-by-person'
-      ? (sql: SqlClient.SqlClient, laneIdentity: typeof lane) =>
-          declineCodeGraphEmbeddingDemandSql(
-            sql,
-            laneIdentity,
-            input.choice === 'decline-by-person' ? 'person' : 'automatic',
-          )
-      : input.choice === 'clear'
-        ? clearCodeGraphEmbeddingDemandDeclineSql
-        : requestCodeGraphEmbeddingDemandSql;
   const applied = yield* withCodeGraphDatabaseWriteLock(
     input.threadnoteHome,
     input.layout.checkoutId,
@@ -664,7 +654,17 @@ export const applyCodeGraphVectorChoice = Effect.fn('codeGraph.applyVectorChoice
       input.layout.databasePath,
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
-        return yield* sql.withTransaction(change(sql, lane));
+        return yield* sql.withTransaction(
+          input.choice === 'clear'
+            ? clearCodeGraphEmbeddingDemandDeclineSql(sql, lane)
+            : input.choice === 'request'
+              ? requestCodeGraphEmbeddingDemandSql(sql, lane)
+              : declineCodeGraphEmbeddingDemandSql(
+                  sql,
+                  lane,
+                  input.choice === 'decline-by-person' ? 'person' : 'automatic',
+                ),
+        );
       }),
       {existingOnly: true, writerGateHeld: true},
     ),

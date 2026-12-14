@@ -300,11 +300,6 @@ export function codeGraphEmbeddingDemandDeclined(lane: CodeGraphEmbeddingDemandL
   );
 }
 
-/** Whether the recorded decline is a person's refusal at the interactive prompt. */
-export function codeGraphEmbeddingDemandDeclinedByPerson(lane: CodeGraphEmbeddingDemandLane | undefined): boolean {
-  return lane?.state === 'cancelled' && lane.reason === CODE_GRAPH_VECTORS_DECLINED_BY_PERSON_REASON;
-}
-
 const activeTarget = Effect.fn('codeGraph.embeddingDemandActiveTarget')(function* (
   sql: SqlClient.SqlClient,
   lane: CodeGraphEmbeddingDemandLaneIdentity,
@@ -327,7 +322,7 @@ const activeTarget = Effect.fn('codeGraph.embeddingDemandActiveTarget')(function
 export const declineCodeGraphEmbeddingDemandSql = Effect.fn('codeGraph.declineEmbeddingDemandSql')(function* (
   sql: SqlClient.SqlClient,
   lane: CodeGraphEmbeddingDemandLaneIdentity,
-  origin: 'person' | 'automatic' = 'automatic',
+  origin: 'person' | 'automatic',
 ) {
   yield* requireDemandSchema(sql, true);
   const target = yield* activeTarget(sql, lane);

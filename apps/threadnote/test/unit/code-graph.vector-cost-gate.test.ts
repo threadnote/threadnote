@@ -67,7 +67,7 @@ describe('large repository symbol vector gate', () => {
   effectIt.effect('on a terminal shows the count and estimates, then asks before any vector work', () =>
     Effect.gen(function* () {
       const declined = yield* gate(false, {interactive: true});
-      expect(declined.outcome.kind).toBe('declined');
+      expect(declined.outcome).toMatchObject({kind: 'declined', byPerson: true});
       expect(declined.events).toHaveLength(3);
       expect(declined.events[0]).toContain('900,000 symbols');
       expect(declined.events[0]).toContain('estimated time about');
@@ -84,6 +84,7 @@ describe('large repository symbol vector gate', () => {
     Effect.gen(function* () {
       const skipped = yield* gate(true, {interactive: false});
       expect(skipped.outcome.kind).toBe('declined');
+      expect(skipped.outcome).not.toHaveProperty('byPerson');
       expect(skipped.events).not.toContain('ask');
       expect(skipped.events.at(-1)).toBe('choose:decline');
     }),
@@ -144,7 +145,7 @@ describe('large repository symbol vector gate', () => {
       expect(accepted.events[0]).toContain('900,000 symbols');
       expect(accepted.events.slice(1)).toEqual(['ask', 'choose:request']);
       const refused = yield* gate(false, {interactive: true, semantic});
-      expect(refused.outcome.kind).toBe('declined');
+      expect(refused.outcome).toMatchObject({kind: 'declined', byPerson: true});
       expect(refused.events.slice(1)).toEqual(['ask', 'choose:decline-by-person']);
     }),
   );
@@ -256,8 +257,22 @@ describe('--wait-vectors and a recorded decline', () => {
             log: () => Effect.void,
           },
         );
-        expect(outcome.kind).toBe('declined');
+        expect(outcome).toMatchObject({kind: 'declined', byPerson: true});
         expect((yield* lane)?.reason).toBe(CODE_GRAPH_VECTORS_DECLINED_BY_PERSON_REASON);
+        const refused = yield* codeGraphIndexVectorOutcome(config, {
+          indexed: {
+            ...indexed,
+            semantic: {state: 'not-requested', reason: CODE_GRAPH_VECTORS_DECLINED_REASON, declinedBy: 'person'},
+          },
+          vectorRequest: 'default',
+          vectorPolicy: 'background',
+          json: true,
+          log: () => Effect.void,
+        }).pipe(Effect.provideService(SystemInfo, SystemInfo.of({...baseSystem, environment: () => ({})})));
+        expect(refused.summary.semantic).toMatchObject({
+          reason: CODE_GRAPH_VECTORS_DECLINED_REASON,
+          declinedBy: 'person',
+        });
         yield* codeGraphIndexVectorOutcome(config, {
           indexed,
           vectorRequest: 'wait',
