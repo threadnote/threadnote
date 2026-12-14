@@ -134,24 +134,20 @@ export function bearerTokenMatches(authorization: string | undefined, expectedDi
 
 /**
  * The token entry whose digest matches the presented bearer token. Every configured digest is compared, so the time
- * does not depend on which entry matches. Two entries that share a secret use the least privilege: the request cannot
- * write when any match is read-only. No match, including a missing token file, refuses the request.
+ * does not depend on which entry matches. Two entries that share a secret use the least privilege: the returned
+ * entry is a read-only match when any match is read-only. No match, including a missing token file, refuses the request.
  */
 export function selectBearerToken(
   authorization: string | undefined,
   tokens: readonly TeamMemoryResolvedBearerToken[],
-): {readonly label: string; readonly readOnlyLabel?: string; readonly writes: boolean} | undefined {
+): {readonly label: string; readonly writes: boolean} | undefined {
   let selected: {readonly label: string; readonly writes: boolean} | undefined;
-  let readOnlyLabel: string | undefined;
   for (const token of tokens) {
     if (!bearerTokenMatches(authorization, token.digest)) continue;
-    if (selected === undefined) selected = {label: token.label, writes: token.writes};
-    else if (!token.writes && selected.writes) {
-      readOnlyLabel = token.label;
-      selected = {label: selected.label, writes: false};
-    }
+    if (selected === undefined || (!token.writes && selected.writes))
+      selected = {label: token.label, writes: token.writes};
   }
-  return selected === undefined ? undefined : {...selected, ...(readOnlyLabel === undefined ? {} : {readOnlyLabel})};
+  return selected;
 }
 
 /**
@@ -249,10 +245,6 @@ export const makeTeamMemoryHttpApp = Effect.fnUntraced(function* (options: TeamM
     Effect.gen(function* () {
       const matched = selectBearerToken(request.headers.authorization, yield* options.configSource.bearerTokens);
       if (matched === undefined) return undefined;
-      if (matched.readOnlyLabel !== undefined)
-        yield* Console.error(
-          `Team memory bearer token ${matched.readOnlyLabel} is read-only, so this request cannot write.`,
-        );
       const entry = yield* CurrentTeamMemoryRequestLogEntry;
       if (entry !== undefined) entry.matchedToken = matched;
       return matched;

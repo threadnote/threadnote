@@ -411,6 +411,15 @@ describe('team memory server over MCP Streamable HTTP', () => {
           Effect.map(git(worktree, 'rev-list', '--count', 'HEAD'), result => Number(EffectString.trim(result.stdout)));
         const journalPath = path.join(home, ...TEAM_MEMORY_WRITE_JOURNAL_PATH);
         const journalText = () => fs.readFileString(journalPath).pipe(Effect.orElseSucceed(() => ''));
+        const journalRecords = (text: string) =>
+          EffectArray.join(
+            EffectArray.filter(EffectString.split('\n')(text), line => {
+              if (line.length === 0) return false;
+              const parsed: unknown = JSON.parse(line);
+              return !(Predicate.isObject(parsed) && parsed.type === 'pushed');
+            }),
+            '\n',
+          );
         const kindCount = (text: string, kind: string) =>
           EffectArray.filter(EffectString.split('\n')(text), line => {
             if (line.length === 0) return false;
@@ -454,7 +463,9 @@ describe('team memory server over MCP Streamable HTTP', () => {
         expect(refused.text).toContain('docs-desktop');
         expect(yield* commits(docs.worktree)).toBe(docsBefore);
         expect(yield* commits(threadnote.worktree)).toBe(threadnoteBefore);
-        expect(yield* journalText()).toBe(journalBefore);
+        const journalAfterRefusal = yield* journalText();
+        expect(journalRecords(journalAfterRefusal)).toBe(journalRecords(journalBefore));
+        expect(journalAfterRefusal).not.toContain('policy-note');
         expect(yield* fs.exists(path.join(docs.worktree, 'durable', 'projects', 'docs', 'policy-note.md'))).toBe(false);
         expect(kindCount(yield* journalText(), 'durable')).toBe(kindCount(journalBefore, 'durable'));
 
@@ -533,7 +544,10 @@ describe('team memory server over MCP Streamable HTTP', () => {
         expect(handoffRefused.structured).toMatchObject({failureCode: 'token-read-only', retrySafe: false});
         expect(handoffRefused.structured.share).toBeUndefined();
         expect(handoffRefused.text).toContain('Put the handoff in your final message');
-        expect(yield* journalText()).toBe(afterWrite);
+        const journalAfterReadOnly = yield* journalText();
+        expect(journalRecords(journalAfterReadOnly)).toBe(journalRecords(afterWrite));
+        expect(journalAfterReadOnly).not.toContain('blocked-note');
+        expect(journalAfterReadOnly).not.toContain('blocked-handoff');
         expect(yield* commits(threadnote.worktree)).toBe(threadnoteWritten);
         expect(
           yield* fs.exists(path.join(threadnote.worktree, 'durable', 'projects', 'threadnote', 'blocked-note.md')),

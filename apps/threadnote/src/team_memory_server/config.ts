@@ -402,9 +402,10 @@ export const makeTeamMemoryConfigSource = Effect.fnUntraced(function* (configPat
       );
       if (ids === loggedReadOnlyShares) return;
       loggedReadOnlyShares = ids;
-      const shares = ids.length === 0 ? 'none' : ids;
       yield* Console.error(
-        `Team memory shares without remote writes: ${shares}. Set remoteWrites: true on a share to allow durable writes from remote agents.`,
+        ids.length === 0
+          ? 'Team memory shares without remote writes: none.'
+          : `Team memory shares without remote writes: ${ids}. Set remoteWrites: true on a share to allow durable writes from remote agents.`,
       );
     });
   const {read: current} = yield* makeReloadingFile(

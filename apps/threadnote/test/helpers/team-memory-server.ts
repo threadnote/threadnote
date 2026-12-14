@@ -70,18 +70,21 @@ export const writeTeamMemoryFixtureConfig = Effect.fnUntraced(function* (
   extra: Readonly<Record<string, unknown>> = {},
 ) {
   const fs = yield* FileSystem.FileSystem;
-  const bearer = 'bearerTokenFile' in extra || 'bearerTokens' in extra ? {} : {bearerTokenFile: 'token'};
+  const {reloadMarker: sizeMarker, ...configExtra} = extra;
+  const bearer = 'bearerTokenFile' in configExtra || 'bearerTokens' in configExtra ? {} : {bearerTokenFile: 'token'};
+  // Trailing spaces change the file size so a reload cannot miss the stat. JSON parse ignores them.
+  const padding = typeof sizeMarker === 'string' ? `\n${EffectString.repeat(sizeMarker.length)(' ')}` : '';
   yield* fs.writeFileString(
     configPath,
-    JSON.stringify({
+    `${JSON.stringify({
       ...bearer,
-      ...extra,
+      ...configExtra,
       limits,
       shares: EffectArray.map(shares, share =>
         typeof share === 'string' ? {id: share, remoteWrites: true} : {remoteWrites: true, ...share},
       ),
       version: 1,
-    }),
+    })}${padding}`,
   );
 });
 

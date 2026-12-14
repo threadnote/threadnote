@@ -333,12 +333,14 @@ describe('team memory server HTTP surface', () => {
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
+      const lines: string[] = [];
       const errors: string[] = [];
       const console = yield* Console.Console;
       const fixture = yield* makeTeamMemoryFixture().pipe(
         Effect.provideService(Console.Console, {
           ...console,
           error: (...args) => errors.push(EffectArray.join(args, ' ')),
+          log: (...args) => lines.push(String(args[0])),
         }),
       );
       const secret = 'shared-portal-secret';
@@ -360,14 +362,15 @@ describe('team memory server HTTP surface', () => {
       const readIdentity = () => callIdentity(fixture, {token: secret});
       const response = yield* readIdentity();
       expect(response.status).toBe(200);
-      expect(identityOf(response.body)).toMatchObject({principal: 'gateway', token: 'user-portal', writes: false});
+      expect(identityOf(response.body)).toMatchObject({principal: 'gateway', token: 'common-portal', writes: false});
       yield* TestClock.adjust(TEAM_MEMORY_FILE_CHECK_INTERVAL_MILLISECONDS);
-      expect(identityOf((yield* readIdentity()).body)).toMatchObject({writes: false});
+      expect(identityOf((yield* readIdentity()).body)).toMatchObject({token: 'common-portal', writes: false});
       const sharedSecretWarnings = EffectArray.filter(errors, line => EffectString.includes('share one secret')(line));
       expect(sharedSecretWarnings).toHaveLength(1);
       expect(sharedSecretWarnings[0]).toContain('user-portal and common-portal');
-      expect(EffectArray.join(errors, '\n')).toContain(
-        'Team memory bearer token common-portal is read-only, so this request cannot write.',
+      expect(EffectArray.join(errors, '\n')).not.toContain('is read-only, so this request cannot write');
+      expect(EffectArray.map(lines, logLine)).toContainEqual(
+        expect.objectContaining({token: 'common-portal', caller: expect.objectContaining({principal: 'gateway'})}),
       );
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
