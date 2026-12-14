@@ -1,0 +1,127 @@
+import {Array as EffectArray} from 'effect';
+import * as EffectString from 'effect/String';
+import {describe, expect, it} from '@effect/vitest';
+import {Effect, FileSystem, Path} from 'effect';
+import {TestClock} from 'effect/testing';
+import {CodeGraphIndexer} from '@threadnote/graph/indexer';
+import {runCommandEffect} from '@threadnote/platform/command';
+import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {ApplicationLayer} from '../../src/effect/runtime.js';
+import {readPrefinishCheck, type PrefinishRead, type PrefinishReport} from '../../src/context_check/prefinish.js';
+import {recordTestRun, writeTestRunSessionBoundary} from '../../src/test_runs/store.js';
+import {provideTestLayer} from '../helpers/effect-layer.js';
+
+const MATH_PY = 'def add(a, b):\n    return a + b\n\n\ndef sub(a, b):\n    return a - b\n';
+const EDITED_MATH_PY = 'def add(a, b):\n    total = a + b\n    return total\n\n\ndef sub(a, b):\n    return a - b\n';
+const USE_PY = 'from math_ops import add\n\n\ndef total():\n    return add(1, 2)\n';
+const testFile = (name: string) =>
+  `from math_ops import add\n\n\ndef test_${name}():\n    assert add(1, 2) == 3\n`;
+
+const report = (read: PrefinishRead): PrefinishReport => {
+  if ('unavailable' in read) throw new Error(read.unavailable);
+  return read.report;
+};
+
+describe('context prefinish over a real Git worktree and graph', () => {
+  it.effect(
+    'states the merge base or an explicit base, includes untracked files, and reports run status per covering test',
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const indexer = yield* CodeGraphIndexer;
+        const root = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-prefinish-'});
+        const repo = path.join(yield* fs.realPath(root), 'repo');
+        const home = path.join(root, 'home');
+        yield* fs.makeDirectory(repo);
+        yield* fs.makeDirectory(home);
+        const config: RuntimeConfig = {
+          account: 'local',
+          agentContextHome: home,
+          agentId: 'threadnote',
+          manifestPath: path.join(home, 'manifest.yaml'),
+          user: 'tester',
+        };
+        const write = (file: string, content: string) =>
+          Effect.gen(function* () {
+            yield* fs.makeDirectory(path.dirname(path.join(repo, file)), {recursive: true});
+            yield* fs.writeFileString(path.join(repo, file), content);
+          });
+        const git = (args: readonly string[]) => runCommandEffect('git', ['-C', repo, ...args]);
+        const commit = (message: string) =>
+          Effect.gen(function* () {
+            yield* git(['add', '.']);
+            yield* git([
+              '-c',
+              'user.name=Fixture',
+              '-c',
+              'user.email=fixture@example.invalid',
+              '-c',
+              'core.hooksPath=/dev/null',
+              '-c',
+              'commit.gpgsign=false',
+              'commit',
+              '-qm',
+              message,
+            ]);
+          });
+        yield* git(['init', '-q', '--initial-branch=main']);
+        yield* write('math_ops.py', MATH_PY);
+        yield* write('use.py', USE_PY);
+        yield* write('tests/test_a.py', testFile('a'));
+        yield* write('tests/test_b.py', testFile('b'));
+        yield* commit('base');
+        yield* git(['checkout', '-q', '-b', 'feature']);
+        yield* write('notes.txt', 'one\n');
+        yield* commit('feature one');
+        yield* write('notes.txt', 'one\ntwo\n');
+        yield* commit('feature two');
+        yield* write('math_ops.py', EDITED_MATH_PY);
+        yield* write('scratch.py', 'def scratch():\n    return 1\n');
+        yield* indexer.index({cwd: repo, threadnoteHome: home, sourceOnly: true, vectorPolicy: 'off'});
+
+        // A session with a capture boundary ran one covering test after the last edit; another run has no session.
+        yield* writeTestRunSessionBoundary(home, repo, 'session-1');
+        yield* recordTestRun(home, repo, 'session-1', {
+          runner: 'pytest',
+          targets: ['tests/test_a.py'],
+          wholeSuite: false,
+          exitStatus: 0,
+        });
+        yield* recordTestRun(home, repo, 'no-boundary', {
+          runner: 'pytest',
+          targets: ['tests/test_b.py'],
+          wholeSuite: false,
+          exitStatus: 0,
+        });
+
+        const byDefault = report(yield* readPrefinishCheck(config, {cwd: repo, sessionId: 'session-1'}));
+        const mainCommit = EffectString.trim((yield* git(['rev-parse', 'main'])).stdout);
+        expect(byDefault.base).toEqual({ref: 'main', commit: mainCommit, mergeBase: true});
+        expect(byDefault.changedPaths.paths).toEqual(['math_ops.py', 'notes.txt', 'scratch.py']);
+        expect(EffectArray.map(byDefault.symbols.entries, symbol => symbol.qualifiedName)).toContain('add');
+        expect(EffectArray.map(byDefault.symbols.entries, symbol => symbol.qualifiedName)).not.toContain('sub');
+        expect(EffectArray.map(byDefault.callers.sites, site => site.path)).toContain('use.py');
+        expect(byDefault.symbolVectors).toBe('absent');
+        expect(byDefault.capture).toEqual({state: 'active', unmatchedRuns: 1});
+        const tests = new Map(EffectArray.map(byDefault.tests.files, file => [file.path, file]));
+        expect(tests.get('tests/test_a.py')).toMatchObject({status: 'run', exitStatus: 0, passed: true});
+        expect(tests.get('tests/test_b.py')).toMatchObject({status: 'not-run', passed: false});
+
+        const explicit = report(yield* readPrefinishCheck(config, {cwd: repo, base: 'HEAD~1', sessionId: 'session-1'}));
+        const previous = EffectString.trim((yield* git(['rev-parse', 'HEAD~1'])).stdout);
+        expect(explicit.base).toEqual({ref: 'HEAD~1', commit: previous, mergeBase: false});
+        expect(explicit.changedPaths.paths).toEqual(['math_ops.py', 'notes.txt', 'scratch.py']);
+
+        // Without a session id the captured runs never count: every covering test is unknown, never passed.
+        const withoutSession = report(yield* readPrefinishCheck(config, {cwd: repo}));
+        expect(withoutSession.capture.state).toBe('no-session');
+        expect(withoutSession.tests.files.length).toBeGreaterThanOrEqual(2);
+        for (const file of withoutSession.tests.files) expect(file).toMatchObject({status: 'unknown', passed: false});
+
+        const missing = yield* readPrefinishCheck(config, {cwd: repo, base: 'no-such-ref'});
+        expect(missing).toEqual({unavailable: 'Base "no-such-ref" is not a commit in this repository.'});
+      }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
+    120_000,
+  );
+});
