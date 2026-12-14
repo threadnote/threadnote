@@ -39,8 +39,6 @@ export function normalizeContainedSegments(segments: readonly string[]): string 
   return EffectArray.join(output, '/');
 }
 
-const starCount = (value: string) => Effect.pipe(value, EffectString.split('*')).length - 1;
-
 function hasNullBranch(value: unknown): boolean {
   if (value === null) return true;
   if (EffectArray.isArray(value)) return EffectArray.some(value, hasNullBranch);
@@ -48,8 +46,8 @@ function hasNullBranch(value: unknown): boolean {
 }
 
 /**
- * `./` keys of an exports map with exactly one target; a null target or a conditional with a null branch maps to
- * null (excluded). Keys with several distinct targets are skipped.
+ * `./` keys of an exports map. A key with one target maps to it; a null target, a conditional with a null branch, or
+ * several distinct targets map to null, which blocks the key and stops resolution from reaching a broader pattern.
  */
 export function singleTargetSubpaths(exportsValue: unknown): ReadonlyMap<string, string | null> {
   const output = new Map<string, string | null>();
@@ -66,6 +64,7 @@ export function singleTargetSubpaths(exportsValue: unknown): ReadonlyMap<string,
     }
     const targets = new Set(collectExportTargets(value));
     if (targets.size === 1) output.set(key, [...targets][0]);
+    else if (targets.size > 1) output.set(key, null);
   }
   return output;
 }
@@ -75,25 +74,23 @@ export function packageSubpaths(exportsValue: unknown): PackageSubpathExports {
   const exact = new Map<string, string | null>();
   const patterns: PackageExportPattern[] = [];
   for (const [key, rawTarget] of singleTargetSubpaths(exportsValue)) {
-    const keyPath = Effect.pipe(key, EffectString.slice(2));
-    const keyStars = starCount(keyPath);
+    const keyParts = Effect.pipe(key, EffectString.slice(2), EffectString.split('*'));
+    if (keyParts.length > 2) continue;
     if (rawTarget === null) {
-      if (keyStars === 0) exact.set(keyPath, null);
-      else if (keyStars === 1) {
-        const [keyPrefix, keySuffix] = Effect.pipe(keyPath, EffectString.split('*'));
-        patterns.push({keyPrefix, keySuffix, target: null});
-      }
+      if (keyParts.length === 1) exact.set(keyParts[0], null);
+      else patterns.push({keyPrefix: keyParts[0], keySuffix: keyParts[1], target: null});
       continue;
     }
     if (!Effect.pipe(rawTarget, EffectString.startsWith('./'))) continue;
-    const target = Effect.pipe(rawTarget, EffectString.slice(2));
-    const targetStars = starCount(target);
-    if (keyStars === 0 && targetStars === 0) exact.set(keyPath, target);
-    else if (keyStars === 1 && targetStars === 1) {
-      const [keyPrefix, keySuffix] = Effect.pipe(keyPath, EffectString.split('*'));
-      const [prefix, suffix] = Effect.pipe(target, EffectString.split('*'));
-      patterns.push({keyPrefix, keySuffix, target: {prefix, suffix}});
-    }
+    const targetParts = Effect.pipe(rawTarget, EffectString.slice(2), EffectString.split('*'));
+    if (targetParts.length !== keyParts.length) continue;
+    if (keyParts.length === 1) exact.set(keyParts[0], targetParts[0]);
+    else
+      patterns.push({
+        keyPrefix: keyParts[0],
+        keySuffix: keyParts[1],
+        target: {prefix: targetParts[0], suffix: targetParts[1]},
+      });
   }
   return {exact, patterns};
 }

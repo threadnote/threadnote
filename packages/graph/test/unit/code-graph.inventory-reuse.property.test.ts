@@ -8,7 +8,7 @@ import {
   encodeCodeGraphInventoryReuseReceipt,
 } from '@threadnote/graph/inventory/reuse';
 import {discoverPackages} from '@threadnote/graph/extractor';
-import {resolvePackageSubpath} from '@threadnote/graph/extractor_package_exports';
+import {resolvePackageSubpath} from '../../src/extractor_package_exports.js';
 import {retainResolutionContext} from '@threadnote/graph/inventory/content';
 import {BUILTIN_LANGUAGE_PACK_REGISTRY} from '@threadnote/graph/languages/registry';
 import {CODE_GRAPH_INVENTORY_EXCLUSION_REASONS} from '@threadnote/graph/inventory/policy';
@@ -93,7 +93,9 @@ describe('code graph inventory reuse receipts', () => {
         exports: {
           '.': './src/index.ts',
           './cond': {default: './src/cond.ts', import: './src/cond.ts'},
+          './amb': {import: './x.js', require: './y.cjs'},
           './escape': './../../outside.ts',
+          './*': './src/*.ts',
           './feature/*': './src/f/*.ts',
           './feature/private/*': null,
           './feature/secret': {default: './src/secret.ts', node: null},
@@ -101,6 +103,7 @@ describe('code graph inventory reuse receipts', () => {
         },
         name: '@ws/a',
       }),
+      retain('packages/c/package.json', {exports: {'./x': './x.ts'}, name: '@ws/c'}),
       retain('packages/legacy/package.json', {name: 'legacy'}),
     ]).uniqueByName;
     const resolve = (specifier: string) => resolvePackageSubpath(specifier, packages);
@@ -109,9 +112,11 @@ describe('code graph inventory reuse receipts', () => {
     expect(resolve('@ws/a/cond')).toBe('packages/a/src/cond.ts');
     expect(resolve('@ws/a/feature/x')).toBe('packages/a/src/f/x.ts');
     expect(resolve('legacy/lib/old')).toBe('packages/legacy/lib/old');
-    expect(resolve('@ws/a/src/util')).toBeUndefined();
+    expect(resolve('@ws/a/other')).toBe('packages/a/src/other.ts');
+    expect(resolve('@ws/c/y')).toBeUndefined();
     expect(resolve('@ws/a/feature/private/y')).toBeUndefined();
     expect(resolve('@ws/a/feature/secret')).toBeUndefined();
+    expect(resolve('@ws/a/amb')).toBeUndefined();
     expect(resolve('@ws/a/escape')).toBeUndefined();
     expect(resolve('legacy/../../x')).toBeUndefined();
   });

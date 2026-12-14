@@ -62,7 +62,6 @@
     "./extraction_lanes": "./src/extraction_lanes.ts",
     "./extractor": "./src/extractor.ts",
     "./extractor_context": "./src/extractor_context.ts",
-    "./extractor_package_exports": "./src/extractor_package_exports.ts",
     "./fact/budget": "./src/fact/budget.ts",
     "./fact/storage": "./src/fact/storage.ts",
     "./fact/validation": "./src/fact/validation.ts",
