@@ -15,6 +15,8 @@ const PYTHON_METADATA_SOURCES = new Set([
   'packages/graph/src/languages/python/navigation_facts.ts',
   'packages/graph/src/navigation_facts.ts',
   'packages/graph/src/query/navigation_facts.ts',
+  // Contract evidence parses Python call sites with the bundled grammar; the label names a language, not a command.
+  'packages/graph/src/query/contract_evidence.ts',
   'packages/graph/src/types.ts',
   'packages/graph/src/languages/tree_sitter_assets.ts',
   'packages/manager/src/memory_editor_languages.ts',
@@ -34,6 +36,7 @@ const TYPESCRIPT_SEMANTIC_PROVIDER_SOURCE = 'apps/threadnote/src/semantic/provid
 const SEMANTIC_VERIFIER_SOURCE = 'apps/threadnote/src/semantic/readiness_jobs.ts';
 const PYTHON_PROJECT_SOURCE = 'apps/threadnote/src/semantic/providers/python_project.ts';
 const WINDOWS_PROVIDER_SCRATCH_SOURCE = 'apps/threadnote/src/semantic/providers/windows_scratch.ts';
+const TEST_RUN_RECOGNIZER_SOURCE = 'apps/threadnote/src/test_runs/recognizer.ts';
 const PYTHON_CAPSULE_SHA256 = 'b7764ab7e86b453e41046a4fd3e147b26f638c0fee3624be4f43cfc8cf5b8fac';
 // Bind marker allocation, descriptor identities, preload publication and retained readback.
 const PYTHON_WINDOWS_PUBLISHER_SHA256 = 'f63be134b8e9d5648fd92b66b4e7284937400781a81d3e47883c375d7932ee54';
@@ -437,6 +440,11 @@ export async function hasUndeclaredPythonRuntimeReference(
               EffectString.replace("'Experimental Python static-environment profile'", ''),
             );
     return /['"`][^'"`\r\n]*\bpython(?:\d+(?:\.\d+)*)?(?:\.exe)?(?=\s|['"`;&|<>])/iu.test(source);
+  }
+  if (relativePath === TEST_RUN_RECOGNIZER_SOURCE) {
+    // Recognizes an agent's own `python -m pytest` command after it ran; Threadnote executes nothing.
+    // Consume only the exact launcher labels; any other interpreter literal still fails.
+    source = EffectString.replace("case 'python':\n    case 'python3':", '')(source);
   }
   if (relativePath === 'apps/threadnote/src/dev_skills/manifest.ts') {
     source = Effect.pipe(

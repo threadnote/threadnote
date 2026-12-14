@@ -41,9 +41,29 @@ export function contextBriefAnswerWithSourceReadSignal(brief: ContextBriefV1, an
       `${answer} Source excerpts are included and already read.`;
 }
 
+/**
+ * A current code-linked memory leads a non-locate brief; the source excerpt then only supplements it, like a later
+ * graph card. A locate brief answers with locations, so its excerpt and covering card stay required.
+ */
+function memoryLeadsSource(logical: ContextBriefLogicalResultV1): boolean {
+  return (
+    logical.mode !== 'locate' &&
+    EffectArray.some(
+      [...logical.activeHandoffs, ...logical.durableDecisions],
+      memory =>
+        memory.selectionBasis === 'code-citation' &&
+        EffectArray.some(
+          memory.cohortCodeRelations ?? memory.codeRelations ?? [],
+          relation => relation.status === 'exact' || relation.status === 'relocated',
+        ),
+    )
+  );
+}
+
 export function contextBriefSourceProjectionItems(
   logical: ContextBriefLogicalResultV1,
 ): readonly SourceProjectionItem[] {
+  const priority = memoryLeadsSource(logical) ? 2 : 0;
   return EffectArray.map(logical.graph.sourceExcerpts ?? [], source => ({
     id: source.id,
     lane: 'source-excerpt',
@@ -55,7 +75,7 @@ export function contextBriefSourceProjectionItems(
           source.startLine,
       ),
     ),
-    priority: 0,
+    priority,
   }));
 }
 
@@ -64,7 +84,7 @@ export function requiredContextBriefSourceProjectionItems<T extends ProjectionIt
   items: readonly T[],
 ): readonly T[] {
   const source = logical.graph.sourceExcerpts?.[0];
-  if (source === undefined) return [];
+  if (source === undefined || memoryLeadsSource(logical)) return [];
   const sourceItem = EffectOption.getOrUndefined(
     EffectArray.findFirst(items, item => item.lane === 'source-excerpt' && item.id === source.id),
   );
