@@ -47,11 +47,28 @@ export type McpBrokerFailureEvent =
   | {readonly area: 'child'; readonly reason: 'exit' | 'spawn' | 'write'}
   | {readonly area: 'promotion'; readonly reason: 'protocol' | 'timeout'};
 
+/** Why an admitted client request ended without a runtime response. */
+export type McpBrokerUnansweredReason =
+  'client-cancelled' | 'client-disconnected' | 'runtime-interrupted' | 'runtime-replaced' | 'runtime-start-failed';
+
+/**
+ * One admitted client request that ended without a runtime response. It holds
+ * only the JSON-RPC method and the called tool name, never arguments or results.
+ */
+export interface McpBrokerUnansweredRequest {
+  readonly elapsedMilliseconds: number;
+  readonly method: string;
+  readonly reason: McpBrokerUnansweredReason;
+  readonly tool?: string;
+}
+
 export interface McpBrokerDependencies {
   readonly childIdleTimeoutMilliseconds?: number;
   readonly input: AsyncIterable<Uint8Array>;
   readonly onFailure?: (event: McpBrokerFailureEvent) => void;
   readonly onClientInfo?: (clientInfo: unknown) => void;
+  readonly onUnansweredRequest?: (event: McpBrokerUnansweredRequest) => void;
+  readonly now?: () => number;
   readonly readActiveRelease: () => Promise<StandaloneActiveRelease | undefined>;
   readonly readPrivateResource?: (
     params: unknown,
@@ -82,6 +99,13 @@ interface ActiveBrokerChild {
   };
 }
 
+interface PendingClientRequest {
+  readonly id: string | number;
+  readonly method: string;
+  readonly startedAt: number;
+  readonly tool?: string;
+}
+
 interface ServerRequestRoute {
   readonly child: ActiveBrokerChild;
   readonly externalId: string;
@@ -100,7 +124,7 @@ export async function runMcpBroker(dependencies: McpBrokerDependencies): Promise
 }
 
 class McpBroker {
-  readonly #clientRequests = new Map<string, string | number>();
+  readonly #clientRequests = new Map<string, PendingClientRequest>();
   readonly #dependencies: McpBrokerDependencies;
   readonly #serverRequestRoutes = new Map<string, ServerRequestRoute>();
   readonly #serverRequestRoutesByChildId = new Map<string, ServerRequestRoute>();
@@ -136,6 +160,7 @@ class McpBroker {
     } finally {
       this.#closed = true;
       this.#cancelIdleChildTimer();
+      this.#reportUnanswered(this.#takePendingClientRequests(), 'client-disconnected');
       await this.#stopCurrentChild();
       await Promise.all(this.#retiringChildren);
       await this.#outputTail.catch(() => undefined);
@@ -157,6 +182,7 @@ class McpBroker {
   }
 
   async #handleClientLine(line: string): Promise<void> {
+    const startedAt = this.#now();
     const envelope = parseJsonRpcEnvelope(line);
     if (envelope?.method === undefined && isJsonRpcId(envelope?.id)) {
       await this.#handleClientResponse(line, envelope.id);
@@ -188,28 +214,30 @@ class McpBroker {
         const cancelledId = cancelledRequestId(envelope.params);
         if (cancelledId !== undefined) {
           const cancelledKey = jsonRpcIdKey(cancelledId);
-          if (!this.#clientRequests.has(cancelledKey)) return;
+          const cancelled = this.#clientRequests.get(cancelledKey);
+          if (cancelled === undefined) return;
           this.#clientRequests.delete(cancelledKey);
+          this.#reportUnanswered([cancelled], 'client-cancelled');
         }
       }
       if (requestId !== undefined) {
-        this.#clientRequests.set(jsonRpcIdKey(requestId), requestId);
+        this.#clientRequests.set(jsonRpcIdKey(requestId), pendingClientRequest(requestId, envelope, startedAt));
         trackedRequest = true;
       }
       await this.#writeChildLine(current.child, line);
     } catch (cause) {
       if (this.#closed) return;
-      const pending = [...this.#clientRequests.values()];
-      this.#clientRequests.clear();
+      const pending = this.#takePendingClientRequests();
       const failedChild = this.#child;
       await this.#stopCurrentChild();
       const runtimeReason = failedChild ? await this.#runtimeFailureReason(failedChild) : 'runtime-interrupted';
-      for (const id of pending) await this.#queueRequestFailure(id, undefined, runtimeReason);
+      await this.#failPendingRequests(pending, runtimeReason);
       if (requestId !== undefined && !trackedRequest) {
         const reason =
           Schema.is(McpBrokerError)(cause) && cause.reason === 'no-active-release'
             ? 'no-active-release'
             : 'startup-failed';
+        this.#reportUnanswered([pendingClientRequest(requestId, envelope, startedAt)], 'runtime-start-failed');
         await this.#queueRequestFailure(requestId, reason);
       }
     }
@@ -292,14 +320,47 @@ class McpBroker {
     if (this.#pendingInitialize?.child === active) this.#pendingInitialize = undefined;
     active.replay?.reject(McpBrokerError.make({message: 'Threadnote MCP runtime exited during session promotion.'}));
     active.replay = undefined;
-    const pending = [...this.#clientRequests.values()];
-    this.#clientRequests.clear();
+    const pending = this.#takePendingClientRequests();
     const runtimeReason = await this.#runtimeFailureReason(active);
     await this.#cancelServerRequestRoutes(active);
     this.#deleteServerRequestRoutes(active);
-    for (const id of pending) {
-      await this.#queueRequestFailure(id, undefined, runtimeReason);
+    await this.#failPendingRequests(pending, runtimeReason);
+  }
+
+  #takePendingClientRequests(): PendingClientRequest[] {
+    const pending = [...this.#clientRequests.values()];
+    this.#clientRequests.clear();
+    return pending;
+  }
+
+  async #failPendingRequests(
+    pending: readonly PendingClientRequest[],
+    runtimeReason: 'runtime-interrupted' | 'runtime-replaced',
+  ): Promise<void> {
+    this.#reportUnanswered(pending, runtimeReason);
+    for (const request of pending) await this.#queueRequestFailure(request.id, undefined, runtimeReason);
+  }
+
+  #reportUnanswered(pending: readonly PendingClientRequest[], reason: McpBrokerUnansweredReason): void {
+    const report = this.#dependencies.onUnansweredRequest;
+    if (report === undefined) return;
+    const now = this.#now();
+    for (const request of pending) {
+      try {
+        report({
+          elapsedMilliseconds: Math.max(0, now - request.startedAt),
+          method: request.method,
+          reason,
+          ...(request.tool === undefined ? {} : {tool: request.tool}),
+        });
+      } catch {
+        // Optional diagnostics cannot alter broker recovery or client transport.
+      }
     }
+  }
+
+  #now(): number {
+    return this.#dependencies.now?.() ?? Date.now();
   }
 
   async #readChildOutput(active: ActiveBrokerChild): Promise<void> {
@@ -640,6 +701,18 @@ function parseJsonRpcEnvelope(line: string): JsonRpcEnvelope | undefined {
   } catch {
     return undefined;
   }
+}
+
+function pendingClientRequest(
+  id: string | number,
+  envelope: JsonRpcEnvelope | undefined,
+  startedAt: number,
+): PendingClientRequest {
+  const method = typeof envelope?.method === 'string' ? envelope.method : 'unknown';
+  const params = envelope?.params;
+  const tool =
+    method === 'tools/call' && Predicate.isObject(params) && typeof params.name === 'string' ? params.name : undefined;
+  return {id, method, startedAt, ...(tool === undefined ? {} : {tool})};
 }
 
 function isJsonRpcId(value: unknown): value is string | number {

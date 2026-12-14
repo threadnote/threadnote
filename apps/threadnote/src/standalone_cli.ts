@@ -695,7 +695,7 @@ async function applicationProgram(arguments_: readonly string[], isMcpServer: bo
             processDiagnostics.withThreadnoteProcessRegistration(
               home,
               'mcp-broker',
-              Effect.scoped(mcpBrokerEffect),
+              Effect.scoped(mcpBrokerEffect(home)),
               'mcp-broker',
             ),
             {retirementPolicy: 'preserve-session'},

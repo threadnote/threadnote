@@ -7,6 +7,7 @@ import {
   type McpBrokerChild,
   type McpBrokerDependencies,
   type McpBrokerFailureEvent,
+  type McpBrokerUnansweredRequest,
 } from '@threadnote/threadnote/mcp/broker';
 import type {StandaloneActiveRelease} from '@threadnote/threadnote/process/standalone_lease';
 import * as EffectString from 'effect/String';
@@ -57,6 +58,80 @@ describe('MCP session broker', () => {
       }),
       {numRuns: 50},
     );
+  });
+
+  it('reports each admitted request that ends without a runtime response exactly once', async () => {
+    const clientInput = new AsyncByteQueue();
+    const clientOutput = new AsyncByteQueue();
+    const release = {releaseRoot: '/threadnote/versions/4.2.2', version: '4.2.2'};
+    const spawned: FakeMcpChild[] = [];
+    const unanswered: McpBrokerUnansweredRequest[] = [];
+    let clock = 1_000;
+    const running = runMcpBroker({
+      input: clientInput,
+      now: () => clock,
+      onUnansweredRequest: event => unanswered.push(event),
+      readActiveRelease: async () => release,
+      spawn: () => {
+        const child = new FakeMcpChild(release.version, {respondToTools: spawned.length > 0});
+        spawned.push(child);
+        return child;
+      },
+      writeOutput: async line => clientOutput.pushLine(line),
+    });
+    const call = (id: number, name: string) =>
+      JSON.stringify({id, jsonrpc: '2.0', method: 'tools/call', params: {arguments: {secret: 'private'}, name}});
+
+    clientInput.pushLine(JSON.stringify({id: 1, jsonrpc: '2.0', method: 'initialize', params: {}}));
+    await clientOutput.nextLine();
+    clientInput.pushLine(call(2, 'workflow_task_snapshot'));
+    await spawned[0].receivedCount(2);
+    clock += 30_000;
+    clientInput.pushLine(JSON.stringify({jsonrpc: '2.0', method: 'notifications/cancelled', params: {requestId: 2}}));
+    clientInput.pushLine(call(3, 'workflow_task_view'));
+    await spawned[0].receivedCount(4);
+    clock += 5;
+    spawned[0].exitUnexpectedly();
+    expect(JSON.parse(await clientOutput.nextLine())).toMatchObject({id: 3, error: {code: -32_080}});
+
+    clientInput.pushLine(call(4, 'health'));
+    expect(JSON.parse(await clientOutput.nextLine())).toMatchObject({id: 4, result: {version: '4.2.2'}});
+    clientInput.pushLine(JSON.stringify({id: 5, jsonrpc: '2.0', method: 'resources/list'}));
+    await spawned[1].receivedCount(3);
+    clock += 7;
+    clientInput.end();
+    await running;
+
+    expect(unanswered).toEqual([
+      {elapsedMilliseconds: 30_000, method: 'tools/call', reason: 'client-cancelled', tool: 'workflow_task_snapshot'},
+      {elapsedMilliseconds: 5, method: 'tools/call', reason: 'runtime-interrupted', tool: 'workflow_task_view'},
+      {elapsedMilliseconds: 7, method: 'resources/list', reason: 'client-disconnected'},
+    ]);
+  });
+
+  it('reports a request that fails before dispatch as a runtime start failure', async () => {
+    const clientInput = new AsyncByteQueue();
+    const clientOutput = new AsyncByteQueue();
+    const unanswered: McpBrokerUnansweredRequest[] = [];
+    const running = runMcpBroker({
+      input: clientInput,
+      now: () => 0,
+      onUnansweredRequest: event => unanswered.push(event),
+      readActiveRelease: async () => undefined,
+      spawn: () => {
+        throw new Error('Unexpected spawn');
+      },
+      writeOutput: async line => clientOutput.pushLine(line),
+    });
+    clientInput.pushLine(
+      JSON.stringify({id: 1, jsonrpc: '2.0', method: 'tools/call', params: {name: 'remember_context'}}),
+    );
+    await clientOutput.nextLine();
+    clientInput.end();
+    await running;
+    expect(unanswered).toEqual([
+      {elapsedMilliseconds: 0, method: 'tools/call', reason: 'runtime-start-failed', tool: 'remember_context'},
+    ]);
   });
 
   it('recovers on the same transport after activation without replaying rejected work', async () => {
