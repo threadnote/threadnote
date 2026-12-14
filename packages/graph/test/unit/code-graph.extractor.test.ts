@@ -765,6 +765,64 @@ native(describe)('native code graph extraction', () => {
     expect(call?.targetId).toBeUndefined();
   });
 
+  it('resolves workspace package subpath imports through exports and legacy layout', async () => {
+    const facts = await extractRepositoryFacts([
+      sourceFile(
+        'packages/a/package.json',
+        JSON.stringify({
+          exports: {
+            './cond': {import: './src/cond.ts', default: './src/cond.ts'},
+            './feature/*': './src/features/*.ts',
+            './util': './src/util.ts',
+          },
+          name: '@ws/a',
+        }),
+      ),
+      sourceFile('packages/a/src/util.ts', 'export function utilFn(): number { return 1; }\n'),
+      sourceFile('packages/a/src/cond.ts', 'export function condFn(): number { return 2; }\n'),
+      sourceFile('packages/a/src/features/x.ts', 'export function featFn(): number { return 3; }\n'),
+      sourceFile('packages/a/src/hidden.ts', 'export function hiddenFn(): number { return 4; }\n'),
+      sourceFile('packages/legacy/package.json', JSON.stringify({name: 'legacy'})),
+      sourceFile('packages/legacy/lib/old.ts', 'export function oldFn(): number { return 5; }\n'),
+      sourceFile(
+        'packages/b/src/use.ts',
+        EffectArray.join(
+          [
+            'import {utilFn} from "@ws/a/util";',
+            'import {condFn} from "@ws/a/cond";',
+            'import {featFn} from "@ws/a/feature/x";',
+            'import {hiddenFn} from "@ws/a/src/hidden";',
+            'import {oldFn} from "legacy/lib/old";',
+            'export const useUtil = utilFn();',
+            'export const useCond = condFn();',
+            'export const useFeat = featFn();',
+            'export const useHidden = hiddenFn();',
+            'export const useOld = oldFn();',
+          ],
+          '\n',
+        ),
+      ),
+    ]);
+    const symbols = EffectArray.flatMap(facts, file => file.symbols);
+    const edges = EffectArray.flatMap(facts, file => file.edges);
+    const targetPath = (sourceName: string) => {
+      const edge = EffectOption.getOrUndefined(
+        EffectArray.findFirst(
+          edges,
+          candidate => candidate.sourceName === sourceName && candidate.relation === 'calls',
+        ),
+      );
+      return EffectOption.getOrUndefined(EffectArray.findFirst(symbols, symbol => symbol.id === edge?.targetId))?.path;
+    };
+
+    expect(targetPath('useUtil')).toBe('packages/a/src/util.ts');
+    expect(targetPath('useCond')).toBe('packages/a/src/cond.ts');
+    expect(targetPath('useFeat')).toBe('packages/a/src/features/x.ts');
+    expect(targetPath('useOld')).toBe('packages/legacy/lib/old.ts');
+    expect(EffectArray.some(edges, edge => edge.sourceName === 'useHidden' && edge.relation === 'calls')).toBe(true);
+    expect(targetPath('useHidden')).toBeUndefined();
+  });
+
   it('leaves duplicate workspace package names unresolved', async () => {
     const duplicate = await extractRepositoryFacts([
       sourceFile('packages/a/package.json', JSON.stringify({exports: './src/index.ts', name: '@fixture/duplicate'})),
