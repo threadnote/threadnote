@@ -21,7 +21,6 @@ import {SystemInfo} from '@threadnote/platform/system';
 import {EffectMcpServerAdapter} from '../effect/ai/mcp.js';
 import {
   teamMemoryRequestIdentity,
-  TEAM_MEMORY_LEGACY_TOKEN_LABEL,
   type TeamMemoryConfigSource,
   type TeamMemoryLimits,
   type TeamMemoryNotReady,
@@ -135,7 +134,8 @@ export function bearerTokenMatches(authorization: string | undefined, expectedDi
 
 /**
  * The token entry whose digest matches the presented bearer token. Every configured digest is compared, so the time
- * does not depend on which entry matches. No match, including a missing token file, refuses the request.
+ * does not depend on which entry matches. Two entries that share a secret use the least privilege: the request cannot
+ * write when any match is read-only. No match, including a missing token file, refuses the request.
  */
 export function selectBearerToken(
   authorization: string | undefined,
@@ -143,8 +143,9 @@ export function selectBearerToken(
 ): {readonly label: string; readonly writes: boolean} | undefined {
   let selected: {readonly label: string; readonly writes: boolean} | undefined;
   for (const token of tokens) {
-    if (bearerTokenMatches(authorization, token.digest) && selected === undefined)
-      selected = {label: token.label, writes: token.writes};
+    if (!bearerTokenMatches(authorization, token.digest)) continue;
+    if (selected === undefined) selected = {label: token.label, writes: token.writes};
+    else if (!token.writes) selected = {label: selected.label, writes: false};
   }
   return selected;
 }
@@ -188,11 +189,7 @@ export const makeTeamMemoryHttpApp = Effect.fnUntraced(function* (options: TeamM
           // The handler derives the request ID once, in the request log entry. Only the internal session termination
           // dispatches without an entry. The HTTP layer already resolved the token onto that entry.
           const entry = yield* CurrentTeamMemoryRequestLogEntry;
-          const identity = teamMemoryRequestIdentity(
-            config,
-            request.headers,
-            entry?.matchedToken ?? {label: TEAM_MEMORY_LEGACY_TOKEN_LABEL, writes: true},
-          );
+          const identity = teamMemoryRequestIdentity(config, request.headers, entry?.matchedToken);
           if (entry !== undefined) entry.identity = identity;
           return {
             correlationId: entry?.requestId ?? 'internal',
@@ -410,11 +407,7 @@ export const makeTeamMemoryHttpApp = Effect.fnUntraced(function* (options: TeamM
       const entry = yield* CurrentTeamMemoryRequestLogEntry;
       const config = Option.getOrUndefined(yield* Effect.option(options.configSource.current));
       if (entry !== undefined && config !== undefined)
-        entry.identity = teamMemoryRequestIdentity(
-          config,
-          request.headers,
-          entry.matchedToken ?? {label: TEAM_MEMORY_LEGACY_TOKEN_LABEL, writes: true},
-        );
+        entry.identity = teamMemoryRequestIdentity(config, request.headers, entry.matchedToken);
       return yield* route({body: read.success, headers: request.headers}, dispatch(request));
     });
 

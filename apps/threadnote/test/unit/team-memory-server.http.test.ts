@@ -363,4 +363,104 @@ describe('team memory server HTTP surface', () => {
         expect((yield* fixture.request({path: '/metrics', token: 'rotated-user-portal-secret'})).status).toBe(200);
       }).pipe(provideTestLayer(ApplicationLayer)),
   );
+
+  effectIt.effect('uses the least privilege when two token files hold the same secret', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const errors: string[] = [];
+      const console = yield* Console.Console;
+      const fixture = yield* makeTeamMemoryFixture().pipe(
+        Effect.provideService(Console.Console, {
+          ...console,
+          error: (...args) => errors.push(EffectArray.join(args, ' ')),
+        }),
+      );
+      const secret = 'shared-portal-secret';
+      yield* fs.writeFileString(path.join(fixture.directory, 'user-portal'), `${secret}\n`);
+      yield* fs.writeFileString(path.join(fixture.directory, 'common-portal'), `${secret}\n`);
+      yield* writeTeamMemoryFixtureConfig(
+        fixture.configPath,
+        ['docs'],
+        {},
+        {
+          bearerTokens: [
+            {label: 'user-portal', tokenFile: 'user-portal'},
+            {label: 'common-portal', tokenFile: 'common-portal', writes: false},
+          ],
+        },
+      );
+      yield* TestClock.adjust(TEAM_MEMORY_FILE_CHECK_INTERVAL_MILLISECONDS);
+      const response = yield* fixture.request({
+        body: {
+          id: 2,
+          jsonrpc: '2.0',
+          method: 'tools/call',
+          params: {
+            _meta: {
+              'io.modelcontextprotocol/clientCapabilities': {},
+              'io.modelcontextprotocol/clientInfo': {name: 'identity-fixture', version: '1.0.0'},
+              'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+            },
+            arguments: {},
+            name: TEAM_MEMORY_IDENTITY_TOOL,
+          },
+        },
+        headers: {
+          'mcp-method': 'tools/call',
+          'mcp-name': TEAM_MEMORY_IDENTITY_TOOL,
+          'mcp-protocol-version': '2026-07-28',
+        },
+        token: secret,
+      });
+      expect(response.status).toBe(200);
+      expect(identityOf(response.body)).toMatchObject({principal: 'gateway', token: 'user-portal', writes: false});
+      expect(EffectArray.join(errors, '\n')).toContain('user-portal and common-portal');
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('reloads remoteWrites into the next request identity', () =>
+    Effect.gen(function* () {
+      const errors: string[] = [];
+      const console = yield* Console.Console;
+      const fixture = yield* makeTeamMemoryFixture().pipe(
+        Effect.provideService(Console.Console, {
+          ...console,
+          error: (...args) => errors.push(EffectArray.join(args, ' ')),
+        }),
+      );
+      const callIdentity = () =>
+        fixture.request({
+          body: {
+            id: 2,
+            jsonrpc: '2.0',
+            method: 'tools/call',
+            params: {
+              _meta: {
+                'io.modelcontextprotocol/clientCapabilities': {},
+                'io.modelcontextprotocol/clientInfo': {name: 'identity-fixture', version: '1.0.0'},
+                'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+              },
+              arguments: {},
+              name: TEAM_MEMORY_IDENTITY_TOOL,
+            },
+          },
+          headers: {
+            'mcp-method': 'tools/call',
+            'mcp-name': TEAM_MEMORY_IDENTITY_TOOL,
+            'mcp-protocol-version': '2026-07-28',
+          },
+        });
+      expect(identityOf((yield* callIdentity()).body)).toMatchObject({
+        remoteWrites: {docs: true, mobile: true},
+        writes: true,
+      });
+      yield* writeTeamMemoryFixtureConfig(fixture.configPath, [{id: 'docs', remoteWrites: false}, 'mobile']);
+      yield* TestClock.adjust(TEAM_MEMORY_FILE_CHECK_INTERVAL_MILLISECONDS);
+      expect(identityOf((yield* callIdentity()).body)).toMatchObject({
+        remoteWrites: {docs: false, mobile: true},
+      });
+      expect(EffectArray.join(errors, '\n')).toContain('Team memory shares without remote writes: docs.');
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
 });

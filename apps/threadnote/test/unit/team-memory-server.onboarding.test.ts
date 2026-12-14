@@ -23,6 +23,7 @@ import {
   makeTeamMemoryConfigSource,
   makeTeamMemoryOnboarding,
   parseTeamMemoryServerConfig,
+  teamMemoryRequestIdentity,
   teamMemoryScope,
 } from '@threadnote/threadnote/team_memory_server/config';
 import {makeTeamMemoryMetrics} from '@threadnote/threadnote/team_memory_server/metrics';
@@ -141,13 +142,20 @@ describe('team memory config onboarding', () => {
           'memories/shared/mobile/durable/projects/mobile-app/release-train.md',
         );
 
-        const written = yield* registry.invokeTool('remember_context', {
-          kind: 'durable',
-          project: 'mobile-app',
-          share: 'mobile',
-          text: 'The mobile release train freezes on Wednesday evening.',
-          topic: 'release-freeze',
-        });
+        const written = yield* registry.invokeTool(
+          'remember_context',
+          {
+            kind: 'durable',
+            project: 'mobile-app',
+            share: 'mobile',
+            text: 'The mobile release train freezes on Wednesday evening.',
+            topic: 'release-freeze',
+          },
+          {
+            identity: teamMemoryRequestIdentity(yield* configSource.current, {}, {label: 'gateway', writes: true}),
+            transport: 'http',
+          },
+        );
         expect(structured(written)).toMatchObject({share: 'mobile', persistence: 'shared-git-committed'});
         // The onboarding setup commit may push first, so wait for the memory file itself.
         for (let attempt = 0; attempt < 300; attempt += 1) {

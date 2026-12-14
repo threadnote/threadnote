@@ -1,5 +1,5 @@
 import {it as effectIt} from '@effect/vitest';
-import {Effect, Path} from 'effect';
+import {Array as EffectArray, Console, Effect, Path} from 'effect';
 import {describe, expect} from 'vitest';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import {
@@ -65,19 +65,44 @@ describe('team memory server config', () => {
           ],
           shares: baseShares,
         }),
-      ).toContain('duplicate bearer token label');
-      expect(
-        yield* message({
-          bearerTokens: [
-            {label: 'user-portal', tokenFile: 'token'},
-            {label: 'common-portal', tokenFile: './token'},
-          ],
-          shares: baseShares,
-        }),
-      ).toContain('duplicate bearer token file');
-      expect(yield* message({bearerTokens: [{label: 'Bad_Label', tokenFile: 'token'}], shares: baseShares})).toContain(
-        '^[a-z0-9][a-z0-9-]{0,31}$',
+      ).toContain('duplicate bearer token label portal');
+      const duplicateFile = yield* message({
+        bearerTokens: [
+          {label: 'user-portal', tokenFile: 'token'},
+          {label: 'common-portal', tokenFile: './token'},
+        ],
+        shares: baseShares,
+      });
+      expect(duplicateFile).toContain('bearer tokens user-portal and common-portal');
+      expect(duplicateFile).not.toContain('/config/token');
+      const badLabel = yield* message({bearerTokens: [{label: 'Bad_Label', tokenFile: 'token'}], shares: baseShares});
+      expect(badLabel).toContain('bearer token 1');
+      expect(badLabel).toContain('Bad_Label');
+      expect(badLabel).toContain('^[a-z0-9][a-z0-9-]{0,31}$');
+      expect(yield* message({bearerTokenFile: 'token', shares: [{id: 'docs'}, {id: 'docs'}]})).toContain(
+        'duplicate share id docs',
       );
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('warns about an unknown share key and an unknown token key', () =>
+    Effect.gen(function* () {
+      const lines: string[] = [];
+      const console = yield* Console.Console;
+      const parsed = yield* parse({
+        bearerTokens: [{label: 'portal', tokenFile: 'token', write: false}],
+        shares: [{id: 'docs', remoteWrite: true}],
+      }).pipe(
+        Effect.provideService(Console.Console, {
+          ...console,
+          error: (...args) => lines.push(EffectArray.join(args, ' ')),
+        }),
+      );
+      expect(parsed.shares).toEqual([{id: 'docs', remoteWrites: false}]);
+      expect(parsed.bearerTokens?.[0]).toMatchObject({label: 'portal', writes: true});
+      const text = EffectArray.join(lines, '\n');
+      expect(text).toContain('share docs has unknown key remoteWrite');
+      expect(text).toContain('bearer token portal has unknown key write');
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 });

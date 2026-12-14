@@ -231,42 +231,44 @@ export function registerStoreTool(
         return checkedReferences.error;
       }
       const memoryKind = kind ?? 'durable';
-      // A read-only token refuses every remember_context before a durable route or a handoff store write.
+      const tokenWrites = teamMemoryTokenWrites(context.requestContext.identity);
+      const remoteWrites = teamMemoryRemoteWrites(context.requestContext.identity);
+      // One live policy: the request identity. A team writer with no token flag or no share map refuses the write.
       if (
         writer !== undefined &&
         (memoryKind === 'durable' || memoryKind === 'handoff') &&
-        teamMemoryTokenWrites(context.requestContext.identity) === false
+        (tokenWrites !== true || remoteWrites === undefined)
       ) {
         const requestedShare = typeof share === 'string' ? EffectString.trim(share) : '';
         const allowedShares = memoryScope === undefined ? [] : cursorCloudScopeTeams(memoryScope);
-        const refusalShare = EffectArray.contains(allowedShares, requestedShare)
-          ? requestedShare
-          : TEAM_MEMORY_REFUSAL_SHARE_NONE;
+        const knownShare = EffectArray.contains(allowedShares, requestedShare);
+        const refusalShare = knownShare ? requestedShare : TEAM_MEMORY_REFUSAL_SHARE_NONE;
         yield* writer.recordWriteRefusal(refusalShare, 'token-read-only');
+        const hint =
+          memoryKind === 'handoff'
+            ? 'Put the handoff in your final message.'
+            : 'Put the content in your final message.';
         return teamMemoryWriteFailure(
           'token-read-only',
-          'This token allows no writes. Put the handoff in your final message. Do not retry this write.',
-          {retrySafe: false},
+          `This token allows no writes. ${hint} Do not retry this write.`,
+          {retrySafe: false, ...(knownShare ? {share: requestedShare} : {})},
         );
       }
       let selectedShare: CursorCloudShareScope | undefined;
       const requestedTeam = typeof team === 'string' ? team : undefined;
-      if (memoryScope && writer && memoryKind === 'durable') {
-        const remoteWrites = teamMemoryRemoteWrites(context.requestContext.identity);
+      if (memoryScope && writer && memoryKind === 'durable' && remoteWrites !== undefined) {
         const routed = yield* writer.route({
           allowedShares: cursorCloudScopeTeams(memoryScope),
           project: normalizeOptionalMetadata(project),
+          remoteWrites,
           replaceShare: checkedReplaceUri.value
             ? (cursorCloudShareForUri(memoryScope, checkedReplaceUri.value)?.team ?? null)
             : undefined,
           requestedShare: typeof share === 'string' ? share : undefined,
-          ...(remoteWrites === undefined ? {} : {remoteWrites}),
         });
         if (routed._tag === 'rejected') return routed.result;
         // The routed share is the only candidate. A share without remote writes is not replaced by another share.
-        const shareWritable =
-          remoteWrites === undefined ? writer.allowsRemoteWrites(routed.share) : remoteWrites[routed.share] === true;
-        if (!shareWritable) {
+        if (remoteWrites[routed.share] !== true) {
           yield* writer.recordWriteRefusal(routed.share, 'share-read-only');
           return teamMemoryWriteFailure(
             'share-read-only',

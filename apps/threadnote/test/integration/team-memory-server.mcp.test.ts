@@ -22,7 +22,6 @@ import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import {CORE_EMBEDDING_MODEL_ID} from '@threadnote/inference/models/builtin';
 import {readModelSelection} from '@threadnote/inference/models/selection';
 import {TEAM_MEMORY_TOOL_NAMES} from '@threadnote/threadnote/mcp/toolset';
-import {makeTeamMemoryForwarder} from '@threadnote/threadnote/team_memory_server/forward';
 import {TEAM_MEMORY_WRITE_JOURNAL_PATH} from '@threadnote/threadnote/team_memory_server/write_journal';
 import {runCommand} from '@threadnote/threadnote/utils';
 import {provideTestLayer} from '../helpers/effect-layer.js';
@@ -523,10 +522,17 @@ describe('team memory server over MCP Streamable HTTP', () => {
           text: 'task: blocked handoff\nnext_step: put it in the final message',
           topic: 'blocked-handoff',
         });
-        for (const refusal of [durableRefused, handoffRefused]) {
-          expect(refusal.isError).toBe(true);
-          expect(refusal.structured).toMatchObject({failureCode: 'token-read-only', retrySafe: false});
-        }
+        expect(durableRefused.isError).toBe(true);
+        expect(durableRefused.structured).toMatchObject({
+          failureCode: 'token-read-only',
+          retrySafe: false,
+          share: 'threadnote',
+        });
+        expect(durableRefused.text).toContain('Put the content in your final message');
+        expect(handoffRefused.isError).toBe(true);
+        expect(handoffRefused.structured).toMatchObject({failureCode: 'token-read-only', retrySafe: false});
+        expect(handoffRefused.structured.share).toBeUndefined();
+        expect(handoffRefused.text).toContain('Put the handoff in your final message');
         expect(yield* journalText()).toBe(afterWrite);
         expect(yield* commits(threadnote.worktree)).toBe(threadnoteWritten);
         expect(
@@ -535,89 +541,6 @@ describe('team memory server over MCP Streamable HTTP', () => {
         const readOnlyRecall = yield* tool(readToken, 'recall_context', {project: 'docs', query: 'cache eviction'});
         expect(readOnlyRecall.isError).toBe(false);
         expect(readOnlyRecall.text).toContain('cache.md');
-
-        const unknown = yield* execute(
-          'unknown-token',
-          server.url,
-          {id: 1, jsonrpc: '2.0', method: 'tools/list', params: {_meta: meta}},
-          'tools/list',
-        );
-        expect(unknown.status).toBe(401);
-
-        const forwarded = yield* makeTeamMemoryForwarder(origin, 20_000).forward({
-          body: JSON.stringify({
-            id: 3,
-            jsonrpc: '2.0',
-            method: 'tools/call',
-            params: {
-              _meta: meta,
-              arguments: {
-                kind: 'durable',
-                project: 'threadnote',
-                share: 'threadnote',
-                text: 'A forwarded read-only token must not store this.',
-                topic: 'forwarded-note',
-              },
-              name: 'remember_context',
-            },
-          }),
-          headers: {
-            accept: 'application/json, text/event-stream',
-            authorization: `Bearer ${readToken}`,
-            'content-type': 'application/json',
-            'mcp-method': 'tools/call',
-            'mcp-name': 'remember_context',
-            'mcp-protocol-version': '2026-07-28',
-          },
-        });
-        expect(forwarded).toMatchObject({status: 200});
-        if (forwarded !== undefined && forwarded !== 'answer-lost') {
-          const payload: unknown = teamMemoryJsonRpc(forwarded.body);
-          expect(JSON.stringify(payload)).toContain('token-read-only');
-        }
-        expect(yield* commits(threadnote.worktree)).toBe(threadnoteWritten);
-
-        const rotated = 'rotated-user-portal-secret';
-        yield* fs.writeFileString(path.join(root, 'user-portal'), `${rotated}\n`);
-        yield* Effect.sleep(Duration.millis(1500));
-        expect(
-          (yield* execute(
-            writeToken,
-            server.url,
-            {id: 1, jsonrpc: '2.0', method: 'tools/list', params: {_meta: meta}},
-            'tools/list',
-          )).status,
-        ).toBe(401);
-        expect(
-          (yield* execute(
-            rotated,
-            server.url,
-            {id: 1, jsonrpc: '2.0', method: 'tools/list', params: {_meta: meta}},
-            'tools/list',
-          )).status,
-        ).toBe(200);
-
-        const logs = `${server.stdout.text}\n${server.stderr.text}`;
-        expect(logs).toContain('"principal":"gateway"');
-        expect(logs).toContain('"token":"common-portal"');
-        expect(logs).toContain('"token":"user-portal"');
-
-        yield* fs.remove(path.join(root, 'common-portal'));
-        yield* Effect.sleep(Duration.millis(1500));
-        const readiness = yield* HttpClient.execute(HttpClientRequest.get(`${origin}/readyz`)).pipe(
-          provideTestLayer(FetchHttpClient.layer),
-        );
-        expect(readiness.status).toBe(503);
-        expect(JSON.parse(yield* readiness.text)).toEqual({reason: 'token-unavailable', status: 'not-ready'});
-        expect(server.stderr.text).toContain('common-portal');
-        expect(
-          (yield* execute(
-            rotated,
-            server.url,
-            {id: 1, jsonrpc: '2.0', method: 'tools/list', params: {_meta: meta}},
-            'tools/list',
-          )).status,
-        ).toBe(200);
       }).pipe(provideTestLayer(ApplicationLayer)),
     180_000,
   );

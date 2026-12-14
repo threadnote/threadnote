@@ -104,4 +104,19 @@ describe('team memory durable write routing', () => {
       expect(routed.message).not.toContain('docs-desktop');
     }
   });
+
+  it('returns share-read-only when no share accepts remote durable writes', () => {
+    const readOnly = [
+      {projects: ['docs'], remoteWrites: false, share: 'docs-desktop'},
+      {projects: [], remoteWrites: false, share: 'threadnote'},
+    ];
+    for (const project of [undefined, 'new-app'] as const) {
+      const routed = routeDurableWrite({allowed: readOnly, project, requestedShare: undefined});
+      expect(routed).toMatchObject({_tag: 'rejected', failureCode: 'share-read-only', retrySafe: false});
+      if (routed._tag === 'rejected') {
+        expect(routed.message).toContain('No share accepts remote durable writes');
+        expect(routed.message).toContain('handoff');
+      }
+    }
+  });
 });

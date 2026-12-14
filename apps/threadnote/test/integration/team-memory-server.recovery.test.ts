@@ -25,6 +25,7 @@ import {
 import {
   DEFAULT_TEAM_MEMORY_LIMITS,
   makeTeamMemoryOnboarding,
+  teamMemoryRequestIdentity,
   teamMemoryScope,
 } from '@threadnote/threadnote/team_memory_server/config';
 import {runTeamMemoryHandoffCleanup} from '@threadnote/threadnote/team_memory_server/handoff_cleanup';
@@ -156,15 +157,23 @@ const startWriter = Effect.fnUntraced(function* (
     resolve: () => Effect.succeed(teamMemoryScope(config, USER)),
     writer: role.writer,
   });
+  const gateway = {
+    identity: teamMemoryRequestIdentity(config, {}, {label: 'gateway', writes: true}),
+    transport: 'http' as const,
+  };
   const remember = (kind: 'durable' | 'handoff', topic: string, text: string) =>
     Effect.map(
-      registry.invokeTool('remember_context', {
-        kind,
-        project: PROJECT,
-        text,
-        topic,
-        ...(kind === 'durable' ? {share: SHARE} : {}),
-      }),
+      registry.invokeTool(
+        'remember_context',
+        {
+          kind,
+          project: PROJECT,
+          text,
+          topic,
+          ...(kind === 'durable' ? {share: SHARE} : {}),
+        },
+        gateway,
+      ),
       structured,
     );
   const read = (uri: string) => Effect.map(registry.invokeTool('read_context', {uri}), JSON.stringify);

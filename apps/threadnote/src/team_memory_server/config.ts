@@ -237,6 +237,54 @@ const makeReloadingFile = Effect.fnUntraced(function* <A>(
 
 const invalidConfig = (message: string) => Effect.fail(TeamMemoryConfigError.make({message}));
 
+const KNOWN_SHARE_KEYS = new Set(['id', 'remote', 'remoteWrites']);
+const KNOWN_TOKEN_KEYS = new Set(['label', 'tokenFile', 'writes']);
+
+const configRecord = (value: unknown): Readonly<Record<string, unknown>> | undefined =>
+  Predicate.isObject(value) && !EffectArray.isArray(value) ? value : undefined;
+
+/** Names a typo such as `remoteWrite` without failing the config. The schema ignores unknown keys. */
+const warnUnknownConfigKeys = (text: string) =>
+  Effect.gen(function* () {
+    const parsed = Option.getOrUndefined(
+      yield* Effect.option(Effect.try({catch: () => undefined, try: (): unknown => JSON.parse(text)})),
+    );
+    const root = configRecord(parsed);
+    if (root === undefined) return;
+    const shares = EffectArray.isArray(root.shares) ? root.shares : [];
+    let shareIndex = 0;
+    for (const share of shares) {
+      shareIndex += 1;
+      const record = configRecord(share);
+      if (record === undefined) continue;
+      const id = typeof record.id === 'string' ? record.id : String(shareIndex);
+      for (const key of EffectRecord.keys(record)) {
+        if (!KNOWN_SHARE_KEYS.has(key)) yield* Console.error(`Team memory config: share ${id} has unknown key ${key}.`);
+      }
+    }
+    const tokens = EffectArray.isArray(root.bearerTokens) ? root.bearerTokens : [];
+    let tokenIndex = 0;
+    for (const token of tokens) {
+      tokenIndex += 1;
+      const record = configRecord(token);
+      if (record === undefined) continue;
+      const label = typeof record.label === 'string' ? record.label : String(tokenIndex);
+      for (const key of EffectRecord.keys(record)) {
+        if (!KNOWN_TOKEN_KEYS.has(key))
+          yield* Console.error(`Team memory config: bearer token ${label} has unknown key ${key}.`);
+      }
+    }
+  });
+
+const duplicateId = (ids: readonly string[]) => {
+  const seen = new Set<string>();
+  for (const id of ids) {
+    if (seen.has(id)) return id;
+    seen.add(id);
+  }
+  return undefined;
+};
+
 /** The bearer tokens of a config. A legacy `bearerTokenFile` is one token labelled `gateway` with writes allowed. */
 export const configuredBearerTokens = (config: TeamMemoryServerConfig): readonly TeamMemoryBearerToken[] =>
   config.bearerTokens ??
@@ -245,11 +293,16 @@ export const configuredBearerTokens = (config: TeamMemoryServerConfig): readonly
     : [{label: TEAM_MEMORY_LEGACY_TOKEN_LABEL, tokenFile: config.bearerTokenFile, writes: true}]);
 
 export const parseTeamMemoryServerConfig = (text: string, configDirectory: string, path: Path.Path) =>
-  decodeConfigFile(text).pipe(
-    Effect.mapError(error => TeamMemoryConfigError.make({message: `Invalid team memory config: ${error.message}`})),
+  warnUnknownConfigKeys(text).pipe(
+    Effect.andThen(
+      decodeConfigFile(text).pipe(
+        Effect.mapError(error => TeamMemoryConfigError.make({message: `Invalid team memory config: ${error.message}`})),
+      ),
+    ),
     Effect.flatMap(file => {
-      const ids = EffectArray.map(file.shares, share => share.id);
-      if (new Set(ids).size !== ids.length) return invalidConfig('Invalid team memory config: duplicate share id.');
+      const duplicatedShare = duplicateId(EffectArray.map(file.shares, share => share.id));
+      if (duplicatedShare !== undefined)
+        return invalidConfig(`Invalid team memory config: duplicate share id ${duplicatedShare}.`);
       if (file.bearerTokenFile !== undefined && file.bearerTokens !== undefined)
         return invalidConfig('Invalid team memory config: set bearerTokenFile or bearerTokens, not both.');
       if (file.bearerTokenFile === undefined && file.bearerTokens === undefined)
@@ -268,15 +321,25 @@ export const parseTeamMemoryServerConfig = (text: string, configDirectory: strin
               tokenFile: path.resolve(configDirectory, token.tokenFile),
               writes: token.writes ?? true,
             }));
-      const badLabel = EffectArray.findFirst(bearerTokens, token => !TOKEN_LABEL.test(token.label));
-      if (Option.isSome(badLabel))
-        return invalidConfig(`Invalid team memory config: bearer token label must match ${TOKEN_LABEL.source}.`);
-      const labels = EffectArray.map(bearerTokens, token => token.label);
-      if (new Set(labels).size !== labels.length)
-        return invalidConfig('Invalid team memory config: duplicate bearer token label.');
-      const tokenFiles = EffectArray.map(bearerTokens, token => token.tokenFile);
-      if (new Set(tokenFiles).size !== tokenFiles.length)
-        return invalidConfig('Invalid team memory config: duplicate bearer token file.');
+      let tokenIndex = 0;
+      const seenLabels = new Set<string>();
+      const tokenFileLabels = new Map<string, string>();
+      for (const token of bearerTokens) {
+        tokenIndex += 1;
+        if (!TOKEN_LABEL.test(token.label))
+          return invalidConfig(
+            `Invalid team memory config: bearer token ${tokenIndex} label "${token.label}" must match ${TOKEN_LABEL.source}.`,
+          );
+        if (seenLabels.has(token.label))
+          return invalidConfig(`Invalid team memory config: duplicate bearer token label ${token.label}.`);
+        seenLabels.add(token.label);
+        const previousLabel = tokenFileLabels.get(token.tokenFile);
+        if (previousLabel !== undefined)
+          return invalidConfig(
+            `Invalid team memory config: bearer tokens ${previousLabel} and ${token.label} use the same token file.`,
+          );
+        tokenFileLabels.set(token.tokenFile, token.label);
+      }
       return Effect.succeed<TeamMemoryServerConfig>({
         bearerTokens,
         ...(file.githubWebhookSecretFile === undefined
@@ -321,18 +384,40 @@ export const makeTeamMemoryConfigSource = Effect.fnUntraced(function* (configPat
   const path = yield* Path.Path;
   const fs = yield* FileSystem.FileSystem;
   const absolute = path.resolve(configPath);
+  let loggedReadOnlyShares: string | undefined;
+  const reportReadOnlyShares = (config: TeamMemoryServerConfig) =>
+    Effect.gen(function* () {
+      const ids = EffectArray.join(
+        EffectArray.map(
+          EffectArray.filter(config.shares, share => share.remoteWrites !== true),
+          share => share.id,
+        ),
+        ', ',
+      );
+      if (ids === loggedReadOnlyShares) return;
+      loggedReadOnlyShares = ids;
+      yield* Console.error(
+        ids.length === 0
+          ? 'Team memory shares without remote writes: none.'
+          : `Team memory shares without remote writes: ${ids}.`,
+      );
+    });
   const {read: current} = yield* makeReloadingFile(
     absolute,
     text => parseTeamMemoryServerConfig(text, path.dirname(absolute), path),
     // Limits size the recall gate, the session table and the deadline when the server starts; they are not resized
     // while requests hold permits or sessions, so a change takes effect only after a restart.
     (previous, next) =>
-      sameLimits(previous.limits, next.limits)
-        ? Effect.void
-        : Console.error(
-            `${absolute}: the limits changed, but limits apply only at start. Restart the server to use them.`,
-          ),
+      Effect.andThen(
+        sameLimits(previous.limits, next.limits)
+          ? Effect.void
+          : Console.error(
+              `${absolute}: the limits changed, but limits apply only at start. Restart the server to use them.`,
+            ),
+        reportReadOnlyShares(next),
+      ),
   );
+  yield* reportReadOnlyShares(yield* current);
 
   // Fail closed for a token whose file is missing: that token matches nothing. The server reads every token file
   // again (rate limited) until a valid token appears. A stat can miss a same-size rewrite that keeps the mtime, so
@@ -377,6 +462,19 @@ export const makeTeamMemoryConfigSource = Effect.fnUntraced(function* (configPat
         yield* Console.error(
           `Team memory bearer token ${token.label} is missing, empty or unreadable; requests with that token get 401 until a valid token appears.`,
         );
+    }
+    const secrets = new Map<string, string[]>();
+    for (const token of tokenSnapshot.tokens) {
+      if (token.digest === undefined) continue;
+      const labels = secrets.get(token.digest) ?? [];
+      labels.push(token.label);
+      secrets.set(token.digest, labels);
+    }
+    for (const labels of secrets.values()) {
+      if (labels.length < 2) continue;
+      yield* Console.error(
+        `Team memory bearer tokens ${EffectArray.join(labels, ' and ')} share one secret. Requests that present it use the least privilege.`,
+      );
     }
     return tokenSnapshot.tokens;
   });
@@ -518,10 +616,7 @@ const CLIENT_NAME_MAX_CHARACTERS = 128;
 export function teamMemoryRequestIdentity(
   config: TeamMemoryServerConfig,
   headers: Readonly<Record<string, string | undefined>>,
-  token: {readonly label: string; readonly writes: boolean} = {
-    label: TEAM_MEMORY_LEGACY_TOKEN_LABEL,
-    writes: true,
-  },
+  token?: {readonly label: string; readonly writes: boolean},
 ): TeamMemoryRequestIdentity {
   const header = headers['x-forwarded-user-agent'];
   const forwarded = header === undefined ? undefined : EffectString.trim(header);
@@ -535,14 +630,15 @@ export function teamMemoryRequestIdentity(
     },
     principal: 'gateway',
     remoteWrites,
-    token: token.label,
-    writes: token.writes,
+    token: token?.label ?? '',
+    // A missing token has no write permission. The caller must pass the matched token.
+    writes: token?.writes === true,
   };
 }
 
 /**
- * Whether the request token may write. `undefined` when the call has no team memory token policy, such as an
- * in-process tool call that did not come through HTTP.
+ * Whether the request token may write. `undefined` when the call has no gateway identity. A team writer then refuses
+ * the write.
  */
 export function teamMemoryTokenWrites(identity: unknown): boolean | undefined {
   if (!Predicate.isObject(identity) || identity.principal !== 'gateway' || typeof identity.writes !== 'boolean')
@@ -550,10 +646,7 @@ export function teamMemoryTokenWrites(identity: unknown): boolean | undefined {
   return identity.writes;
 }
 
-/**
- * The live share write flags of a team memory request. `undefined` when the call has no team memory identity, so the
- * writer uses the flags it recorded when it started the share.
- */
+/** The live share write flags of a gateway request. `undefined` when the call has no gateway identity. */
 const isFlagRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
   Predicate.isObject(value) && !EffectArray.isArray(value);
 
@@ -667,10 +760,7 @@ export const onboardTeamMemoryShare = Effect.fnUntraced(function* (
     team = (yield* readTeamsFile(runtime)).teams[share.id];
   }
   if (team === undefined || shareTeamAccess(team) !== 'read-write') return;
-  // The object keeps `remoteWrites` at runtime. The onboarding target types only the id and the worktree, and the
-  // recovery wrapper passes this same object to the writer.
-  const started = {id: share.id, remoteWrites: share.remoteWrites === true, worktree: team.worktree};
-  yield* writer.addShare(started);
+  yield* writer.addShare({id: share.id, worktree: team.worktree});
 });
 
 /**

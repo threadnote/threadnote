@@ -108,7 +108,7 @@ export function teamMemoryRequestLogLine(input: TeamMemoryRequestLogInput): stri
   // A tool call without a recorded outcome was refused before its tool ran, for example for invalid arguments.
   const outcome =
     input.entry.outcome ?? (input.status >= 400 ? `http-${input.status}` : method === 'tools/call' ? 'rejected' : 'ok');
-  const token = tokenOf(input.entry.identity) ?? plainToken(input.entry.matchedToken?.label);
+  const token = plainToken(input.entry.matchedToken?.label);
   return JSON.stringify({
     caller:
       input.entry.identity === undefined
@@ -135,10 +135,6 @@ const principalOf = (identity: unknown) =>
   Predicate.isObject(identity) && typeof identity.principal === 'string' && TOKEN.test(identity.principal)
     ? identity.principal
     : 'unknown';
-
-/** The token label on a request identity, when it is a short plain token. */
-const tokenOf = (identity: unknown) =>
-  Predicate.isObject(identity) && typeof identity.token === 'string' ? plainToken(identity.token) : undefined;
 
 /** Writes one request log line to stdout. */
 export const writeTeamMemoryRequestLog = (input: TeamMemoryRequestLogInput) =>

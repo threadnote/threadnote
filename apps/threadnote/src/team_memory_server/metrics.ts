@@ -81,8 +81,11 @@ const writeRefusals = Metric.counter('threadnote_write_refusals_total', {
   incremental: true,
 });
 
-/** Share label of a token refusal that names no configured share. It is not a project, a URI, or memory text. */
-export const TEAM_MEMORY_REFUSAL_SHARE_NONE = 'none';
+/**
+ * Share label of a token refusal that names no configured share. It is not a project, a URI, or memory text, and it
+ * cannot be a share id: share ids start with a letter or a digit.
+ */
+export const TEAM_MEMORY_REFUSAL_SHARE_NONE = '_none';
 
 export type TeamMemoryWriteRefusal = 'share-read-only' | 'token-read-only';
 const sharePushes = Metric.counter('threadnote_share_push_total', {

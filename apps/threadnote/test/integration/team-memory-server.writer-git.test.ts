@@ -166,8 +166,12 @@ const makeTools = Effect.fnUntraced(function* (
     resolve: () => Effect.succeed(teamMemoryScope(config, USER)),
     writer,
   });
+  const gateway: McpRequestContext = {
+    identity: teamMemoryRequestIdentity(config, {}, {label: 'gateway', writes: true}),
+    transport: 'http',
+  };
   return (name: string, args: Record<string, unknown>, requestContext?: McpRequestContext) =>
-    registry.invokeTool(name, args, requestContext);
+    registry.invokeTool(name, args, requestContext ?? gateway);
 });
 
 const startWriter = Effect.fnUntraced(function* (
@@ -190,7 +194,7 @@ const startWriter = Effect.fnUntraced(function* (
       ? {}
       : {refreshDebounceMilliseconds: options.refreshDebounceMilliseconds}),
     runtime: fixture.runtime,
-    shares: [{id: SHARE, remoteWrites: true, worktree: fixture.worktree}],
+    shares: [{id: SHARE, worktree: fixture.worktree}],
   });
   return {counter, metrics, tool: yield* makeTools(fixture, writer, metrics), writer};
 });
@@ -1023,6 +1027,7 @@ describe('team memory writer over a local bare Git remote', () => {
               shares: [{id: SHARE, remoteWrites: true}],
             },
             {'x-forwarded-user-agent': 'cursor-cloud-agent/1.2'},
+            {label: 'gateway', writes: true},
           ),
           transport: 'http' as const,
         };

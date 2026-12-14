@@ -9,7 +9,8 @@ export interface ShareProjects {
   readonly remoteWrites: boolean;
 }
 
-export type DurableWriteRouteFailure = 'project-in-several-shares' | 'share-not-allowed' | 'share-required';
+export type DurableWriteRouteFailure =
+  'project-in-several-shares' | 'share-not-allowed' | 'share-read-only' | 'share-required';
 
 export type DurableWriteRoute =
   | {readonly _tag: 'routed'; readonly share: string}
@@ -19,6 +20,8 @@ export type DurableWriteRoute =
       readonly message: string;
       /** The allowed shares with their projects, so the caller can pick a share and retry. */
       readonly allowedShares: readonly ShareProjects[];
+      /** Set when the caller must not retry this write. */
+      readonly retrySafe?: false;
     };
 
 export interface DurableWriteRouteInput {
@@ -51,6 +54,16 @@ const reject = (
   message: `${reason} Allowed shares and their projects: ${describeShares(allowed)}. Pass share to choose one.`,
 });
 
+/** No allowed share accepts a remote durable write, so a new project cannot land in one. */
+const noRemoteWrites = (allowed: readonly ShareProjects[]): DurableWriteRoute => ({
+  _tag: 'rejected',
+  allowedShares: allowed,
+  failureCode: 'share-read-only',
+  message:
+    'No share accepts remote durable writes. Put the content in your final message or a handoff. Do not retry this write.',
+  retrySafe: false,
+});
+
 /**
  * Picks the one share that receives a durable write: the `share` argument first, then the share that holds
  * `replaceUri`, then the one share that already holds the project. A new project without `share`, a project in
@@ -76,13 +89,17 @@ export function routeDurableWrite(input: DurableWriteRouteInput): DurableWriteRo
   // A caller that must pick a share can only write to a share that accepts remote writes, so the list omits the rest.
   const writable = EffectArray.filter(input.allowed, entry => entry.remoteWrites);
   if (input.project === undefined)
-    return reject('share-required', 'A durable memory without a project needs share.', writable);
+    return writable.length === 0
+      ? noRemoteWrites(writable)
+      : reject('share-required', 'A durable memory without a project needs share.', writable);
   const segment = uriSegment(input.project);
   const holders = EffectArray.filter(input.allowed, entry => EffectArray.contains(entry.projects, segment));
   const [holder] = holders;
   if (holders.length === 1 && holder !== undefined) return {_tag: 'routed', share: holder.share};
   if (holders.length === 0)
-    return reject('share-required', `No allowed share holds project ${input.project} yet.`, writable);
+    return writable.length === 0
+      ? noRemoteWrites(writable)
+      : reject('share-required', `No allowed share holds project ${input.project} yet.`, writable);
   return reject(
     'project-in-several-shares',
     `Project ${input.project} is in several shares: ${EffectArray.join(

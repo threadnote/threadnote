@@ -50,7 +50,7 @@ import {
   teamMemoryContentDigest,
   type UnresolvedRemoteReason,
 } from './lane.js';
-import type {TeamMemoryMetrics, TeamMemoryPushResult, TeamMemoryShareGauge} from './metrics.js';
+import type {TeamMemoryMetrics, TeamMemoryPushResult, TeamMemoryShareGauge, TeamMemoryWriteRefusal} from './metrics.js';
 import {
   DEFAULT_PUSH_BACKOFF,
   DEFAULT_PUSH_BATCH_WINDOW_MILLISECONDS,
@@ -111,8 +111,6 @@ export type TeamMemoryOperationState = 'conflict' | 'lost' | 'pending' | 'pushed
 export interface TeamMemoryWriterShare {
   readonly id: string;
   readonly worktree: string;
-  /** Durable writes from remote agents. Omitted means no. */
-  readonly remoteWrites?: boolean;
 }
 
 export interface TeamMemoryWriterOptions {
@@ -266,8 +264,6 @@ export const makeTeamMemoryWriter = Effect.fnUntraced(function* (options: TeamMe
   });
   const locks = makeShareWriteLocks();
   const lanes = new Map<string, Lane>();
-  /** Remote durable writes, recorded when the share is added. A later add of the same share updates the flag. */
-  const remoteWriteFlags = new Map<string, boolean>();
   const readConsistency = makeTeamMemoryReadConsistency(() => journal.lastSequence());
   const handoffJournal = yield* makeTeamMemoryHandoffJournal(options.runtime.agentContextHome, journal);
   const indexUpdate =
@@ -713,12 +709,11 @@ export const makeTeamMemoryWriter = Effect.fnUntraced(function* (options: TeamMe
       ),
     );
 
-  /** Routes a durable write to one share; see `routeDurableWrite`. */
+  /** Routes a durable write to one share. `remoteWrites` is the live map from the request identity. */
   const route = (
     input: Omit<DurableWriteRouteInput, 'allowed'> & {
       readonly allowedShares: readonly string[];
-      /** Live flags from the request. When omitted, the flags recorded at share start are used. */
-      readonly remoteWrites?: Readonly<Record<string, boolean>>;
+      readonly remoteWrites: Readonly<Record<string, boolean>>;
     },
   ) =>
     Effect.gen(function* () {
@@ -729,10 +724,7 @@ export const makeTeamMemoryWriter = Effect.fnUntraced(function* (options: TeamMe
             : shareProjects(lanes.get(share)!.worktree),
           projects => ({
             projects,
-            remoteWrites:
-              input.remoteWrites === undefined
-                ? remoteWriteFlags.get(share) === true
-                : input.remoteWrites[share] === true,
+            remoteWrites: input.remoteWrites[share] === true,
             share,
           }),
         ),
@@ -742,7 +734,10 @@ export const makeTeamMemoryWriter = Effect.fnUntraced(function* (options: TeamMe
         ? routed
         : {
             _tag: 'rejected' as const,
-            result: teamMemoryWriteFailure(routed.failureCode, routed.message, {allowedShares: routed.allowedShares}),
+            result: teamMemoryWriteFailure(routed.failureCode, routed.message, {
+              allowedShares: routed.allowedShares,
+              ...(routed.retrySafe === undefined ? {} : {retrySafe: routed.retrySafe}),
+            }),
           };
     }).pipe(Effect.provideContext(services));
 
@@ -1162,7 +1157,6 @@ export const makeTeamMemoryWriter = Effect.fnUntraced(function* (options: TeamMe
    */
   const addShare = (share: TeamMemoryWriterShare) =>
     Effect.gen(function* () {
-      remoteWriteFlags.set(share.id, share.remoteWrites === true);
       if (lanes.has(share.id)) return;
       const lane = yield* makeLane(share, options.runtime.user, locks.forShare(share.id), backoff.initialMilliseconds);
       yield* reconciler.prepareLane(lane, true).pipe(
@@ -1184,8 +1178,6 @@ export const makeTeamMemoryWriter = Effect.fnUntraced(function* (options: TeamMe
 
   return {
     addShare,
-    /** True when the share accepts durable writes from remote agents. */
-    allowsRemoteWrites: (share: string) => remoteWriteFlags.get(share) === true,
     /** True when the writer serves the share. */
     hasShare: (share: string) => lanes.has(share),
     journal,
@@ -1200,9 +1192,8 @@ export const makeTeamMemoryWriter = Effect.fnUntraced(function* (options: TeamMe
     /** Makes handoff URIs pending before a store change, so a failure before their journal batch loses no change. */
     markHandoffsPending: handoffJournal.markPending,
     readConsistency,
-    /** Counts a policy refusal by share. The share is a configured share id, or `none` when the call has no share. */
-    recordWriteRefusal: (share: string, reason: 'share-read-only' | 'token-read-only') =>
-      options.metrics.writeRefusal(share, reason),
+    /** Counts a policy refusal by share. The share is a configured share id, or `_none` when the call has no share. */
+    recordWriteRefusal: (share: string, reason: TeamMemoryWriteRefusal) => options.metrics.writeRefusal(share, reason),
     /**
      * The write lock of a share, for other share work such as the P4 refresh queue. It is the lock that durable
      * writes, the rebase and the push snapshot take; `undefined` when the writer does not serve the share. It is not
