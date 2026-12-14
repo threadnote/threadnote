@@ -29,6 +29,11 @@ Before you change the signature or behavior of one symbol or file, use `contract
 covering tests; use `impact` for the transitive or changed-file blast radius. `contract` reads only a ready graph;
 prefer `path#symbol`.
 
+Before you finish a change, use `check` (optional `base`; default: merge base with the default branch). It lists the
+changed symbols, their call sites and covering tests with the run status that test-run capture recorded in this
+session, and memories cited to the changed files. A test passed only when the check says `passed`; `unknown` is not a
+pass. CLI: `threadnote context prefinish`.
+
 Freshness defaults to `current`. `ready` can use stale evidence or refresh. `allow-stale` never indexes.
 A missing graph needs `threadnote graph index` or `analyze_code_graph` with `freshness: "ready"`. Structural queries work when `graph index` returns; embedding runs later.
 Use current evidence for exact path, impact, or citation claims.

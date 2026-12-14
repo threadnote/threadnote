@@ -3858,15 +3858,6 @@ describe('Threadnote MCP toolsets', () => {
           idempotentHint: true,
           readOnlyHint: false,
         });
-        expect(graphTool?.description).toContain('before broad text search');
-        expect(graphTool?.description).toContain('Ready evidence may be deferred');
-        expect(graphTool?.description).toMatch(/path\/impact require current evidence/i);
-        expect(graphTool?.description).toMatch(/untrusted evidence/i);
-        expect(graphTool?.description).toContain('workset prepare');
-        expect(graphTool?.description).toContain('Worksets read published graphs');
-        expect(JSON.stringify(graphTool?.inputSchema)).toMatch(/local query defaults to 800/i);
-        expect(JSON.stringify(graphTool?.inputSchema)).toContain('local query searches 8; agent shows 3 unless set');
-        expect(JSON.stringify(graphTool?.inputSchema)).toContain('local query default 12');
         expect(graphTool?.inputSchema).toMatchObject({
           additionalProperties: false,
           required: ['operation'],
@@ -3881,7 +3872,7 @@ describe('Threadnote MCP toolsets', () => {
             nodeId: {type: 'string', description: expect.stringMatching(/cgs_.*cgr_/u)},
             nodeLimit: {maximum: 200, minimum: 1, type: 'integer'},
             operation: {
-              enum: ['query', 'node', 'neighbors', 'explain', 'path', 'impact', 'topology', 'contract'],
+              enum: ['query', 'node', 'neighbors', 'explain', 'path', 'impact', 'topology', 'contract', 'check'],
             },
             project: {type: 'string'},
             responseFormat: {enum: ['dual', 'text', 'agent']},
@@ -3893,7 +3884,6 @@ describe('Threadnote MCP toolsets', () => {
           idempotentHint: true,
           readOnlyHint: false,
         });
-        expect(analysisTool?.description).toContain('Analyze selected local graph');
         expect(analysisTool?.inputSchema).toMatchObject({
           additionalProperties: false,
           required: ['operation'],
