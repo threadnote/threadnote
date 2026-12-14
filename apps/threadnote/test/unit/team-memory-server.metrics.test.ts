@@ -9,6 +9,7 @@ import {
   gitTokenFileAgeSeconds,
   makeTeamMemoryMetrics,
   TEAM_MEMORY_METRIC_LABELS,
+  TEAM_MEMORY_REFUSAL_SHARE_NONE,
 } from '@threadnote/threadnote/team_memory_server/metrics';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 import {makeTeamMemoryFixture, TEAM_MEMORY_IDENTITY_TOOL} from '../helpers/team-memory-server.js';
@@ -32,7 +33,7 @@ const decodeAlertRules = Schema.decodeUnknownSync(
 
 const ALLOWED_VALUES: Readonly<Record<string, (value: string) => boolean>> = {
   le: value => value === '+Inf' || Number.isFinite(Number(value)),
-  reason: value => ['cap', 'queue-full'].includes(value),
+  reason: value => ['cap', 'queue-full', 'share-read-only', 'token-read-only'].includes(value),
   result: value => ['busy', 'deadline', 'error', 'ok'].includes(value),
   route: value => ['health', 'mcp', 'metrics', 'other'].includes(value),
   status_class: value => /^[1-5]xx$/u.test(value),
@@ -179,6 +180,35 @@ describe('team memory server metrics', () => {
       const document = decodeAlertRules(load(rulesText, {schema: JSON_SCHEMA}));
       for (const rule of EffectArray.flatMap(document.groups, group => group.rules))
         expect(['page', 'ticket', 'notice'], rule.alert).toContain(rule.labels.severity);
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('counts share-read-only and token-read-only refusals by share only', () =>
+    Effect.gen(function* () {
+      const metrics = makeTeamMemoryMetrics();
+      const project = 'private-project';
+      const uri = 'threadnote://user/secret/memories/shared/docs/note.md';
+      const memoryText = 'The cache evicts entries after ten minutes.';
+      yield* metrics.writeRefusal('docs', 'share-read-only');
+      yield* metrics.writeRefusal('docs', 'token-read-only');
+      yield* metrics.writeRefusal(TEAM_MEMORY_REFUSAL_SHARE_NONE, 'token-read-only');
+      const scraped = yield* metrics.scrape({recallQueued: 0, recallRunning: 0, sessions: 0});
+      const lines = EffectArray.filter(EffectString.split('\n')(scraped), line =>
+        EffectString.startsWith('threadnote_write_refusals_total{')(line),
+      );
+      expect(lines).toHaveLength(3);
+      for (const line of lines) {
+        const labels = /\{(?<labels>[^}]*)\}/u.exec(line)?.groups?.labels ?? '';
+        const names = EffectArray.map(EffectString.split(',')(labels), pair => EffectString.split('=')(pair)[0]);
+        expect([...names].sort()).toEqual(['reason', 'share']);
+        expect(line).not.toContain(project);
+        expect(line).not.toContain(uri);
+        expect(line).not.toContain(memoryText);
+      }
+      expect(scraped).toContain('reason="share-read-only"');
+      expect(scraped).toContain('reason="token-read-only"');
+      expect(scraped).toContain('share="docs"');
+      expect(scraped).toContain(`share="${TEAM_MEMORY_REFUSAL_SHARE_NONE}"`);
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 });

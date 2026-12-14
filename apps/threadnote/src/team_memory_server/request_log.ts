@@ -13,6 +13,8 @@ export interface TeamMemoryRequestLogEntry {
   method?: string;
   /** The gateway identity of an authorized request, as the server uses it for the author attribution. */
   identity?: unknown;
+  /** The bearer token entry matched for this request. The label is logged; the secret is not. */
+  matchedToken?: {readonly label: string; readonly writes: boolean};
   tool?: string;
   outcome?: string;
   sequence?: number;
@@ -93,8 +95,8 @@ export interface TeamMemoryRequestLogInput {
 
 /**
  * One structured JSON line for one MCP request. It holds only the timestamp, the request ID, the role, the MCP method
- * and tool, the outcome, the HTTP status, the duration, the change-feed sequence of a write, and the caller as the
- * author attribution names it. It never holds arguments, memory content, tokens or other headers.
+ * and tool, the outcome, the HTTP status, the duration, the change-feed sequence of a write, the token label, and the
+ * caller as the author attribution names it. It never holds arguments, memory content, token secrets, or other headers.
  */
 export function teamMemoryRequestLogLine(input: TeamMemoryRequestLogInput): string {
   const method =
@@ -106,6 +108,7 @@ export function teamMemoryRequestLogLine(input: TeamMemoryRequestLogInput): stri
   // A tool call without a recorded outcome was refused before its tool ran, for example for invalid arguments.
   const outcome =
     input.entry.outcome ?? (input.status >= 400 ? `http-${input.status}` : method === 'tools/call' ? 'rejected' : 'ok');
+  const token = tokenOf(input.entry.identity) ?? plainToken(input.entry.matchedToken?.label);
   return JSON.stringify({
     caller:
       input.entry.identity === undefined
@@ -122,6 +125,7 @@ export function teamMemoryRequestLogLine(input: TeamMemoryRequestLogInput): stri
     role: input.role,
     status: input.status,
     timestamp: DateTime.formatIso(DateTime.makeUnsafe(input.endedAt)),
+    ...(token === undefined ? {} : {token}),
     ...(tool === undefined ? {} : {tool}),
     ...(input.entry.sequence === undefined ? {} : {sequence: input.entry.sequence}),
   });
@@ -131,6 +135,10 @@ const principalOf = (identity: unknown) =>
   Predicate.isObject(identity) && typeof identity.principal === 'string' && TOKEN.test(identity.principal)
     ? identity.principal
     : 'unknown';
+
+/** The token label on a request identity, when it is a short plain token. */
+const tokenOf = (identity: unknown) =>
+  Predicate.isObject(identity) && typeof identity.token === 'string' ? plainToken(identity.token) : undefined;
 
 /** Writes one request log line to stdout. */
 export const writeTeamMemoryRequestLog = (input: TeamMemoryRequestLogInput) =>

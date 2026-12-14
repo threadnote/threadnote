@@ -60,8 +60,13 @@ import {
   type MemoryScopeSource,
 } from './cursor_cloud_memory.js';
 import {teamMemoryWriterUnavailableResult} from '../../team_memory_server/forward.js';
-import type {TeamMemoryWriter} from '../../team_memory_server/write_pipeline.js';
-import {teamMemorySourceAgentClient} from '../../team_memory_server/config.js';
+import {teamMemoryWriteFailure, type TeamMemoryWriter} from '../../team_memory_server/write_pipeline.js';
+import {
+  teamMemoryRemoteWrites,
+  teamMemorySourceAgentClient,
+  teamMemoryTokenWrites,
+} from '../../team_memory_server/config.js';
+import {TEAM_MEMORY_REFUSAL_SHARE_NONE} from '../../team_memory_server/metrics.js';
 import {readScopedServerHandoff} from '../../team_memory_server/handoffs.js';
 import type {SharedMemoryServerMode} from '../../effect/share/lock.js';
 import * as EffectString from 'effect/String';
@@ -226,9 +231,28 @@ export function registerStoreTool(
         return checkedReferences.error;
       }
       const memoryKind = kind ?? 'durable';
+      // A read-only token refuses every remember_context before a durable route or a handoff store write.
+      if (
+        writer !== undefined &&
+        (memoryKind === 'durable' || memoryKind === 'handoff') &&
+        teamMemoryTokenWrites(context.requestContext.identity) === false
+      ) {
+        const requestedShare = typeof share === 'string' ? EffectString.trim(share) : '';
+        const allowedShares = memoryScope === undefined ? [] : cursorCloudScopeTeams(memoryScope);
+        const refusalShare = EffectArray.contains(allowedShares, requestedShare)
+          ? requestedShare
+          : TEAM_MEMORY_REFUSAL_SHARE_NONE;
+        yield* writer.recordWriteRefusal(refusalShare, 'token-read-only');
+        return teamMemoryWriteFailure(
+          'token-read-only',
+          'This token allows no writes. Put the handoff in your final message. Do not retry this write.',
+          {retrySafe: false},
+        );
+      }
       let selectedShare: CursorCloudShareScope | undefined;
       const requestedTeam = typeof team === 'string' ? team : undefined;
       if (memoryScope && writer && memoryKind === 'durable') {
+        const remoteWrites = teamMemoryRemoteWrites(context.requestContext.identity);
         const routed = yield* writer.route({
           allowedShares: cursorCloudScopeTeams(memoryScope),
           project: normalizeOptionalMetadata(project),
@@ -236,8 +260,20 @@ export function registerStoreTool(
             ? (cursorCloudShareForUri(memoryScope, checkedReplaceUri.value)?.team ?? null)
             : undefined,
           requestedShare: typeof share === 'string' ? share : undefined,
+          ...(remoteWrites === undefined ? {} : {remoteWrites}),
         });
         if (routed._tag === 'rejected') return routed.result;
+        // The routed share is the only candidate. A share without remote writes is not replaced by another share.
+        const shareWritable =
+          remoteWrites === undefined ? writer.allowsRemoteWrites(routed.share) : remoteWrites[routed.share] === true;
+        if (!shareWritable) {
+          yield* writer.recordWriteRefusal(routed.share, 'share-read-only');
+          return teamMemoryWriteFailure(
+            'share-read-only',
+            `Share ${routed.share} does not accept durable writes from remote agents. Put the content in your final message or a handoff. Do not retry this write.`,
+            {retrySafe: false, share: routed.share},
+          );
+        }
         selectedShare = cursorCloudShareForTeam(memoryScope, routed.share);
       } else if (memoryScope) {
         const selection = yield* Effect.try({

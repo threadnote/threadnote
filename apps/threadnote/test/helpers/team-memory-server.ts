@@ -57,8 +57,9 @@ export function registerIdentityFixtureTool(server: EffectMcpServerAdapter): voi
   );
 }
 
-/** A configured share: its ID, or its ID and Git remote. */
-export type TeamMemoryFixtureShare = string | {readonly id: string; readonly remote: string};
+/** A configured share: its ID, or its ID, Git remote, and remote write flag. */
+export type TeamMemoryFixtureShare =
+  string | {readonly id: string; readonly remote?: string; readonly remoteWrites?: boolean};
 
 export const writeTeamMemoryFixtureConfig = Effect.fnUntraced(function* (
   configPath: string,
@@ -67,13 +68,16 @@ export const writeTeamMemoryFixtureConfig = Effect.fnUntraced(function* (
   extra: Readonly<Record<string, unknown>> = {},
 ) {
   const fs = yield* FileSystem.FileSystem;
+  const bearer = 'bearerTokenFile' in extra || 'bearerTokens' in extra ? {} : {bearerTokenFile: 'token'};
   yield* fs.writeFileString(
     configPath,
     JSON.stringify({
+      ...bearer,
       ...extra,
-      bearerTokenFile: 'token',
       limits,
-      shares: EffectArray.map(shares, share => (typeof share === 'string' ? {id: share} : share)),
+      shares: EffectArray.map(shares, share =>
+        typeof share === 'string' ? {id: share, remoteWrites: true} : {remoteWrites: true, ...share},
+      ),
       version: 1,
     }),
   );

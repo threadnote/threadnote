@@ -138,7 +138,7 @@ const startWriter = Effect.fnUntraced(function* (
   const config = {
     bearerTokenFile: 'token',
     limits: DEFAULT_TEAM_MEMORY_LIMITS,
-    shares: [{id: SHARE, remote}],
+    shares: [{id: SHARE, remote, remoteWrites: true}],
   };
   const pass = yield* makeTeamMemoryOnboarding(runtime, role.onboarding);
   yield* Fiber.joinAll(yield* pass(config));

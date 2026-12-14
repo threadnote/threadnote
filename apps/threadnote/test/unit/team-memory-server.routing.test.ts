@@ -2,9 +2,9 @@ import {describe, expect, it} from 'vitest';
 import {routeDurableWrite, type DurableWriteRouteInput} from '@threadnote/threadnote/team_memory_server/routing';
 
 const allowed = [
-  {projects: ['on-call-runbooks'], share: 'on-call'},
-  {projects: ['mobile-sync', 'shared-ui'], share: 'docs-mobile'},
-  {projects: ['shared-ui'], share: 'docs-desktop'},
+  {projects: ['on-call-runbooks'], remoteWrites: true, share: 'on-call'},
+  {projects: ['mobile-sync', 'shared-ui'], remoteWrites: true, share: 'docs-mobile'},
+  {projects: ['shared-ui'], remoteWrites: true, share: 'docs-desktop'},
 ];
 
 const route = (input: Omit<DurableWriteRouteInput, 'allowed'>) => routeDurableWrite({allowed, ...input});
@@ -71,5 +71,37 @@ describe('team memory durable write routing', () => {
     const routed = route(input);
     expect(routed).toMatchObject({_tag: 'rejected', allowedShares: allowed, failureCode});
     if (routed._tag === 'rejected') expect(routed.message).toContain('docs-mobile (mobile-sync, shared-ui)');
+  });
+
+  it('routes a project to the share that holds it when that share has no remote writes', () => {
+    const mixed = [
+      {projects: ['docs'], remoteWrites: false, share: 'docs-desktop'},
+      {projects: ['threadnote'], remoteWrites: true, share: 'threadnote'},
+    ];
+    expect(routeDurableWrite({allowed: mixed, project: 'docs', requestedShare: undefined})).toEqual({
+      _tag: 'routed',
+      share: 'docs-desktop',
+    });
+    expect(routeDurableWrite({allowed: mixed, project: 'docs', requestedShare: 'docs-desktop'})).toEqual({
+      _tag: 'routed',
+      share: 'docs-desktop',
+    });
+  });
+
+  it('lists only shares with remote writes when a project is new', () => {
+    const mixed = [
+      {projects: ['docs'], remoteWrites: false, share: 'docs-desktop'},
+      {projects: [], remoteWrites: true, share: 'threadnote'},
+    ];
+    const routed = routeDurableWrite({allowed: mixed, project: 'new-app', requestedShare: undefined});
+    expect(routed).toMatchObject({
+      _tag: 'rejected',
+      allowedShares: [{projects: [], remoteWrites: true, share: 'threadnote'}],
+      failureCode: 'share-required',
+    });
+    if (routed._tag === 'rejected') {
+      expect(routed.message).toContain('threadnote');
+      expect(routed.message).not.toContain('docs-desktop');
+    }
   });
 });

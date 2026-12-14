@@ -27,6 +27,15 @@ import type {TeamMemoryS3Config} from './object_store.js';
 const ShareId = Schema.String.check(Schema.isPattern(/^(?!\.+$)[a-z0-9][a-z0-9._-]*$/u));
 const PositiveInt = Schema.Int.check(Schema.isGreaterThan(0));
 
+/** A bearer token label: short, lowercase, and safe to put in a log line. */
+const TOKEN_LABEL = /^[a-z0-9][a-z0-9-]{0,31}$/u;
+
+const TeamMemoryBearerTokenConfig = Schema.Struct({
+  label: Schema.String,
+  tokenFile: Schema.String.check(Schema.isMinLength(1)),
+  writes: Schema.optionalKey(Schema.Boolean),
+});
+
 const TeamMemoryShareConfig = Schema.Struct({
   id: ShareId,
   /**
@@ -35,6 +44,8 @@ const TeamMemoryShareConfig = Schema.Struct({
    * sends its Git token only over HTTPS.
    */
   remote: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^(?!http:\/\/)/iu))),
+  /** Durable writes from remote agents. Omitted means no: the share still serves reads, handoffs, and a purge. */
+  remoteWrites: Schema.optionalKey(Schema.Boolean),
 });
 
 const TeamMemoryLimitsConfig = Schema.Struct({
@@ -63,7 +74,9 @@ const TeamMemoryObjectStoreConfig = Schema.Union([
 
 const TeamMemoryServerConfigFile = Schema.Struct({
   version: Schema.Literal(1),
-  bearerTokenFile: Schema.String.check(Schema.isMinLength(1)),
+  /** One token, label `gateway`, writes allowed. A config sets this or `bearerTokens`, never both. */
+  bearerTokenFile: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
+  bearerTokens: Schema.optionalKey(Schema.Array(TeamMemoryBearerTokenConfig).check(Schema.isMinLength(1))),
   /** The secret of the optional GitHub push webhook; without it, the webhook route does not exist. */
   githubWebhookSecretFile: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
   /**
@@ -102,13 +115,32 @@ export const DEFAULT_TEAM_MEMORY_LIMITS: TeamMemoryLimits = Object.freeze({
   toolDeadlineSeconds: 50,
 });
 
+/** The label of the single token a legacy `bearerTokenFile` config means. */
+export const TEAM_MEMORY_LEGACY_TOKEN_LABEL = 'gateway';
+
+export interface TeamMemoryBearerToken {
+  readonly label: string;
+  readonly tokenFile: string;
+  /** Omitted in the file means writes are allowed. */
+  readonly writes: boolean;
+}
+
 export interface TeamMemoryShare {
   readonly id: string;
   readonly remote?: string;
+  /**
+   * Durable writes from remote agents. Omitted means no. The share stays registered read-write: readiness requires
+   * that, and a purge still pushes.
+   */
+  readonly remoteWrites?: boolean;
 }
 
 export interface TeamMemoryServerConfig {
-  readonly bearerTokenFile: string;
+  /**
+   * The legacy single token file, when the config has not been normalized to `bearerTokens`. Prefer `bearerTokens`.
+   */
+  readonly bearerTokenFile?: string;
+  readonly bearerTokens?: readonly TeamMemoryBearerToken[];
   readonly githubWebhookSecretFile?: string;
   /** The writer service URL of the reader role. */
   readonly writerUrl?: string;
@@ -123,14 +155,21 @@ export class TeamMemoryConfigError extends Schema.TaggedError<TeamMemoryConfigEr
   {message: Schema.String},
 ) {}
 
+/** One configured bearer token after its file is read. `digest` is absent when the file is missing, empty, or unreadable. */
+export interface TeamMemoryResolvedBearerToken {
+  readonly digest: string | undefined;
+  readonly label: string;
+  readonly writes: boolean;
+}
+
 export interface TeamMemoryConfigSource {
   /** The current config. A changed file is read again; an invalid change keeps the last valid config. */
   readonly current: Effect.Effect<TeamMemoryServerConfig>;
   /**
-   * The SHA-256 digest of the current bearer token, read again when the token file changes. `undefined` when the file
-   * is missing, empty or unreadable: the server then fails closed and refuses every authenticated request.
+   * The configured bearer tokens, each read again when its file changes. A missing, empty, or unreadable file has
+   * `digest: undefined`. The server is ready only when every file is readable. Only the digest of a token is kept.
    */
-  readonly bearerTokenDigest: Effect.Effect<string | undefined>;
+  readonly bearerTokens: Effect.Effect<readonly TeamMemoryResolvedBearerToken[]>;
   /**
    * The GitHub webhook secret, read again when its file changes. `undefined` when the config names no secret file,
    * or the file is missing, empty or unreadable: the webhook route then does not exist.
@@ -196,15 +235,50 @@ const makeReloadingFile = Effect.fnUntraced(function* <A>(
   return {read: current};
 });
 
+const invalidConfig = (message: string) => Effect.fail(TeamMemoryConfigError.make({message}));
+
+/** The bearer tokens of a config. A legacy `bearerTokenFile` is one token labelled `gateway` with writes allowed. */
+export const configuredBearerTokens = (config: TeamMemoryServerConfig): readonly TeamMemoryBearerToken[] =>
+  config.bearerTokens ??
+  (config.bearerTokenFile === undefined
+    ? []
+    : [{label: TEAM_MEMORY_LEGACY_TOKEN_LABEL, tokenFile: config.bearerTokenFile, writes: true}]);
+
 export const parseTeamMemoryServerConfig = (text: string, configDirectory: string, path: Path.Path) =>
   decodeConfigFile(text).pipe(
     Effect.mapError(error => TeamMemoryConfigError.make({message: `Invalid team memory config: ${error.message}`})),
     Effect.flatMap(file => {
       const ids = EffectArray.map(file.shares, share => share.id);
-      if (new Set(ids).size !== ids.length)
-        return Effect.fail(TeamMemoryConfigError.make({message: 'Invalid team memory config: duplicate share id.'}));
+      if (new Set(ids).size !== ids.length) return invalidConfig('Invalid team memory config: duplicate share id.');
+      if (file.bearerTokenFile !== undefined && file.bearerTokens !== undefined)
+        return invalidConfig('Invalid team memory config: set bearerTokenFile or bearerTokens, not both.');
+      if (file.bearerTokenFile === undefined && file.bearerTokens === undefined)
+        return invalidConfig('Invalid team memory config: set bearerTokenFile or bearerTokens.');
+      const bearerTokens =
+        file.bearerTokens === undefined
+          ? [
+              {
+                label: TEAM_MEMORY_LEGACY_TOKEN_LABEL,
+                tokenFile: path.resolve(configDirectory, file.bearerTokenFile ?? ''),
+                writes: true,
+              },
+            ]
+          : EffectArray.map(file.bearerTokens, token => ({
+              label: token.label,
+              tokenFile: path.resolve(configDirectory, token.tokenFile),
+              writes: token.writes ?? true,
+            }));
+      const badLabel = EffectArray.findFirst(bearerTokens, token => !TOKEN_LABEL.test(token.label));
+      if (Option.isSome(badLabel))
+        return invalidConfig(`Invalid team memory config: bearer token label must match ${TOKEN_LABEL.source}.`);
+      const labels = EffectArray.map(bearerTokens, token => token.label);
+      if (new Set(labels).size !== labels.length)
+        return invalidConfig('Invalid team memory config: duplicate bearer token label.');
+      const tokenFiles = EffectArray.map(bearerTokens, token => token.tokenFile);
+      if (new Set(tokenFiles).size !== tokenFiles.length)
+        return invalidConfig('Invalid team memory config: duplicate bearer token file.');
       return Effect.succeed<TeamMemoryServerConfig>({
-        bearerTokenFile: path.resolve(configDirectory, file.bearerTokenFile),
+        bearerTokens,
         ...(file.githubWebhookSecretFile === undefined
           ? {}
           : {githubWebhookSecretFile: path.resolve(configDirectory, file.githubWebhookSecretFile)}),
@@ -221,6 +295,7 @@ export const parseTeamMemoryServerConfig = (text: string, configDirectory: strin
         shares: EffectArray.map(file.shares, share => ({
           id: share.id,
           ...(share.remote === undefined ? {} : {remote: share.remote}),
+          remoteWrites: share.remoteWrites === true,
         })),
       });
     }),
@@ -229,10 +304,10 @@ export const parseTeamMemoryServerConfig = (text: string, configDirectory: strin
 const sameLimits = (left: TeamMemoryLimits, right: TeamMemoryLimits) =>
   EffectArray.every(EffectRecord.keys(DEFAULT_TEAM_MEMORY_LIMITS), key => left[key] === right[key]);
 
-interface TokenState {
+interface TokenSnapshot {
   readonly checkedAt: number;
-  readonly digest: string | undefined;
-  readonly file: string;
+  readonly key: string;
+  readonly tokens: readonly TeamMemoryResolvedBearerToken[];
 }
 
 interface SecretState {
@@ -259,33 +334,51 @@ export const makeTeamMemoryConfigSource = Effect.fnUntraced(function* (configPat
           ),
   );
 
-  // Fail closed: a missing, empty or unreadable token file means no request is authorized, and the server reads
-  // the file again (rate limited) until a valid token appears. Only the digest of the token is kept.
-  let token: TokenState | undefined;
-  // The file is tiny, so every rate limited check reads its content: a stat can miss a same-size rewrite that keeps
-  // the mtime.
-  const readToken = (file: string, now: number) =>
+  // Fail closed for a token whose file is missing: that token matches nothing. The server reads every token file
+  // again (rate limited) until a valid token appears. A stat can miss a same-size rewrite that keeps the mtime, so
+  // every check reads the file content. Only the digest of a token is kept.
+  let tokenSnapshot: TokenSnapshot | undefined;
+  const tokenKey = (tokens: readonly TeamMemoryBearerToken[]) =>
+    EffectArray.join(
+      EffectArray.map(tokens, token => `${token.label}\n${token.tokenFile}\n${token.writes}`),
+      '\n',
+    );
+  const readTokens = (tokens: readonly TeamMemoryBearerToken[], now: number) =>
     Effect.gen(function* () {
-      const text = yield* Effect.option(fs.readFileString(file));
-      const trimmed = Option.isSome(text) ? EffectString.trim(text.value) : '';
-      return {checkedAt: now, digest: trimmed.length === 0 ? undefined : sha256HexSync(trimmed), file};
+      const resolved: TeamMemoryResolvedBearerToken[] = [];
+      for (const token of tokens) {
+        const text = yield* Effect.option(fs.readFileString(token.tokenFile));
+        const trimmed = Option.isSome(text) ? EffectString.trim(text.value) : '';
+        resolved.push({
+          digest: trimmed.length === 0 ? undefined : sha256HexSync(trimmed),
+          label: token.label,
+          writes: token.writes,
+        });
+      }
+      return {checkedAt: now, key: tokenKey(tokens), tokens: resolved};
     });
-  const bearerTokenDigest = Effect.gen(function* () {
-    const file = (yield* current).bearerTokenFile;
+  const bearerTokens = Effect.gen(function* () {
+    const tokens = configuredBearerTokens(yield* current);
     const now = yield* Clock.currentTimeMillis;
+    const key = tokenKey(tokens);
     if (
-      token !== undefined &&
-      token.file === file &&
-      now - token.checkedAt < TEAM_MEMORY_FILE_CHECK_INTERVAL_MILLISECONDS
+      tokenSnapshot !== undefined &&
+      tokenSnapshot.key === key &&
+      now - tokenSnapshot.checkedAt < TEAM_MEMORY_FILE_CHECK_INTERVAL_MILLISECONDS
     )
-      return token.digest;
-    const previous = token;
-    token = yield* readToken(file, now);
-    if (previous?.digest !== undefined && token.digest === undefined)
-      yield* Console.error(
-        `Team memory bearer token file ${file} is missing, empty or unreadable; every MCP and metrics request gets 401 until a valid token appears.`,
+      return tokenSnapshot.tokens;
+    const previous = tokenSnapshot;
+    tokenSnapshot = yield* readTokens(tokens, now);
+    for (const token of tokenSnapshot.tokens) {
+      const before = Option.getOrUndefined(
+        EffectArray.findFirst(previous?.tokens ?? [], entry => entry.label === token.label),
       );
-    return token.digest;
+      if (before?.digest !== undefined && token.digest === undefined)
+        yield* Console.error(
+          `Team memory bearer token ${token.label} is missing, empty or unreadable; requests with that token get 401 until a valid token appears.`,
+        );
+    }
+    return tokenSnapshot.tokens;
   });
   // The webhook secret is read like the token: at most once per check interval, and again when the file changes.
   let webhook: SecretState | undefined;
@@ -303,7 +396,7 @@ export const makeTeamMemoryConfigSource = Effect.fnUntraced(function* (configPat
     webhook = {checkedAt: now, file, secret: trimmed.length === 0 ? undefined : trimmed};
     return webhook.secret;
   });
-  return {current, bearerTokenDigest, githubWebhookSecret} satisfies TeamMemoryConfigSource;
+  return {current, bearerTokens, githubWebhookSecret} satisfies TeamMemoryConfigSource;
 });
 
 export type TeamMemoryNotReadyReason =
@@ -408,11 +501,16 @@ export const teamMemoryShareReadiness = Effect.fnUntraced(function* (
   return undefined;
 });
 
-/** Single-server identity: one shared gateway principal that may use every configured share. */
+/** Single-server identity: one shared gateway principal. The token label and its write flag travel with the request. */
 export interface TeamMemoryRequestIdentity {
   readonly allowedShares: readonly string[];
   readonly client: {readonly name: string | undefined; readonly verified: false};
   readonly principal: 'gateway';
+  /** Share id to whether that share accepts remote durable writes. */
+  readonly remoteWrites: Readonly<Record<string, boolean>>;
+  /** The label of the bearer token that authorized this request. */
+  readonly token: string;
+  readonly writes: boolean;
 }
 
 const CLIENT_NAME_MAX_CHARACTERS = 128;
@@ -420,9 +518,15 @@ const CLIENT_NAME_MAX_CHARACTERS = 128;
 export function teamMemoryRequestIdentity(
   config: TeamMemoryServerConfig,
   headers: Readonly<Record<string, string | undefined>>,
+  token: {readonly label: string; readonly writes: boolean} = {
+    label: TEAM_MEMORY_LEGACY_TOKEN_LABEL,
+    writes: true,
+  },
 ): TeamMemoryRequestIdentity {
   const header = headers['x-forwarded-user-agent'];
   const forwarded = header === undefined ? undefined : EffectString.trim(header);
+  const remoteWrites: Record<string, boolean> = {};
+  for (const share of config.shares) remoteWrites[share.id] = share.remoteWrites === true;
   return {
     allowedShares: EffectArray.map(config.shares, share => share.id),
     client: {
@@ -430,7 +534,37 @@ export function teamMemoryRequestIdentity(
       verified: false,
     },
     principal: 'gateway',
+    remoteWrites,
+    token: token.label,
+    writes: token.writes,
   };
+}
+
+/**
+ * Whether the request token may write. `undefined` when the call has no team memory token policy, such as an
+ * in-process tool call that did not come through HTTP.
+ */
+export function teamMemoryTokenWrites(identity: unknown): boolean | undefined {
+  if (!Predicate.isObject(identity) || identity.principal !== 'gateway' || typeof identity.writes !== 'boolean')
+    return undefined;
+  return identity.writes;
+}
+
+/**
+ * The live share write flags of a team memory request. `undefined` when the call has no team memory identity, so the
+ * writer uses the flags it recorded when it started the share.
+ */
+const isFlagRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
+  Predicate.isObject(value) && !EffectArray.isArray(value);
+
+export function teamMemoryRemoteWrites(identity: unknown): Readonly<Record<string, boolean>> | undefined {
+  if (!Predicate.isObject(identity) || identity.principal !== 'gateway' || !isFlagRecord(identity.remoteWrites))
+    return undefined;
+  const remoteWrites: Record<string, boolean> = {};
+  for (const [share, allowed] of EffectRecord.toEntries(identity.remoteWrites)) {
+    if (typeof allowed === 'boolean') remoteWrites[share] = allowed;
+  }
+  return remoteWrites;
 }
 
 /**
@@ -533,7 +667,10 @@ export const onboardTeamMemoryShare = Effect.fnUntraced(function* (
     team = (yield* readTeamsFile(runtime)).teams[share.id];
   }
   if (team === undefined || shareTeamAccess(team) !== 'read-write') return;
-  yield* writer.addShare({id: share.id, worktree: team.worktree});
+  // The object keeps `remoteWrites` at runtime. The onboarding target types only the id and the worktree, and the
+  // recovery wrapper passes this same object to the writer.
+  const started = {id: share.id, remoteWrites: share.remoteWrites === true, worktree: team.worktree};
+  yield* writer.addShare(started);
 });
 
 /**

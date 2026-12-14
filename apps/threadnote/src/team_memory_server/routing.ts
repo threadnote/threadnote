@@ -5,6 +5,8 @@ import {uriSegment} from '@threadnote/workspace/manifest';
 export interface ShareProjects {
   readonly share: string;
   readonly projects: readonly string[];
+  /** The share accepts durable writes from remote agents. */
+  readonly remoteWrites: boolean;
 }
 
 export type DurableWriteRouteFailure = 'project-in-several-shares' | 'share-not-allowed' | 'share-required';
@@ -71,14 +73,16 @@ export function routeDurableWrite(input: DurableWriteRouteInput): DurableWriteRo
     return {_tag: 'routed', share: requested};
   }
   if (input.replaceShare !== undefined) return {_tag: 'routed', share: input.replaceShare};
+  // A caller that must pick a share can only write to a share that accepts remote writes, so the list omits the rest.
+  const writable = EffectArray.filter(input.allowed, entry => entry.remoteWrites);
   if (input.project === undefined)
-    return reject('share-required', 'A durable memory without a project needs share.', input.allowed);
+    return reject('share-required', 'A durable memory without a project needs share.', writable);
   const segment = uriSegment(input.project);
   const holders = EffectArray.filter(input.allowed, entry => EffectArray.contains(entry.projects, segment));
   const [holder] = holders;
   if (holders.length === 1 && holder !== undefined) return {_tag: 'routed', share: holder.share};
   if (holders.length === 0)
-    return reject('share-required', `No allowed share holds project ${input.project} yet.`, input.allowed);
+    return reject('share-required', `No allowed share holds project ${input.project} yet.`, writable);
   return reject(
     'project-in-several-shares',
     `Project ${input.project} is in several shares: ${EffectArray.join(

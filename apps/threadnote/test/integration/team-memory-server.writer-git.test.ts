@@ -156,7 +156,11 @@ const makeTools = Effect.fnUntraced(function* (
       stuckShares: writer.stuckShareNotices,
     }),
   );
-  const config = {bearerTokenFile: 'token', limits: DEFAULT_TEAM_MEMORY_LIMITS, shares: [{id: SHARE}]};
+  const config = {
+    bearerTokenFile: 'token',
+    limits: DEFAULT_TEAM_MEMORY_LIMITS,
+    shares: [{id: SHARE, remoteWrites: true}],
+  };
   registerTeamMemoryTools(registry, fixture.runtime, {
     label: 'Team memory',
     resolve: () => Effect.succeed(teamMemoryScope(config, USER)),
@@ -186,7 +190,7 @@ const startWriter = Effect.fnUntraced(function* (
       ? {}
       : {refreshDebounceMilliseconds: options.refreshDebounceMilliseconds}),
     runtime: fixture.runtime,
-    shares: [{id: SHARE, worktree: fixture.worktree}],
+    shares: [{id: SHARE, remoteWrites: true, worktree: fixture.worktree}],
   });
   return {counter, metrics, tool: yield* makeTools(fixture, writer, metrics), writer};
 });
@@ -1013,7 +1017,11 @@ describe('team memory writer over a local bare Git remote', () => {
         const remoteBefore = yield* remoteCommits(fixture.bare);
         const gateway = {
           identity: teamMemoryRequestIdentity(
-            {bearerTokenFile: 'token', limits: DEFAULT_TEAM_MEMORY_LIMITS, shares: [{id: SHARE}]},
+            {
+              bearerTokenFile: 'token',
+              limits: DEFAULT_TEAM_MEMORY_LIMITS,
+              shares: [{id: SHARE, remoteWrites: true}],
+            },
             {'x-forwarded-user-agent': 'cursor-cloud-agent/1.2'},
           ),
           transport: 'http' as const,

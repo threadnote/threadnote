@@ -67,7 +67,10 @@ const runtimeAt = (home: string) => ({
 const config = (remote: string, notes?: string) => ({
   bearerTokenFile: 'token',
   limits: DEFAULT_TEAM_MEMORY_LIMITS,
-  shares: [{id: SHARE, remote}, ...(notes === undefined ? [] : [{id: NOTES, remote: notes}])],
+  shares: [
+    {id: SHARE, remote, remoteWrites: true},
+    ...(notes === undefined ? [] : [{id: NOTES, remote: notes, remoteWrites: true}]),
+  ],
 });
 
 /** The writer role, onboarded from the remote, behind a real HTTP server that `stop` closes. */

@@ -142,9 +142,13 @@ export const runTeamMemoryServer = Effect.fn('teamMemoryServer.run')(function* (
       message:
         'threadnote serve needs objectStore in the team memory config: the change feed and the snapshots go there.',
     });
-  if ((yield* configSource.bearerTokenDigest) === undefined)
+  const missingTokens = EffectArray.filter(yield* configSource.bearerTokens, token => token.digest === undefined);
+  if (missingTokens.length > 0)
     yield* Console.error(
-      'Team memory bearer token file is missing, empty or unreadable; every MCP and metrics request gets 401 until a valid token appears.',
+      `Team memory bearer token ${EffectArray.join(
+        EffectArray.map(missingTokens, token => token.label),
+        ', ',
+      )} is missing, empty or unreadable; requests with that token get 401 until a valid token appears.`,
     );
   const metrics = makeTeamMemoryMetrics();
   const objectStoreConfig = initial.objectStore;

@@ -17,8 +17,8 @@ printf 'gitserver %s\n' "$(cut -d' ' -f1,2 /run/replica/gitkeys/ssh_host_ed25519
 
 store='"objectStore": {"bucket": "threadnote-team-memory", "prefix": "replica", "region": "us-east-1", "endpoint": "http://s3:8333"}'
 shares='"shares": [
-    {"id": "threadnote", "remote": "ssh://git@gitserver/srv/git/threadnote-memory.git"},
-    {"id": "platform", "remote": "ssh://git@gitserver/srv/git/platform-memory.git"}
+    {"id": "threadnote", "remote": "ssh://git@gitserver/srv/git/threadnote-memory.git", "remoteWrites": true},
+    {"id": "platform", "remote": "ssh://git@gitserver/srv/git/platform-memory.git", "remoteWrites": true}
   ]'
 cat > /run/replica/config/config.json <<JSON
 {

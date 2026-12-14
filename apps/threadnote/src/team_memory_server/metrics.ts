@@ -76,6 +76,15 @@ const memoryConflicts = Metric.counter('threadnote_memory_conflict_total', {
   description: 'Durable writes rejected with memory-conflict.',
   incremental: true,
 });
+const writeRefusals = Metric.counter('threadnote_write_refusals_total', {
+  description: 'Writes refused because the share or the token does not allow them, by share.',
+  incremental: true,
+});
+
+/** Share label of a token refusal that names no configured share. It is not a project, a URI, or memory text. */
+export const TEAM_MEMORY_REFUSAL_SHARE_NONE = 'none';
+
+export type TeamMemoryWriteRefusal = 'share-read-only' | 'token-read-only';
 const sharePushes = Metric.counter('threadnote_share_push_total', {
   description: 'Share push attempts by share and result class.',
   incremental: true,
@@ -134,6 +143,8 @@ export interface TeamMemoryMetrics {
   readonly sessionRejected: (reason: TeamMemorySessionRejection) => Effect.Effect<void>;
   readonly updateWithoutHash: Effect.Effect<void>;
   readonly memoryConflict: Effect.Effect<void>;
+  /** Counts a policy refusal. `share` is a configured share id or `TEAM_MEMORY_REFUSAL_SHARE_NONE`. */
+  readonly writeRefusal: (share: string, reason: TeamMemoryWriteRefusal) => Effect.Effect<void>;
   readonly sharePush: (share: string, result: TeamMemoryPushResult) => Effect.Effect<void>;
   readonly shareTokenFailure: (share: string) => Effect.Effect<void>;
   readonly shareRebaseConflict: (share: string) => Effect.Effect<void>;
@@ -168,6 +179,8 @@ export function makeTeamMemoryMetrics(): TeamMemoryMetrics {
     sessionRejected: reason => inRegistry(Metric.update(Metric.withAttributes(sessionsRejected, {reason}), 1)),
     updateWithoutHash: inRegistry(Metric.update(updatesWithoutHash, 1)),
     memoryConflict: inRegistry(Metric.update(memoryConflicts, 1)),
+    writeRefusal: (share, reason) =>
+      inRegistry(Metric.update(Metric.withAttributes(writeRefusals, {reason, share}), 1)),
     sharePush: (share, result) =>
       inRegistry(Metric.update(Metric.withAttributes(sharePushes, {push_result: result, share}), 1)),
     shareTokenFailure: share => inRegistry(Metric.update(Metric.withAttributes(shareTokenFailures, {share}), 1)),
