@@ -152,14 +152,16 @@ The check reads the `vitest` patterns only at `test.include` and `test.exclude` 
 patterns only at the top-level `testMatch`. Each must be a literal array of string literals. Without `test.exclude`,
 `vitest` uses its default excludes (below).
 
-A readable configuration holds only keys from an allowlist: keys that change neither which test files run nor the exit
-code. Any other key makes the configuration unreadable, also a key that a later runner version adds. The lists are
+A readable configuration holds only keys from an allowlist: keys that the check accepts as not changing pattern-based
+file selection. Setup files, transforms and environments run code that the check does not read, as a test file can.
+Any other key makes the configuration unreadable, also a key that a later runner version adds. A `jest` pattern proves
+only `.js`, `.jsx`, `.ts` and `.tsx` files, because jest crawls only its module file extensions. The lists are
 `VITEST_TOP_LEVEL_KEYS`, `VITEST_TEST_KEYS` and `JEST_KEYS` in `apps/threadnote/src/test_runs/runner_patterns.ts`:
 
 - `vitest`, at the top level: `test`, `resolve`, `define`, `esbuild`, `server`, `css`, `optimizeDeps`, `ssr`,
   `cacheDir`, `envDir`, `envPrefix`, `json`, `assetsInclude`, `logLevel` and `clearScreen`.
 - `vitest`, in `test`: `include`, `exclude`, `environment`, `environmentOptions`, `globals`, `setupFiles`,
-  `testTimeout`, `hookTimeout`, `teardownTimeout`, `coverage`, `pool`, `poolOptions`, `alias`, `deps`, `server`, `css`,
+  `testTimeout`, `hookTimeout`, `teardownTimeout`, `coverage`, `poolOptions`, `alias`, `deps`, `server`, `css`,
   `clearMocks`, `mockReset`, `restoreMocks`, `unstubEnvs`, `unstubGlobals`, `isolate`, `fileParallelism`,
   `maxWorkers`, `minWorkers`, `maxConcurrency`, `retry`, `silent`, `logHeapUsage`, `snapshotFormat`,
   `snapshotSerializers`, `env`, `chaiConfig`, `diff` and `fakeTimers`.

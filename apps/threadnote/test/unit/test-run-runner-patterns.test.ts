@@ -60,6 +60,7 @@ describe('runner test-file patterns', () => {
       vitest("{test: {bail: 1, include: ['**/*.test.ts']}}"),
       vitest("{mode: 'ci', test: {include: ['**/*.test.ts']}}"),
       vitest("{test: {sequence: {shuffle: true}, include: ['**/*.test.ts']}}"),
+      vitest("{test: {pool: './my-pool.ts', include: ['**/*.test.ts']}}"),
     ])
       expect(parseRunnerConfig('vitest', text)).toEqual(INFERRED);
   });
@@ -114,6 +115,13 @@ describe('runner test-file patterns', () => {
     expect(runnerCollects('vitest', 'src/a.test.ts')).toBe(true);
     for (const file of ['dist/a.test.ts', 'web/.cache/a.test.ts', 'cypress/a.test.ts', 'vite.config.test.ts'])
       expect(runnerCollects('vitest', file)).toBe(false);
+  });
+
+  it('collects with jest patterns only the extensions every jest version crawls', () => {
+    const scope = {jest: parseJestConfigJson('{"testMatch": ["**/*.test.{ts,mts,cts,vue}"]}')};
+    expect(runnerCollects('jest', 'src/a.test.ts', scope)).toBe(true);
+    for (const file of ['src/a.test.mts', 'src/a.test.cts', 'src/a.test.vue'])
+      expect(runnerCollects('jest', file, scope)).toBe(false);
   });
 
   it('reads jest testMatch from JavaScript and JSON only when it is root-independent', () => {

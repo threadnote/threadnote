@@ -25,6 +25,8 @@ const GLOB_LIMIT = 256;
 const VITEST_TEST = /\.(?:test|spec)\.[cm]?[jt]sx?$/u;
 /** The defaults that every jest version shares; later versions add `.mjs`, `.cjs`, `.mts` and `.cts`. */
 const JEST_TEST = /(?:\.(?:test|spec)\.[jt]sx?|(?:^|\/)__tests__\/[^/]+\.[jt]sx?)$/u;
+/** Jest crawls only `moduleFileExtensions`; these are in the default of every jest version. */
+const JEST_EXTENSION = /\.[jt]sx?$/u;
 const BUN_TEST = /[._](?:test|spec)\.[cm]?[jt]sx?$/u;
 const DEFAULT_EXCLUDED = /(?:^|\/)(?:node_modules|\.git)\//u;
 const PYTEST_MODULE = /(?:^|\/)(?:test_[^/]*|[^/]*_test)\.py$/u;
@@ -111,6 +113,7 @@ export function runnerCollects(runner: TestRunner, file: string, scope: RunnerSc
   if (patterns.source === 'inferred') return isTestSourcePath(file);
   if (patterns.include !== undefined)
     return (
+      (runner !== 'jest' || JEST_EXTENSION.test(file)) &&
       EffectArray.some(patterns.include, glob => globMatches(glob, file)) &&
       !EffectArray.some(patterns.exclude ?? [], glob => globMatches(glob, file))
     );
@@ -404,7 +407,6 @@ const VITEST_TEST_KEYS = new Set([
   'hookTimeout',
   'teardownTimeout',
   'coverage',
-  'pool',
   'poolOptions',
   'alias',
   'deps',
