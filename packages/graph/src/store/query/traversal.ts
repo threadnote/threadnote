@@ -2,7 +2,7 @@ import {Array as EffectArray} from 'effect';
 import {type CodeGraphProvenance, type CodeGraphRelation} from '../../types.js';
 import {type CodeGraphSqlQueryStatement} from '../visualization_sql.js';
 import {edgePriorityOrder, effectiveAdjacentEdgesCte} from './core.js';
-import {CODE_GRAPH_EDGE_TARGET_SIMPLE_NAME_SQL} from './indexes.js';
+import {CODE_GRAPH_EDGE_TARGET_SIMPLE_NAME_SQL, CODE_GRAPH_UNRESOLVED_SIMPLE_NAME_INDEX} from './indexes.js';
 
 export function codeGraphTraversalQueryStatement(
   snapshotId: string,
@@ -64,10 +64,9 @@ export function codeGraphEdgesByIdsQueryStatement(
 }
 
 /**
- * Whether an unresolved edge of one relation names one of the simple names: the last segment of its target name after
- * `.`, `:` or `#`, so that `obj.restore`, `Type::restore` and `this.#restore` match `restore`. Each snapshot is read
- * through the `edges_unresolved_simple_name` index, so the answer is complete for any snapshot size. A base edge counts
- * unless the snapshot overrides or deletes it.
+ * Whether an unresolved edge of one relation names one of the simple names (see
+ * `CODE_GRAPH_EDGE_TARGET_SIMPLE_NAME_SQL`). Both the snapshot and its base are read through the index with no row
+ * bound. A base edge counts unless the snapshot overrides or deletes it. The caller must check that the index exists.
  */
 export function codeGraphUnresolvedEdgesToNamesQueryStatement(
   snapshotId: string,
@@ -81,7 +80,9 @@ export function codeGraphUnresolvedEdgesToNamesQueryStatement(
       ', ',
     );
   // Keep `target_name` unqualified: the predicate must match the index expression.
-  const lookup = (alias: string) => `SELECT 1 FROM edges AS ${alias} INDEXED BY edges_unresolved_simple_name
+  const lookup = (
+    alias: string,
+  ) => `SELECT 1 FROM edges AS ${alias} INDEXED BY ${CODE_GRAPH_UNRESOLVED_SIMPLE_NAME_INDEX}
           WHERE snapshot_id = ? AND target_id IS NULL
             AND ${CODE_GRAPH_EDGE_TARGET_SIMPLE_NAME_SQL} IN (${placeholders(names)})
             AND relation IN (${placeholders(relations)})`;

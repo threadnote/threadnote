@@ -91,7 +91,9 @@ const withIndexedFixture = <A, E>(
   files: Files,
   use: (fixture: {
     readonly contract: (options: ContractOptions) => Effect.Effect<CodeGraphContractEvidence, unknown>;
-    readonly hasUnresolved: (names: readonly string[]) => Effect.Effect<boolean, unknown>;
+    readonly lookupUnresolved: (
+      names: readonly string[],
+    ) => Effect.Effect<'absent' | 'found' | 'index-pending', unknown>;
     readonly write: (path: string, content: string) => Effect.Effect<void, unknown>;
   }) => Effect.Effect<A, E>,
 ) =>
@@ -149,8 +151,8 @@ const withIndexedFixture = <A, E>(
                   store: wrapStore === undefined ? store : wrapStore(store),
                   threadnoteHome: home,
                 }).pipe(Effect.provideContext(services)),
-              hasUnresolved: names =>
-                store.hasUnresolvedEdgeToNames(layout.databasePath, summary.snapshot.id, names, [
+              lookupUnresolved: names =>
+                store.lookupUnresolvedEdgeToNames(layout.databasePath, summary.snapshot.id, names, [
                   'calls',
                   'constructs',
                 ]),
@@ -485,18 +487,24 @@ effectIt.layer(citationPlatformLayer)(it => {
             'src/queue.ts':
               'export class Queue {\n  #drain(): number {\n    return 1;\n  }\n  run(other: any): number {\n    return other.#drain();\n  }\n}\n',
           },
-          ({contract, hasUnresolved}) =>
+          ({contract, lookupUnresolved}) =>
             Effect.gen(function* () {
               const evidence = yield* contract({symbol: 'src/session.ts#restoreSession'});
               expect(evidence.callers.total).toBe(6);
               expect(evidence.mayHaveUnresolvedCalls).toBe(true);
               expect(evidence.unresolvedReasons).toEqual(['unresolved-edge']);
-              expect(yield* hasUnresolved(['drain'])).toBe(true);
-              const manyNames = EffectArray.makeBy(600, index => `absentName${index}`);
-              expect(yield* hasUnresolved(manyNames)).toBe(false);
-              expect(yield* hasUnresolved([...manyNames, 'drain'])).toBe(true);
-              const unbounded = yield* contract({symbol: 'src/callers.ts#loadCredentials'});
-              expect(unbounded.mayHaveUnresolvedCalls).toBe(false);
+              expect(yield* lookupUnresolved(['drain'])).toBe('found');
+              expect(yield* lookupUnresolved(['absentName'])).toBe('absent');
+              const resolvedOnly = yield* contract({symbol: 'src/callers.ts#loadCredentials'});
+              expect(resolvedOnly.mayHaveUnresolvedCalls).toBe(false);
+              const pending = yield* contract({
+                symbol: 'src/callers.ts#loadCredentials',
+                wrapStore: store => ({...store, lookupUnresolvedEdgeToNames: () => Effect.succeed('index-pending')}),
+              });
+              expect(pending.unresolvedReasons).toEqual(['unresolved-index-pending']);
+              expect(renderCodeGraphContractEvidence(pending)).toContain(
+                'unresolved-index-pending: the unresolved-call',
+              );
             }),
         ),
       60_000,

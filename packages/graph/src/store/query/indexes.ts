@@ -57,6 +57,7 @@ const visualizationKindOrder = `CASE kind
   WHEN 'package' THEN 0 WHEN 'module' THEN 1 WHEN 'class' THEN 2 WHEN 'interface' THEN 3
   WHEN 'function' THEN 4 WHEN 'method' THEN 5 ELSE 6 END`;
 
+export const CODE_GRAPH_UNRESOLVED_SIMPLE_NAME_INDEX = 'edges_unresolved_simple_name';
 const edgeTargetSegments = "replace(replace(target_name, ':', '.'), '#', '.')";
 
 /**
@@ -88,10 +89,10 @@ export const CODE_GRAPH_QUERY_INDEX_DEFINITIONS = [
   // Contract evidence asks whether an unresolved call or construction names a
   // target. Without this index that check scans every edge of the snapshot.
   {
-    createSql: `CREATE INDEX IF NOT EXISTS edges_unresolved_simple_name
+    createSql: `CREATE INDEX IF NOT EXISTS ${CODE_GRAPH_UNRESOLVED_SIMPLE_NAME_INDEX}
       ON edges(snapshot_id, (${CODE_GRAPH_EDGE_TARGET_SIMPLE_NAME_SQL}), relation)
       WHERE target_id IS NULL`,
-    name: 'edges_unresolved_simple_name',
+    name: CODE_GRAPH_UNRESOLVED_SIMPLE_NAME_INDEX,
     table: 'edges',
   },
   // Incremental publication enumerates only the base edges owned by the

@@ -57,10 +57,12 @@ const TEST_RELATIONS = ['calls', 'constructs', 'references', 'tests'] as const;
 const READ_RELATIONS = [...TEST_RELATIONS, 'imports', 'reexports'] as const;
 
 /**
- * Why unlinked callers may exist: the edge read reached its bound, an incoming call is not resolved, a caller or
- * importer file uses the name as a value, or importers can reach the target through a re-export or a package entry.
+ * Why unlinked callers may exist: the edge read reached its bound, an incoming call is not resolved, the database does
+ * not have the unresolved-name index yet, a caller or importer file uses the name as a value, or importers can reach
+ * the target through a re-export or a package entry.
  */
-type CodeGraphContractUnresolvedReason = 'edge-limit' | 'indirect-import' | 'unresolved-edge' | 'value-reference';
+type CodeGraphContractUnresolvedReason =
+  'edge-limit' | 'indirect-import' | 'unresolved-edge' | 'unresolved-index-pending' | 'value-reference';
 const AUTHORITATIVE_PROVENANCES = new Set(['declared', 'resolved']);
 const TEST_CALLEE = /^(?:it|test|describe|suite|context|specify|bench|effectIt)$/u;
 
@@ -69,7 +71,7 @@ type CodeGraphContractStore = Pick<
   | 'edgesForNodes'
   | 'effectiveSnapshotFilesByPaths'
   | 'findSymbolsByPathAndName'
-  | 'hasUnresolvedEdgeToNames'
+  | 'lookupUnresolvedEdgeToNames'
   | 'searchSymbols'
   | 'searchSymbolsByPaths'
   | 'symbolsByIds'
@@ -631,17 +633,17 @@ export const readCodeGraphContractEvidence = Effect.fn('codeGraph.contract.read'
   const isCall = (edge: CodeGraphEdge) => (CALLER_RELATIONS as readonly string[]).includes(edge.relation);
   if (EffectArray.some(incoming, edge => isCall(edge) && !AUTHORITATIVE_PROVENANCES.has(edge.provenance)))
     unresolvedReasons.add('unresolved-edge');
-  if (
-    names.size > 0 &&
-    !unresolvedReasons.has('edge-limit') &&
-    (yield* input.store.hasUnresolvedEdgeToNames(
+  if (names.size > 0 && !unresolvedReasons.has('edge-limit')) {
+    // At most TARGET_LIMIT names, so one lookup statement binds them all.
+    const lookup = yield* input.store.lookupUnresolvedEdgeToNames(
       input.databasePath,
       input.snapshot.id,
       [...names],
       [...CALLER_RELATIONS],
-    ))
-  )
-    unresolvedReasons.add('unresolved-edge');
+    );
+    if (lookup === 'found') unresolvedReasons.add('unresolved-edge');
+    else if (lookup === 'index-pending') unresolvedReasons.add('unresolved-index-pending');
+  }
   if (
     EffectArray.some(incoming, edge => edge.relation === 'reexports') ||
     (yield* isPackageEntryTarget(input, targets))
@@ -937,6 +939,11 @@ export function renderCodeGraphContractEvidence(evidence: CodeGraphContractEvide
     evidence.mayHaveUnresolvedCalls
       ? `mayHaveUnresolvedCalls: true (${EffectArray.join(evidence.unresolvedReasons, ', ')})`
       : 'mayHaveUnresolvedCalls: false',
+    ...(evidence.unresolvedReasons.includes('unresolved-index-pending')
+      ? [
+          'unresolved-index-pending: the unresolved-call check was skipped because the graph database has no simple-name index yet; the next graph index or maintenance run builds it.',
+        ]
+      : []),
     `symbolVectors: ${evidence.symbolVectors}${evidence.symbolVectors === 'absent' ? ' (the read does not depend on them)' : ''}`,
     ...evidence.languageNotes,
     ...evidence.warnings,

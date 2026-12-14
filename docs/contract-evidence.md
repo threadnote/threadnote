@@ -39,6 +39,9 @@ failure: the read exits 0 and returns a warning.
     an `exports` target. Importers through the package name may not be linked.
   - `edge-limit`: the relationship read reached its bound. Call edges are read first, and the caller total shows as
     `at least N`. The unresolved-call check does not run in this case.
+  - `unresolved-index-pending`: the graph database does not have the simple-name index for unresolved calls yet, so the
+    unresolved-call check did not run. The next graph index or maintenance run builds the index. The text output
+    repeats this on its own line.
 - **symbolVectors**: `absent` when the graph has no symbol vectors. The read does not depend on them.
 - **Warnings**: a symbol that matches no declaration gives the first warning. So does a symbol without a path that
   matches more than one declaration, or a `path#symbol` that matches declarations in more than one file. The warning
@@ -49,8 +52,8 @@ failure: the read exits 0 and returns a warning.
 
 - At most 12 call sites and 8 test sites, within the token cap for text and structured output together. A call shows
   at most 6 lines; longer text ends with `…[truncated]`.
-- The unresolved-call check has no row or name bound. An index on the simple callee name of unresolved edges serves
-  it for the snapshot and its base, so a miss means that no unresolved call in the graph names a target.
+- The unresolved-call check has no row bound. An index on the simple callee name of unresolved edges serves it for the
+  snapshot and its base, so a miss means that no unresolved call in the graph names a target.
 - The value-use scan reads at most 32 files. A warning gives the count when it reads fewer. In a Go, Python or Rust
   file the scan checks at most 256 spellings of a target name; a file with more is counted as not scanned.
 - Callers through a workspace package subpath import can be missing, because the graph does not link them yet

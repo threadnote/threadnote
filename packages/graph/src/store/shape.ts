@@ -519,15 +519,15 @@ export interface CodeGraphStoreShape {
     preferredRelations?: readonly CodeGraphRelation[],
   ) => Effect.Effect<readonly CodeGraphEdge[], CodeGraphStoreFailure>;
   /**
-   * Whether an unresolved edge of one of the relations names one of the simple names in its last segment. The lookup
-   * is indexed and reads the whole snapshot and its base, so a miss means no such edge exists.
+   * Whether an unresolved edge of one of the relations names one of the simple names, in the snapshot or its base.
+   * `index-pending` means the database does not have the simple-name index yet, so nothing was read.
    */
-  readonly hasUnresolvedEdgeToNames: (
+  readonly lookupUnresolvedEdgeToNames: (
     databasePath: string,
     snapshotId: string,
     names: readonly string[],
     relations: readonly CodeGraphRelation[],
-  ) => Effect.Effect<boolean, CodeGraphStoreFailure>;
+  ) => Effect.Effect<'absent' | 'found' | 'index-pending', CodeGraphStoreFailure>;
   readonly diagramAdjacentCandidates: (
     databasePath: string,
     snapshotId: string,
