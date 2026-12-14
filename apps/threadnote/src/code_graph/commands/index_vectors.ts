@@ -135,11 +135,7 @@ export function codeGraphIndexVectorRequest(options: {
 }
 
 /** The semantic state after the gate: an accepted request is queued; a skip is not requested and says why. */
-function summaryAfterVectorGate(
-  summary: CodeGraphIndexSummary,
-  gate: SymbolVectorGateOutcome,
-  byPerson: boolean,
-): CodeGraphIndexSummary {
+function summaryAfterVectorGate(summary: CodeGraphIndexSummary, gate: SymbolVectorGateOutcome): CodeGraphIndexSummary {
   if (gate.kind === 'accepted' && gate.requested)
     return {...summary, semantic: {state: 'queued', snapshotId: summary.snapshot.id}};
   if (gate.kind === 'declined')
@@ -149,18 +145,14 @@ function summaryAfterVectorGate(
         state: 'not-requested',
         snapshotId: summary.snapshot.id,
         reason: CODE_GRAPH_VECTORS_DECLINED_REASON,
-        ...(byPerson ? {declinedBy: 'person' as const} : {}),
+        ...(gate.declinedBy === undefined ? {} : {declinedBy: gate.declinedBy}),
       },
     };
   return summary;
 }
 
 /** The vectors report with the gate's reason, next step and estimate; the build command appears only here. */
-function vectorsAfterGate(
-  vectors: ReturnType<typeof codeGraphIndexVectors>,
-  gate: SymbolVectorGateOutcome,
-  byPerson: boolean,
-) {
+function vectorsAfterGate(vectors: ReturnType<typeof codeGraphIndexVectors>, gate: SymbolVectorGateOutcome) {
   if (gate.kind === 'unchanged') return vectors;
   const {symbolCount, estimatedSeconds, estimatedBytes, dimensions} = gate.estimate;
   const estimate = {symbolCount, estimatedSeconds, estimatedBytes, dimensions};
@@ -169,7 +161,7 @@ function vectorsAfterGate(
       policy: vectors.policy,
       state: 'not-requested',
       reason: CODE_GRAPH_VECTORS_DECLINED_REASON,
-      ...(byPerson ? {declinedBy: 'person' as const} : {}),
+      ...(gate.declinedBy === undefined ? {} : {declinedBy: gate.declinedBy}),
       nextAction: SYMBOL_VECTORS_SKIPPED_NEXT_ACTION,
       estimate,
     };
@@ -226,8 +218,7 @@ export const codeGraphIndexVectorOutcome = Effect.fn('codeGraph.command.indexVec
     }),
     {ask: question => promptForConfirmation(question, false), choose, log: input.log},
   );
-  const byPerson = gate.kind === 'declined' && (gate.byPerson === true || indexed.semantic?.declinedBy === 'person');
-  const summary = summaryAfterVectorGate(indexed, gate, byPerson);
+  const summary = summaryAfterVectorGate(indexed, gate);
   const vectors = vectorsAfterGate(
     codeGraphIndexVectors(
       input.vectorPolicy,
@@ -235,7 +226,6 @@ export const codeGraphIndexVectorOutcome = Effect.fn('codeGraph.command.indexVec
       yield* graphEmbeddingModelGap(config, input.vectorPolicy, summary.semantic),
     ),
     gate,
-    byPerson,
   );
   return {summary, vectors};
 });

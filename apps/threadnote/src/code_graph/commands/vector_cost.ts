@@ -58,7 +58,8 @@ export type SymbolVectorRequest = 'wait' | 'off' | 'background' | 'default';
 
 export type SymbolVectorGateDecision =
   | {readonly kind: 'unchanged'}
-  | {readonly kind: 'previously-declined' | 'ask' | 'skip'; readonly estimate: SymbolVectorCostEstimate};
+  | {readonly kind: 'ask' | 'skip'; readonly estimate: SymbolVectorCostEstimate}
+  | {readonly kind: 'previously-declined'; readonly estimate: SymbolVectorCostEstimate; readonly declinedBy?: 'person'};
 
 /**
  * The gate decision after structural promotion. --wait-vectors builds the vectors, so it never gates. A recorded
@@ -83,7 +84,11 @@ export function decideSymbolVectorGate(input: {
       input.symbolCount >= LARGE_REPOSITORY_SYMBOL_THRESHOLD &&
       input.semantic.declinedBy !== 'person'
       ? {kind: 'ask', estimate}
-      : {kind: 'previously-declined', estimate};
+      : {
+          kind: 'previously-declined',
+          estimate,
+          ...(input.semantic.declinedBy === 'person' ? {declinedBy: 'person' as const} : {}),
+        };
   if (
     input.request !== 'default' ||
     input.symbolCount < LARGE_REPOSITORY_SYMBOL_THRESHOLD ||
@@ -95,7 +100,7 @@ export function decideSymbolVectorGate(input: {
 
 export type SymbolVectorGateOutcome =
   | {readonly kind: 'unchanged'}
-  | {readonly kind: 'declined'; readonly estimate: SymbolVectorCostEstimate; readonly byPerson?: true}
+  | {readonly kind: 'declined'; readonly estimate: SymbolVectorCostEstimate; readonly declinedBy?: 'person'}
   | {readonly kind: 'accepted'; readonly estimate: SymbolVectorCostEstimate; readonly requested: boolean};
 
 /**
@@ -115,7 +120,12 @@ export const runSymbolVectorGate = <RAsk, RChoose, RLog>(
   Effect.gen(function* () {
     if (decision.kind === 'unchanged') return decision;
     const {estimate} = decision;
-    if (decision.kind === 'previously-declined') return {kind: 'declined', estimate};
+    if (decision.kind === 'previously-declined')
+      return {
+        kind: 'declined',
+        estimate,
+        ...(decision.declinedBy === undefined ? {} : {declinedBy: decision.declinedBy}),
+      };
     yield* dependencies.log(formatSymbolVectorCost(estimate));
     if (decision.kind === 'skip') yield* dependencies.log('Symbol vectors skipped: no interactive terminal.');
     // Only an answered no is a person's refusal; a skip or an ask that failed stays automatic.
@@ -129,7 +139,7 @@ export const runSymbolVectorGate = <RAsk, RChoose, RLog>(
     }
     if (answer === false) {
       yield* dependencies.choose('decline-by-person');
-      return {kind: 'declined', estimate, byPerson: true};
+      return {kind: 'declined', estimate, declinedBy: 'person'};
     }
     yield* dependencies.choose('decline');
     return {kind: 'declined', estimate};
