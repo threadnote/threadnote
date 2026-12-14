@@ -176,6 +176,10 @@ target collects. For `pytest`, `-o` and `--override-ini` count as scope-changing
 `bun test` run that does not start at the worktree root produces no record, because these runners read the
 configuration in their working directory and the record does not keep it.
 
+A record shows that a run happened and its exit status. `threadnote context prefinish` can prove a pass only from a
+`vitest`, `jest` or `bun test` record; a record of another runner shows its exit status as unproven. See
+[the pre-finish check](prefinish-check.md).
+
 ## Store
 
 Each record holds exactly `runner`, `targets`, `wholeSuite`, `exitStatus` and `observedAt`. The record lives under

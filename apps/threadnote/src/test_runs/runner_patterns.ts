@@ -1,4 +1,14 @@
-import {Array as EffectArray, Effect, FileSystem, Option, Path, Predicate, Record as EffectRecord} from 'effect';
+import {homedir} from 'node:os';
+import {
+  Array as EffectArray,
+  Config,
+  Effect,
+  FileSystem,
+  Option,
+  Path,
+  Predicate,
+  Record as EffectRecord,
+} from 'effect';
 import * as EffectString from 'effect/String';
 import {isTestSourcePath} from '@threadnote/graph/test_source_path';
 import type {TestRunner} from './recognizer.js';
@@ -35,14 +45,15 @@ export type RunnerScope = Partial<Readonly<Record<TestRunner, RunnerPatterns>>>;
 
 const INFERRED: RunnerPatterns = {source: 'inferred'};
 const DEFAULT: RunnerPatterns = {source: 'default'};
-const VITEST_DEFAULT_EXCLUDE = ['**/node_modules/**', '**/.git/**'];
 const JEST_DEFAULT_EXCLUDE = ['**/node_modules/**'];
 
 export const runnerPatterns = (scope: RunnerScope, runner: TestRunner): RunnerPatterns => scope[runner] ?? DEFAULT;
 
 const characterAt = (text: string, index: number) => Option.getOrElse(EffectString.charAt(index)(text), () => '');
+const codeAt = (text: string, index: number) => Option.getOrElse(EffectString.charCodeAt(index)(text), () => -1);
+const SLASH = 47;
 
-type GlobToken = 'any' | 'any-directories' | 'one' | 'segment' | {readonly literal: string};
+type GlobToken = 'any' | 'any-directories' | 'one' | 'segment' | {readonly literal: number};
 
 /**
  * Match a glob in linear time per token: `**` matches anything, `**\/` any leading directories, `*` within one path
@@ -59,26 +70,34 @@ export function globMatches(pattern: string, path: string): boolean {
       index += directories ? 2 : 1;
     } else if (character === '*') tokens.push('segment');
     else if (character === '?') tokens.push('one');
-    else tokens.push({literal: character});
+    else tokens.push({literal: codeAt(pattern, index)});
   }
-  let reach = EffectArray.makeBy(path.length + 1, index => index === 0);
+  const codes = EffectArray.makeBy(path.length, index => codeAt(path, index));
+  let reach = new Uint8Array(path.length + 1);
+  let next = new Uint8Array(path.length + 1);
+  reach[0] = 1;
   for (const token of tokens) {
-    const next = EffectArray.makeBy(path.length + 1, () => false);
+    next.fill(0);
     let earlier = false;
     for (let index = 0; index <= path.length; index += 1) {
-      const previous = characterAt(path, index - 1);
-      if (token === 'any') next[index] = earlier || reach[index] === true;
-      else if (token === 'any-directories')
-        next[index] = reach[index] === true || (earlier && index > 0 && previous === '/');
-      else if (token === 'segment')
-        next[index] = reach[index] === true || (index > 0 && next[index - 1] === true && previous !== '/');
-      else if (token === 'one') next[index] = index > 0 && reach[index - 1] === true && previous !== '/';
-      else next[index] = index > 0 && reach[index - 1] === true && previous === token.literal;
-      earlier = earlier || reach[index] === true;
+      const here = reach[index] === 1;
+      const afterSlash = index > 0 && codes[index - 1] === SLASH;
+      const matched =
+        token === 'any'
+          ? earlier || here
+          : token === 'any-directories'
+            ? here || (earlier && afterSlash)
+            : token === 'segment'
+              ? here || (index > 0 && next[index - 1] === 1 && !afterSlash)
+              : token === 'one'
+                ? index > 0 && reach[index - 1] === 1 && !afterSlash
+                : index > 0 && reach[index - 1] === 1 && codes[index - 1] === token.literal;
+      next[index] = matched ? 1 : 0;
+      earlier = earlier || here;
     }
-    reach = next;
+    [reach, next] = [next, reach];
   }
-  return reach[path.length] === true;
+  return reach[path.length] === 1;
 }
 
 /**
@@ -96,7 +115,7 @@ export function runnerCollects(runner: TestRunner, file: string, scope: RunnerSc
     );
   switch (runner) {
     case 'vitest':
-      return VITEST_TEST.test(file) && !DEFAULT_EXCLUDED.test(file);
+      return VITEST_TEST.test(file) && !EffectArray.some(VITEST_DEFAULT_EXCLUDE, glob => globMatches(glob, file));
     case 'jest':
       return JEST_TEST.test(file) && !DEFAULT_EXCLUDED.test(file);
     case 'bun-test':
@@ -141,107 +160,181 @@ function configTokens(text: string): readonly ConfigToken[] | undefined {
   return tokens;
 }
 
-interface ConfigKey {
-  readonly name: string;
-  /** The key of the enclosing object, or '' for an object without one. */
-  readonly parent: string;
-  /** Index of the first value token, or -1 for a shorthand property. */
-  readonly value: number;
+/** The tokens of a property value, `start` inclusive and `end` exclusive; a shorthand property has no span. */
+interface ValueSpan {
+  readonly start: number;
+  readonly end: number;
 }
 
-const OPEN_ARRAY = '\u0000[';
-const OPEN_CALL = '\u0000(';
-const CLOSING = new Map([
-  ['}', undefined],
-  [']', OPEN_ARRAY],
-  [')', OPEN_CALL],
+interface ObjectLiteral {
+  readonly properties: ReadonlyMap<string, ValueSpan | undefined>;
+  /** Index after the closing brace. */
+  readonly end: number;
+}
+
+const OPENING = new Map([
+  ['}', '{'],
+  [']', '['],
+  [')', '('],
 ]);
 
-/** Object keys with their enclosing object key, or undefined when brackets do not balance. */
-function configKeys(tokens: readonly ConfigToken[]): readonly ConfigKey[] | undefined {
+const isOther = (tokens: readonly ConfigToken[], index: number, value: string) => {
+  const token = tokens[index];
+  return token?.kind === 'other' && token.value === value;
+};
+
+const isWord = (tokens: readonly ConfigToken[], index: number, value: string) => {
+  const token = tokens[index];
+  return token?.kind === 'word' && token.value === value;
+};
+
+/** The index of the `,` or `}` that ends a non-empty property value, or undefined when brackets do not balance. */
+function valueEnd(tokens: readonly ConfigToken[], start: number): number | undefined {
   const stack: string[] = [];
-  const keys: ConfigKey[] = [];
-  const otherAt = (index: number) => {
+  for (let index = start; index < tokens.length; index += 1) {
     const token = tokens[index];
-    return token?.kind === 'other' ? token.value : undefined;
-  };
-  for (let index = 0; index < tokens.length; index += 1) {
-    const token = tokens[index];
-    if (token === undefined) break;
-    if (token.kind === 'other') {
-      if (token.value === '{') {
-        const name = tokens[index - 2];
-        stack.push(otherAt(index - 1) === ':' && name !== undefined && name.kind !== 'other' ? name.value : '');
-      } else if (token.value === '[') stack.push(OPEN_ARRAY);
-      else if (token.value === '(') stack.push(OPEN_CALL);
-      else if (CLOSING.has(token.value)) {
-        const open = stack.pop();
-        const expected = CLOSING.get(token.value);
-        if (
-          open === undefined ||
-          (expected === undefined ? open === OPEN_ARRAY || open === OPEN_CALL : open !== expected)
-        )
-          return undefined;
-      }
-      continue;
-    }
-    const parent = stack[stack.length - 1];
-    if (parent === undefined || parent === OPEN_ARRAY || parent === OPEN_CALL) continue;
-    const next = otherAt(index + 1);
-    const previous = otherAt(index - 1);
-    if (next === ':') keys.push({name: token.value, parent, value: index + 2});
-    else if (token.kind === 'word' && (previous === '{' || previous === ',') && (next === ',' || next === '}'))
-      keys.push({name: token.value, parent, value: -1});
+    if (token?.kind !== 'other') continue;
+    const opening = OPENING.get(token.value);
+    if (token.value === '{' || token.value === '[' || token.value === '(') stack.push(token.value);
+    else if (opening !== undefined && stack.length > 0) {
+      if (stack.pop() !== opening) return undefined;
+    } else if ((token.value === '}' || token.value === ',') && stack.length === 0)
+      return index > start ? index : undefined;
+    else if (opening !== undefined) return undefined;
   }
-  return stack.length === 0 ? keys : undefined;
+  return undefined;
 }
 
-/** A literal array of string literals that ends its property, or undefined for any other value. */
-function stringArray(tokens: readonly ConfigToken[], start: number): readonly string[] | undefined {
-  const isOther = (index: number, value: string) => {
-    const token = tokens[index];
-    return token?.kind === 'other' && token.value === value;
-  };
-  if (!isOther(start, '[')) return undefined;
-  const values: string[] = [];
+/**
+ * An object literal of plain properties: a name or string key with `:` and a value, or a shorthand name. A computed
+ * key, spread, method, accessor or repeated key makes it undefined.
+ */
+function objectLiteral(tokens: readonly ConfigToken[], start: number): ObjectLiteral | undefined {
+  if (!isOther(tokens, start, '{')) return undefined;
+  const properties = new Map<string, ValueSpan | undefined>();
   let index = start + 1;
   for (;;) {
-    if (isOther(index, ']')) return isOther(index + 1, ',') || isOther(index + 1, '}') ? values : undefined;
+    if (isOther(tokens, index, '}')) return {properties, end: index + 1};
+    const key = tokens[index];
+    if (key === undefined || key.kind === 'other' || properties.has(key.value)) return undefined;
+    let next: number;
+    if (isOther(tokens, index + 1, ':')) {
+      const end = valueEnd(tokens, index + 2);
+      if (end === undefined) return undefined;
+      properties.set(key.value, {start: index + 2, end});
+      next = end;
+    } else if (key.kind === 'word' && (isOther(tokens, index + 1, ',') || isOther(tokens, index + 1, '}'))) {
+      properties.set(key.value, undefined);
+      next = index + 1;
+    } else return undefined;
+    index = isOther(tokens, next, ',') ? next + 1 : next;
+  }
+}
+
+const DEFINE_CALLS = new Set(['defineConfig', 'defineProject']);
+const DEFINE_SOURCES = new Set(['vitest/config', 'vite']);
+const IMPORT_CLAUSE = new Set(['{', '}', ',', '*']);
+
+/**
+ * The exported object of a config that holds only `import` statements and then one export of an object literal:
+ * `export default {…}`, `module.exports = {…}` or, for vitest, `export default defineConfig({…})` (also
+ * `defineProject`) imported from `vitest/config` or `vite`. Any other statement or expression makes it undefined.
+ */
+function exportedObject(runner: 'jest' | 'vitest', tokens: readonly ConfigToken[]): ObjectLiteral | undefined {
+  const defines = new Set<string>();
+  let index = 0;
+  while (isWord(tokens, index, 'import')) {
+    if (tokens[index + 1]?.kind === 'string') index += 2;
+    else {
+      let from = index + 1;
+      while (!(isWord(tokens, from, 'from') && tokens[from + 1]?.kind === 'string')) {
+        const token = tokens[from];
+        if (token === undefined || (token.kind !== 'word' && !IMPORT_CLAUSE.has(token.value))) return undefined;
+        from += 1;
+      }
+      const source = tokens[from + 1]?.value ?? '';
+      for (let name = index + 1; name < from; name += 1) {
+        const token = tokens[name];
+        if (
+          token?.kind === 'word' &&
+          DEFINE_CALLS.has(token.value) &&
+          DEFINE_SOURCES.has(source) &&
+          !isWord(tokens, name - 1, 'as') &&
+          !isWord(tokens, name + 1, 'as')
+        )
+          defines.add(token.value);
+      }
+      index = from + 2;
+    }
+    if (isOther(tokens, index, ';')) index += 1;
+  }
+  let start: number;
+  let call = false;
+  if (isWord(tokens, index, 'export') && isWord(tokens, index + 1, 'default')) {
+    const callee = tokens[index + 2];
+    call =
+      runner === 'vitest' && callee?.kind === 'word' && defines.has(callee.value) && isOther(tokens, index + 3, '(');
+    start = index + (call ? 4 : 2);
+  } else if (
+    isWord(tokens, index, 'module') &&
+    isOther(tokens, index + 1, '.') &&
+    isWord(tokens, index + 2, 'exports') &&
+    isOther(tokens, index + 3, '=')
+  )
+    start = index + 4;
+  else return undefined;
+  const object = objectLiteral(tokens, start);
+  if (object === undefined || (call && !isOther(tokens, object.end, ')'))) return undefined;
+  const end = object.end + (call ? 1 : 0);
+  return end + (isOther(tokens, end, ';') ? 1 : 0) === tokens.length ? object : undefined;
+}
+
+/** The strings of a value that is exactly a literal array of string literals, or undefined for any other value. */
+function stringArray(tokens: readonly ConfigToken[], span: ValueSpan | undefined): readonly string[] | undefined {
+  if (span === undefined || !isOther(tokens, span.start, '[') || !isOther(tokens, span.end - 1, ']')) return undefined;
+  const values: string[] = [];
+  for (let index = span.start + 1; index < span.end - 1; index += 2) {
     const token = tokens[index];
     if (token?.kind !== 'string') return undefined;
     values.push(token.value);
-    if (isOther(index + 1, ',')) index += 2;
-    else if (isOther(index + 1, ']')) index += 1;
-    else return undefined;
+    if (index + 1 < span.end - 1 && !isOther(tokens, index + 1, ',')) return undefined;
   }
+  return values;
 }
 
 const UNSUPPORTED_GLOB = /[!()[\]+@<>\\]/u;
+const GLOB_LENGTH_LIMIT = 256;
+const BRACE_GROUP_LIMIT = 8;
+/** Characters of all include and exclude globs of one configuration after brace expansion. */
+const GLOB_CHARACTERS_LIMIT = 16_384;
 
 /**
  * The globs of a configuration pattern with a leading `./` removed and each `{a,b}` group expanded, or undefined for
- * syntax that the linear matcher does not support or for more than the glob limit.
+ * syntax that the linear matcher does not support, a pattern over the length or brace-group limit, or an expansion over
+ * the glob limit.
  */
 export function expandConfigGlob(pattern: string): readonly string[] | undefined {
+  if (pattern.length > GLOB_LENGTH_LIMIT) return undefined;
   const relative = EffectString.startsWith('./')(pattern) ? EffectString.slice(2)(pattern) : pattern;
   if (relative === '' || EffectString.startsWith('/')(relative) || UNSUPPORTED_GLOB.test(relative)) return undefined;
   const indexOf = (text: string, search: string) => Option.getOrElse(EffectString.indexOf(search)(text), () => -1);
-  const expand = (text: string): readonly string[] | undefined => {
-    const open = indexOf(text, '{');
-    const close = indexOf(text, '}');
-    if (open < 0) return close < 0 ? [text] : undefined;
-    if (close < open) return undefined;
-    const group = EffectString.slice(open + 1, close)(text);
+  let globs: readonly string[] = [''];
+  let rest = relative;
+  for (let groups = 0; ; groups += 1) {
+    const open = indexOf(rest, '{');
+    const close = indexOf(rest, '}');
+    if (open < 0) return close < 0 ? EffectArray.map(globs, glob => `${glob}${rest}`) : undefined;
+    if (close < open || groups === BRACE_GROUP_LIMIT) return undefined;
+    const group = EffectString.slice(open + 1, close)(rest);
     if (EffectString.includes('{')(group)) return undefined;
-    const rest = expand(EffectString.slice(close + 1)(text));
-    if (rest === undefined) return undefined;
-    const head = EffectString.slice(0, open)(text);
-    const expanded = EffectArray.flatMap(EffectString.split(',')(group), alternative =>
-      EffectArray.map(rest, tail => `${head}${alternative}${tail}`),
+    const alternatives = EffectString.split(',')(group);
+    if (alternatives.length > GLOB_LIMIT || alternatives.length * globs.length > GLOB_LIMIT) return undefined;
+    const head = EffectString.slice(0, open)(rest);
+    globs = EffectArray.flatMap(globs, glob =>
+      EffectArray.map(alternatives, alternative => `${glob}${head}${alternative}`),
     );
-    return expanded.length > GLOB_LIMIT ? undefined : expanded;
-  };
-  return expand(relative);
+    rest = EffectString.slice(close + 1)(rest);
+  }
 }
 
 const expandConfigGlobs = (patterns: readonly string[]): readonly string[] | undefined => {
@@ -254,15 +347,31 @@ const expandConfigGlobs = (patterns: readonly string[]): readonly string[] | und
   return globs;
 };
 
-const withinGlobLimit = (patterns: RunnerPatterns): RunnerPatterns =>
-  (patterns.include?.length ?? 0) + (patterns.exclude?.length ?? 0) > GLOB_LIMIT ? INFERRED : patterns;
+/** The read include and exclude globs together stay within the glob and character limits. */
+const withinGlobLimits = (include: readonly string[], exclude: readonly string[]) =>
+  include.length + exclude.length <= GLOB_LIMIT &&
+  EffectArray.reduce([...include, ...exclude], 0, (total, glob) => total + glob.length) <= GLOB_CHARACTERS_LIMIT;
 
+/** The union of the default excludes of vitest 3 and later, so that the defaults prove less, not more. */
+const VITEST_DEFAULT_EXCLUDE = EffectArray.flatMap(
+  [
+    '**/node_modules/**',
+    '**/dist/**',
+    '**/cypress/**',
+    '**/.{idea,git,cache,output,temp}/**',
+    '**/{karma,rollup,webpack,vite,vitest,jest,ava,babel,nyc,cypress,tsup,build,eslint,prettier}.config.*',
+  ],
+  pattern => expandConfigGlob(pattern) ?? [],
+);
+
+/** Keys that move the root, add projects or plugins, or filter tests, at the top level or in the `test` object. */
 const VITEST_UNREADABLE_KEYS = new Set([
   'projects',
   'workspace',
   'root',
   'dir',
   'extends',
+  'plugins',
   'testNamePattern',
   'typecheck',
 ]);
@@ -272,63 +381,61 @@ const JEST_UNREADABLE_KEYS = new Set([
   'rootDir',
   'projects',
   'testPathIgnorePatterns',
+  'modulePathIgnorePatterns',
   'preset',
   'testNamePattern',
 ]);
 
+const hasUnreadableKey = (object: ObjectLiteral, keys: ReadonlySet<string>) =>
+  EffectArray.some(EffectArray.fromIterable(object.properties.keys()), key => keys.has(key));
+
 /** Jest matches testMatch against absolute paths, so only a pattern that starts with `**\/` is root-independent. */
 const jestPatterns = (testMatch: readonly string[]): RunnerPatterns => {
   const include = expandConfigGlobs(testMatch);
-  return include !== undefined && EffectArray.every(include, glob => EffectString.startsWith('**/')(glob))
-    ? withinGlobLimit({source: 'config', include, exclude: JEST_DEFAULT_EXCLUDE})
+  return include !== undefined &&
+    EffectArray.every(include, glob => EffectString.startsWith('**/')(glob)) &&
+    withinGlobLimits(include, [])
+    ? {source: 'config', include, exclude: JEST_DEFAULT_EXCLUDE}
     : INFERRED;
 };
 
 /**
- * Read the test-file patterns of a JavaScript vitest or jest config without running it. The pattern key (`include` in
- * the vitest `test` object, top-level `testMatch` for jest) must appear exactly once, only as a key, with an array of
- * string literals; for vitest an `exclude` beside it must be absent or the same shape. A spread, `mergeConfig`, a key
- * that moves the root, adds projects or filters tests, or any other value shape makes the config inferred.
+ * Read the test-file patterns of a JavaScript vitest or jest config without running it. The file must have the shape
+ * of `exportedObject`. The pattern is read only at `test.include` and `test.exclude` for vitest and at the top-level
+ * `testMatch` for jest, and must be a literal array of string literals. A key that moves the root, adds projects or
+ * plugins, or filters tests makes the config inferred, and so does any other value shape.
  */
 export function parseRunnerConfig(runner: 'jest' | 'vitest', text: string): RunnerPatterns {
   const tokens = configTokens(text);
-  const keys = tokens === undefined ? undefined : configKeys(tokens);
-  if (tokens === undefined || keys === undefined) return INFERRED;
+  const exported = tokens === undefined ? undefined : exportedObject(runner, tokens);
+  if (tokens === undefined || exported === undefined) return INFERRED;
+  if (runner === 'jest')
+    return hasUnreadableKey(exported, JEST_UNREADABLE_KEYS)
+      ? INFERRED
+      : Option.match(Option.fromUndefinedOr(stringArray(tokens, exported.properties.get('testMatch'))), {
+          onNone: () => INFERRED,
+          onSome: jestPatterns,
+        });
+  const testSpan = exported.properties.get('test');
+  const test = testSpan === undefined ? undefined : objectLiteral(tokens, testSpan.start);
   if (
-    EffectArray.some(tokens, token => token.value === '...' || (token.kind === 'word' && token.value === 'mergeConfig'))
+    testSpan === undefined ||
+    test === undefined ||
+    test.end !== testSpan.end ||
+    hasUnreadableKey(exported, VITEST_UNREADABLE_KEYS) ||
+    hasUnreadableKey(test, VITEST_UNREADABLE_KEYS)
   )
     return INFERRED;
-  const unreadable = runner === 'vitest' ? VITEST_UNREADABLE_KEYS : JEST_UNREADABLE_KEYS;
-  if (EffectArray.some(keys, key => unreadable.has(key.name))) return INFERRED;
-  const parent = runner === 'vitest' ? 'test' : '';
-  const literal = (name: string) => {
-    // A word with the key's name elsewhere, such as a variable, could be the real value.
-    const words = EffectArray.filter(tokens, token => token.kind === 'word' && token.value === name).length;
-    const wordKeys = EffectArray.filter(
-      keys,
-      key => key.name === name && key.value >= 0 && tokens[key.value - 2]?.kind === 'word',
-    ).length;
-    const found = EffectArray.filter(keys, key => key.name === name && (key.parent === parent || key.value < 0));
-    if (words !== wordKeys) return {present: true, values: undefined};
-    if (found.length === 0) return {present: false, values: undefined};
-    const [only] = found;
-    return {
-      present: true,
-      values: found.length === 1 && only !== undefined && only.value >= 0 ? stringArray(tokens, only.value) : undefined,
-    };
+  const includePatterns = stringArray(tokens, test.properties.get('include'));
+  const include = includePatterns === undefined ? undefined : expandConfigGlobs(includePatterns);
+  const excludePatterns = test.properties.has('exclude') ? stringArray(tokens, test.properties.get('exclude')) : [];
+  const exclude = excludePatterns === undefined ? undefined : expandConfigGlobs(excludePatterns);
+  if (include === undefined || exclude === undefined || !withinGlobLimits(include, exclude)) return INFERRED;
+  return {
+    source: 'config',
+    include,
+    exclude: test.properties.has('exclude') ? exclude : VITEST_DEFAULT_EXCLUDE,
   };
-  const include = literal(runner === 'vitest' ? 'include' : 'testMatch').values;
-  if (include === undefined) return INFERRED;
-  if (runner === 'jest') return jestPatterns(include);
-  const includeGlobs = expandConfigGlobs(include);
-  if (includeGlobs === undefined) return INFERRED;
-  const exclude = literal('exclude');
-  if (!exclude.present)
-    return withinGlobLimit({source: 'config', include: includeGlobs, exclude: VITEST_DEFAULT_EXCLUDE});
-  const excludeGlobs = exclude.values === undefined ? undefined : expandConfigGlobs(exclude.values);
-  return excludeGlobs === undefined
-    ? INFERRED
-    : withinGlobLimit({source: 'config', include: includeGlobs, exclude: excludeGlobs});
 }
 
 const isStringArray = (value: unknown): value is readonly string[] =>
@@ -356,42 +463,47 @@ export const parsePackageJsonJest = (text: string): RunnerPatterns =>
   });
 
 const CONFIG_EXTENSIONS = ['ts', 'mts', 'cts', 'js', 'mjs', 'cjs'];
+const CONFIG_READ_TIMEOUT = '1 second';
+
+const optionalSetting = (name: string) =>
+  Config.option(Config.String(name)).pipe(Effect.orElseSucceed(() => Option.none<string>()));
 
 /**
  * The runner patterns read from the configuration files at the worktree root, and the latest modification time of the
- * files read. A file is read only when it is a regular file within the size limit; anything else is unreadable.
+ * files read. A file is read only when it opens without following a symbolic link as a regular file within the size
+ * limit and within the read timeout; anything else is unreadable. A global bunfig with a `[test]` table also makes
+ * `bun test` unreadable.
  */
 export const readRunnerPatterns = Effect.fn('testRuns.runnerPatterns')(function* (repoRoot: string) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   let changedAt: number | undefined;
-  const exists = (name: string) =>
-    fs.lstat(path.join(repoRoot, name)).pipe(
+  const at = (name: string) => path.join(repoRoot, name);
+  const exists = (file: string) =>
+    fs.lstat(file).pipe(
       Effect.as(true),
       Effect.orElseSucceed(() => false),
     );
-  const firstExisting = (names: readonly string[]) => Effect.findFirst(names, name => exists(name));
-  const read = Effect.fn('testRuns.readRunnerConfig')(function* (name: string) {
-    const file = path.join(repoRoot, name);
-    const link = yield* fs.lstat(file).pipe(Effect.option);
-    if (Option.isNone(link) || link.value.type !== 'File') return Option.none<string>();
-    const bytes = yield* Effect.scoped(
+  const firstExisting = (names: readonly string[]) => Effect.findFirst(names, name => exists(at(name)));
+  const read = (file: string) =>
+    Effect.scoped(
       Effect.gen(function* () {
-        const handle = yield* fs.open(file);
+        const handle = yield* fs.open(file, {noFollow: true});
         const info = yield* handle.stat;
         const size = Number(info.size);
-        if (info.type !== 'File' || size > CONFIG_BYTES_LIMIT) return Option.none<Uint8Array>();
-        if (size === 0) return Option.some(new Uint8Array());
+        if (info.type !== 'File' || size > CONFIG_BYTES_LIMIT) return Option.none<string>();
         // A short read could end inside a value, so only a read of the whole file counts.
-        const content = yield* handle.readAlloc(CONFIG_BYTES_LIMIT + 1);
-        return Option.filter(content, read => read.length === size);
+        const content = size === 0 ? Option.some(new Uint8Array()) : yield* handle.readAlloc(CONFIG_BYTES_LIMIT + 1);
+        if (!Option.exists(content, bytes => bytes.length === size)) return Option.none<string>();
+        for (const time of Option.toArray(info.mtime))
+          if (changedAt === undefined || time.getTime() > changedAt) changedAt = time.getTime();
+        return Option.map(content, bytes => new TextDecoder().decode(bytes));
       }),
-    ).pipe(Effect.orElseSucceed(() => Option.none<Uint8Array>()));
-    if (Option.isSome(bytes))
-      for (const time of Option.toArray(link.value.mtime))
-        if (changedAt === undefined || time.getTime() > changedAt) changedAt = time.getTime();
-    return Option.map(bytes, content => new TextDecoder().decode(content));
-  });
+    ).pipe(
+      Effect.timeoutOption(CONFIG_READ_TIMEOUT),
+      Effect.map(Option.flatten),
+      Effect.orElseSucceed(() => Option.none<string>()),
+    );
   const named = (stems: readonly string[], extensions: readonly string[]) =>
     EffectArray.flatMap(stems, stem => EffectArray.map(extensions, extension => `${stem}.${extension}`));
 
@@ -403,16 +515,16 @@ export const readRunnerPatterns = Effect.fn('testRuns.runnerPatterns')(function*
     ? INFERRED
     : Option.isNone(vitestConfig)
       ? DEFAULT
-      : Option.match(yield* read(vitestConfig.value), {
+      : Option.match(yield* read(at(vitestConfig.value)), {
           onNone: () => INFERRED,
           onSome: text => parseRunnerConfig('vitest', text),
         });
 
   const jestConfig = yield* firstExisting(named(['jest.config'], [...CONFIG_EXTENSIONS, 'json']));
   const jestText = Option.isSome(jestConfig)
-    ? yield* read(jestConfig.value)
-    : (yield* exists('package.json'))
-      ? yield* read('package.json')
+    ? yield* read(at(jestConfig.value))
+    : (yield* exists(at('package.json')))
+      ? yield* read(at('package.json'))
       : Option.some('{}');
   const jest = Option.match(jestText, {
     onNone: () => INFERRED,
@@ -424,11 +536,20 @@ export const readRunnerPatterns = Effect.fn('testRuns.runnerPatterns')(function*
           : parseRunnerConfig('jest', text),
   });
 
-  const bunfig = (yield* exists('bunfig.toml')) ? yield* read('bunfig.toml') : Option.some('');
-  const bun: RunnerPatterns = Option.match(bunfig, {
-    onNone: () => INFERRED,
-    onSome: text => (/^[ \t]*\[test\]/mu.test(text) ? INFERRED : DEFAULT),
-  });
+  const home = Option.getOrElse(yield* optionalSetting('HOME'), () => homedir());
+  const configHome = yield* optionalSetting('XDG_CONFIG_HOME');
+  const bunfigs = [
+    at('bunfig.toml'),
+    path.join(home, '.bunfig.toml'),
+    ...Option.toArray(Option.map(configHome, directory => path.join(directory, '.bunfig.toml'))),
+  ];
+  let bun: RunnerPatterns = DEFAULT;
+  for (const bunfig of bunfigs)
+    if (bun === DEFAULT && (yield* exists(bunfig)))
+      bun = Option.match(yield* read(bunfig), {
+        onNone: () => INFERRED,
+        onSome: text => (/^[ \t]*\[test\]/mu.test(text) ? INFERRED : DEFAULT),
+      });
   const patterns: RunnerScope = {vitest, jest, 'bun-test': bun};
   return {patterns, changedAt};
 });

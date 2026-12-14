@@ -31,6 +31,7 @@ Before you finish a change, use `check` (optional `base`; default: merge base wi
 changed symbols, their call sites and covering tests with the run status that test-run capture recorded in this
 session, and memories cited to the changed files. A test passed only when the check says `passed`; `unknown` is not a
 pass. CLI: `threadnote context prefinish`. If the status is `unknown`, run the tests or use the CLI with `--session`.
+If a test is not `passed`, run it by path after the last edit, or report its exit status as unproven.
 
 Freshness defaults to `current`. `ready` can use stale evidence or refresh. `allow-stale` never indexes.
 A missing graph needs `threadnote graph index` or `analyze_code_graph` with `freshness: "ready"`. Structural queries need no embedding.

@@ -1,7 +1,7 @@
 import {Array as EffectArray} from 'effect';
 import * as EffectString from 'effect/String';
 import {describe, expect, it} from '@effect/vitest';
-import {Effect, FileSystem, Path} from 'effect';
+import {ConfigProvider, Effect, FileSystem, Path} from 'effect';
 import {TestClock} from 'effect/testing';
 import {CodeGraphIndexer} from '@threadnote/graph/indexer';
 import {runCommandEffect} from '@threadnote/platform/command';
@@ -104,7 +104,12 @@ describe('context prefinish over a real Git worktree and graph', () => {
         expect(byDefault.symbolVectors).toBe('absent');
         expect(byDefault.capture).toEqual({state: 'active', unmatchedRuns: 1});
         const tests = new Map(EffectArray.map(byDefault.tests.files, file => [file.path, file]));
-        expect(tests.get('tests/test_a.py')).toMatchObject({status: 'run', exitStatus: 0, passed: true});
+        expect(tests.get('tests/test_a.py')).toMatchObject({
+          status: 'run',
+          exitStatus: 0,
+          unproven: 'runner',
+          passed: false,
+        });
         expect(tests.get('tests/test_b.py')).toMatchObject({status: 'not-run', passed: false});
 
         const explicit = report(yield* readPrefinishCheck(config, {cwd: repo, base: 'HEAD~1', sessionId: 'session-1'}));
@@ -136,7 +141,7 @@ describe('context prefinish over a real Git worktree and graph', () => {
           const read = report(yield* readPrefinishCheck(config, {cwd: repo, sessionId: 'session-1'}));
           return EffectArray.findFirst(read.tests.files, file => file.path === 'tests/test_b.py');
         });
-        const inferredSuiteRun = {value: {status: 'run-in-suite', patterns: 'inferred', passed: false}};
+        const inferredSuiteRun = {value: {status: 'run-in-suite', unproven: 'config', passed: false}};
         expect(yield* testB).toMatchObject(inferredSuiteRun);
 
         // A symbolic link, a workspace file or a bunfig [test] table makes the patterns unread.
@@ -158,6 +163,20 @@ describe('context prefinish over a real Git worktree and graph', () => {
           exitStatus: 0,
         });
         expect(yield* testB).toMatchObject({value: {...inferredSuiteRun.value, runner: 'bun-test'}});
+        yield* fs.remove(path.join(repo, 'bunfig.toml'));
+        const userHome = path.join(home, 'user');
+        yield* fs.makeDirectory(path.join(userHome, 'xdg'), {recursive: true});
+        const withUserHome = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+          effect.pipe(
+            Effect.provideService(
+              ConfigProvider.ConfigProvider,
+              ConfigProvider.fromUnknown({HOME: userHome, XDG_CONFIG_HOME: path.join(userHome, 'xdg')}),
+            ),
+          );
+        // Bun's default patterns do not collect a Python file, so the bun run matches it only when bun is unread.
+        expect(yield* withUserHome(testB)).toMatchObject({value: {runner: 'vitest'}});
+        yield* fs.writeFileString(path.join(userHome, 'xdg', '.bunfig.toml'), '[test]\nroot = "tests"\n');
+        expect(yield* withUserHome(testB)).toMatchObject({value: {...inferredSuiteRun.value, runner: 'bun-test'}});
       }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
     120_000,
   );

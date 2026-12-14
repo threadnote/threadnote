@@ -63,6 +63,13 @@ export type PrefinishTestStatus = 'not-run' | 'run' | 'run-in-suite' | 'unknown'
  */
 export type PrefinishCaptureState = 'active' | 'inactive' | 'no-session';
 
+/**
+ * `config`: a JavaScript runner config exists but cannot be read statically. `collect`: the read or default runner
+ * patterns do not collect the file. `target`: a glob, or a jest target that is a regular expression. `runner`: pytest,
+ * go, cargo, Bazel and package scripts filter by settings the check cannot see.
+ */
+export type PrefinishUnproven = 'config' | 'collect' | 'target' | 'runner';
+
 export interface PrefinishTestFile {
   readonly path: string;
   /** Structural references to the changed symbols in this file; 0 for a changed test file without one. */
@@ -74,11 +81,11 @@ export interface PrefinishTestFile {
   readonly observedAt?: string;
   /** The run finished before the last change to a changed file, so it does not cover the current worktree. */
   readonly beforeLastChange?: true;
-  /** The run matched by inferred test-file patterns, because the runner patterns were not read; never passed. */
-  readonly patterns?: 'inferred';
+  /** Why the matched run cannot prove that it ran this file; a test with a reason is never passed. */
+  readonly unproven?: PrefinishUnproven;
   /**
-   * A session-matched run with exit status 0 that finished after the last change, and that named the file or matched
-   * it by read runner patterns. Never true otherwise.
+   * A session-matched run with exit status 0 that finished after the last change, by a JavaScript runner whose read
+   * or default test patterns collect the file. Never true otherwise.
    */
   readonly passed: boolean;
 }
@@ -295,14 +302,14 @@ const directoryOf = (file: string) =>
 
 /**
  * Whether a recorded target runs the whole file. An exact path matches. A directory at a path-segment boundary and a
- * glob match only files the runner collects as tests. Go package targets match their `_test.go` files. A pytest node id
- * runs part of a file and a Bazel label names no file, so neither matches.
+ * glob match only when `collects`, that is when the runner collects the file as a test. Go package targets match their
+ * `_test.go` files. A pytest node id runs part of a file and a Bazel label names no file, so neither matches.
  */
-export function targetIncludes(runner: TestRunner, target: string, file: string, scope: RunnerScope = {}): boolean {
+export function targetIncludes(runner: TestRunner, target: string, file: string, collects: boolean): boolean {
   if (target.length === 0 || target.length > MAXIMUM_TARGET_LENGTH || runner === 'bazel-test') return false;
   if (EffectString.includes('::')(target)) return false;
   if (target === file) return true;
-  if (!runnerCollects(runner, file, scope)) return false;
+  if (!collects) return false;
   if (runner === 'go-test') {
     const directory = directoryOf(file);
     if (!EffectString.endsWith('/...')(target)) return directory === target;
@@ -316,30 +323,25 @@ export function targetIncludes(runner: TestRunner, target: string, file: string,
 const JEST_PATTERN_SYNTAX = /[[\]()+?*{}|^$\\]/u;
 
 /**
- * Whether a matched target, or a whole-suite run without one, proves that the run collected the file. `pytest`
- * collects a file named by path. A JavaScript runner filters even a named file through its patterns, so it proves the
- * run only with read patterns that collect the file, and never for a glob or for a jest target that is a regular
- * expression. Go, cargo, Bazel and package scripts collect by build and workspace rules the check does not read.
+ * Why a run that matched the file does not prove that it ran it, or undefined when it does. Only a JavaScript runner
+ * with read or default patterns that collect the file can prove it, and only for a path, a directory or the whole
+ * suite: the runner filters even a named file through its patterns.
  */
-function matchProves(
+function unprovenReason(
   runner: TestRunner,
-  target: string | undefined,
-  file: string,
+  matched: readonly (string | undefined)[],
   collects: boolean,
   scope: RunnerScope,
-) {
-  switch (runner) {
-    case 'pytest':
-      return target === file;
-    case 'vitest':
-    case 'jest':
-    case 'bun-test':
-      if (target !== undefined && (hasGlob(target) || (runner === 'jest' && JEST_PATTERN_SYNTAX.test(target))))
-        return false;
-      return runnerPatterns(scope, runner).source !== 'inferred' && collects;
-    default:
-      return false;
-  }
+): PrefinishUnproven | undefined {
+  if (runner !== 'vitest' && runner !== 'jest' && runner !== 'bun-test') return 'runner';
+  if (runnerPatterns(scope, runner).source === 'inferred') return 'config';
+  if (!collects) return 'collect';
+  return EffectArray.some(
+    matched,
+    target => target === undefined || !(hasGlob(target) || (runner === 'jest' && JEST_PATTERN_SYNTAX.test(target))),
+  )
+    ? undefined
+    : 'target';
 }
 
 /**
@@ -356,7 +358,7 @@ export function prefinishTestStatus(
 ): Omit<PrefinishTestFile, 'changed' | 'path' | 'references'> {
   if (state !== 'active') return {status: 'unknown', passed: false};
   const collected = new Map<TestRunner, boolean>();
-  const collects = (runner: TestRunner) => {
+  const collectsFile = (runner: TestRunner) => {
     const known = collected.get(runner);
     if (known !== undefined) return known;
     const result = runnerCollects(runner, file, scope);
@@ -367,18 +369,14 @@ export function prefinishTestStatus(
     const capture = captures[index];
     if (capture === undefined || capture.session !== 'matched') continue;
     const {record} = capture;
+    const collects = collectsFile(record.runner);
     const matched: readonly (string | undefined)[] = record.wholeSuite
-      ? collects(record.runner)
+      ? collects
         ? [undefined]
         : []
-      : EffectArray.filter(
-          record.targets,
-          target => target === file || (collects(record.runner) && targetIncludes(record.runner, target, file, scope)),
-        );
+      : EffectArray.filter(record.targets, target => targetIncludes(record.runner, target, file, collects));
     if (matched.length === 0) continue;
-    const proves = EffectArray.some(matched, target =>
-      matchProves(record.runner, target, file, collects(record.runner), scope),
-    );
+    const unproven = unprovenReason(record.runner, matched, collects, scope);
     const beforeLastChange = lastChangeAt !== undefined && !(Date.parse(record.observedAt) >= lastChangeAt);
     return {
       status: record.wholeSuite ? 'run-in-suite' : 'run',
@@ -386,8 +384,8 @@ export function prefinishTestStatus(
       exitStatus: record.exitStatus,
       observedAt: record.observedAt,
       ...(beforeLastChange ? {beforeLastChange: true as const} : {}),
-      ...(proves ? {} : {patterns: 'inferred' as const}),
-      passed: testRunCaptureVerifies(capture) && proves && !beforeLastChange,
+      ...(unproven === undefined ? {} : {unproven}),
+      passed: testRunCaptureVerifies(capture) && unproven === undefined && !beforeLastChange,
     };
   }
   return {status: 'not-run', passed: false};
@@ -472,6 +470,13 @@ const shown = (value: string) =>
       )
     : value;
 
+const UNPROVEN_TEXT: Readonly<Record<PrefinishUnproven, string>> = {
+  config: ', the runner config cannot be read, so a pass cannot be proved',
+  collect: ', the runner test patterns do not collect this file, so a pass cannot be proved',
+  target: ', this target does not prove the file ran; run the file by path to confirm',
+  runner: ', this runner cannot prove a pass; the exit status is shown',
+};
+
 const testLine = (test: PrefinishTestFile) => {
   const reference = test.references === 0 ? 'changed test' : `${test.references} reference(s)`;
   const changed = test.changed === true && test.references > 0 ? ', changed' : '';
@@ -482,9 +487,7 @@ const testLine = (test: PrefinishTestFile) => {
         ? 'not run'
         : `${test.status === 'run' ? 'run' : 'run in a whole-suite run'} (${test.runner}), exit ${test.exitStatus}` +
           (test.beforeLastChange === true ? ', before the last change' : '') +
-          (test.patterns === 'inferred'
-            ? ', runner test patterns not read, so not passed; run this test file by path to confirm'
-            : '') +
+          (test.unproven === undefined ? '' : UNPROVEN_TEXT[test.unproven]) +
           (test.passed ? ', passed' : '');
   return `- ${shown(test.path)} (${reference}${changed}): ${run}`;
 };

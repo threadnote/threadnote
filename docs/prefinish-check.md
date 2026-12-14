@@ -89,51 +89,76 @@ A target matches a test file as follows:
 - A pytest node id (`file::test`) runs part of a file and does not match. A Bazel label names no file and does not
   match.
 
-A matching run proves that it collected the file, and so can be `passed`, only in these cases:
+A matching run proves that it ran the file, and so can be `passed`, only for `vitest`, `jest` or `bun test`, and only
+when the runner patterns collect the file. These patterns come from a readable configuration at the worktree root, or
+from the runner defaults when no configuration file exists.
 
-| Runner                        | Proves a run                                                                                         |
-| ----------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `vitest`, `jest`, `bun test`  | A whole-suite run, a directory target or a named file, when read patterns collect the file.          |
-| `pytest`                      | A target that is the file. A directory or whole-suite run depends on configuration it does not read. |
-| `go test`, `cargo test`       | Never. Build tags, `testdata`, nested modules and workspace members decide what runs.                |
-| `bazel test`, package scripts | Never. The real command is unknown.                                                                  |
+| Runner                        | Proves a run                                                                                                   |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `vitest`, `jest`, `bun test`  | A whole-suite run, a directory target or a named file, when the patterns collect the file.                     |
+| `pytest`                      | Never. `PYTEST_ADDOPTS`, `addopts` in an ini file and plugins can filter a run, and the check cannot see them. |
+| `go test`, `cargo test`       | Never. Build tags, `testdata`, nested modules and workspace members decide what runs.                          |
+| `bazel test`, package scripts | Never. The real command is unknown.                                                                            |
 
-A JavaScript runner filters even a named file through its patterns, so a named file needs read patterns too. A glob
-target never proves a JavaScript run, and neither does a `jest` target with a regular-expression character (`[`, `]`,
-`(`, `)`, `+`, `?`, `*`, `{`, `}`, `|`, `^`, `$` or `\`), because Jest reads a target as a regular expression. Test-run
-capture records a `vitest`, `jest` or `bun test` run only when it starts at the worktree root, because these runners
-read the configuration in their working directory.
+A JavaScript runner filters even a named file through its patterns, so a named file needs readable patterns too. A
+glob target never proves a JavaScript run, and neither does a `jest` target with a regular-expression character (`[`,
+`]`, `(`, `)`, `+`, `?`, `*`, `{`, `}`, `|`, `^`, `$` or `\`), because Jest reads a target as a regular expression.
+Test-run capture records a `vitest`, `jest` or `bun test` run only when it starts at the worktree root, because these
+runners read the configuration in their working directory.
 
-A run that does not prove collection still shows `run` or `run-in-suite` with the runner and the exit status. The text
-adds `runner test patterns not read, so not passed; run this test file by path to confirm`, and the JSON adds
-`patterns: "inferred"`.
+A run that does not prove that it ran the file still shows `run` or `run-in-suite` with the runner and the exit status.
+The JSON adds `unproven` with the reason, and the text adds a short note:
 
-The check reads the test-file patterns of `vitest`, `jest` and `bun test` from the worktree root without running any
-configuration. It reads a file only when it is a regular file of at most 256 KiB; a symbolic link or any other file
-type makes the patterns unread.
+| `unproven` | Reason                                                                 | Text note                                                                       |
+| ---------- | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| `config`   | A JavaScript runner configuration exists but cannot be read.           | `the runner config cannot be read, so a pass cannot be proved`                  |
+| `collect`  | The runner patterns do not collect the file.                           | `the runner test patterns do not collect this file, so a pass cannot be proved` |
+| `target`   | A glob target, or a `jest` target with a regular-expression character. | `this target does not prove the file ran; run the file by path to confirm`      |
+| `runner`   | `pytest`, `go test`, `cargo test`, `bazel test` or a package script.   | `this runner cannot prove a pass; the exit status is shown`                     |
 
-- `vitest`: the first `vitest.config.*`, else `vite.config.*` (`ts`, `mts`, `cts`, `js`, `mjs` or `cjs`). The check reads
-  `test.include` and an optional `test.exclude`. A `vitest.workspace.*` or `vitest.projects.*` file makes the patterns
-  unread.
+The check reads the test-file patterns of `vitest`, `jest` and `bun test` without running any configuration. It reads
+a file only when the file opens without following a symbolic link, is a regular file of at most 256 KiB, and is read in
+full within one second. Any other file makes the patterns unread. The last-change time uses the modification time from
+the open file.
+
+- `vitest`: the first `vitest.config.*`, else `vite.config.*` (`ts`, `mts`, `cts`, `js`, `mjs` or `cjs`), at the worktree
+  root. A `vitest.workspace.*` or `vitest.projects.*` file makes the patterns unread.
 - `jest`: the first `jest.config.*` (the same extensions or `json`), else the `jest` key of `package.json`. The check
-  reads `testMatch`; each pattern must start with `**/`, because Jest matches it against absolute paths. JSON files are
-  parsed as JSON.
-- `bun test`: a `bunfig.toml` with a `[test]` table makes the patterns unread.
+  reads the top-level `testMatch`; each pattern must start with `**/`, because Jest matches it against absolute paths.
+  JSON files are parsed as JSON.
+- `bun test`: a `bunfig.toml` at the worktree root, `~/.bunfig.toml` or `$XDG_CONFIG_HOME/.bunfig.toml` with a `[test]`
+  table makes the patterns unread.
 
-A JavaScript configuration is readable only when the pattern key appears once, only as a key, with an array of string
-literals. Supported glob syntax is `*`, `**`, `?`, a leading `./` and one level of `{a,b}`, with at most 256 include
-and exclude globs after expansion. These make a configuration unreadable: any other value or glob syntax, a spread, a
-`mergeConfig` call, a variable with the pattern key's name, or a key that moves the root, adds projects or filters
-tests. For `vitest` these keys are `root`, `dir`, `projects`, `workspace`, `extends`, `testNamePattern` and `typecheck`;
-for Jest they are `rootDir`, `roots`, `projects`, `testRegex`, `testPathIgnorePatterns`, `preset` and
-`testNamePattern`.
+A JavaScript or TypeScript configuration is readable only in this shape: after comments, the file holds only `import`
+statements and then one export of an object literal, with an optional `;`. The export is `export default {…}`,
+`module.exports = {…}` or, for `vitest`, `export default defineConfig({…})` or `defineProject({…})` imported from
+`vitest/config` or `vite`. Any other statement or expression makes the configuration unreadable, for example an
+assignment, `Object.assign`, a variable or a function. In the object, a key is a name or a string with a value, or a
+shorthand name; a computed key, a spread, a method or a repeated key makes the configuration unreadable.
+
+The check reads the `vitest` patterns only at `test.include` and `test.exclude` of the exported object, and the `jest`
+patterns only at the top-level `testMatch`. Each must be a literal array of string literals. Without `test.exclude`,
+`vitest` uses its default excludes (below). These keys make a configuration unreadable:
+
+- `vitest`, at the top level or in `test`: `root`, `dir`, `projects`, `workspace`, `extends`, `plugins`,
+  `testNamePattern` and `typecheck`.
+- `jest`: `rootDir`, `roots`, `projects`, `testRegex`, `testPathIgnorePatterns`, `modulePathIgnorePatterns`, `preset`
+  and `testNamePattern`.
+
+Supported glob syntax is `*`, `**`, `?`, a leading `./` and `{a,b}` groups that do not nest. These limits apply, and a
+pattern over a limit makes the configuration unreadable:
+
+- A pattern has at most 256 characters and at most 8 brace groups.
+- The include and exclude globs after brace expansion are at most 256 globs and 16 KiB in total.
 
 Without a configuration file, a runner collects files by its default convention: `.test.` and `.spec.` JavaScript and
 TypeScript files for `vitest`; those and files directly in `__tests__` for `jest`; `*.test.*`, `*_test.*`, `*.spec.*`
-and `*_spec.*` JavaScript and TypeScript files for `bun test`. Files under `node_modules` are not collected. To show a
-run, `pytest` uses `test_*.py` and `*_test.py`, `go test` uses `*_test.go`, `cargo test` uses Rust test sources, and an
-unread configuration, `bazel test` and package scripts use any test source. Helpers and fixtures in a test directory
-are not collected.
+and `*_spec.*` JavaScript and TypeScript files for `bun test`. The `vitest` default excludes are the union of the
+defaults of `vitest` 3 and later: `node_modules`, `dist`, `cypress`, `.idea`, `.git`, `.cache`, `.output` and `.temp`
+directories, and the configuration files of common tools (`vite.config.*`, `jest.config.*` and others). `jest` and
+`bun test` do not collect files under `node_modules`. To show a run, `pytest` uses `test_*.py` and `*_test.py`,
+`go test` uses `*_test.go`, `cargo test` uses Rust test sources, and an unread configuration, `bazel test` and package
+scripts use any test source. Helpers and fixtures in a test directory are not collected.
 
 ## Cited memories
 

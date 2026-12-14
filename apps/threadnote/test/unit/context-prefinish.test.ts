@@ -15,8 +15,12 @@ import {
   targetIncludes,
   type PrefinishReport,
 } from '../../src/context_check/prefinish.js';
-import {parseRunnerConfig, type RunnerScope} from '../../src/test_runs/runner_patterns.js';
+import {parseRunnerConfig, runnerCollects, type RunnerScope} from '../../src/test_runs/runner_patterns.js';
+import type {TestRunner} from '../../src/test_runs/recognizer.js';
 import type {TestRunCapture, TestRunRecord} from '../../src/test_runs/store.js';
+
+const includes = (runner: TestRunner, target: string, file: string) =>
+  targetIncludes(runner, target, file, runnerCollects(runner, file));
 
 const symbol = (path: string, qualifiedName: string, kind: string, line: number, endLine: number) =>
   ({
@@ -256,16 +260,16 @@ describe('pre-finish run status', () => {
   it('matches a glob with many wildcards in linear time', () => {
     const started = performance.now();
     const target = `${EffectString.repeat(12)('**?')}Q`;
-    expect(targetIncludes('vitest', target, 'apps/threadnote/test/unit/context-prefinish.test.ts')).toBe(false);
+    expect(includes('vitest', target, 'apps/threadnote/test/unit/context-prefinish.test.ts')).toBe(false);
     expect(performance.now() - started).toBeLessThan(1_000);
-    expect(targetIncludes('vitest', '**/*.test.ts', 'apps/x/test/a.test.ts')).toBe(true);
-    expect(targetIncludes('vitest', 'apps/**/a.test.ts', 'apps/a.test.ts')).toBe(true);
-    expect(targetIncludes('vitest', 'apps/*.test.ts', 'apps/x/a.test.ts')).toBe(false);
+    expect(includes('vitest', '**/*.test.ts', 'apps/x/test/a.test.ts')).toBe(true);
+    expect(includes('vitest', 'apps/**/a.test.ts', 'apps/a.test.ts')).toBe(true);
+    expect(includes('vitest', 'apps/*.test.ts', 'apps/x/a.test.ts')).toBe(false);
   });
 
   it('does not count helpers under a test directory as run by a directory or suite run', () => {
-    expect(targetIncludes('vitest', 'test', 'test/helpers/fixture.ts')).toBe(false);
-    expect(targetIncludes('vitest', 'test/helpers/fixture.ts', 'test/helpers/fixture.ts')).toBe(true);
+    expect(includes('vitest', 'test', 'test/helpers/fixture.ts')).toBe(false);
+    expect(includes('vitest', 'test/helpers/fixture.ts', 'test/helpers/fixture.ts')).toBe(true);
     const result = prefinishTestFiles(
       testEvidence(['test/helpers/fixture.ts']),
       [],
@@ -277,17 +281,17 @@ describe('pre-finish run status', () => {
   });
 
   it('matches targets by path, directory and glob, but not substrings, sibling directories or Bazel targets', () => {
-    expect(targetIncludes('vitest', 'test/a.test.ts', 'test/a.test.ts')).toBe(true);
-    expect(targetIncludes('pytest', 'tests', 'tests/unit/test_a.py')).toBe(true);
-    expect(targetIncludes('jest', 'test/*.test.ts', 'test/a.test.ts')).toBe(true);
-    expect(targetIncludes('vitest', 'a.test', 'test/a.test.ts')).toBe(false);
-    expect(targetIncludes('vitest', 'packages/x', 'packages/xy/a.test.ts')).toBe(false);
-    expect(targetIncludes('vitest', 'packages/x', 'packages/x/a.test.ts')).toBe(true);
-    expect(targetIncludes('pytest', 'a.test', 'tests/a.test.py')).toBe(false);
-    expect(targetIncludes('pytest', 'tests/test_a.py::test_one', 'tests/test_a.py')).toBe(false);
-    expect(targetIncludes('bazel-test', '//tests:all', 'tests/a_test.go')).toBe(false);
-    expect(targetIncludes('go-test', 'pkg/...', 'pkg/sub/a_test.go')).toBe(true);
-    expect(targetIncludes('go-test', 'pkg', 'pkg/sub/a_test.go')).toBe(false);
+    expect(includes('vitest', 'test/a.test.ts', 'test/a.test.ts')).toBe(true);
+    expect(includes('pytest', 'tests', 'tests/unit/test_a.py')).toBe(true);
+    expect(includes('jest', 'test/*.test.ts', 'test/a.test.ts')).toBe(true);
+    expect(includes('vitest', 'a.test', 'test/a.test.ts')).toBe(false);
+    expect(includes('vitest', 'packages/x', 'packages/xy/a.test.ts')).toBe(false);
+    expect(includes('vitest', 'packages/x', 'packages/x/a.test.ts')).toBe(true);
+    expect(includes('pytest', 'a.test', 'tests/a.test.py')).toBe(false);
+    expect(includes('pytest', 'tests/test_a.py::test_one', 'tests/test_a.py')).toBe(false);
+    expect(includes('bazel-test', '//tests:all', 'tests/a_test.go')).toBe(false);
+    expect(includes('go-test', 'pkg/...', 'pkg/sub/a_test.go')).toBe(true);
+    expect(includes('go-test', 'pkg', 'pkg/sub/a_test.go')).toBe(false);
   });
 
   it('never passes a file whose latest matching run failed', () => {
@@ -330,7 +334,7 @@ describe('pre-finish proof of a run', () => {
   const vitestConfig = (text: string): RunnerScope => ({vitest: parseRunnerConfig('vitest', text)});
 
   it('passes a whole-suite run only for files that read patterns collect', () => {
-    const scope = vitestConfig("export default defineConfig({test: {include: ['packages/*/test/**/*.test.ts']}});");
+    const scope = vitestConfig("export default {test: {include: ['packages/*/test/**/*.test.ts']}};");
     expect(statusOf('packages/a/test/x.test.ts', {wholeSuite: true}, scope)).toMatchObject({
       status: 'run-in-suite',
       passed: true,
@@ -343,13 +347,14 @@ describe('pre-finish proof of a run', () => {
   });
 
   it('shows a run under unread patterns or a package script, but never as passed', () => {
-    const inferred = statusOf('test/a.test.ts', {wholeSuite: true}, {vitest: {source: 'inferred'}});
-    expect(inferred).toMatchObject({status: 'run-in-suite', exitStatus: 0, patterns: 'inferred', passed: false});
-    expect(renderPrefinishReport({...emptyReport(), tests: {...emptyReport().tests, files: [inferred]}})).toContain(
-      'runner test patterns not read, so not passed',
+    const unread = statusOf('test/a.test.ts', {wholeSuite: true}, {vitest: {source: 'inferred'}});
+    expect(unread).toMatchObject({status: 'run-in-suite', exitStatus: 0, unproven: 'config', passed: false});
+    expect(renderPrefinishReport({...emptyReport(), tests: {...emptyReport().tests, files: [unread]}})).toContain(
+      'the runner config cannot be read, so a pass cannot be proved',
     );
     expect(statusOf('test/a.test.ts', {runner: 'bun-test-script', wholeSuite: true})).toMatchObject({
       status: 'run-in-suite',
+      unproven: 'runner',
       passed: false,
     });
   });
@@ -359,35 +364,41 @@ describe('pre-finish proof of a run', () => {
     expect(statusOf('unit/a.test.ts', {targets: ['unit/a.test.ts']}, scope)).toMatchObject({passed: true});
     expect(statusOf('e2e/a.test.ts', {targets: ['e2e/a.test.ts']}, scope)).toMatchObject({
       status: 'run',
-      patterns: 'inferred',
+      unproven: 'collect',
       passed: false,
     });
     expect(statusOf('test/a.test.ts', {targets: ['test/*.test.ts']})).toMatchObject({
       status: 'run',
-      patterns: 'inferred',
+      unproven: 'target',
       passed: false,
     });
     expect(statusOf('test/a.test.ts', {runner: 'jest', targets: ['test/a.test.ts']})).toMatchObject({passed: true});
-    expect(statusOf('test/a+b.test.ts', {runner: 'jest', targets: ['test/a+b.test.ts']})).toMatchObject({
-      patterns: 'inferred',
-      passed: false,
-    });
+    for (const file of ['test/a+b.test.ts', 'test/[id].test.ts', 'test/{id}.test.ts'])
+      expect(statusOf(file, {runner: 'jest', targets: [file]})).toMatchObject({unproven: 'target', passed: false});
   });
 
-  it('passes pytest only for a named file, and never go or cargo', () => {
-    expect(statusOf('tests/test_a.py', {runner: 'pytest', targets: ['tests/test_a.py']})).toMatchObject({passed: true});
+  it('shows pytest, go and cargo runs with their exit status, but never as passed', () => {
+    expect(statusOf('tests/test_a.py', {runner: 'pytest', targets: ['tests/test_a.py']})).toMatchObject({
+      status: 'run',
+      exitStatus: 0,
+      unproven: 'runner',
+      passed: false,
+    });
+    expect(statusOf('tests/test_a.py', {runner: 'pytest', targets: ['tests/test_b.py']})).toMatchObject({
+      status: 'not-run',
+    });
     for (const record of [
       {runner: 'pytest', targets: ['tests']},
       {runner: 'pytest', wholeSuite: true},
     ] as const)
-      expect(statusOf('tests/test_a.py', record)).toMatchObject({patterns: 'inferred', passed: false});
+      expect(statusOf('tests/test_a.py', record)).toMatchObject({unproven: 'runner', passed: false});
     expect(statusOf('pkg/a_test.go', {runner: 'go-test', targets: ['pkg']})).toMatchObject({
       status: 'run',
-      patterns: 'inferred',
+      unproven: 'runner',
       passed: false,
     });
     expect(statusOf('tests/api.rs', {runner: 'cargo-test', wholeSuite: true})).toMatchObject({
-      patterns: 'inferred',
+      unproven: 'runner',
       passed: false,
     });
   });
