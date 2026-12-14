@@ -22,6 +22,12 @@ describe('runner test-file patterns', () => {
     expect(parseRunnerConfig('vitest', `// config\n${vitest(object)}`)).toEqual(expected);
     expect(parseRunnerConfig('vitest', `export default ${object};`)).toEqual(expected);
     expect(parseRunnerConfig('vitest', `module.exports = ${object}`)).toEqual(expected);
+    expect(
+      parseRunnerConfig(
+        'vitest',
+        vitest("{resolve: {alias: {'@': 'src'}}, test: {environment: 'node', include: ['**/*.test.ts'], retry: 2}}"),
+      ),
+    ).toMatchObject({source: 'config', include: ['**/*.test.ts']});
   });
 
   it('refuses any config shape other than imports and one exported object literal', () => {
@@ -51,6 +57,9 @@ describe('runner test-file patterns', () => {
       vitest('{test: {include}}'),
       vitest("{test: {setup: () => 1, include: ['**/*.test.ts']}}"),
       vitest("{__proto__: {root: 'web'}, test: {include: ['**/*.test.ts']}}"),
+      vitest("{test: {bail: 1, include: ['**/*.test.ts']}}"),
+      vitest("{mode: 'ci', test: {include: ['**/*.test.ts']}}"),
+      vitest("{test: {sequence: {shuffle: true}, include: ['**/*.test.ts']}}"),
     ])
       expect(parseRunnerConfig('vitest', text)).toEqual(INFERRED);
   });
@@ -118,15 +127,21 @@ describe('runner test-file patterns', () => {
     expect(parseJestConfigJson('{"modulePathIgnorePatterns": ["x"], "testMatch": ["**/*.test.js"]}')).toEqual(INFERRED);
     expect(parseJestConfigJson('{"testMatch": "**/*.test.js"}')).toEqual(INFERRED);
     expect(parseJestConfigJson('{')).toEqual(INFERRED);
-    expect(parseRunnerConfig('jest', "module.exports = {testMatch: ['**/*.test.js']};")).toMatchObject({
-      source: 'config',
-    });
+    expect(
+      parseRunnerConfig(
+        'jest',
+        "module.exports = {testEnvironment: 'node', clearMocks: true, testMatch: ['**/*.test.js']};",
+      ),
+    ).toMatchObject({source: 'config'});
+    expect(parseJestConfigJson('{"testFailureExitCode": 0, "testMatch": ["**/*.test.js"]}')).toEqual(INFERRED);
     for (const text of [
       "module.exports = {testMatch: ['unit/*.test.js']};",
       "module.exports = {testNamePattern: 'x', testMatch: ['**/*.test.js']};",
       "module.exports = {modulePathIgnorePatterns: ['x'], testMatch: ['**/*.test.js']};",
       "module.exports = {moduleFileExtensions: ['mjs'], testMatch: ['**/*.test.js']};",
       "module.exports = {testRunner: 'jest-jasmine2', testMatch: ['**/*.test.js']};",
+      "module.exports = {testFailureExitCode: 0, testMatch: ['**/*.test.js']};",
+      "module.exports = {filter: './only-some.js', testMatch: ['**/*.test.js']};",
       "module.exports = {testMatch: ['**/*.test.js']};\nmodule.exports.roots = ['<rootDir>/web'];",
       "module.exports = {other: {testMatch: ['**/*.test.js']}};",
       "import {defineConfig} from 'vitest/config';\nexport default defineConfig({testMatch: ['**/*.test.js']});",

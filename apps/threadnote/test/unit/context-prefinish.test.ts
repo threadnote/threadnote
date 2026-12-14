@@ -368,11 +368,11 @@ describe('pre-finish proof of a run', () => {
   it('passes a named JavaScript test file only when the patterns collect it', () => {
     const scope = vitestConfig("export default {test: {include: ['unit/**/*.test.ts']}};");
     expect(statusOf('unit/a.test.ts', {targets: ['unit/a.test.ts']}, scope)).toMatchObject({passed: true});
-    expect(statusOf('e2e/a.test.ts', {targets: ['e2e/a.test.ts']}, scope)).toMatchObject({
-      status: 'run',
-      unproven: 'collect',
-      passed: false,
-    });
+    const uncollected = statusOf('e2e/a.test.ts', {targets: ['e2e/a.test.ts']}, scope);
+    expect(uncollected).toMatchObject({status: 'run', unproven: 'collect', passed: false});
+    expect(renderPrefinishReport({...emptyReport(), tests: {...emptyReport().tests, files: [uncollected]}})).toContain(
+      'the readable runner patterns do not show that this file is collected; report the exit status as unproven',
+    );
     expect(statusOf('test/a.test.ts', {targets: ['test/*.test.ts']})).toMatchObject({
       status: 'run',
       unproven: 'target',

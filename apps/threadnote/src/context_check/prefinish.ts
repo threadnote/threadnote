@@ -473,11 +473,14 @@ const shown = (value: string) =>
 const UNPROVEN_TEXT: Readonly<Record<PrefinishUnproven, string>> = {
   config:
     ', the runner config is not in the readable shape (see docs/prefinish-check.md); report the exit status as unproven',
-  collect: ', the runner patterns do not collect this file; report the exit status as unproven',
+  collect: ', the readable runner patterns do not show that this file is collected; report the exit status as unproven',
   target: ', this target does not prove the file ran; run the file by path to confirm',
   runner: ', this runner cannot prove a pass; report the exit status as unproven',
 };
-/** Running a path with a regular-expression character by path cannot prove a jest run, so only a suite run can. */
+/**
+ * A jest run that names a path with a regular-expression character cannot prove that it ran the file, so only a suite
+ * run can.
+ */
 const JEST_PATH_TEXT = ', jest reads this path as a regular expression; run the whole suite to confirm';
 
 const unprovenText = (test: PrefinishTestFile) =>

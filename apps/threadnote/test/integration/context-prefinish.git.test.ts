@@ -177,14 +177,19 @@ describe('context prefinish over a real Git worktree and graph', () => {
         expect(yield* withUserHome(testB)).toMatchObject({value: {runner: 'vitest'}});
         yield* fs.writeFileString(path.join(userHome, 'xdg', '.bunfig.toml'), '[test]\nroot = "tests"\n');
         expect(yield* withUserHome(testB)).toMatchObject({value: {...inferredSuiteRun.value, runner: 'bun-test'}});
+        // A TOML escape can name the test table without the word `test`.
+        yield* fs.remove(path.join(userHome, 'xdg', '.bunfig.toml'));
+        yield* write('bunfig.toml', '["te\\u0073t"]\nroot = "tests"\n');
+        expect(yield* withUserHome(testB)).toMatchObject({value: {...inferredSuiteRun.value, runner: 'bun-test'}});
+        yield* fs.remove(path.join(repo, 'bunfig.toml'));
 
         // A FIFO in place of the config is unreadable, and the check does not wait for a writer.
         if (process.platform !== 'win32') {
           yield* fs.remove(path.join(repo, 'vitest.workspace.ts'));
-          expect(yield* testB).toMatchObject({value: {runner: 'vitest', passed: true}});
+          expect(yield* withUserHome(testB)).toMatchObject({value: {runner: 'vitest', passed: true}});
           yield* fs.remove(path.join(repo, 'vitest.config.ts'));
           yield* runCommandEffect('mkfifo', [path.join(repo, 'vitest.config.ts')]);
-          expect(yield* testB).toMatchObject(inferredSuiteRun);
+          expect(yield* withUserHome(testB)).toMatchObject(inferredSuiteRun);
         }
       }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
     120_000,

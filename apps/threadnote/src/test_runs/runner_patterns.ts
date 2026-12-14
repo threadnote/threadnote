@@ -372,34 +372,105 @@ const VITEST_DEFAULT_EXCLUDE = EffectArray.flatMap(
   pattern => expandConfigGlob(pattern) ?? [],
 );
 
-/** Keys that move the root, add projects or plugins, or filter tests, at the top level or in the `test` object. */
-const VITEST_UNREADABLE_KEYS = new Set([
-  'projects',
-  'workspace',
-  'root',
-  'dir',
-  'extends',
-  'plugins',
-  'testNamePattern',
-  'typecheck',
+/**
+ * The only keys a readable config may hold: keys that change neither which test files run nor the exit code. Any other
+ * key, including one added by a later runner version, makes the config inferred.
+ */
+const VITEST_TOP_LEVEL_KEYS = new Set([
+  'test',
+  'resolve',
+  'define',
+  'esbuild',
+  'server',
+  'css',
+  'optimizeDeps',
+  'ssr',
+  'cacheDir',
+  'envDir',
+  'envPrefix',
+  'json',
+  'assetsInclude',
+  'logLevel',
+  'clearScreen',
 ]);
-const JEST_UNREADABLE_KEYS = new Set([
-  'testRegex',
-  'roots',
-  'rootDir',
-  'projects',
-  'testPathIgnorePatterns',
-  'modulePathIgnorePatterns',
-  'preset',
-  'testNamePattern',
-  'moduleFileExtensions',
-  'runner',
-  'testRunner',
-  'haste',
+const VITEST_TEST_KEYS = new Set([
+  'include',
+  'exclude',
+  'environment',
+  'environmentOptions',
+  'globals',
+  'setupFiles',
+  'testTimeout',
+  'hookTimeout',
+  'teardownTimeout',
+  'coverage',
+  'pool',
+  'poolOptions',
+  'alias',
+  'deps',
+  'server',
+  'css',
+  'clearMocks',
+  'mockReset',
+  'restoreMocks',
+  'unstubEnvs',
+  'unstubGlobals',
+  'isolate',
+  'fileParallelism',
+  'maxWorkers',
+  'minWorkers',
+  'maxConcurrency',
+  'retry',
+  'silent',
+  'logHeapUsage',
+  'snapshotFormat',
+  'snapshotSerializers',
+  'env',
+  'chaiConfig',
+  'diff',
+  'fakeTimers',
+]);
+const JEST_KEYS = new Set([
+  'testMatch',
+  'testEnvironment',
+  'testEnvironmentOptions',
+  'transform',
+  'transformIgnorePatterns',
+  'moduleNameMapper',
+  'moduleDirectories',
+  'modulePaths',
+  'setupFiles',
+  'setupFilesAfterEnv',
+  'testTimeout',
+  'globals',
+  'clearMocks',
+  'resetMocks',
+  'restoreMocks',
+  'resetModules',
+  'injectGlobals',
+  'fakeTimers',
+  'verbose',
+  'silent',
+  'collectCoverage',
+  'collectCoverageFrom',
+  'coverageDirectory',
+  'coveragePathIgnorePatterns',
+  'coverageProvider',
+  'coverageReporters',
+  'coverageThreshold',
+  'maxWorkers',
+  'displayName',
+  'cacheDirectory',
+  'cache',
+  'errorOnDeprecated',
+  'snapshotSerializers',
+  'snapshotFormat',
+  'extensionsToTreatAsEsm',
+  'slowTestThreshold',
 ]);
 
-const hasUnreadableKey = (object: ObjectLiteral, keys: ReadonlySet<string>) =>
-  EffectArray.some(EffectArray.fromIterable(object.properties.keys()), key => keys.has(key));
+const onlyAllowedKeys = (keys: Iterable<string>, allowed: ReadonlySet<string>) =>
+  EffectArray.every(EffectArray.fromIterable(keys), key => allowed.has(key));
 
 /** Jest matches testMatch against absolute paths, so only a pattern that starts with `**\/` is root-independent. */
 const jestPatterns = (testMatch: readonly string[]): RunnerPatterns => {
@@ -414,15 +485,15 @@ const jestPatterns = (testMatch: readonly string[]): RunnerPatterns => {
 /**
  * Read the test-file patterns of a JavaScript vitest or jest config without running it. The file must have the shape
  * of `exportedObject`. The pattern is read only at `test.include` and `test.exclude` for vitest and at the top-level
- * `testMatch` for jest, and must be a literal array of string literals. A key that moves the root, adds projects or
- * plugins, or filters tests makes the config inferred, and so does any other value shape.
+ * `testMatch` for jest, and must be a literal array of string literals. A key outside the allowlists makes the config
+ * inferred, and so does any other value shape.
  */
 export function parseRunnerConfig(runner: 'jest' | 'vitest', text: string): RunnerPatterns {
   const tokens = configTokens(text);
   const exported = tokens === undefined ? undefined : exportedObject(runner, tokens);
   if (tokens === undefined || exported === undefined) return INFERRED;
   if (runner === 'jest')
-    return hasUnreadableKey(exported, JEST_UNREADABLE_KEYS)
+    return !onlyAllowedKeys(exported.properties.keys(), JEST_KEYS)
       ? INFERRED
       : Option.match(Option.fromUndefinedOr(stringArray(tokens, exported.properties.get('testMatch'))), {
           onNone: () => INFERRED,
@@ -434,8 +505,8 @@ export function parseRunnerConfig(runner: 'jest' | 'vitest', text: string): Runn
     testSpan === undefined ||
     test === undefined ||
     test.end !== testSpan.end ||
-    hasUnreadableKey(exported, VITEST_UNREADABLE_KEYS) ||
-    hasUnreadableKey(test, VITEST_UNREADABLE_KEYS)
+    !onlyAllowedKeys(exported.properties.keys(), VITEST_TOP_LEVEL_KEYS) ||
+    !onlyAllowedKeys(test.properties.keys(), VITEST_TEST_KEYS)
   )
     return INFERRED;
   const includePatterns = stringArray(tokens, test.properties.get('include'));
@@ -457,8 +528,7 @@ const parseJson = Option.liftThrowable((text: string): unknown => JSON.parse(tex
 
 /** The patterns of a jest config object from JSON: `testMatch` must be an array of strings. */
 function jestObjectPatterns(value: unknown): RunnerPatterns {
-  if (!Predicate.isObject(value) || EffectArray.some(EffectRecord.keys(value), key => JEST_UNREADABLE_KEYS.has(key)))
-    return INFERRED;
+  if (!Predicate.isObject(value) || !onlyAllowedKeys(EffectRecord.keys(value), JEST_KEYS)) return INFERRED;
   return isStringArray(value.testMatch) ? jestPatterns(value.testMatch) : INFERRED;
 }
 
@@ -482,9 +552,9 @@ const optionalSetting = (name: string) =>
 
 /**
  * The runner patterns read from the configuration files at the worktree root, and the latest modification time of the
- * files read. A file is read only when it opens without following a symbolic link as a regular file within the size
- * limit and within the read timeout; anything else is unreadable. A global bunfig with a `[test]` table also makes
- * `bun test` unreadable.
+ * files read. A file is read only when `lstat` reports a regular file and it opens without following a symbolic link as
+ * a regular file within the size limit and within the read timeout; anything else is unreadable. A project or global
+ * bunfig that may set the test table also makes `bun test` unreadable.
  */
 export const readRunnerPatterns = Effect.fn('testRuns.runnerPatterns')(function* (repoRoot: string) {
   const fs = yield* FileSystem.FileSystem;
@@ -563,8 +633,9 @@ export const readRunnerPatterns = Effect.fn('testRuns.runnerPatterns')(function*
     if (bun === DEFAULT && (yield* exists(bunfig)))
       bun = Option.match(yield* read(bunfig), {
         onNone: () => INFERRED,
-        // TOML sets the test table in many forms (`[test]`, `[ "test" ]`, `test.root = …`), so any word `test` counts.
-        onSome: text => (/\btest\b/u.test(text) ? INFERRED : DEFAULT),
+        // TOML sets the test table in many forms (`[test]`, `[ "test" ]`, `test.root = …`, `["te\u0073t"]`), so any
+        // word `test` or any backslash counts.
+        onSome: text => (/\btest\b|\\/u.test(text) ? INFERRED : DEFAULT),
       });
   const patterns: RunnerScope = {vitest, jest, 'bun-test': bun};
   return {patterns, changedAt};
