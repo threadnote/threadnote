@@ -12,6 +12,8 @@ function signature, a constructor, or a file that other code calls.
 - CLI: `threadnote graph contract --symbol <symbol>` or `--path <file>`, with optional `--cwd`, `--project` and
   `--json`.
 
+To check every changed symbol of the worktree at once, use the [pre-finish check](prefinish-check.md).
+
 The operation reads a compatible ready graph. It does not start indexing and does not use symbol vectors. Give one
 selector: MCP rejects `symbol` with `query`, and the CLI rejects `--symbol` with `--path` or neither.
 

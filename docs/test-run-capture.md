@@ -192,3 +192,6 @@ its session partition only when that marker exists. A payload without a session 
 to the `unknown` partition. `listTestRuns(home, worktreeRoot, sessionId?)` returns the matched session's records and
 every `unknown` record, each marked with its session state; an `unknown` record can never verify an outcome
 (`testRunCaptureVerifies`).
+
+The [pre-finish check](prefinish-check.md) reads these records to show the run status of covering tests. It uses
+`testRunSessionActive` to tell `not-run` from `unknown`.
