@@ -966,6 +966,8 @@ function spawnBunWorker(options: LocalModelWorkerSpawnOptions): LocalModelWorker
     stdin: 'pipe',
     stderr: 'pipe',
     stdout: 'pipe',
+    // A piped console-subsystem worker opens its own window on Windows.
+    windowsHide: true,
   });
   const input = child.stdin;
   return {

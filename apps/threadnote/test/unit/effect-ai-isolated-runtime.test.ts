@@ -1,6 +1,8 @@
 import {CallerReadCancellation, hasReadCleanupUnconfirmed} from '@threadnote/platform/read_deadline';
 import {Array as EffectArray, Option as EffectOption} from 'effect';
 import {TestSystemInfoLayer} from '../helpers/system-layer.js';
+import {readFile} from '@threadnote/testing/node-fs-promises';
+import {fileURLToPath} from '@threadnote/testing/node-url';
 import {TestError} from '@threadnote/testing/test-error';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 import {expect, it as effectIt} from '@effect/vitest';
@@ -825,6 +827,18 @@ describe('isolated local model runtime', () => {
       expect(options.environment.THREADNOTE_TELEMETRY_CHILD).toBe('local-model-worker');
     }).pipe(provideTestLayer(TestSystemInfoLayer)),
   );
+
+  it('hides the Windows console for the local-model worker process', async () => {
+    const source = await readFile(
+      fileURLToPath(new URL('../../src/effect/ai/isolated-local-model-runtime.ts', import.meta.url)),
+      'utf8',
+    );
+    const start = source.indexOf('function spawnBunWorker');
+    const end = source.indexOf('export function localModelWorkerSpawnOptions', start);
+    expect(start).toBeGreaterThanOrEqual(0);
+    expect(end).toBeGreaterThan(start);
+    expect(source.slice(start, end)).toContain('windowsHide: true');
+  });
 
   effectIt.effect('contains repeated fatal generation-child crashes as a typed failure', () => {
     const fatalWorker = fatalLocalModelWorkerHarness();
