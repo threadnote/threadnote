@@ -833,11 +833,19 @@ describe('isolated local model runtime', () => {
       fileURLToPath(new URL('../../src/effect/ai/isolated-local-model-runtime.ts', import.meta.url)),
       'utf8',
     );
-    const start = source.indexOf('function spawnBunWorker');
-    const end = source.indexOf('export function localModelWorkerSpawnOptions', start);
+    const start = Effect2.pipe(
+      source,
+      EffectString.indexOf('function spawnBunWorker'),
+      EffectOption.getOrElse(() => -1),
+    );
+    const end = Effect2.pipe(
+      source,
+      EffectString.indexOf('export function localModelWorkerSpawnOptions'),
+      EffectOption.getOrElse(() => -1),
+    );
     expect(start).toBeGreaterThanOrEqual(0);
     expect(end).toBeGreaterThan(start);
-    expect(source.slice(start, end)).toContain('windowsHide: true');
+    expect(Effect2.pipe(source, EffectString.slice(start, end))).toContain('windowsHide: true');
   });
 
   effectIt.effect('contains repeated fatal generation-child crashes as a typed failure', () => {
