@@ -14,8 +14,7 @@ import {provideTestLayer} from '../helpers/effect-layer.js';
 const MATH_PY = 'def add(a, b):\n    return a + b\n\n\ndef sub(a, b):\n    return a - b\n';
 const EDITED_MATH_PY = 'def add(a, b):\n    total = a + b\n    return total\n\n\ndef sub(a, b):\n    return a - b\n';
 const USE_PY = 'from math_ops import add\n\n\ndef total():\n    return add(1, 2)\n';
-const testFile = (name: string) =>
-  `from math_ops import add\n\n\ndef test_${name}():\n    assert add(1, 2) == 3\n`;
+const testFile = (name: string) => `from math_ops import add\n\n\ndef test_${name}():\n    assert add(1, 2) == 3\n`;
 
 const report = (read: PrefinishRead): PrefinishReport => {
   if ('unavailable' in read) throw new Error(read.unavailable);
