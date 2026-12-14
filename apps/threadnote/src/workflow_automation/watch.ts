@@ -117,6 +117,9 @@ const load = Effect.fn('workflowWatch.load')(function* (config: RuntimeConfig, w
   return stored;
 });
 
+/** Standalone PR watch IDs start with this prefix; every other watch belongs to a workflow. */
+export const standaloneNativeWatchIdPrefix = 'standalone-pr-';
+
 const health = Effect.fn('workflowWatch.health')(function* (
   stored: Effect.Success<ReturnType<typeof load>>,
   now: number,
@@ -128,14 +131,19 @@ const health = Effect.fn('workflowWatch.health')(function* (
   const outbox = envelope.notification?.outbox;
   const receipt = outbox?.receipt ?? null;
   const ambiguous = outbox?.status === 'sending' && !alive;
-  const sessionWakeUnconfirmed =
-    isNativeWatchSessionWakeup(envelope.notification?.target) &&
-    (ambiguous || (outbox?.status === 'failed' && outbox.error === 'host-delivery-ambiguous')) &&
-    (envelope.stopRequested || envelope.state.prState !== 'open');
   const codexChildRefused =
     envelope.notification?.target.host === 'codex' &&
     outbox?.status === 'failed' &&
     outbox.error === 'host-command-failed';
+  const deliveryError = codexChildRefused
+    ? 'host-codex-spawned-subagent'
+    : ambiguous
+      ? 'host-delivery-ambiguous'
+      : (outbox?.error ?? null);
+  const sessionWakeUnconfirmed =
+    isNativeWatchSessionWakeup(envelope.notification?.target) &&
+    deliveryError === 'host-delivery-ambiguous' &&
+    (envelope.stopRequested || envelope.state.prState !== 'open');
   const sourceErrors = Array.flatMap(envelope.state.sources, source =>
     source.error ? [{source: source.source, ...source.error}] : [],
   );
@@ -170,7 +178,9 @@ const health = Effect.fn('workflowWatch.health')(function* (
       leaseMaintainedAt: envelope.notification ? (consumer?.lastSeenAt ?? null) : null,
     },
     monitoring:
-      alive && consumerLive
+      alive && envelope.stopRequested
+        ? 'stopping'
+        : alive && consumerLive
         ? envelope.notification
           ? 'collector-and-event-subscription-recorded'
           : 'collector-and-consumer-recorded'
@@ -185,11 +195,7 @@ const health = Effect.fn('workflowWatch.health')(function* (
           consumedThrough: outbox?.consumedThrough ?? null,
           attempts: outbox?.attempts ?? 0,
           nextAttemptAt: outbox?.nextAttemptAt ?? null,
-          error: codexChildRefused
-            ? 'host-codex-spawned-subagent'
-            : ambiguous
-              ? 'host-delivery-ambiguous'
-              : (outbox?.error ?? null),
+          error: deliveryError,
           ...(codexChildRefused
             ? {
                 guidance:
@@ -197,11 +203,9 @@ const health = Effect.fn('workflowWatch.health')(function* (
               }
             : sessionWakeUnconfirmed
               ? {
-                  guidance: !EffectString.startsWith('standalone-pr-')(envelope.state.watchId)
-                    ? 'The last session wake did not confirm. Call workflow_task_finish; it carries unacknowledged events into closeout.'
-                    : envelope.stopRequested
-                      ? 'The last session wake did not confirm. Handle the pending events through inspect, relay and ack.'
-                      : 'The last session wake did not confirm. Renew with recoverWakeup to wake the session again.',
+                  guidance: EffectString.startsWith(standaloneNativeWatchIdPrefix)(envelope.state.watchId)
+                    ? 'The last session wake did not confirm. Handle the pending events through inspect, relay and ack.'
+                    : 'The last session wake did not confirm. Call workflow_task_finish; it carries unacknowledged events into closeout.',
                 }
               : {}),
           notifiedThrough: envelope.notification.notifiedThrough,
@@ -574,7 +578,6 @@ export const runNativeWatchCollector = Effect.fn('workflowWatch.collector')(func
             yield* notifier.tick();
             if (before.envelope.stopRequested) {
               yield* finish('stopped', 'stop-requested', 'watcher_stopped');
-              // Drain lets an owned session wake end within its stop grace bound instead of interrupting it here.
               yield* drain();
               return;
             }
@@ -957,7 +960,12 @@ const runNativeWatchCommand = Effect.fn('workflowWatch.run')(function* (
         const collector = envelope.collector;
         if (collector && (yield* nativeWatchCollectorAlive(collector))) {
           if (request.command !== 'renew' && !(unrecorded && !envelope.stopRequested))
-            return yield* fail('collector-busy', 'This watch already has a live collector; use its existing relay.');
+            return yield* fail(
+              'collector-busy',
+              envelope.stopRequested
+                ? 'The stopped collector is finishing its last session wake; retry after it exits, within 10 minutes.'
+                : 'This watch already has a live collector; use its existing relay.',
+            );
           const stored = yield* writeNativeWatch(config, {...envelope, state}, existing!.revision);
           yield* releaseDroppedClaim(existing?.envelope, stored.envelope);
           return {stored, token: null};

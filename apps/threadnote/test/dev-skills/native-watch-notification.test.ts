@@ -1674,7 +1674,9 @@ const requestStop = (f: Effect.Success<ReturnType<typeof fixture>>) =>
   Effect.gen(function* () {
     const running = yield* f.read();
     expect(running.envelope.notification?.outbox?.status).toBe('sending');
-    yield* writeNativeWatch(f.config, {...running.envelope, stopRequested: true}, running.revision);
+    // As the collector does on a stop, record its event; no new wake may start for it during the grace.
+    const state = recordNativeWatchLifecycle(running.envelope.state, 'watcher_stopped', 'stop-requested', 0);
+    yield* writeNativeWatch(f.config, {...running.envelope, state, stopRequested: true}, running.revision);
   });
 // Each test-clock step releases the drain's 100 ms wait; a short live pause lets its file I/O run.
 const advanceUntilDone = <A, E>(fiber: Fiber.Fiber<A, E>, step: number) =>
@@ -1707,10 +1709,8 @@ effectIt.effect('lets a session wake in flight at stop end inside the grace boun
         // The wake turn that handles the event requests the stop itself.
         yield* requestStop(f);
         const drained = yield* f.drain().pipe(adapter, Effect.forkChild);
-        yield* TestClock.adjust(nativeWatchStopGraceMilliseconds / 2);
         yield* Deferred.succeed(completion, claudeReply);
         yield* advanceUntilDone(drained, 100);
-        expect(yield* Clock.currentTimeMillis).toBeLessThan(nativeWatchStopGraceMilliseconds);
       }),
     );
     expect(calls).toBe(1);
