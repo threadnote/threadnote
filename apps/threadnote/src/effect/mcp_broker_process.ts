@@ -1,7 +1,14 @@
-import {Cause, Effect, Logger, Queue, Schema} from 'effect';
+import {Cause, Effect, Fiber, Logger, Queue, Schema} from 'effect';
 import {succeedUndefined} from '@threadnote/platform/optional';
 import {activeInstalledRelease} from '../installations.js';
-import {McpBrokerError, runMcpBroker, type McpBrokerChild, type McpBrokerFailureEvent} from '../mcp/broker.js';
+import {
+  McpBrokerError,
+  runMcpBroker,
+  type McpBrokerChild,
+  type McpBrokerFailureEvent,
+  type McpBrokerUnansweredRequest,
+} from '../mcp/broker.js';
+import {appendMcpBrokerUnansweredRequests} from './production_log.js';
 import {
   makeCodeGraphDiagramResources,
   MCP_DIAGRAM_OWNER_DIRECTORY_ENV,
@@ -26,6 +33,7 @@ import {
 } from '../process/diagnostics.js';
 
 const AUTO_UPDATE_CHECK_INTERVAL_MILLISECONDS = 15 * 60 * 1_000;
+const UNANSWERED_REQUEST_DRAIN_TIMEOUT = '3 seconds';
 
 interface ActiveReleaseRequest {
   readonly kind: 'release';
@@ -41,13 +49,23 @@ interface BrokerResourceRequest {
 }
 
 /** Runtime boundary for the stable MCP broker's stdio and child process. */
-const mcpBrokerProgram = Effect.gen(function* () {
+const mcpBrokerProgram = Effect.fnUntraced(function* (home: string) {
   const system = yield* SystemInfo;
   const diagrams = yield* makeCodeGraphDiagramResources('broker');
   const agentSession = yield* Effect.sync(() =>
     takePreparedAgentSessionEnvironment(system.environment(), 'mcp-broker-runtime'),
   ).pipe(Effect.catchCause(() => succeedUndefined));
   const brokerFailureEvents = yield* Queue.dropping<McpBrokerFailureEvent>(64);
+  const unansweredRequests = yield* Queue.dropping<McpBrokerUnansweredRequest, Cause.Done>(64);
+  // Each pass writes every queued report in one append; the loop ends once the
+  // queue is ended and drained.
+  const unansweredWriter = yield* Effect.forkScoped(
+    Effect.forever(
+      Queue.takeAll(unansweredRequests).pipe(
+        Effect.flatMap(events => appendMcpBrokerUnansweredRequests(home, events).pipe(Effect.ignoreCause)),
+      ),
+    ).pipe(Effect.ignore),
+  );
   const clientInfoEvents = yield* Queue.dropping<ThreadnoteProcessClientInfo>(1);
   yield* Effect.forkScoped(
     Effect.forever(Queue.take(clientInfoEvents).pipe(Effect.flatMap(setThreadnoteProcessClientInfo))),
@@ -98,6 +116,9 @@ const mcpBrokerProgram = Effect.gen(function* () {
         onFailure: event => {
           Queue.offerUnsafe(brokerFailureEvents, event);
         },
+        onUnansweredRequest: event => {
+          Queue.offerUnsafe(unansweredRequests, event);
+        },
         readActiveRelease: () => {
           const {promise, reject, resolve} = Promise.withResolvers<StandaloneActiveRelease | undefined>();
           if (!Queue.offerUnsafe(brokerRequests, {kind: 'release', reject, resolve})) {
@@ -117,19 +138,27 @@ const mcpBrokerProgram = Effect.gen(function* () {
       Schema.is(McpBrokerError)(cause)
         ? cause
         : McpBrokerError.make({message: cause instanceof Error ? cause.message : String(cause)}),
-  });
+  }).pipe(
+    // A disconnect reports its pending requests just before the broker exits;
+    // end the queue and let the writer finish them before the scope closes.
+    Effect.ensuring(
+      Queue.end(unansweredRequests).pipe(
+        Effect.andThen(Fiber.join(unansweredWriter)),
+        Effect.timeout(UNANSWERED_REQUEST_DRAIN_TIMEOUT),
+        Effect.ignore,
+      ),
+    ),
+  );
 });
 
-export const mcpBrokerEffect = withAnonymousTelemetry(
-  {component: 'mcp', operation: 'mcp-broker'},
-  mcpBrokerProgram,
-).pipe(
-  // The broker's stdout is the client's JSON-RPC transport. Keep Effect logs
-  // on stderr so future diagnostics can never interleave with protocol output
-  // (the broker already drops non-JSON child lines, but its own logs bypass
-  // that guard).
-  Effect.provideService(Logger.LogToStderr, true),
-);
+export const mcpBrokerEffect = (home: string) =>
+  withAnonymousTelemetry({component: 'mcp', operation: 'mcp-broker'}, mcpBrokerProgram(home)).pipe(
+    // The broker's stdout is the client's JSON-RPC transport. Keep Effect logs
+    // on stderr so future diagnostics can never interleave with protocol output
+    // (the broker already drops non-JSON child lines, but its own logs bypass
+    // that guard).
+    Effect.provideService(Logger.LogToStderr, true),
+  );
 
 /** @internal Emits one closed, privacy-safe broker recovery observation. */
 export function emitMcpBrokerFailureEvent(event: McpBrokerFailureEvent): Effect.Effect<void> {

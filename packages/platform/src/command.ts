@@ -3,7 +3,7 @@ import {Cause, Context, Deferred, Effect, Exit, Layer, Option, Queue, Schema, Sc
 import * as ChildProcess from 'effect/process/ChildProcess';
 import * as CommandLine from 'effect/process/CommandLine';
 import {ChildProcessSpawner} from 'effect/process/ChildProcessSpawner';
-import {redactSensitiveText} from '@threadnote/platform/scrubber';
+import {redactCredentialText, redactSensitiveText} from '@threadnote/platform/scrubber';
 import {ChildEnvironmentPolicy, type ChildEnvironmentPolicyShape} from './child-environment-policy.js';
 import {SystemInfo, type SystemInfoShape} from './system.js';
 import * as EffectString from 'effect/String';
@@ -1073,9 +1073,14 @@ export function commandEnvironment(
     : {...gitEnvironment, GIT_INDEX_FILE: trustedGitIndexFile, GIT_OPTIONAL_LOCKS: '1'};
 }
 
+/**
+ * A command the user can copy and run in their own terminal: credentials are redacted, local paths stay. Git path
+ * options keep their role placeholders. Text that can leave the machine (issue reports, diagnostics) applies
+ * `redactSensitiveText` as well.
+ */
 export function formatShellCommand(executable: string, args: readonly string[]): string {
   const values = isGitExecutable(executable) ? formatGitCommandValues(executable, args) : [executable, ...args];
-  return redactSensitiveText(EffectArray.join(EffectArray.map(values, shellQuote), ' '));
+  return redactCredentialText(EffectArray.join(EffectArray.map(values, shellQuote), ' '));
 }
 
 /** Reading-only diagnostics; executable setup and login snippets use formatShellCommand. */

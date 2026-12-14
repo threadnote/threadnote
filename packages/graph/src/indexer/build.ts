@@ -25,6 +25,7 @@ import {
   assessReusableCleanBaseCompatibility,
   createCachedCodeGraphFactsAttributor,
   currentSnapshotReusableBaseReceipt,
+  cleanFullMaterializationDiagnostic,
   overlayFallbackDescription,
   reusableBaseFileSetFingerprint,
   reusableBaseComponentRankingJson,
@@ -89,6 +90,7 @@ import {
   attemptCommittedDirtyRootAlias,
   prepareReadyAnalysisSummary,
   reuseReadySnapshot,
+  reclaimDetachedSnapshotsBeforeColdBuild,
   retiredSnapshotCleanupReporter,
   withCodeGraphProcessLock,
   writerSessionOptions,
@@ -106,6 +108,7 @@ import type {
   ReusableCleanSnapshotAttempt,
 } from './types.js';
 import {preferredIncrementalBaseCommitGroups} from '../incremental/base_selection.js';
+import {CurrentCodeGraphIncrementalLimits} from '../incremental/limits.js';
 import type {CodeGraphInventory} from '../inventory.js';
 import {committedCodeGraphInventory} from '../inventory/scope.js';
 import {codeGraphScopedBaseReusable} from '../scope/applicability.js';
@@ -266,6 +269,7 @@ export const buildOwnedCleanSnapshot = Effect.fn('codeGraph.buildOwnedCleanSnaps
         input.force && input.sourceVerification === undefined
           ? yield* input.store.resumableForcedBuild(input.layout.databasePath, input.logicalSnapshotId)
           : undefined;
+      if (resumed === undefined) yield* reclaimDetachedSnapshotsBeforeColdBuild(input);
       const building: CodeGraphSnapshot = resumed ?? {
         commit: input.identity.headCommit,
         dirty: false,
@@ -1915,6 +1919,7 @@ const buildAndActivateInternal = Effect.fn('codeGraph.buildAndActivate')(functio
           input.committedBase.foldForward.priorDeltaPaths,
           incrementalAssessment.files,
           incrementalAssessment.deletedPaths,
+          yield* CurrentCodeGraphIncrementalLimits,
         )
       : undefined;
   if (input.activatePointer) {
@@ -1934,7 +1939,9 @@ const buildAndActivateInternal = Effect.fn('codeGraph.buildAndActivate')(functio
           ]
         : incrementalApplied
           ? [`Clean snapshot reused persisted base for ${materializedFiles.toLocaleString()} modified file(s).`]
-          : []),
+          : fallbackReason === undefined
+            ? []
+            : [cleanFullMaterializationDiagnostic(fallbackReason, fallbackBoundary)]),
       ...(materializedShardFilesReused > 0
         ? [`Reused content-addressed materialized shards for ${materializedShardFilesReused.toLocaleString()} file(s).`]
         : []),

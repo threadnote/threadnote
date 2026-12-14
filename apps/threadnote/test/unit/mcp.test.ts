@@ -28,6 +28,7 @@ import {describeCodexMcpConfiguration} from '../../src/mcp/install.js';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import {activateStandaloneRelease} from '@threadnote/threadnote/installations';
 import {CommandExecutor, formatShellCommand, shellQuote} from '@threadnote/platform/command';
+import {redactSensitiveText} from '@threadnote/platform/scrubber';
 import {SystemInfo} from '@threadnote/platform/system';
 import {repairRegisteredMcpClients, runUninstall} from '@threadnote/threadnote/lifecycle';
 import {
@@ -35,8 +36,10 @@ import {
   mcpConfigurationChecks,
   resolveMcpClients,
   runMcpInstall,
+  runVerifiedMcpInstall,
+  verifyMcpLauncherForInstall,
 } from '@threadnote/threadnote/mcp/index';
-import {mcpToolCapabilities, parseMcpToolset} from '@threadnote/threadnote/mcp/toolset';
+import {mcpToolCapabilities, parseMcpToolset, resolveAgentInstallToolset} from '@threadnote/threadnote/mcp/toolset';
 import {runOmpHooksInstall} from '@threadnote/threadnote/omp_hooks';
 import {
   writeAgentIntegrationRegistry,
@@ -70,7 +73,7 @@ const fixtureRuntime = Effect.gen(function* () {
   return runtime(path.join(root, 'home'));
 });
 
-function dryRunOutput(toolset?: 'core' | 'full') {
+function dryRunOutput(toolset?: 'coding' | 'core' | 'full') {
   return Effect.gen(function* () {
     const config = yield* fixtureRuntime;
     return (yield* captureConsole(runMcpInstall(config, 'codex', {toolset}))).output;
@@ -115,9 +118,10 @@ afterEach(async () => {
 });
 
 describe('MCP toolsets', () => {
-  effectIt.effect('installs the core stdio toolset by default', () =>
+  effectIt.effect('installs the coding stdio toolset by default and core on request', () =>
     Effect.gen(function* () {
-      expect(yield* dryRunOutput()).toContain('THREADNOTE_MCP_TOOLSET=core');
+      expect(yield* dryRunOutput()).toContain('THREADNOTE_MCP_TOOLSET=coding');
+      expect(yield* dryRunOutput('core')).toContain('THREADNOTE_MCP_TOOLSET=core');
     }),
   );
 
@@ -218,15 +222,25 @@ describe('MCP toolsets', () => {
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
+  it('resolves an install toolset from the explicit choice, the recorded receipt, and the workflow-skill request', () => {
+    expect(resolveAgentInstallToolset(undefined, undefined, false)).toBe('coding');
+    expect(resolveAgentInstallToolset(undefined, undefined, true)).toBe('core');
+    expect(resolveAgentInstallToolset(undefined, 'full', true)).toBe('full');
+    expect(resolveAgentInstallToolset(undefined, 'core', false)).toBe('core');
+    expect(resolveAgentInstallToolset(undefined, 'cursor-cloud-personal', false)).toBe('coding');
+    expect(resolveAgentInstallToolset('coding', 'core', true)).toBe('coding');
+  });
+
   it('rejects unsupported toolsets', () => {
     expect(() => parseMcpToolset('minimal')).toThrow(
-      'Invalid MCP toolset: minimal. Expected core, cursor-cloud-personal, cursor-cloud-local, cursor-cloud, cursor-cloud-git-beta, or full.',
+      'Invalid MCP toolset: minimal. Expected coding, core, cursor-cloud-personal, cursor-cloud-local, cursor-cloud, cursor-cloud-git-beta, or full.',
     );
   });
 
   it('gives Personal Cursor Cloud shared writes without graph, review, publishing, maintenance, or worksets', () => {
     for (const toolset of ['cursor-cloud-personal', 'cursor-cloud', 'cursor-cloud-git-beta'] as const) {
       expect(mcpToolCapabilities(parseMcpToolset(toolset)), toolset).toEqual({
+        extendedTools: true,
         contextBrief: false,
         graphLocal: false,
         graphWorkset: false,
@@ -242,6 +256,7 @@ describe('MCP toolsets', () => {
 
   it('keeps the Cursor Cloud local toolset graph-only', () => {
     expect(mcpToolCapabilities(parseMcpToolset('cursor-cloud-local'))).toEqual({
+      extendedTools: true,
       contextBrief: false,
       graphLocal: true,
       graphWorkset: false,
@@ -255,8 +270,14 @@ describe('MCP toolsets', () => {
   });
 
   it('gives local personal toolsets the lifecycle surface while retaining maintenance for full', () => {
-    expect(mcpToolCapabilities(parseMcpToolset('core'))).toMatchObject({lifecycle: true, maintenance: false});
-    expect(mcpToolCapabilities(parseMcpToolset('full'))).toMatchObject({lifecycle: true, maintenance: true});
+    expect(mcpToolCapabilities(parseMcpToolset('core'))).toMatchObject({
+      lifecycle: true,
+      maintenance: false,
+    });
+    expect(mcpToolCapabilities(parseMcpToolset('full'))).toMatchObject({
+      lifecycle: true,
+      maintenance: true,
+    });
   });
 
   effectIt.effect('launches the Windows MCP cmd adapter through ComSpec', () =>
@@ -279,6 +300,52 @@ describe('MCP toolsets', () => {
       expect(command[3]).toMatch(/C:\\Threadnote\\bin[\\/]threadnote-mcp-server\.cmd$/);
       expect(command[3]).not.toContain('"');
     }),
+  );
+});
+
+describe('mcp-install launcher verification', () => {
+  effectIt.effect.skipIf(process.platform === 'win32')(
+    'refuses an applied install under a HOME without the MCP launcher and accepts a working launcher',
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const baseSystem = yield* SystemInfo;
+          const home = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-mcp-launcher-'}));
+          const {THREADNOTE_BIN_DIR: _binDirectory, ...environment} = baseSystem.environment();
+          const testSystem = SystemInfo.of({
+            ...baseSystem,
+            environment: () => ({...environment, HOME: home}),
+            homeDirectory: home,
+            platform: 'linux',
+          });
+          const launcher = path.join(home, '.local', 'bin', 'threadnote-mcp-server');
+          const verify = (apply: boolean) =>
+            verifyMcpLauncherForInstall('claude', {apply}).pipe(Effect.provideService(SystemInfo, testSystem));
+
+          const missing = yield* Effect.flip(verify(true));
+          expect(missing.message).toContain(`${launcher} does not exist`);
+          expect(missing.message).toContain('THREADNOTE_BIN_DIR');
+          expect(missing.message).toContain('No agent config was changed');
+          yield* verify(false);
+          const command = yield* Effect.flip(
+            runVerifiedMcpInstall(runtime(path.join(home, '.threadnote')), 'claude', {apply: true}).pipe(
+              Effect.provideService(SystemInfo, testSystem),
+            ),
+          );
+          expect(command).toMatchObject({message: expect.stringContaining(`${launcher} does not exist`)});
+
+          yield* fs.makeDirectory(path.dirname(launcher), {recursive: true});
+          yield* fs.writeFileString(launcher, '#!/bin/sh\nexit 1\n', {mode: 0o755});
+          expect((yield* Effect.flip(verify(true))).message).toContain(`${launcher} did not run (exit 1)`);
+          yield* fs.writeFileString(launcher, "#!/bin/sh\necho 'not the broker'\n", {mode: 0o755});
+          expect((yield* Effect.flip(verify(true))).message).toContain(`${launcher} did not run (exit 0)`);
+
+          yield* fs.writeFileString(launcher, "#!/bin/sh\nprintf 'Threadnote MCP stdio server\\n'\n", {mode: 0o755});
+          yield* verify(true);
+        }),
+      ).pipe(provideTestLayer(ApplicationLayer)),
   );
 });
 
@@ -319,7 +386,7 @@ describe('JSON MCP host configuration', () => {
                   userMetadata: {preserve: true},
                   env: {
                     THREADNOTE_USER: 'test-user',
-                    THREADNOTE_MCP_TOOLSET: 'core',
+                    THREADNOTE_MCP_TOOLSET: 'coding',
                     THREADNOTE_HOME: testRuntime.agentContextHome,
                     THREADNOTE_MCP_CLIENT: agent,
                     THREADNOTE_MCP_SURFACE: agent === 'cursor' ? 'cursor-desktop' : 'copilot-vscode',
@@ -347,7 +414,7 @@ describe('JSON MCP host configuration', () => {
           expect(yield* fs.readFileString(configPath), agent).toBe(original);
           const registry = yield* readAgentIntegrationRegistry(testRuntime);
           expect(registry?.hosts[agent]).toMatchObject({
-            mcp: {name: 'threadnote', repair: true, toolset: 'core'},
+            mcp: {name: 'threadnote', repair: true, toolset: 'coding'},
             status: 'current',
           });
           const skillRoot = path.join(user, agent === 'cursor' ? '.cursor' : '.copilot', 'skills');
@@ -400,7 +467,7 @@ describe('JSON MCP host configuration', () => {
                 THREADNOTE_AGENT_ID: 'threadnote',
                 THREADNOTE_HOME: testRuntime.agentContextHome,
                 THREADNOTE_MCP_CLIENT: 'omp',
-                THREADNOTE_MCP_TOOLSET: 'core',
+                THREADNOTE_MCP_TOOLSET: 'coding',
                 THREADNOTE_USER: 'test-user',
               },
               instructions: false,
@@ -411,7 +478,7 @@ describe('JSON MCP host configuration', () => {
 
         const registry = yield* readAgentIntegrationRegistry(testRuntime);
         expect(registry?.hosts.omp).toMatchObject({
-          mcp: {name: 'threadnote', repair: true, toolset: 'core'},
+          mcp: {name: 'threadnote', repair: true, toolset: 'coding'},
           status: 'current',
         });
         expect(
@@ -752,7 +819,7 @@ describe('JSON MCP host configuration', () => {
             threadnote: {
               args: [],
               command: broker,
-              env: {THREADNOTE_MCP_CLIENT: 'omp', THREADNOTE_MCP_TOOLSET: 'core'},
+              env: {THREADNOTE_MCP_CLIENT: 'omp', THREADNOTE_MCP_TOOLSET: 'coding'},
               type: 'stdio',
             },
           },
@@ -824,7 +891,7 @@ describe('JSON MCP host configuration', () => {
               threadnote: {
                 args: [],
                 command: broker,
-                env: {THREADNOTE_MCP_TOOLSET: 'core'},
+                env: {THREADNOTE_MCP_TOOLSET: 'coding'},
                 ...(agent === 'copilot' ? {type: 'stdio'} : {}),
               },
             },
@@ -1359,7 +1426,7 @@ describe('Codex receipt-owned release marker', () => {
             `${dotted}.env.THREADNOTE_USER = 'test-user'`,
             `${dotted}.env.THREADNOTE_MCP_CLIENT = 'codex'`,
             `${dotted}.env.THREADNOTE_MCP_SURFACE = 'codex-cli'`,
-            `${dotted}.env.THREADNOTE_MCP_TOOLSET = 'core'`,
+            `${dotted}.env.THREADNOTE_MCP_TOOLSET = 'coding'`,
             '',
           ],
           '\n',
@@ -1457,7 +1524,8 @@ describe('Codex receipt-owned release marker', () => {
         });
 
         yield* fs.remove(target);
-        const formattedHome = formatShellCommand(hostRoot, []);
+        // The doctor instruction can reach issue reports, so it hides a local path as production does.
+        const formattedHome = redactSensitiveText(formatShellCommand(hostRoot, []));
         const expectedHome = formattedHome === shellQuote(hostRoot) ? formattedHome : 'the recorded Codex home';
         const instruction = `Set CODEX_HOME to ${expectedHome}, then run \`threadnote mcp-install codex --apply --name threadnote\``;
         const missing = yield* inFixture(mcpConfigurationChecks(config));
@@ -1610,7 +1678,7 @@ describe('MCP agent executable resolution', () => {
         THREADNOTE_HOME: testRuntime.agentContextHome,
         THREADNOTE_MCP_CLIENT: agent,
         THREADNOTE_MCP_SURFACE: 'claude-code',
-        THREADNOTE_MCP_TOOLSET: 'core',
+        THREADNOTE_MCP_TOOLSET: 'coding',
         THREADNOTE_USER: 'test-user',
       };
 
@@ -1644,11 +1712,13 @@ describe('MCP agent executable resolution', () => {
       expect(calls, agent).not.toContain('mcp add');
       const registry = await runEffect(readAgentIntegrationRegistry(testRuntime));
       expect(registry?.hosts[agent]).toMatchObject({
-        mcp: {name: 'threadnote', repair: true, toolset: 'core'},
+        mcp: {name: 'threadnote', repair: true, toolset: 'coding'},
         status: 'current',
       });
       const instructionPath = join(userHome, '.claude/CLAUDE.md');
-      expect(await readFile(instructionPath, 'utf8'), agent).toContain('Route non-trivial work by situation');
+      expect(await readFile(instructionPath, 'utf8'), agent).toContain(
+        'Start every reported problem or change request',
+      );
       await rm(callsPath, {force: true});
     }
   });
@@ -1668,7 +1738,7 @@ describe('MCP agent executable resolution', () => {
       THREADNOTE_ACCOUNT: 'local',
       THREADNOTE_AGENT_ID: 'threadnote',
       THREADNOTE_HOME: testRuntime.agentContextHome,
-      THREADNOTE_MCP_TOOLSET: 'core',
+      THREADNOTE_MCP_TOOLSET: 'coding',
       THREADNOTE_USER: 'test-user',
     };
 

@@ -1,3 +1,4 @@
+import {runCommandEffect} from '@threadnote/platform/command';
 import {Effect, Array as EffectArray, String as EffectString} from 'effect';
 
 import {it as effectIt} from '@effect/vitest';
@@ -101,6 +102,15 @@ describe('native cycle lifecycle', () => {
       expect(failure).toMatchObject({code: 'branch-drift'});
       expect(failure.message).toContain('moved-elsewhere');
       expect(failure.message).toContain('feature/one');
+    }).pipe(run),
+  );
+
+  effectIt.effect('admission from a detached checkout names the declared phase branch to switch to', () =>
+    Effect.gen(function* () {
+      const failure = yield* fixture(['one'], 'local', false, false, true, undefined, repo =>
+        runCommandEffect('git', ['-C', repo, 'checkout', '--quiet', '--detach']).pipe(Effect.asVoid),
+      ).pipe(Effect.flip);
+      expect(failure).toMatchObject({code: 'branch-drift', message: expect.stringContaining('git switch feature/one')});
     }).pipe(run),
   );
   effectIt.effect(

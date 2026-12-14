@@ -5,10 +5,10 @@ import {compareCodeUnits} from '../ordering.js';
 import {configureConnection} from './session.js';
 import type {CodeGraphSqlQueryStatement} from './visualization_sql.js';
 import type {CodeGraphInventoryFile} from '../types.js';
+import {CODE_GRAPH_INCREMENTAL_BASE_LIMITS, CurrentCodeGraphIncrementalLimits} from '../incremental/limits.js';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
 
-export const SNAPSHOT_PROJECT_CLOSURE_MAX_FILES = 128;
 const SNAPSHOT_PROJECT_CLOSURE_MAX_PREFIXES = 256;
 
 /**
@@ -46,10 +46,11 @@ export function boundedSnapshotProjectPrefixes(prefixes: readonly string[]): rea
 export function codeGraphSnapshotProjectClosureStatement(
   snapshotId: string,
   roots: readonly string[],
+  maxFiles: number = CODE_GRAPH_INCREMENTAL_BASE_LIMITS.closureFiles,
 ): CodeGraphSqlQueryStatement {
   const ranges = EffectArray.flatMap(roots, root => [`${root}/`, `${root}0`]);
   return {
-    parameters: [...ranges, snapshotId, SNAPSHOT_PROJECT_CLOSURE_MAX_FILES + 1],
+    parameters: [...ranges, snapshotId, maxFiles + 1],
     text: `WITH requested(lower, upper) AS (
         VALUES ${EffectArray.join(
           EffectArray.map(roots, () => '(?, ?)'),
@@ -78,9 +79,10 @@ export const selectSnapshotProjectClosureFiles = Effect.fn('codeGraph.selectSnap
 ) {
   const roots = boundedSnapshotProjectPrefixes(prefixes);
   if (roots === undefined) return undefined;
+  const maxFiles = (yield* CurrentCodeGraphIncrementalLimits).closureFiles;
   const sql = yield* SqlClient.SqlClient;
   yield* configureConnection(sql);
-  const statement = codeGraphSnapshotProjectClosureStatement(snapshotId, roots);
+  const statement = codeGraphSnapshotProjectClosureStatement(snapshotId, roots, maxFiles);
   const rows = yield* sql.unsafe<{
     readonly content_hash: string;
     readonly language: string;
@@ -89,11 +91,7 @@ export const selectSnapshotProjectClosureFiles = Effect.fn('codeGraph.selectSnap
     readonly size: number;
     readonly source: string;
   }>(statement.text, statement.parameters);
-  if (
-    rows.length === 0 ||
-    rows.length > SNAPSHOT_PROJECT_CLOSURE_MAX_FILES ||
-    EffectArray.some(rows, row => row.source !== 'commit')
-  ) {
+  if (rows.length === 0 || rows.length > maxFiles || EffectArray.some(rows, row => row.source !== 'commit')) {
     return undefined;
   }
   const filesByPath = new Map(EffectArray.map(rows, row => [row.path, row]));

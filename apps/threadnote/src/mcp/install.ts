@@ -23,7 +23,7 @@ import {runCommandEffect} from '@threadnote/platform/command';
 import {maybeRunEffect} from '../effect/command-presentation.js';
 import {SystemInfo} from '@threadnote/platform/system';
 import {relocateManagedOmpHook} from '../omp_hooks.js';
-import {DEFAULT_MCP_TOOLSET, MCP_TOOLSET_ENV, type McpToolset} from './toolset.js';
+import {MCP_TOOLSET_ENV, resolveAgentInstallToolset, type McpToolset} from './toolset.js';
 import {runCodexOrgMcpInstall} from './codex_org_attach.js';
 import {
   codexApplyArguments,
@@ -64,6 +64,7 @@ import {
   removePathIfExists,
   shellQuote,
 } from '../utils.js';
+import {redactSensitiveText} from '@threadnote/platform/scrubber';
 import {expandPath, getInvocationCwd} from '@threadnote/platform/paths';
 import {withSetupMutationLock} from '../setup/lock.js';
 import * as EffectRecord from 'effect/Record';
@@ -148,11 +149,61 @@ export function runMcpInstall(
     return yield* composeWorkflowSetup(
       config,
       workflowSelector,
-      {apply: options.apply === true, noDevSkills: options.noDevSkills, key: `mcp:${agent}`},
+      {
+        apply: options.apply === true,
+        devSkills: options.devSkills,
+        noDevSkills: options.noDevSkills,
+        key: `mcp:${agent}`,
+      },
       () => operation,
     );
   });
 }
+
+/**
+ * Refuses an applied stdio MCP install whose managed launcher cannot start, for example under a fresh HOME.
+ * The launcher must run its help and exit 0; organization attach and dry runs write no stdio launcher command.
+ */
+export const verifyMcpLauncherForInstall = Effect.fn('mcp.verifyLauncherForInstall')(function* (
+  agent: AgentClient,
+  options: McpInstallOptions,
+) {
+  if (options.apply !== true) return;
+  // Invalid attach options also skip the check: runMcpInstall reports the specific attach error.
+  const attach = yield* Effect.try(() => resolveComposerAttach(options)).pipe(Effect.orElseSucceed(() => true));
+  if (attach) return;
+  const command = yield* mcpAdapterCommand();
+  const launcher = command.at(-1)!;
+  const outcome = yield* runCommandEffect(command[0], [...command.slice(1), '--help'], {
+    allowFailure: true,
+    maxOutputBytes: 64 * 1024,
+    timeoutMs: 60_000,
+  }).pipe(
+    Effect.map(result =>
+      result.exitCode === 0 && Effect2.pipe(result.stdout, EffectString.includes('Threadnote MCP stdio server'))
+        ? undefined
+        : `exit ${result.exitCode}${Effect2.pipe(result.stderr, EffectString.trim) ? `: ${Effect2.pipe(result.stderr, EffectString.trim, EffectString.split('\n'))[0]}` : ''}`,
+    ),
+    Effect.catch(error =>
+      Effect.succeed(error._tag === 'CommandTimedOut' ? 'timed out after 60 s' : 'could not start'),
+    ),
+    // The spawn can also die (for example ENOEXEC for a file that is not a valid executable).
+    Effect.catchDefect(() => Effect.succeed('could not start')),
+  );
+  if (outcome === undefined) return;
+  const fs = yield* FileSystem.FileSystem;
+  const exists = yield* fs.exists(launcher).pipe(Effect.orElseSucceed(() => false));
+  return yield* McpOperationError.make({
+    message:
+      `The MCP launcher ${launcher} ${exists ? `did not run (${outcome})` : 'does not exist'}, so the ${agent} MCP server could not start. ` +
+      'No agent config was changed. Set THREADNOTE_BIN_DIR to the directory that holds the installed threadnote-mcp-server launcher, ' +
+      'or run `threadnote repair` to create the launchers for the active release. Then retry the install.',
+  });
+});
+
+/** The public `mcp-install` command: verify the launcher, then install. */
+export const runVerifiedMcpInstall = (config: RuntimeConfig, agent: AgentClient, options: McpInstallOptions) =>
+  Effect.andThen(verifyMcpLauncherForInstall(agent, options), runMcpInstall(config, agent, options));
 
 const runMcpInstallInTransaction = Effect.fn('mcp.runInstallInTransaction')(function* (
   config: RuntimeConfig,
@@ -162,7 +213,12 @@ const runMcpInstallInTransaction = Effect.fn('mcp.runInstallInTransaction')(func
 ) {
   const name = options.name ?? THREADNOTE_MCP_NAME;
   const apply = options.apply === true;
-  const toolset = options.toolset ?? DEFAULT_MCP_TOOLSET;
+  // A reinstall keeps the toolset its receipt records; only a new install takes the slim default.
+  const toolset = resolveAgentInstallToolset(
+    options.toolset,
+    (yield* readAgentIntegrationRegistry(config))?.hosts[agent]?.mcp.toolset,
+    options.devSkills,
+  );
   const attach = yield* Effect.try({
     try: () => resolveComposerAttach(options),
     catch: cause =>
@@ -454,10 +510,11 @@ function codexSetupInstruction(
   const command = formatShellCommand('threadnote', codexApplyArguments(name, options));
   let home = 'the intended Codex home';
   if (destination?.path) {
-    const formatted = formatShellCommand(destination.path, []);
+    const formatted = redactSensitiveText(formatShellCommand(destination.path, []));
     home = formatted === shellQuote(destination.path) ? formatted : `the ${destination.kind} Codex home`;
   }
-  return `Set CODEX_HOME to ${home}, then run \`${command}\``;
+  // Doctor checks carry this text into issue reports, so it keeps local paths hidden.
+  return redactSensitiveText(`Set CODEX_HOME to ${home}, then run \`${command}\``);
 }
 
 const codexConfigurationCheck = Effect.fn('mcp.codexConfigurationCheck')(function* (

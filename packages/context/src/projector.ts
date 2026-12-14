@@ -11,6 +11,8 @@ import {
 import {
   CONTEXT_BRIEF_GRAPH_READ_INCOMPLETE_GAPS,
   CONTEXT_BRIEF_GRAPH_READY_SNAPSHOT_MISSING_GAP,
+  CONTEXT_BRIEF_GRAPH_WEAK_MATCH_GAP,
+  CONTEXT_BRIEF_OUTSIDE_PROJECT_GRAPH_GAP,
   CONTEXT_BRIEF_DEFAULT_ESTIMATED_TOKENS,
   CONTEXT_BRIEF_AGENT_VIEW_VERSION,
   CONTEXT_BRIEF_FOLLOW_UP_BUDGET_TOKENS,
@@ -252,7 +254,7 @@ function projectContextBriefCore(
     logical.mode === 'locate' &&
     EffectArray.some(requiredItems, item => item.lane === 'graph-card' || item.lane === 'graph-contract') &&
     logical.coverage.memory.codeAnchors === undefined &&
-    (logical.graph.sourceExcerpts?.length ?? 0) === 0;
+    (logical.sourceDetail !== true || (logical.graph.sourceExcerpts?.length ?? 0) === 0);
   const requiredKeys = new Set(EffectArray.map(requiredItems, projectionItemKey));
   const eligibleOptionalItems = EffectArray.filter(items, item => {
     const key = projectionItemKey(item);
@@ -266,7 +268,7 @@ function projectContextBriefCore(
           suppressOptionalAgentLocate
             ? EffectArray.filter(
                 eligibleOptionalItems,
-                item => item.lane === 'graph-card' || item.lane === 'lexical-hit',
+                item => item.lane === 'graph-card' || item.lane === 'source-excerpt' || item.lane === 'lexical-hit',
               )
             : eligibleOptionalItems,
           requiredItems,
@@ -790,10 +792,10 @@ function withoutLegacyCallerCwd(value: Record<string, unknown>): Record<string, 
 function validateAgentViewGraphCard(value: unknown, index: number): void {
   const label = `graph.cards[${index}]`;
   if (!Predicate.isObject(value)) throw invalid(`${label} must be an object`);
-  assertAgentViewKeys(value, ['kind', 'line', 'path', 'qualifiedName', 'reason', 'ref', 'repositoryKey'], label);
+  assertAgentViewKeys(value, ['kind', 'line', 'path', 'qualifiedName', 'ref', 'repositoryKey'], label);
   if (
     !EffectArray.every(
-      ['kind', 'path', 'qualifiedName', 'reason', 'ref', 'repositoryKey'],
+      ['kind', 'path', 'qualifiedName', 'ref', 'repositoryKey'],
       field => typeof value[field] === 'string',
     ) ||
     !nonNegativeInteger(value.line)
@@ -1370,6 +1372,7 @@ function projectionItems(
   // A missing project memory is also stated first: it tells the agent that no decisions exist, not that they were cut.
   // A graph read that stopped early is stated first too: the repository was not searched, so a retry can help.
   // A missing ready graph is stated first: the other graph gaps follow from it.
+  // A weak search is stated first: it tells the agent that the cards are only weak leads.
   const budgetGapRank = (gap: string, rank: number) =>
     isLeadingCoverageGap(gap) ? rank - logical.coverage.gaps.length : rank;
   const projected = [
@@ -1882,8 +1885,8 @@ function agentSemanticOptionalProjectionItems(
   });
 }
 function agentSemanticLaneLimit(lane: ProjectionLane): number {
-  // Change sites are the main answer of a task brief: up to four graph cards.
-  if (lane === 'graph-card') return 4;
+  // Change sites are the main answer of a task brief: up to four graph cards, each with its exact source span.
+  if (lane === 'graph-card' || lane === 'source-excerpt') return 4;
   if (lane === 'durable-decision' || lane === 'lexical-hit') return 2;
   return ['handoff', 'graph-contract', 'issue', 'follow-up', 'verified-procedure'].includes(lane) ? 1 : 0;
 }
@@ -1980,6 +1983,8 @@ function isLeadingCoverageGap(gap: string): boolean {
     EffectString.endsWith('-budget-exhausted')(gap) ||
     gap === CONTEXT_BRIEF_NO_PROJECT_MEMORY_GAP ||
     gap === CONTEXT_BRIEF_GRAPH_READY_SNAPSHOT_MISSING_GAP ||
+    gap === CONTEXT_BRIEF_GRAPH_WEAK_MATCH_GAP ||
+    gap === CONTEXT_BRIEF_OUTSIDE_PROJECT_GRAPH_GAP ||
     CONTEXT_BRIEF_GRAPH_READ_INCOMPLETE_GAPS.includes(gap)
   );
 }

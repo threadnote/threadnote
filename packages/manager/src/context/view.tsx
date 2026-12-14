@@ -1057,7 +1057,7 @@ function GraphEvidenceCard(props: {
       <code>
         {card.symbol.path}:{card.symbol.line}
       </code>
-      <p>{card.reason}</p>
+      {card.reason === undefined ? null : <p>{card.reason}</p>}
       <footer>
         <span>{card.repositoryKey}</span>
         <button

@@ -291,6 +291,7 @@
       "CodeGraphBuildStatusError",
       "CodeGraphCacheCapacityPlanChanged",
       "CodeGraphCommandError",
+      "CodeGraphCompactionSpaceError",
       "CodeGraphCrossRepositoryRuntimeError",
       "CodeGraphDeepDiagnosticsError",
       "CodeGraphDiskCapacityObservationError",

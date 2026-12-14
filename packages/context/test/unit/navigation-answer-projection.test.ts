@@ -515,9 +515,9 @@ describe('shared final navigation projection', () => {
     expect(result?.measurement.totalBytes).toBe(2 * Buffer.byteLength(JSON.stringify({receipt: 1, value: '🙂'})));
   });
   it.each([
-    ['brief', 'agent', 'e19ae0eec00146e8a39c26a49c62b22910dc78adb1dbf38570e882d42a9dcedc'],
+    ['brief', 'agent', '2a288c0e42d52e96e0c2ce81e02687e5a79ccfc1847749b4484dab39907515a6'],
     ['locate', 'dual', '148423fa4b5df54370b98695e98e2b677e86da7635f48a326ec886e857c526f2'],
-    ['trace', 'agent', '5d88f5a96c96c6f567c0c1bba46234f2e680f973de2ebcda99ad2ed23d2cde86'],
+    ['trace', 'agent', '3fb72f517d567251f689558731c0b10750184b962f7b2134bd8ba5c5103635d1'],
     ['resume', 'dual', '279e6579af3ab1797524d980798f602ff9200420c39fd7e009151c2f5d15d55e'],
   ] as const)(
     'preserves legacy %s/%s output bytes including Unicode and citation receipts',

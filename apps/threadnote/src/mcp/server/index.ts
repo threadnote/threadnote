@@ -1,6 +1,6 @@
 import {startAutomaticModelSetupScheduler} from '../../models/setup_lifecycle.js';
 import {Console, Effect, Logger, Schema} from 'effect';
-import {MCP_PROCESS_LIFECYCLE_PROBE_ENV} from '../../constants.js';
+import {MCP_PROCESS_LIFECYCLE_PROBE_ENV, THREADNOTE_MCP_SURFACE_ENV} from '../../constants.js';
 import {
   DEFAULT_MCP_TOOLSET,
   MCP_TOOLSET_ENV,
@@ -73,7 +73,7 @@ import {registerRecallFeedbackTool} from './recall_feedback.js';
 import {registerListTool} from './list.js';
 import {registerFinalizeCodeRefsTool, registerMemoryWriteStatusTool, registerStoreTool} from './store.js';
 import {registerSourceEvidenceTools} from './source_evidence.js';
-import {registerObsidianEvidenceTools} from './obsidian_evidence.js';
+import {registerObsidianEvidenceTools, registerReadSourceEvidenceTool} from './obsidian_evidence.js';
 import {
   registerCompactTool,
   runNativeAddResourceTool,
@@ -90,6 +90,7 @@ import {registerMaintenanceMetadataTools} from './maintenance_metadata.js';
 import {registerKnowledgeDeltaGitProposalTool, registerTopicMaintenanceGitProposalTool} from './git_proposal.js';
 import {registerProcedurePublicationTools} from './procedure.js';
 import {registerActivationProofTool} from './activation.js';
+import {hasPendingSecondSurfaceChallengeV1} from '../../activation/second/surface_store.js';
 import {registerWorkflowTaskTool} from './workflow.js';
 import {
   memoryScopeForwardsWrites,
@@ -139,11 +140,7 @@ export const mcpServerEffect = (brokerChild: boolean) =>
             ? {resolve: () => resolveCursorCloudMemoryScope(config, system.environment())}
             : undefined;
           setMcpStartupVersion(yield* currentPackageVersion().pipe(Effect.orElseSucceed(() => undefined)));
-          const instructions = memoryScope
-            ? 'Personal Cursor Cloud discovers registered writable Git memory shares for each operation. Optional team environment selectors restrict that set; no default share is chosen. Call recall_context with an absolute callerCwd; optionally pass team to narrow recall. Results are unread pointers, so read relevant threadnote:// URIs with read_context. With multiple shares, new durable remember_context writes require team; writes are committed and pushed only to that share. Memory tools reject URIs outside the effective share set.'
-            : toolset === CURSOR_CLOUD_LOCAL_MCP_TOOLSET
-              ? 'Cursor Cloud remote-hybrid mode uses this local server only for checkout-specific code graph evidence, diagnostics, and workload attestation. All historical memory reads and writes belong to the managed threadnote-memory HTTP server. Never fall back to local personal memory or a Git memory share.'
-              : 'Threadnote offers bounded context, graph, semantic, and memory tools. Choose the tool whose description matches the evidence gap; verify returned evidence in source. Writes stay private unless sharing is confirmed. Never auto-apply/share or store secrets, credentials, customer data, or raw logs.';
+          const instructions = mcpServerInstructions(toolset);
           const server = new EffectMcpServerAdapter(
             'threadnote-local-adapter',
             '0.2.0',
@@ -156,7 +153,11 @@ export const mcpServerEffect = (brokerChild: boolean) =>
             : undefined;
           if (diagramResources) registerCodeGraphDiagramResource(server, diagramResources);
           if (mcpToolCapabilities(toolset).memoryRead) registerResources(server, config, memoryScope);
-          registerTools(server, config, toolset, recallProgressTiming, memoryScope, diagramResources);
+          // The coding toolset offers the activation proof only while this surface has a pending challenge.
+          const activationProof =
+            mcpToolCapabilities(toolset).extendedTools ||
+            (yield* hasPendingSecondSurfaceChallengeV1(config, system.environment()[THREADNOTE_MCP_SURFACE_ENV]));
+          registerTools(server, config, toolset, recallProgressTiming, activationProof, memoryScope, diagramResources);
           // Packaged lifecycle coverage uses runtime diagnostics to create the real
           // crash-isolated child without requiring an installed or selected model.
           if (system.environment()[MCP_PROCESS_LIFECYCLE_PROBE_ENV] === '1') {
@@ -203,6 +204,15 @@ export const mcpServerEffect = (brokerChild: boolean) =>
       Effect.provideService(Logger.LogToStderr, true),
     ),
   );
+
+/** The MCP `initialize` instructions for one toolset; every host sends them to the model on each session. */
+export function mcpServerInstructions(toolset: McpToolset): string {
+  return isCursorCloudPersonalToolset(toolset)
+    ? 'Personal Cursor Cloud discovers registered writable Git memory shares for each operation. Optional team environment selectors restrict that set; no default share is chosen. Call recall_context with an absolute callerCwd; optionally pass team to narrow recall. Results are unread pointers, so read relevant threadnote:// URIs with read_context. With multiple shares, new durable remember_context writes require team; writes are committed and pushed only to that share. Memory tools reject URIs outside the effective share set.'
+    : toolset === CURSOR_CLOUD_LOCAL_MCP_TOOLSET
+      ? 'Cursor Cloud remote-hybrid mode uses this local server only for checkout-specific code graph evidence, diagnostics, and workload attestation. All historical memory reads and writes belong to the managed threadnote-memory HTTP server. Never fall back to local personal memory or a Git memory share.'
+      : 'Threadnote offers bounded context, graph, semantic, and memory tools. Choose the tool whose description matches the evidence gap; verify returned evidence in source. Writes stay private unless sharing is confirmed. Never auto-apply/share or store secrets, credentials, customer data, or raw logs.';
+}
 
 /**
  * Registers exactly the team memory tools over a configured share scope. The team memory HTTP server composes this
@@ -362,22 +372,24 @@ const getRuntimeConfig = Effect.fn('mcpServer.getRuntimeConfig')(function* () {
   return yield* getApplicationRuntimeConfig();
 });
 
-function registerTools(
+export function registerTools(
   server: EffectMcpServerAdapter,
   config: RuntimeConfig,
   toolset: McpToolset,
   recallProgressTiming: RecallProgressTiming,
+  activationProof: boolean,
   memoryScope?: MemoryScopeSource,
   diagramResources?: CodeGraphDiagramResources,
 ): void {
   const capabilities = mcpToolCapabilities(toolset);
+  const extended = capabilities.extendedTools;
   if (capabilities.memoryRead) {
-    registerActivationProofTool(server, config);
+    if (activationProof) registerActivationProofTool(server, config);
     registerSearchTool(
       server,
       config,
       'recall_context',
-      'Search memory by query, or navigate verified one-hop relations with memoryRefs alone. Results are unread threadnote:// pointers, not evidence; read useful ones with read_context.',
+      'Search memory by query, or follow verified one-hop relations from memoryRefs alone. Results are unread threadnote:// pointers, not evidence; read useful ones with read_context.',
       recallProgressTiming,
       memoryScope,
     );
@@ -394,8 +406,8 @@ function registerTools(
 
   if (capabilities.graphLocal) {
     registerCodeGraphTool(server, config, {allowWorkset: capabilities.graphWorkset, diagramResources});
-    registerSemanticTool(server);
-    registerSemanticQueryTool(server, config, capabilities.memoryRead);
+    if (extended) registerSemanticTool(server);
+    registerSemanticQueryTool(server, config, capabilities.memoryRead, !extended);
   }
   if (capabilities.contextBrief) registerContextBriefTool(server, config);
 
@@ -404,7 +416,7 @@ function registerTools(
       server,
       config,
       'read_context',
-      'Read a recalled threadnote:// or compact memories/ pointer as evidence.',
+      'Read a recalled threadnote:// or memories/ pointer as evidence.',
       memoryScope,
     );
   }
@@ -412,7 +424,7 @@ function registerTools(
     registerReadTool(server, config, 'read', 'Compatibility alias for read_context.');
   }
 
-  if (capabilities.memoryRead) {
+  if (capabilities.memoryRead && extended) {
     registerListTool(
       server,
       config,
@@ -427,10 +439,12 @@ function registerTools(
 
   if (capabilities.memoryWrite) {
     registerStoreTool(server, config, 'remember_context', 'Store memory.', memoryScope);
-    registerFinalizeCodeRefsTool(server, config);
+    if (extended) registerFinalizeCodeRefsTool(server, config);
   }
+  // Obsidian tools are an explicit full-toolset opt-in.
+  if (toolset === 'full') registerObsidianEvidenceTools(server, config);
   if (toolset === 'core' || toolset === 'full') {
-    registerObsidianEvidenceTools(server, config);
+    registerReadSourceEvidenceTool(server, config);
     registerSourceEvidenceTools(server, config);
   }
   if (toolset === 'full') {
@@ -441,7 +455,7 @@ function registerTools(
 
   if (toolset === CURSOR_CLOUD_LOCAL_MCP_TOOLSET) registerCursorCloudLocalTools(server, config);
 
-  if (capabilities.memoryPublish)
+  if (toolset === 'full')
     server.registerTool(
       'obsidian_publish',
       {
@@ -515,17 +529,19 @@ function registerTools(
     registerCompactTool(server, config);
   }
 
-  server.registerTool(
-    'threadnote_guide',
-    {
-      annotations: {readOnlyHint: true, destructiveHint: false},
-      description: 'Return a state-aware Threadnote capability tour. Present it conversationally, one step at a time.',
-      inputSchema: {},
-    },
-    Effect.fn('mcp_server.callback')(function* () {
-      return yield* runThreadnoteGuideTool(config, toolset);
-    }),
-  );
+  if (extended)
+    server.registerTool(
+      'threadnote_guide',
+      {
+        annotations: {readOnlyHint: true, destructiveHint: false},
+        description:
+          'Return a state-aware Threadnote capability tour. Present it conversationally, one step at a time.',
+        inputSchema: {},
+      },
+      Effect.fn('mcp_server.callback')(function* () {
+        return yield* runThreadnoteGuideTool(config, toolset);
+      }),
+    );
 
   if (capabilities.memoryPublish) {
     registerKnowledgeDeltaGitProposalTool(server, config);

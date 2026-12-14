@@ -7,7 +7,11 @@ import {citationPlatformLayer} from '../helpers/citation-platform.js';
 import {codeGraphLayout} from '../../src/layout.js';
 import type {CodeGraphEmbeddingCheck} from '../../src/embedding.js';
 import {CodeGraphSemanticStatusSchema, type CodeGraphSnapshot} from '../../src/types.js';
-import {CODE_GRAPH_EMBEDDING_DEMAND_TABLE_SQL} from '../../src/vector/demand.js';
+import {
+  CODE_GRAPH_EMBEDDING_DEMAND_TABLE_SQL,
+  CODE_GRAPH_VECTORS_DECLINED_BY_PERSON_REASON,
+  CODE_GRAPH_VECTORS_DECLINED_REASON,
+} from '../../src/vector/demand.js';
 import {
   CODE_GRAPH_SEMANTIC_STATUS_TIMEOUT_MILLISECONDS,
   observeCodeGraphSemanticStatus,
@@ -99,6 +103,24 @@ effectIt.layer(citationPlatformLayer)(it => {
       expect(yield* fs.readFile(layout.databasePath)).toEqual(before);
     }),
   );
+  it.effect('reports a person decline origin only for the person-declined lane reason', () =>
+    Effect.gen(function* () {
+      const {demand, observe} = yield* fixture();
+      yield* demand('cancelled', {reason: CODE_GRAPH_VECTORS_DECLINED_BY_PERSON_REASON});
+      expect(yield* observe()).toEqual({
+        state: 'not-requested',
+        snapshotId: snapshot.id,
+        reason: 'vectors-declined',
+        declinedBy: 'person',
+      });
+      yield* demand('cancelled', {reason: CODE_GRAPH_VECTORS_DECLINED_REASON});
+      expect(yield* observe()).toEqual({
+        state: 'not-requested',
+        snapshotId: snapshot.id,
+        reason: 'vectors-declined',
+      });
+    }),
+  );
   it.effect('never promotes a recorded ready lane when the selected model generation changed', () =>
     Effect.gen(function* () {
       const {demand, observe} = yield* fixture();
@@ -149,7 +171,7 @@ effectIt.layer(citationPlatformLayer)(it => {
   );
   it.effect('reports live ownership and bounded attempts, then deferred after lease expiry', () =>
     Effect.gen(function* () {
-      const {demand, observe} = yield* fixture();
+      const {demand, observe, fs, home} = yield* fixture();
       const active = {
         worktreeId: snapshot.worktreeId,
         scopeId: 'full-repository',
@@ -171,6 +193,24 @@ effectIt.layer(citationPlatformLayer)(it => {
         completedSymbols: 5,
         totalSymbols: 9,
         lastProgressAt: 777,
+      });
+      // Refused background turns leave a trace only in the admission state; status reports it with the start time.
+      const admission = `${home}/locks/inference-idle-v1`;
+      yield* fs.makeDirectory(admission, {recursive: true});
+      yield* fs.writeFileString(
+        `${admission}/state.json`,
+        JSON.stringify({
+          version: 1,
+          foreground: [],
+          pending: [],
+          quietUntil: 0,
+          turns: {graph: {refusedSince: 100, refusals: 12, reason: 'cpu-busy', lastRefusedAt: 700}},
+        }),
+      );
+      expect(yield* observe({...progress, building: {...progress.building, startedAt: 50}})).toMatchObject({
+        state: 'embedding',
+        startedAt: 50,
+        turns: {refusals: 12, refusedSince: 100, reason: 'cpu-busy'},
       });
       yield* demand('building', {active: {...active, expiresAt: 0}});
       expect(yield* observe()).toMatchObject({state: 'deferred', reason: 'worker-lease-expired'});

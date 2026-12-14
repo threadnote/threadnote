@@ -9,7 +9,7 @@ const questions = [
   {
     question: 'Is Threadnote a hosted memory service?',
     answer:
-      'No. Threadnote 5 has a complete standalone local and Git-team workflow. Canonical Markdown, models, SQLite indexes, graph snapshots, and share metadata live under ~/.threadnote. A network boundary is crossed only for explicit operations such as downloading a verified release or model, syncing a configured team share, submitting an approved issue, or after explicitly enabling anonymous operational telemetry. Hosted organization deployment is a separate track, not a prerequisite.',
+      'No. Threadnote 6 has a complete standalone local and Git-team workflow. Canonical Markdown, models, SQLite indexes, graph snapshots, and share metadata live under ~/.threadnote. A network boundary is crossed only for explicit operations such as downloading a verified release or model, syncing a configured team share, submitting an approved issue, or after explicitly enabling anonymous operational telemetry. Hosted organization deployment is a separate track, not a prerequisite.',
   },
   {
     question: 'What is a Knowledge Delta?',
@@ -106,7 +106,7 @@ const questions = [
 export default function FaqPage() {
   setDocumentMeta(
     'FAQ',
-    'Threadnote 5 frequently asked questions about local data, Knowledge Deltas, source freshness, compatibility, and sharing.',
+    'Threadnote 6 frequently asked questions about local data, Knowledge Deltas, source freshness, compatibility, and sharing.',
   );
 
   return (

@@ -19,7 +19,7 @@ import {
 } from '../../telemetry/diagnostic.js';
 import {isMemoryReadRecoveryV1, type MemoryReadRecoveryV1} from '@threadnote/memory/read/recovery';
 import {omitAnonymousTelemetryRecorder, withAnonymousTelemetry} from '../telemetry.js';
-import {flattenJsonSchemaConstraints} from '../../mcp/json_schema_constraints.js';
+import {compactAdvertisedJsonSchema, flattenJsonSchemaConstraints} from '../../mcp/json_schema_constraints.js';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
@@ -115,6 +115,9 @@ interface ToolAnnotations {
   readonly title?: string;
 }
 
+/** Tool `_meta` key that tells Claude Code to load the tool schema upfront instead of behind ToolSearch. */
+export const CLAUDE_CODE_ALWAYS_LOAD_META_KEY = 'anthropic/alwaysLoad';
+
 type ToolFields = {
   readonly [key: PropertyKey]: Schema.ConstraintCodec<unknown, unknown, never, never>;
 };
@@ -125,6 +128,8 @@ interface ToolDefinition<Fields extends ToolFields> {
   readonly annotations?: ToolAnnotations;
   readonly description?: string;
   readonly inputSchema: Fields;
+  /** Protocol `_meta` advertised on this tool's `tools/list` entry. */
+  readonly meta?: Readonly<Record<string, unknown>>;
   /**
    * Refuse unknown keys at every depth, and advertise `additionalProperties: false` for nested objects. Use it when the
    * handler decodes strictly, so the adapter does not drop a key that the handler would refuse.
@@ -323,6 +328,27 @@ class ToolInvocationError extends Schema.TaggedError<ToolInvocationError, {reado
   },
 ) {}
 
+/** The JSON input schema that `tools/list` advertises for one tool definition. */
+function advertisedToolInputSchema(definition: ToolDefinition<ToolFields>): Readonly<Record<string, unknown>> {
+  if (EffectRecord.keys(definition.inputSchema).length === 0) {
+    return {additionalProperties: false, properties: {}, type: 'object'};
+  }
+  const flattened = compactAdvertisedJsonSchema(
+    flattenJsonSchemaConstraints(
+      Schema.toJsonSchemaDocument(Schema.Struct(definition.inputSchema), toolInputParseOptions(definition)).schema,
+    ),
+  );
+  return {...(isMcpRecord(flattened) ? flattened : {}), additionalProperties: false};
+}
+
+/** One registered tool as `tools/list` advertises it. */
+export interface AdvertisedMcpTool {
+  readonly description: string | undefined;
+  readonly inputSchema: Readonly<Record<string, unknown>>;
+  readonly meta: Readonly<Record<string, unknown>> | undefined;
+  readonly name: string;
+}
+
 export class EffectMcpServerRegistry {
   readonly #resourceTemplates: RegisteredResourceTemplate[] = [];
   readonly #tools: RegisteredTool[] = [];
@@ -344,6 +370,16 @@ export class EffectMcpServerRegistry {
         wrappedToolHandler(this.toolHandlerWrapper, name, () => handle(decodeInput(args), context)),
       name,
     });
+  }
+
+  /** The registered tools as `tools/list` advertises them, without starting an MCP transport. */
+  advertisedTools(): readonly AdvertisedMcpTool[] {
+    return EffectArray.map(this.#tools, tool => ({
+      description: tool.definition.description,
+      inputSchema: advertisedToolInputSchema(tool.definition),
+      meta: tool.definition.meta,
+      name: tool.name,
+    }));
   }
 
   registerResourceTemplate(definition: ResourceTemplateDefinition, handle: ResourceTemplateHandler): void {
@@ -408,19 +444,11 @@ export class EffectMcpServerRegistry {
             for (const registration of registrations) {
               const input = Schema.Struct(registration.definition.inputSchema);
               const parseOptions = toolInputParseOptions(registration.definition);
-              const flattenedInputSchema = flattenJsonSchemaConstraints(
-                Schema.toJsonSchemaDocument(input, parseOptions).schema,
-              );
-              const inputSchema =
-                EffectRecord.keys(registration.definition.inputSchema).length === 0
-                  ? {additionalProperties: false, properties: {}, type: 'object'}
-                  : {
-                      ...(isMcpRecord(flattenedInputSchema) ? flattenedInputSchema : {}),
-                      additionalProperties: false,
-                    };
+              const inputSchema = advertisedToolInputSchema(registration.definition);
               yield* server.addTool({
                 annotations: Context.empty(),
                 tool: McpSchema.Tool.make({
+                  _meta: registration.definition.meta,
                   annotations: registration.definition.annotations,
                   description: registration.definition.description,
                   inputSchema,

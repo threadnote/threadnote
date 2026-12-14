@@ -1,7 +1,7 @@
 import {Array as EffectArray} from 'effect';
 import type {CodeGraphWorkspaceProject} from '../languages/types.js';
 import {CODE_GRAPH_CACHED_FACT_BYTES_MAXIMUM} from '../fact/budget.js';
-import {CODE_GRAPH_INCREMENTAL_REWRITE_MAX_FACT_BYTES} from './work.js';
+import {CODE_GRAPH_INCREMENTAL_BASE_LIMITS, type CodeGraphIncrementalLimits} from './limits.js';
 import {compareCodeUnits} from '../ordering.js';
 import {
   hasSameCodeGraphReexportResolutionSurface,
@@ -18,10 +18,6 @@ import type {
 } from '../types.js';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
-
-export const PROJECT_INCREMENTAL_CLOSURE_MAX_FILES = 128;
-export const PROJECT_INCREMENTAL_CLOSURE_MAX_SOURCE_BYTES = 16 * 1_048_576;
-export const PROJECT_INCREMENTAL_CLOSURE_MAX_CACHED_FACT_BYTES = CODE_GRAPH_INCREMENTAL_REWRITE_MAX_FACT_BYTES;
 
 export type ProjectIncrementalClosureFallbackReason =
   'cache-incomplete' | 'project-closure-incomplete' | 'project-closure-unbounded';
@@ -47,6 +43,8 @@ export type ProjectIncrementalClosurePlan =
 export interface ProjectIncrementalClosureInput {
   readonly cachedFactBytesByPath: ReadonlyMap<string, number>;
   readonly files: readonly Pick<CodeGraphInventoryFile, 'path' | 'size'>[];
+  /** Limits of the current index run; the base limits when absent. The max fields override them. */
+  readonly limits?: CodeGraphIncrementalLimits;
   readonly maxCachedFactBytes?: number;
   readonly maxFiles?: number;
   readonly maxSourceBytes?: number;
@@ -262,7 +260,8 @@ export function assessProjectFileSetClosureSeeds(input: {
 export function planProjectIncrementalClosure(input: ProjectIncrementalClosureInput): ProjectIncrementalClosurePlan {
   const selection = selectProjectIncrementalClosure(input);
   if (selection.mode === 'fallback') return selection;
-  const maxCachedFactBytes = input.maxCachedFactBytes ?? PROJECT_INCREMENTAL_CLOSURE_MAX_CACHED_FACT_BYTES;
+  const limits = input.limits ?? CODE_GRAPH_INCREMENTAL_BASE_LIMITS;
+  const maxCachedFactBytes = input.maxCachedFactBytes ?? limits.closureCachedFactBytes;
   let cachedFactBytes = 0;
   for (const path of selection.affectedPaths) {
     const factBytes = input.cachedFactBytesByPath.get(path);
@@ -295,7 +294,7 @@ export function planProjectIncrementalClosure(input: ProjectIncrementalClosureIn
 /**
  * Plans the smallest project-local resolution closure that contains every seed.
  * The planner consumes metadata only: parser facts are decoded after this result
- * has proven the bounded four-batch materialization envelope.
+ * has proven the bounded materialization envelope of the current limits.
  */
 export function selectProjectIncrementalClosure(
   input: ProjectIncrementalClosureSelectionInput,
@@ -345,8 +344,9 @@ export function selectProjectIncrementalClosure(
   const filesByPath = new Map(EffectArray.map(input.files, file => [file.path, file]));
   const affectedPaths = [...affected].sort(compareCodeUnits);
   if (EffectArray.some(affectedPaths, path => !filesByPath.has(path))) return incompletePlan();
-  const maxFiles = input.maxFiles ?? PROJECT_INCREMENTAL_CLOSURE_MAX_FILES;
-  const maxSourceBytes = input.maxSourceBytes ?? PROJECT_INCREMENTAL_CLOSURE_MAX_SOURCE_BYTES;
+  const limits = input.limits ?? CODE_GRAPH_INCREMENTAL_BASE_LIMITS;
+  const maxFiles = input.maxFiles ?? limits.closureFiles;
+  const maxSourceBytes = input.maxSourceBytes ?? limits.closureSourceBytes;
   if (affectedPaths.length > maxFiles) {
     return unboundedPlan({
       changedFiles: new Set(input.modifiedPaths).size,

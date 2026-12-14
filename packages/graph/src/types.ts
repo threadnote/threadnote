@@ -756,6 +756,11 @@ export interface CodeGraphQueryResult {
   readonly staleReason?: CodeGraphStaleReason;
   readonly nodes: readonly CodeGraphQueryNode[];
   readonly operation: 'explain' | 'impact' | 'neighbors' | 'node' | 'path' | 'query';
+  /**
+   * Search traversals only: the best score of a search match (seed), 0 when nothing matched. Node scores of
+   * traversal neighbors only measure distance from a seed, so they cannot tell a strong search from a weak one.
+   */
+  readonly seedScore?: number;
   readonly searchCoverage?: {
     readonly status: 'found' | 'exhaustive' | 'bounded' | 'timed-out' | 'unresolved';
     readonly limitsReached: readonly ('depth' | 'node-limit' | 'edge-limit' | 'time-budget' | 'output-bytes')[];
@@ -843,7 +848,21 @@ export const CodeGraphSemanticStatusSchema = Schema.Struct({
   /** Epoch milliseconds of the last claim renewal. A value that stops moving shows a stalled build. */
   lastProgressAt: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   reason: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(512))),
+  /** Present when a person refused symbol vectors at the interactive prompt; the reason stays `vectors-declined`. */
+  declinedBy: Schema.optionalKey(Schema.Literal('person')),
   retryAt: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  /** Epoch milliseconds when the unfinished generation started; with the progress it gives an estimate. */
+  startedAt: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  /** Background admission outcomes: why turns are refused, since when, and whether the progress floor ran. */
+  turns: Schema.optionalKey(
+    Schema.Struct({
+      refusals: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+      refusedSince: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+      reason: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(64))),
+      lastGrantedAt: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+      lastGrantFloor: Schema.optionalKey(Schema.Boolean),
+    }),
+  ),
 });
 export type CodeGraphSemanticStatus = typeof CodeGraphSemanticStatusSchema.Type;
 

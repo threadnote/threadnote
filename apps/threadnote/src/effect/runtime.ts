@@ -93,6 +93,7 @@ export function applicationLayerWithCommands(
   const localModelRuntimeLayer = isolatedLocalModelRuntimeLayer().pipe(Layer.provideMerge(systemLayer));
   const codeGraphStoreLayer = CodeGraphStore.layer.pipe(Layer.provideMerge(systemLayer));
   const codeGraphMaintenanceCoordinatorLayer = CodeGraphMaintenanceCoordinator.layer.pipe(
+    Layer.provide(BackgroundInferenceAdmission.layer.pipe(Layer.provide(systemLayer))),
     Layer.provideMerge(Layer.merge(codeGraphStoreLayer, selectedCommandLayer)),
   );
   const codeGraphAnalysisLayer = CodeGraphAnalysis.layer.pipe(Layer.provideMerge(codeGraphStoreLayer));

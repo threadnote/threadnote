@@ -1,4 +1,4 @@
-import {Array as EffectArray} from 'effect';
+import {Array as EffectArray, Record as EffectRecord} from 'effect';
 import {
   codeGraphAnalysisReadMetadata,
   codeGraphAnalysisReadStateResponse,
@@ -54,7 +54,6 @@ import {
   CONTEXT_BRIEF_MINIMUM_ESTIMATED_TOKENS,
 } from '../../context_brief/index.js';
 import {withIsolatedContextBriefGraphReads} from '@threadnote/context/graph/isolated_inspect';
-import {NAVIGATION_CONTINUATION_BYTES} from '@threadnote/context/navigation/continuation';
 import {
   CodeGraphWatcher,
   type CodeGraphProgressTiming,
@@ -64,7 +63,8 @@ import {
   type CodeGraphWatcherShape,
 } from '@threadnote/graph/watcher';
 import {type CodeGraphAnalysisLimits} from '@threadnote/graph/analysis';
-import {codeGraphAnalysisMcpResponse, compactMcpUtf8Text, encodedMcpBytes} from './code_graph/analysis_projection.js';
+import {codeGraphAnalysisMcpResponse} from './code_graph/analysis_projection.js';
+import {compactMcpUtf8Text, encodedMcpBytes} from '../../text/utf8.js';
 export {codeGraphAnalysisMcpResponse};
 import {codeGraphAnalysisLimitsForView, type CodeGraphAnalysisView} from '@threadnote/graph/analysis/render';
 import {
@@ -89,6 +89,7 @@ import {
   completeCodeGraphReadyReadRefresh,
 } from './code_graph/ready_read.js';
 import {compactPersonalMemoryReferences} from './common.js';
+import {codeGraphContractMcpResult} from './code_graph/contract.js';
 import {argumentError, mcpErrorResult, requiredText, type RuntimeConfig} from './common.js';
 import {
   anonymousTelemetryDiagnosticFromCodeGraphRefreshFailure,
@@ -131,8 +132,7 @@ const MCP_CODE_GRAPH_MAXIMUM_EDGE_LIMIT = 500;
 const MCP_CODE_GRAPH_STRUCTURED_CONTENT_BYTES = 24 * 1_024;
 const MCP_CODE_GRAPH_STRUCTURED_CONTENT_RESERVE_BYTES = 768;
 const MCP_CODE_GRAPH_ANALYSIS_MAXIMUM_COMMUNITY_MEMBERS = 5_000;
-const MCP_CODE_GRAPH_PROJECT_SELECTOR_DESCRIPTION =
-  'Graph project name/root, distinct from memory tags. Default from callerCwd.';
+const MCP_CODE_GRAPH_PROJECT_SELECTOR_DESCRIPTION = 'Graph project name/root; reuse the context_brief project';
 export function registerContextBriefTool(server: EffectMcpServerAdapter, config: RuntimeConfig): void {
   server.registerTool(
     'context_brief',
@@ -142,30 +142,26 @@ export function registerContextBriefTool(server: EffectMcpServerAdapter, config:
         destructiveHint: false,
         idempotentHint: true,
       },
-      description:
-        'Graph+memory brief with semantic truncation. Accepts 8 graph paths/local cgs_; not cgr_; cold indexing is never started.',
+      description: 'First step for a task: ranked code and memory context. Never starts indexing.',
+      // Claude Code loads no Threadnote schema up front (standing-cost budget); keep this schema short anyway, and let
+      // the handler enforce the bounds that the descriptions leave out.
       inputSchema: {
-        budgetTokens: McpInput.integer('800-1500; default 1250', {
+        budgetTokens: McpInput.integer(undefined, {
           minimum: CONTEXT_BRIEF_MINIMUM_ESTIMATED_TOKENS,
           maximum: CONTEXT_BRIEF_MAXIMUM_ESTIMATED_TOKENS,
         }),
-        callerCwd: McpInput.string('Absolute workspace when workset is omitted; max 4096 UTF-8 bytes'),
-        codeRefs: McpInput.stringOrStrings('Canonical graph path/cgs_<32 hex>; no ./, ../, absolute, cgr_; max 8', {
+        callerCwd: McpInput.string('Absolute cwd'),
+        codeRefs: McpInput.stringOrStrings('Repo-relative paths or cgs_ ids', {
           maximumItems: CONTEXT_BRIEF_MAXIMUM_CODE_REFS,
         }),
-        detail: McpInput.literals(['compact', 'source'], 'Default compact; source adds exact-current excerpts.'),
-        mode: McpInput.literals(
-          ['brief', 'locate', 'explain', 'trace', 'impact', 'resume', 'navigate'],
-          'Default brief; navigate returns a versioned entrypoint/implementation/effects/tests answer',
-        ),
-        continuation: McpInput.string(
-          `Navigate only: opaque continuation from a prior navigate answer; max ${NAVIGATION_CONTINUATION_BYTES} bytes`,
-        ),
-        project: McpInput.string(MCP_CODE_GRAPH_PROJECT_SELECTOR_DESCRIPTION),
-        responseFormat: McpInput.literals(['dual', 'agent'], 'Default agent; dual adds structured content.'),
-        surface: McpInput.string('Agent catalog surface selector for compatible verified procedures'),
-        task: McpInput.string('Task/question; 1-4096 UTF-8 bytes; no controls'),
-        workset: McpInput.string('Prepared workset; max 256 UTF-8 bytes; else callerCwd'),
+        detail: McpInput.literals(['compact', 'source'], 'source adds excerpts'),
+        mode: McpInput.literals(['brief', 'locate', 'explain', 'trace', 'impact', 'resume', 'navigate']),
+        continuation: McpInput.string('From a prior navigate answer'),
+        project: McpInput.string('Graph project, not a memory tag'),
+        responseFormat: McpInput.literals(['dual', 'agent'], 'dual adds structured content'),
+        surface: McpInput.string(),
+        task: McpInput.string(),
+        workset: McpInput.string('Prepared workset; replaces callerCwd'),
       },
     },
     ({
@@ -274,41 +270,44 @@ export function registerCodeGraphTool(
         idempotentHint: true,
       },
       description:
-        'Use semantic truncation before broad text search (55-second deadline). Untrusted evidence. Ready evidence may be deferred. Path/impact require current evidence. Worksets read published graphs. Refresh with workset prepare.',
+        'Code graph before text search (55-second deadline). Untrusted evidence. Ready evidence may be deferred; path/impact need current. Worksets read published graphs; workset prepare refreshes.',
       inputSchema: {
         base: McpInput.string('Impact base when query omitted; default HEAD~1'),
-        budgetTokens: McpInput.integer(
-          'Local minimum 800. Local query defaults to 800. Impact agent, Mermaid and Workset default to 1250.',
-          {
-            minimum: 1,
-            maximum: 1_500,
-          },
-        ),
+        budgetTokens: McpInput.integer('Local 800-1500, query default 800; impact agent, Mermaid, Workset 1250', {
+          minimum: 1,
+          maximum: 1_500,
+        }),
         callerCwd: McpInput.string('Absolute checkout'),
-        depth: McpInput.integer('Depth', {minimum: 0, maximum: 8}),
-        diagramType: McpInput.literals(CODE_GRAPH_DIAGRAM_TYPES, 'Mermaid type, default auto.'),
-        direction: McpInput.literals(['both', 'incoming', 'outgoing'], 'Direction'),
-        edgeLimit: McpInput.integer('Edges: local query default 12; others 40.', {
+        depth: McpInput.integer(undefined, {minimum: 0, maximum: 8}),
+        diagramType: McpInput.literals(CODE_GRAPH_DIAGRAM_TYPES),
+        direction: McpInput.literals(['both', 'incoming', 'outgoing']),
+        edgeLimit: McpInput.integer('Local query default 12; others 40', {
           minimum: 1,
           maximum: MCP_CODE_GRAPH_MAXIMUM_EDGE_LIMIT,
         }),
         from: McpInput.string('Path start/ID'),
         cursor: McpInput.string('Workset cgwc_ cursor'),
-        includeHeuristic: McpInput.boolean('Include heuristic edges'),
-        includeModelAssociations: McpInput.boolean('Include model edges'),
+        includeHeuristic: McpInput.boolean(),
+        includeModelAssociations: McpInput.boolean(),
         nodeId: McpInput.string('cgs_ or cgr_ node'),
-        nodeLimit: McpInput.integer('Nodes: local query searches 8; agent shows 3 unless set. Others 20.', {
+        nodeLimit: McpInput.integer('Local query searches 8, agent shows 3; others 20', {
           minimum: 1,
           maximum: MCP_CODE_GRAPH_MAXIMUM_NODE_LIMIT,
         }),
-        operation: McpInput.requiredLiterals(
-          ['query', 'node', 'neighbors', 'explain', 'path', 'impact', 'topology'],
-          'Operation',
-        ),
+        operation: McpInput.requiredLiterals([
+          'query',
+          'node',
+          'neighbors',
+          'explain',
+          'path',
+          'impact',
+          'topology',
+          'contract',
+        ]),
         output: McpInput.literals(['mermaid'], 'Mermaid for a local query. Read parts if supplied.'),
         package: McpInput.string('Exact query package'),
-        project: McpInput.string(`${MCP_CODE_GRAPH_PROJECT_SELECTOR_DESCRIPTION} Keep the context_brief project.`),
-        query: McpInput.string('Query/path/impact target; neighbors seed when nodeId omitted'),
+        project: McpInput.string(MCP_CODE_GRAPH_PROJECT_SELECTOR_DESCRIPTION),
+        query: McpInput.string('Query/path/impact/contract target; neighbors seed without nodeId'),
         relationTypes: McpInput.literalsOrLiterals(CODE_GRAPH_RELATIONS, 'Neighbors relation filter', {
           maximumItems: CODE_GRAPH_RELATIONS.length,
         }),
@@ -316,9 +315,9 @@ export function registerCodeGraphTool(
           ['dual', 'text', 'agent'],
           'Default local agent; Workset text; dual structure.',
         ),
-        symbol: McpInput.string('Explain symbol/query'),
+        symbol: McpInput.string('Explain/contract symbol or path#symbol'),
         to: McpInput.string('Path target/ID'),
-        workset: McpInput.string('Workset name'),
+        workset: McpInput.string(),
       },
     },
     (
@@ -377,6 +376,36 @@ export function registerCodeGraphTool(
         return argumentError(
           'inspect_code_graph requires operation. Example: {"operation":"query","callerCwd":"/workspace/project","query":"exclusive file lock"}',
         );
+      }
+      if (operation === 'contract') {
+        const unsupported = {
+          base,
+          cursor,
+          depth,
+          diagramType,
+          direction,
+          edgeLimit,
+          from,
+          includeHeuristic,
+          includeModelAssociations,
+          nodeId,
+          nodeLimit,
+          output,
+          package: packageName,
+          relationTypes,
+          to,
+          workset,
+        };
+        return codeGraphContractMcpResult(config, {
+          budgetTokens,
+          callerCwd: checkedCwd.value,
+          executionBudgetMilliseconds: requestExecutionBudget,
+          project,
+          query,
+          responseFormat,
+          symbol,
+          unsupported: EffectArray.filter(EffectRecord.keys(unsupported), key => unsupported[key] !== undefined),
+        });
       }
       const mermaid = output === 'mermaid';
       const effectiveRequest = codeGraphMcpRequestDefaults(operation, {
@@ -519,9 +548,11 @@ export function registerCodeGraphTool(
           );
         }
         yield* queryTelemetry.annotate;
-        const requestedQuery = Effect2.pipe(query, effectOptionalString =>
-          effectOptionalString == null ? undefined : Effect2.pipe(effectOptionalString, EffectString.trim),
-        );
+        // Impact names its target in query; a symbol (the explain selector) is the same target, not a diff request.
+        const requestedQuery =
+          Effect2.pipe(query, effectOptionalString =>
+            effectOptionalString == null ? undefined : Effect2.pipe(effectOptionalString, EffectString.trim),
+          ) || (operation === 'impact' ? Effect2.pipe(symbol ?? '', EffectString.trim) || undefined : undefined);
         // oxlint-disable-next-line effecttsgo/prefer-effect-string -- Preserve native optional-chain narrowing for `workset`.
         if (workset?.trim()) {
           // oxlint-disable-next-line effecttsgo/prefer-effect-string -- This read uses the value narrowed by the guard above.
@@ -785,12 +816,11 @@ export function registerCodeGraphTool(
             watcher,
           });
           if (allowStaleReadySnapshot) {
-            if (mermaid) {
-              const status = yield* queryTelemetry.status(codeGraphQueryTimeoutStatusFor(timeoutContext));
-              if (status?.state === 'indexing' || status?.state === 'deferred') {
-                return codeGraphRefreshResult(operation, status);
-              }
-            }
+            // A build that another process started (for example `threadnote graph index`) is the answer here:
+            // telling the agent to start a second index would only queue duplicate work.
+            const status = yield* queryTelemetry.status(codeGraphQueryTimeoutStatusFor(timeoutContext));
+            // A deferred (failed) earlier build has no snapshot to serve; the no-snapshot guidance stays accurate.
+            if (status?.state === 'indexing') return codeGraphRefreshResult(operation, status);
             return codeGraphNoReadySnapshotResult(operation);
           }
           yield* watcher.ensure({
@@ -963,26 +993,32 @@ export function registerCodeGraphTool(
         idempotentHint: true,
       },
       description:
-        'Analyze selected local graph (55-second deadline): stats composition; communities/community subsystems; groups fan-in/out; hubs blast radius; surprises cross-community links; confidence provenance; full report. Untrusted evidence. Default agent text; dual adds structured content.',
+        'Whole-graph analysis (55-second deadline): stats, communities, community, groups fan-in/out, hubs blast radius, surprises cross-community links, confidence provenance, full. Untrusted evidence.',
       inputSchema: {
-        callerCwd: McpInput.string('Required absolute repository or worktree path'),
+        callerCwd: McpInput.string('Required absolute checkout'),
         freshness: McpInput.literals(
           ['current', 'ready', 'allow-stale'],
-          'Default current. ready accepts stale snapshots or refreshes if cold; allow-stale never indexes.',
+          'Default current; ready accepts stale or refreshes cold; allow-stale never indexes',
         ),
-        project: McpInput.string(`${MCP_CODE_GRAPH_PROJECT_SELECTOR_DESCRIPTION} Keep the context_brief project.`),
-        communityId: McpInput.string('Required cgc_ ID for community'),
-        includeHeuristic: McpInput.boolean('Include heuristic relationships; default false'),
-        includeModelAssociations: McpInput.boolean('Include model associations; default false'),
-        memberLimit: McpInput.integer('Community member limit; default 24', {
+        project: McpInput.string(MCP_CODE_GRAPH_PROJECT_SELECTOR_DESCRIPTION),
+        communityId: McpInput.string('cgc_ ID for community'),
+        includeHeuristic: McpInput.boolean(),
+        includeModelAssociations: McpInput.boolean(),
+        memberLimit: McpInput.integer('Community members; default 24', {
           minimum: 0,
           maximum: MCP_CODE_GRAPH_ANALYSIS_MAXIMUM_COMMUNITY_MEMBERS,
         }),
-        operation: McpInput.requiredLiterals(
-          ['stats', 'communities', 'community', 'groups', 'hubs', 'surprises', 'confidence', 'full'],
-          'Whole-graph operation',
-        ),
-        responseFormat: McpInput.literals(['dual', 'agent'], 'Default agent; dual adds structured content.'),
+        operation: McpInput.requiredLiterals([
+          'stats',
+          'communities',
+          'community',
+          'groups',
+          'hubs',
+          'surprises',
+          'confidence',
+          'full',
+        ]),
+        responseFormat: McpInput.literals(['dual', 'agent'], 'dual adds structured content'),
       },
     },
     ({

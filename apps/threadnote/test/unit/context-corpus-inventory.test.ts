@@ -44,6 +44,8 @@ import {
   type CorpusInventory,
   type CorpusScope,
 } from '../../src/memory/context/corpus_inventory.js';
+import {corpusHandoffTopicReleaseLine} from '../../src/memory/context/corpus_handoffs.js';
+import {corpusActions} from '../../src/memory/context/corpus_judgment.js';
 import {
   readNativeCorpusWorkflowOwners,
   readNativeWorkflowState,
@@ -264,6 +266,81 @@ describe('corpus inventory', () => {
       pull = {...pull, baseRefName: 'main'};
       expect(yield* apply).toMatchObject({status: 'applied'});
       expect(yield* readCorpusResource(f.config, uri)).toBeUndefined();
+    }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('flags active handoffs of a release line older than the project version for user archive', () =>
+    Effect.gen(function* () {
+      expect(
+        EffectArray.map(
+          [
+            '4.2-beta2-release',
+            '4.0.10-hardening-remaining-phases',
+            '5-0-release-gate',
+            'beta-5-1-0-beta-2-release',
+            'release-4.2.0-prep',
+            'v5.3.0-stable',
+            '2026-09-22-audit',
+            'mcp-token-optimization',
+            '4-way-merge',
+            '1-1-sync',
+            '12-10-notes',
+          ],
+          corpusHandoffTopicReleaseLine,
+        ),
+      ).toEqual([
+        {major: 4, minor: 2},
+        {major: 4, minor: 0},
+        {major: 5, minor: 0},
+        {major: 5, minor: 1},
+        {major: 4, minor: 2},
+        {major: 5, minor: 3},
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+      ]);
+      const f = yield* fixture();
+      const repo = f.path.join(f.home, 'test');
+      yield* f.fs.makeDirectory(repo);
+      yield* initialize(repo);
+      yield* git(repo, ['remote', 'add', 'origin', 'https://github.com/team/test.git']);
+      yield* f.fs.writeFileString(f.path.join(repo, 'package.json'), JSON.stringify({version: '6.0.0-beta.2'}));
+      const head = yield* commit(repo);
+      yield* git(repo, ['update-ref', 'refs/remotes/origin/main', head]);
+      const save = (directory: string, kind: 'durable' | 'handoff', topic: string, body: string) =>
+        f.save(
+          `${directory}/${topic}.md`,
+          formatMemoryDocument(
+            'MEMORY',
+            {
+              kind,
+              status: 'active',
+              visibility: 'personal',
+              project: 'test',
+              topic,
+              memoryId: `tn_${EffectString.replaceAll('.', '_')(topic)}`,
+              sourceAgentClient: 'test',
+              timestamp: '2025-10-03T15:00:00.000Z',
+            },
+            body,
+          ),
+        );
+      yield* save('handoffs/active/test', 'handoff', '4.2-beta2-release', 'Status: in progress.\nNext: publish.');
+      yield* save('handoffs/active/test', 'handoff', '6-0-beta-release', 'Status: in progress.\nNext: publish.');
+      yield* save('handoffs/active/test', 'handoff', '5-0-release-gate', 'Status: done.\nNext step: none.');
+      yield* save('durable/projects/test', 'durable', '4.2-release-notes', 'Release 4.2 notes.');
+      const inventory = yield* buildCorpusInventory(f.config, {callerCwd: repo, scope});
+      const flagged = EffectArray.filter(inventory.cases, item => item.category === 'superseded-release-handoff');
+      expect(flagged).toMatchObject([
+        {
+          kind: 'health',
+          uris: [`${f.root}/handoffs/active/test/4.2-beta2-release.md`],
+          details: [expect.stringContaining('release 4.2. The project is at 6.0.0-beta.2.')],
+        },
+      ]);
+      expect(corpusActions(flagged[0])).toEqual(['keep', 'defer', 'archive']);
     }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
   );
 

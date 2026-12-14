@@ -94,6 +94,8 @@ import {
   decodeNativeHistoricalMergeReceipt,
   nativeCommitDescends,
   nativeMaintenanceProofError,
+  nativeLaterPhaseWitnesses,
+  nativePhaseHeadReaches,
   requireNativeCloseoutSource,
   verifyNativeCloseoutMerge,
   verifyNativeCyclePrDeliveryIdentity,
@@ -466,7 +468,15 @@ const runNativeCycleRequest = <R>(
               EffectArray.findFirst((runtime?.state.plan ?? verifiedPlan!).phases, phase => phase.id === phaseId),
             )!;
             if (Effect2.pipe(yield* git(repo, ['branch', '--show-current']), EffectString.trim) !== selected.branch)
-              return yield* fail('branch-drift', 'Begin from the declared phase branch before changing source.');
+              return yield* fail(
+                'branch-drift',
+                `Phase ${phaseId} starts on its declared branch ${selected.branch}. In ${repo}, run git switch ` +
+                  selected.branch +
+                  (selected.baseBranch === selected.branch
+                    ? ''
+                    : `, or git switch -c ${selected.branch} ${selected.baseBranch} when it does not exist yet`) +
+                  ', then retry.',
+              );
             const captured = yield* captureNativeCycleSource(repo, 'HEAD');
             return {
               repo,
@@ -1406,9 +1416,10 @@ const runNativeCycleRequest = <R>(
           const {snapshot} = yield* from(getSnapshot);
           if (snapshot.phaseHash !== state.phases[snapshot.phaseId].phaseHash)
             return yield* fail('review-stale', 'The material phase contract changed since this snapshot.');
-          // A review is about the immutable snapshot, whose tree is pinned, so recording it must not depend on where
-          // HEAD or the checked-out branch is now. Validation and delivery still compare the live source.
-          yield* verifyNativeCycleSnapshotEvidence(repo, snapshot);
+          // A review is about the immutable snapshot, whose tree is pinned, so recording it does not depend on the
+          // checked-out branch, only on the snapshot commit staying in the history of HEAD. Validation and delivery
+          // still compare the live source.
+          yield* verifyNativeCycleSnapshotEvidence(repo, snapshot, {reviewable: true});
           const attemptId = yield* from(() => required(request.attemptId, 'an immutable review attemptId'));
           const raw = stableJson(request.report ?? null);
           if (new TextEncoder().encode(raw).byteLength > 65_536)
@@ -1677,8 +1688,15 @@ const runNativeCycleRequest = <R>(
           const priorDelivery = proof.delivery;
           if (closeoutMerge && (!priorDelivery?.pr || stableJson(priorDelivery) !== stableJson(request.delivery)))
             return yield* fail('delivery-conflict', 'Closeout requires the exact canonical PR delivery receipt.');
+          // Later phases of the same PR can carry an earlier phase head that a rebase rewrote.
+          const laterPhases =
+            closeoutMerge && priorDelivery?.pr
+              ? nativeLaterPhaseWitnesses(runtime, selected.id, priorDelivery.pr.url)
+              : [];
           const verifiedMerge =
-            closeoutMerge && priorDelivery ? yield* verifyNativeCloseoutMerge(repo, state, priorDelivery) : undefined;
+            closeoutMerge && priorDelivery
+              ? yield* verifyNativeCloseoutMerge(repo, state, priorDelivery, laterPhases)
+              : undefined;
           // The task route alone records the first receipt of a merged PR, from exact provider proof of its frozen head.
           const firstMerge =
             request.command === 'record-delivery' && !priorDelivery && (yield* CurrentNativeFirstMergedDelivery)
@@ -1850,12 +1868,16 @@ const runNativeCycleRequest = <R>(
               EffectString.trim,
             );
             if (
-              !(yield* nativeCommitDescends(repo, currentHead, branchHead)) ||
+              !(yield* nativePhaseHeadReaches(repo, currentHead, branchHead, {
+                phaseId: selected.id,
+                mergeCommit: verifiedMerge?.source.mergeCommit,
+                laterPhases,
+              })) ||
               !(yield* nativeCommitDescends(repo, branchHead, historicalMergedHead))
             )
               return yield* fail(
                 'source-drift',
-                `Branch ${selected.branch} is at ${branchHead}, outside the reviewed range from ${currentHead} to the merged PR head ${historicalMergedHead}. Point the branch at a commit in that range, then retry.`,
+                `Branch ${selected.branch} is at ${branchHead}, outside the reviewed range from ${currentHead}, or from a later phase head of this PR that carries it, to the merged PR head ${historicalMergedHead}. Point the branch at a commit in that range, then retry.`,
               );
           } else if (!firstMerge && (delivery.delivery === 'pr' || delivery.pr?.baseRefBinding)) {
             const source = nativeCycleLatestSnapshot(runtime, selected.id, proof.phaseHash);

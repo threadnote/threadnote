@@ -178,6 +178,19 @@ describe('registered analyze_code_graph snapshot resolution', () => {
     );
   });
 
+  it('advertises operation=contract on inspect_code_graph without a new tool name', () => {
+    const server = new EffectMcpServerAdapter('threadnote-contract-schema-test', '1.0.0', 'Test server.');
+    registerCodeGraphTool(server, runtimeConfig('/nonexistent/manifest.json'));
+    const tools = server.advertisedTools();
+    expect(EffectArray.map(tools, tool => tool.name)).toEqual(['inspect_code_graph', 'analyze_code_graph']);
+    const inspect = EffectArray.findFirst(tools, tool => tool.name === 'inspect_code_graph');
+    expect(Option.getOrUndefined(inspect)?.inputSchema).toMatchObject({
+      properties: {
+        operation: {enum: ['query', 'node', 'neighbors', 'explain', 'path', 'impact', 'topology', 'contract']},
+      },
+    });
+  });
+
   effectIt.effect('propagates the explicit project selector to graph status', () => {
     const ready = codeGraphStatus({ready: true, stale: false});
     const harness = analyzeHandlerHarness({attachResults: [], refresh: false, statuses: [ready]});
@@ -240,7 +253,7 @@ describe('registered analyze_code_graph snapshot resolution', () => {
       expect(result.isError).toBe(true);
       const message = JSON.stringify(result.content);
       expect(message).toContain('2 configured scopes match');
-      expect(message).toContain('Set project (or CLI --project)');
+      expect(message).toContain('Set project (or CLI --project) to one of these 2:');
       expect(message).toContain('- api: src');
       expect(message).toContain('- web: src');
       expect(harness.observation.statusOptions).toHaveLength(0);
@@ -274,6 +287,9 @@ describe('registered analyze_code_graph snapshot resolution', () => {
         [{operation: 'node', nodeId: ' '}, 'operation=node requires nodeId'],
         [{operation: 'path', from: 'value'}, 'operation=path requires from and to'],
         [{operation: 'explain'}, 'operation=explain requires symbol or query'],
+        [{operation: 'contract', symbol: 'run', nodeId: 'cgr_x', edgeLimit: 3}, 'omit edgeLimit, nodeId'],
+        [{operation: 'contract'}, 'operation=contract requires symbol, or query'],
+        [{operation: 'contract', symbol: 'run', budgetTokens: 100}, 'budgetTokens must be an integer from'],
       ] as const) {
         const result = yield* harness.invokeInspect({callerCwd: ready.identity.repoRoot, ...input});
         expect(result.isError).toBe(true);
@@ -533,7 +549,8 @@ describe('registered analyze_code_graph snapshot resolution', () => {
       expect(harness.observation.isolatedInspectCalls).toBe(requests.length);
       expect(harness.observation.ensureOptions).toEqual([]);
       expect(harness.observation.refreshOptions).toEqual([]);
-      expect(harness.observation.watcherStatusCalls).toBe(0);
+      // Each cold read checks for a running build; a deferred earlier build keeps the no-snapshot guidance.
+      expect(harness.observation.watcherStatusCalls).toBe(requests.length);
       expect(harness.observation.lifecycleEvents).toEqual(
         EffectArray.flatMap(requests, () => ['isolated-read-start', 'isolated-read-complete']),
       );
@@ -678,6 +695,17 @@ describe('registered analyze_code_graph snapshot resolution', () => {
         type: 'code-graph-index-state',
       });
       expect(JSON.stringify(result.content)).toContain('impact needs a current graph');
+      // A symbol names the same impact target; it does not start a diff impact against a base commit.
+      const bySymbol = yield* harness.invokeInspect({
+        callerCwd: stale.identity.repoRoot,
+        operation: 'impact',
+        responseFormat: 'dual',
+        symbol: 'value',
+      });
+      expect(bySymbol.structuredContent, JSON.stringify(bySymbol)).toMatchObject({
+        operation: 'impact',
+        state: 'indexing',
+      });
     }).pipe(provideTestLayer(harness.layer));
   });
 

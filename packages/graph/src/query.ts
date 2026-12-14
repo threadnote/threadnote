@@ -22,7 +22,8 @@ import {
   withCodeGraphLocalAssociationUse,
 } from './local_provenance.js';
 import {compareCodeUnits} from './ordering.js';
-import {selectQuerySeeds} from './query/seed_selection.js';
+import {querySeedStrength, selectQuerySeeds} from './query/seed_selection.js';
+import {queryFocusFolder, queryFocusPages} from './query/caller_focus.js';
 import {sanitizeCodeGraphPresentationText as sanitizeText} from './presentation_text.js';
 import {resolveRepositoryIdentity} from './repository.js';
 import {
@@ -1029,6 +1030,7 @@ export const traversalQuery = Effect.fn('codeGraph.traversalQuery')(function* (
   timeBudgets: CodeGraphTraversalTimeBudgets = {},
   packageName?: string,
   seedQueryCount?: number,
+  focusFolder?: string, // The caller's repository folder; its close matches can enter the seeds (ordinary query only).
 ) {
   const traversalTimeBudgetMilliseconds = boundedInteger(
     timeBudgets.traversalMilliseconds,
@@ -1062,7 +1064,9 @@ export const traversalQuery = Effect.fn('codeGraph.traversalQuery')(function* (
         : Effect2.pipe(effectOptionalString, EffectString.toLocaleLowerCase('en-US')),
   );
   const lexicalCandidateLimit = normalizedPackageName ? Math.min(500, Math.max(200, perSeedLimit * 20)) : perSeedLimit;
-  const lexicalCandidateGroups = impactSelector?.path
+  // An ordinary query may give its last seed to documentation that its own search cut (see selectQuerySeeds).
+  const docs = impact || normalizedPackageName ? undefined : perSeedLimit;
+  const searchedCandidateGroups = impactSelector?.path
     ? [yield* store.findSymbolsByPathAndName(databasePath, snapshotId, impactSelector.path, impactSelector.symbol)]
     : impactSelector && isStableCodeGraphNodeId(impactSelector.symbol)
       ? [
@@ -1073,7 +1077,9 @@ export const traversalQuery = Effect.fn('codeGraph.traversalQuery')(function* (
         ]
       : impact && seedQueries?.length
         ? yield* store.searchSymbolsByPaths(databasePath, snapshotId, requestedSeedQueries, lexicalCandidateLimit)
-        : yield* store.searchSymbolsMany(databasePath, snapshotId, requestedSeedQueries, lexicalCandidateLimit);
+        : yield* store.searchSymbolsMany(databasePath, snapshotId, requestedSeedQueries, lexicalCandidateLimit, docs);
+  const wideSearch = (limit: number) => store.searchSymbolsMany(databasePath, snapshotId, requestedSeedQueries, limit);
+  const lexicalCandidateGroups = yield* queryFocusPages(searchedCandidateGroups, docs, focusFolder, wideSearch);
   // The elapsed budget governs graph traversal, not an already-completed
   // lexical seed lookup that SQLite cannot interrupt. Impact keeps one
   // absolute budget across path recovery and traversal; ordinary queries get
@@ -1131,10 +1137,9 @@ export const traversalQuery = Effect.fn('codeGraph.traversalQuery')(function* (
     const current = lexicalById.get(node.id);
     if (!current || node.score > current.score) lexicalById.set(node.id, node);
   }
-  const widerPage = store.searchSymbolsMany(databasePath, snapshotId, requestedSeedQueries, perSeedLimit * 2);
   const lexicalSeeds = impact
     ? fairImpactSeeds([...lexicalGroups, recovered.nodes], seedLimit)
-    : yield* selectQuerySeeds(lexicalById.values(), query, seedLimit, normalizedPackageName ? undefined : widerPage);
+    : selectQuerySeeds(lexicalById.values(), query, seedLimit, lexicalCandidateGroups, docs);
   const semanticEligible =
     embedding !== undefined &&
     !timedOut &&
@@ -1160,8 +1165,7 @@ export const traversalQuery = Effect.fn('codeGraph.traversalQuery')(function* (
               }),
           }),
         );
-  // An ordinary query's optional wider documentation page is a lexical lookup too, so traversal starts its window here.
-  if (semanticEligible || !impact) {
+  if (semanticEligible) {
     deadline = (yield* Clock.currentTimeMillis) + traversalTimeBudgetMilliseconds;
   }
   const semantic = semanticResult.scores;
@@ -1331,28 +1335,20 @@ export const traversalQuery = Effect.fn('codeGraph.traversalQuery')(function* (
           },
         }
       : {}),
+    ...(impact ? {} : {seedScore: querySeedStrength(seeds, query)}),
     warnings,
   };
 });
 
 function queryTermsForRanking(query: string): readonly string[] {
-  return [
-    ...new Set(
-      Effect2.pipe(query, __effectPipeInput => {
-        const __effectPipeStage0 = Effect2.pipe(
-          __effectPipeInput,
-          EffectString.replace(/([a-z0-9])([A-Z])/gu, '$1 $2'),
-        );
-        const __effectPipeStage1 = Effect2.pipe(__effectPipeStage0, EffectString.toLocaleLowerCase('en-US'));
-        const __effectPipeStage2 = Effect2.pipe(
-          __effectPipeStage1,
-          EffectString.match(/[\p{L}\p{N}_$.-]{2,}/gu),
-          Effect2.Option.getOrElse(() => null),
-        );
-        return __effectPipeStage2;
-      }) ?? [],
-    ),
-  ].slice(0, 32);
+  const words = Effect2.pipe(
+    query,
+    EffectString.replace(/([a-z0-9])([A-Z])/gu, '$1 $2'),
+    EffectString.toLocaleLowerCase('en-US'),
+    EffectString.match(/[\p{L}\p{N}_$.-]{2,}/gu),
+    Effect2.Option.getOrElse((): readonly string[] => []),
+  );
+  return [...new Set(words)].slice(0, 32);
 }
 
 function rankedSemanticScore(
@@ -1644,6 +1640,7 @@ const inspectReadyGraph = Effect.fn('codeGraph.inspectReadyGraph')(function* (in
               (input.options.deferProjectScopePresentation ||
                 codeGraphScopeAdmitsPath(input.projectScope?.scope, candidate)),
           );
+    const focusFolder = yield* queryFocusFolder(input.options, identity.repoRoot);
     const selected = yield* outsidePaths.length > 0 ||
     (scopedSeedQueries !== undefined && scopedSeedQueries.length === 0)
       ? Effect.succeed({nodes: [], edges: [], warnings: []})
@@ -1717,8 +1714,6 @@ const inspectReadyGraph = Effect.fn('codeGraph.inspectReadyGraph')(function* (in
                 input.options.threadnoteHome,
                 input.layout,
                 false,
-                undefined,
-                undefined,
               );
             case 'query':
               if (input.expectedReadySnapshotId !== undefined) {
@@ -1750,6 +1745,8 @@ const inspectReadyGraph = Effect.fn('codeGraph.inspectReadyGraph')(function* (in
                 undefined,
                 {},
                 input.options.packageName,
+                undefined,
+                focusFolder,
               );
           }
         })();
@@ -1873,6 +1870,7 @@ const inspectReadyGraph = Effect.fn('codeGraph.inspectReadyGraph')(function* (in
       },
       ...(safeSelection.scope ? {scope: safeSelection.scope} : {}),
       ...(safeSelection.searchCoverage ? {searchCoverage: safeSelection.searchCoverage} : {}),
+      ...(safeSelection.seedScore === undefined ? {} : {seedScore: safeSelection.seedScore}),
       ...(source === undefined ? {} : {source}),
       trust: {
         classification: 'untrusted-repository-data',

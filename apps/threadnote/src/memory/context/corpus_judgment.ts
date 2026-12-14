@@ -263,7 +263,9 @@ function parseWorkerJson(text: string): unknown {
 export function corpusActions(candidate: CorpusCase): readonly CorpusDecision['action'][] {
   if (candidate.category === 'citation-unknown' || candidate.category === 'handoff-completion-unverified')
     return ['keep', 'defer'];
-  if (candidate.category === 'completed-handoff') return ['keep', 'defer', 'archive'];
+  // A superseded release handoff is archived only by an explicit user decision; no model reviews it.
+  if (candidate.category === 'completed-handoff' || candidate.category === 'superseded-release-handoff')
+    return ['keep', 'defer', 'archive'];
   if (candidate.category === 'completed-workflow-scaffolding') return ['keep', 'defer', 'archive'];
   switch (candidate.kind) {
     case 'duplicate':
@@ -314,7 +316,14 @@ export function validateCorpusDecision(
     if (edits.length && !needsEdit && decision.action !== 'propose-publication') return undefined;
     if (new Set(EffectArray.map(edits, edit => edit.selector)).size !== edits.length) return undefined;
     if (!EffectArray.every(decision.support, id => supportIds.has(id))) return undefined;
-    if (decision.action !== 'keep' && decision.action !== 'defer' && !decision.support.length) return undefined;
+    // The user's decision archives a superseded release handoff; it needs no body support.
+    if (
+      decision.action !== 'keep' &&
+      decision.action !== 'defer' &&
+      !(decision.action === 'archive' && candidate.category === 'superseded-release-handoff') &&
+      !decision.support.length
+    )
+      return undefined;
     if (
       !EffectArray.every(
         edits,

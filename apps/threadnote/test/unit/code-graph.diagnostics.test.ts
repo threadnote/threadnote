@@ -161,6 +161,19 @@ describe('all-code-graph diagnostics', () => {
       expect(ordinaryStorage.pageStorage).not.toHaveProperty('attribution');
       expect(JSON.stringify(report)).not.toContain(home);
       expect(renderCodeGraphDiagnostics(report)).toContain('Native code graph diagnostics');
+      // Views are labeled by scope: a full-repository view and a scoped view of one worktree stay distinct.
+      expect(EffectArray.some(report.databases, database => database.views.length > 0)).toBe(true);
+      expect(renderCodeGraphDiagnostics(report)).toMatch(/View [0-9a-f-]{8} \(full repository\)/u);
+      const scopeId = 'code-graph-scope:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+      const scopedReport = {
+        ...report,
+        databases: EffectArray.map(report.databases, database => ({
+          ...database,
+          views: EffectArray.map(database.views, view => ({...view, viewScopeId: scopeId})),
+        })),
+      };
+      expect(renderCodeGraphDiagnostics(scopedReport, new Map([[scopeId, 'editor']]))).toContain('(scope editor)');
+      expect(renderCodeGraphDiagnostics(scopedReport)).toContain('(scope 01234567)');
       const partialReport = {
         ...report,
         databases: EffectArray.map(report.databases, database => ({
@@ -401,6 +414,13 @@ describe('all-code-graph diagnostics', () => {
       expect(stale.summary.viewCount).toBe(2);
       expect(stale.databases[0]?.views).toContainEqual(
         expect.objectContaining({localAssociation: expect.objectContaining({state: 'missing'})}),
+      );
+      const scoped = yield* inspectAllCodeGraphsLocal(home, {checkoutId: mainIdentity.checkoutId});
+      expect(scoped.summary.databaseCount).toBe(1);
+      const other = yield* inspectAllCodeGraphsLocal(home, {checkoutId: EffectString.repeat(64)('0')});
+      expect(other.summary.databaseCount).toBe(0);
+      expect(renderCodeGraphDiagnostics(stale)).toContain(
+        `threadnote graph remove-view --checkout-id ${linkedIdentity.checkoutId} --worktree-id ${linkedIdentity.worktreeId} --snapshot-id ${linkedSnapshot.id}`,
       );
 
       const activeViews = yield* store.loadActiveViewIdentities(database, 8);

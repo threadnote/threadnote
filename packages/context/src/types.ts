@@ -35,6 +35,15 @@ export const CONTEXT_BRIEF_FOLLOW_UP_NODE_LIMIT = 8 as const;
 export const CONTEXT_BRIEF_FOLLOW_UP_EDGE_LIMIT = 12 as const;
 export const CONTEXT_BRIEF_GRAPH_STATUS_QUERY_MAXIMUM_BYTES = 160 as const;
 export const CONTEXT_BRIEF_GRAPH_GIT_TIMEOUT_GAP = 'graph-git-timeout';
+/**
+ * Every card of the task search scored below `CONTEXT_BRIEF_WEAK_MATCH_SCORE`, and no text match supports one. The
+ * brief then says so and keeps only a few path leads, so an agent does not read unrelated cards.
+ */
+export const CONTEXT_BRIEF_GRAPH_WEAK_MATCH_GAP = 'graph-weak-match';
+/** A code ref that the selected graph scope does not cover. */
+export const CONTEXT_BRIEF_OUTSIDE_PROJECT_GRAPH_GAP = 'outside-project-graph';
+export const CONTEXT_BRIEF_WEAK_MATCH_SCORE = 0.25;
+export const CONTEXT_BRIEF_WEAK_MATCH_LEADS = 2;
 /** The graph read stopped before it could search: missing evidence is then not a missing match, and a retry can help. */
 export const CONTEXT_BRIEF_GRAPH_READ_INCOMPLETE_GAPS: readonly string[] = [
   CONTEXT_BRIEF_GRAPH_GIT_TIMEOUT_GAP,
@@ -228,7 +237,8 @@ export type ContextBriefCitationValidationFenceV2 =
 export interface ContextBriefGraphCardV1 {
   readonly id: string;
   readonly rank: number;
-  readonly reason: string;
+  /** A workset projection's own card summary; repository cards carry none. */
+  readonly reason?: string;
   readonly ref: string;
   readonly repositoryKey: string;
   readonly symbol: {
@@ -291,6 +301,8 @@ export interface ContextBriefLexicalHitV1 {
   readonly rank: number;
   /** Distinct matched texts, as written in the file. */
   readonly terms: readonly string[];
+  /** The hit names an explicit task identifier or joins three or more task words, so it can lead a weak search. */
+  readonly anchored?: boolean;
 }
 
 export interface ContextBriefLexicalEvidenceV1 {
@@ -566,6 +578,8 @@ export interface ContextBriefLogicalResultV1 {
   readonly activeHandoffs: readonly ContextBriefLogicalMemoryEvidenceV1[];
   readonly stalenessAndConflicts: readonly ContextBriefContextIssueV1[];
   readonly mode: ContextBriefMode;
+  /** Set for detail=source: only then do projected source excerpts count toward a sufficient brief. */
+  readonly sourceDetail?: true;
   readonly scope: {
     readonly projectCoverage?: import('@threadnote/graph/types').CodeGraphProjectCoverage;
     readonly freshness: ContextBriefFreshness;
@@ -727,7 +741,6 @@ export interface ContextBriefAgentViewV1 {
       readonly line: number;
       readonly path: string;
       readonly qualifiedName: string;
-      readonly reason: string;
       readonly ref: string;
       readonly repositoryKey: string;
     }[];

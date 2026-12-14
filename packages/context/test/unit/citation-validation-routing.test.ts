@@ -23,6 +23,10 @@ const scenario = (options: {
   readonly project?: string;
   readonly service: ServicePath;
   readonly finalChange?: 'snapshot' | 'stale';
+  readonly fenced?: {
+    readonly citation: 'foreign-repository' | 'current-repository';
+    readonly snapshot: 'current' | 'other';
+  };
 }) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -36,7 +40,7 @@ const scenario = (options: {
       extractorSet: 'test',
       fileContentHash: {algorithm: 'sha256', value: sha256HexSync(SOURCE)},
       path: 'source.ts',
-      repositoryId,
+      repositoryId: options.fenced?.citation === 'foreign-repository' ? sha256HexSync(`${root}-old`) : repositoryId,
       repositoryIdentityKind: 'local',
       sourceCommit: Effect2.pipe('1', EffectString.repeat(40)),
       sourceDirty: false,
@@ -161,7 +165,23 @@ const scenario = (options: {
       {account: 'test', agentContextHome: root, agentId: 'test', manifestPath, user: 'test'},
       {kind: 'repository', callerCwd: root, ...(options.project === undefined ? {} : {project: options.project})},
       candidates,
+      options.fenced === undefined
+        ? undefined
+        : {
+            kind: 'repository',
+            repositoryId,
+            snapshotId:
+              options.fenced.snapshot === 'current' ? snapshotId : `cgsn_${Effect2.pipe('e', EffectString.repeat(40))}`,
+          },
     ).pipe(Effect.provide(services));
+    if (options.fenced !== undefined) {
+      expect(validations[0]?.receipts[0]).toMatchObject({
+        status: 'unknown',
+        reason: options.fenced.citation === 'foreign-repository' ? 'repository-unavailable' : 'graph-stale',
+      });
+      expect(evidenceRead).toBe(false);
+      return;
+    }
     expect(validations[0]?.receipts[0]).toMatchObject(
       options.finalChange === undefined
         ? {status: 'exact', coverage: 'current-complete'}
@@ -195,6 +215,14 @@ describe('citation validation configured routing authority', () => {
       }
       it.effect(`preserves full repository routing through ${service}`, () =>
         scenario({manifest: 'manifest.yaml', service}),
+      );
+      it.effect(
+        `reports repository-unavailable for a foreign repository citation under a fence through ${service}`,
+        () =>
+          scenario({manifest: 'manifest.yaml', service, fenced: {citation: 'foreign-repository', snapshot: 'current'}}),
+      );
+      it.effect(`keeps graph-stale for a fenced snapshot that moved through ${service}`, () =>
+        scenario({manifest: 'manifest.yaml', service, fenced: {citation: 'current-repository', snapshot: 'other'}}),
       );
       for (const finalChange of ['snapshot', 'stale'] as const)
         it.effect(`refuses ${finalChange} at ${service} closing observation`, () =>

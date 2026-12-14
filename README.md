@@ -11,7 +11,7 @@
 
 > Stop explaining the same codebase to every coding agent.
 
-Threadnote 5 helps your next agent session pick up the decisions and unfinished work from the last one, with current
+Threadnote 6 helps your next agent session pick up the decisions and unfinished work from the last one, with current
 code evidence to check against. It works across [catalog-supported agent surfaces](https://threadnote.io/agents/)
 without making one chat history or vendor memory the source of truth.
 
@@ -27,7 +27,7 @@ store.
 
 **What’s new:** https://threadnote.io/whats-new/
 
-## The Threadnote 5 workflow
+## The Threadnote 6 workflow
 
 1. **Start with a Context Brief.** The installed agent guidance automatically loads a bounded set of relevant
    decisions, active handoffs, compatible procedures, and current-code evidence with provenance, freshness, and
@@ -72,15 +72,18 @@ threadnote setup <surface> --apply
 Setup initializes the local core, repository seed, selected catalog integration and declared hooks, current code graph,
 doctor checks, and a real source-backed Context Brief using its built-in repository-orientation task. Preview does not
 write; interrupted apply is resumable; undo is also preview-first and removes only unchanged setup-owned artifacts.
+The first apply on a medium repository (about 4,000 files) takes about 6 minutes, mostly for the first full code-graph
+build. Later runs update only changed files and take seconds. In a large monorepo, configure a
+[scoped code graph](./docs/code-graph-scopes.md) before setup to index only the part you work in.
 
 Once your agent restarts, give it a normal engineering task. The installed instructions and skills make Context Brief
 and closeout part of the agent's normal lifecycle, so you do not need a special Threadnote prompt. Ask “What can I do
 with Threadnote?” only when you want the optional state-aware guided tour.
 
-For the complete cross-agent path, see [Threadnote 5 context workflows](./docs/context-workflows.md) and [guided
+For the complete cross-agent path, see [Threadnote 6 context workflows](./docs/context-workflows.md) and [guided
 two-agent activation](./docs/guided-activation.md). Team setup is covered by the [sharing guide](./docs/share.md).
 Existing users can follow the website guides for [upgrading from Threadnote
-4](https://threadnote.io/docs/upgrade-from-4/) or [migrating from Threadnote
+5](https://threadnote.io/docs/upgrade-from-5/), [upgrading from Threadnote 4](https://threadnote.io/docs/upgrade-from-4/) or [migrating from Threadnote
 3](https://threadnote.io/docs/upgrade-from-3/).
 
 ## Contributing

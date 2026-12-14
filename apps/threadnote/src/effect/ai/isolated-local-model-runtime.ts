@@ -1118,7 +1118,11 @@ function dispatchWorkerRequest(
               BACKGROUND_INFERENCE_REQUEST_MILLISECONDS,
             ),
           ),
-          () => runtime.embedMany({...decoded.value, embeddingContextPoolSize: 1}),
+          // The engine reads the granted parallelism; without it a background session uses one context.
+          () =>
+            runtime
+              .embedMany({...decoded.value, embeddingContextPoolSize: 1})
+              .pipe(Effect.provideService(CurrentBackgroundBatchAuthority, authority.value)),
           timer => Effect.sync(() => clearTimeout(timer)),
         ),
       );

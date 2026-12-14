@@ -54,6 +54,12 @@ describe('Context Brief lexical patterns', () => {
       contextBriefLexicalPatterns('Rename `workbench.editor.limit` and perEditorGroup handling').slice(0, 2),
     ).toEqual(['workbench.editor.limit', 'pereditorgroup']);
   });
+
+  it('takes a hyphenated or quoted token as written, before joined words', () => {
+    expect(
+      contextBriefLexicalPatterns('Sandbox blocks writes under extension-data and the "strict" flag').slice(0, 2),
+    ).toEqual(['extension-data', 'strict']);
+  });
 });
 
 describe('Context Brief lexical identity words', () => {
@@ -113,6 +119,67 @@ describe('Context Brief lexical hits', () => {
     // The named line covers the most task words, and terms keep their written case, rarest first.
     expect(hits[0]).toMatchObject({line: 94, rank: 0});
     expect(hits[1]).toMatchObject({line: 36, terms: ['editor.limit', 'EditorGroup']});
+  });
+
+  it('ranks a data file such as a language grammar after code, also when it covers more task words', () => {
+    const matches = parseContextBriefLexicalGrepOutput(
+      EffectArray.join(
+        [
+          'extensions/objective-c/syntaxes/objective-c.tmLanguage.json\x00303\x00BeforeStarting',
+          'src/agentService.ts\x0012\x00starting',
+          '',
+        ],
+        '\n',
+      ),
+    );
+    expect(EffectArray.map(rankContextBriefLexicalHits(matches, ['before', 'starting']), hit => hit.path)).toEqual([
+      'src/agentService.ts',
+      'extensions/objective-c/syntaxes/objective-c.tmLanguage.json',
+    ]);
+  });
+
+  it('anchors a hit on an explicit identifier or three joined task words, never on two or in a data file', () => {
+    const matches = parseContextBriefLexicalGrepOutput(
+      EffectArray.join(
+        [
+          'src/pair.ts\x001\x00SandboxBlock',
+          'src/nested.ts\x001\x00SandboxBlocks',
+          'src/triple.ts\x001\x00SandboxBlockWriter',
+          'src/explicit.ts\x001\x00extension-data',
+          'syntaxes/lang.tmLanguage.json\x001\x00SandboxBlockWriter',
+          '',
+        ],
+        '\n',
+      ),
+    );
+    const words = ['extension-data', 'sandbox', 'box', 'block', 'writer'];
+    const hits = rankContextBriefLexicalHits(matches, words, ['extension-data']);
+    expect(EffectArray.map(hits, hit => [hit.path, hit.anchored === true] as const).sort()).toEqual([
+      ['src/explicit.ts', true],
+      ['src/nested.ts', false],
+      ['src/pair.ts', false],
+      ['src/triple.ts', true],
+      ['syntaxes/lang.tmLanguage.json', false],
+    ]);
+  });
+
+  it('puts code before its tests and documentation when the text matches tie', () => {
+    const matches = parseContextBriefLexicalGrepOutput(
+      EffectArray.join(
+        [
+          'docs/sandbox.md\x001\x00extension-data',
+          'src/test/sandbox.test.ts\x001\x00extension-data',
+          'src/sandbox.ts\x001\x00extension-data',
+          '',
+        ],
+        '\n',
+      ),
+    );
+    expect(EffectArray.map(rankContextBriefLexicalHits(matches, ['extension']), hit => hit.path)).toEqual([
+      'src/sandbox.ts',
+      'src/test/sandbox.test.ts',
+      'docs/sandbox.md',
+    ]);
   });
 });
 

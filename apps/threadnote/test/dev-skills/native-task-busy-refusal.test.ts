@@ -1,5 +1,6 @@
 import {Deferred, Effect, Fiber, Schema} from 'effect';
 import {it as effectIt} from '@effect/vitest';
+import * as EffectString from 'effect/String';
 import {CodeGraphQueryService} from '@threadnote/graph/query';
 import {describe, expect, it, vi} from 'vitest';
 import {WorkflowAutomationError} from '@threadnote/workflow-automations/contracts';
@@ -7,6 +8,7 @@ import {decodeNativeTaskActionRef} from '@threadnote/workflow-automations/task';
 import {CommandExecutor} from '@threadnote/platform/command';
 import {busyTaskRefusal, jobResumeHint, withBusyRetry} from '../../src/workflow_automation/busy_refusal.js';
 import {CurrentNativeJobAutoLaunch} from '../../src/workflow_automation/native_jobs.js';
+import {prewarmCloseoutGraph} from '../../src/workflow_automation/graph.js';
 import {runNativeTaskAction as runNativeTaskActionCore} from '../../src/workflow_automation/task_actions.js';
 import {readNativeWorkflowState} from '../../src/workflow_automation/store.js';
 import {withWorkflowLock} from '../../src/workflow_memory/journal.js';
@@ -179,6 +181,65 @@ describe('busy finish', () => {
       );
       expect(object(resumed)).toMatchObject({status: 'pending', stage: 'prepare'});
       yield* Fiber.join(holder);
+    }).pipe(run),
+  );
+});
+
+describe('closeout graph prewarm', () => {
+  effectIt.effect('starts one checkout build once the last undelivered phase records its source', () =>
+    Effect.gen(function* () {
+      const single = yield* fixture(['one'], 'pr');
+      const multi = yield* fixture(['one', 'two'], 'pr');
+      const query = yield* CodeGraphQueryService;
+      const executor = yield* CommandExecutor;
+      const spawned: (readonly string[])[] = [];
+      const headOf = (f: typeof single) =>
+        f.git(['rev-parse', 'HEAD']).pipe(Effect.map(r => EffectString.trim(r.stdout)));
+      const prewarm = (f: typeof single, command: string, result: unknown, callerCwd = f.repo) =>
+        Effect.sync(() => (build.standalone = true)).pipe(
+          Effect.andThen(prewarmCloseoutGraph(f.config, {command, runId: 'native-run', callerCwd}, result)),
+          Effect.provideService(
+            CodeGraphQueryService,
+            CodeGraphQueryService.of({
+              ...query,
+              status: (...args) =>
+                query.status(...args).pipe(Effect.map(({readySnapshot: _ready, ...status}) => status)),
+            }),
+          ),
+          Effect.provideService(
+            CommandExecutor,
+            CommandExecutor.of({
+              ...executor,
+              spawnDetached: (_executable, args) => Effect.sync(() => spawned.push(args)).pipe(Effect.as(true)),
+            }),
+          ),
+          Effect.ensuring(Effect.sync(() => (build.standalone = false))),
+        );
+      const head = yield* headOf(single);
+      const validated = {status: 'recorded', validation: {head}};
+      // Another HEAD, another command or a checkout that is not a repository starts nothing and never fails.
+      expect(
+        yield* prewarm(single, 'record-validation', {
+          status: 'recorded',
+          validation: {head: EffectString.repeat(40)('f')},
+        }),
+      ).toBe(undefined);
+      expect(yield* prewarm(single, 'record-review', validated)).toBeUndefined();
+      expect(yield* prewarm(single, 'record-validation', validated, '/nonexistent-checkout')).toBeUndefined();
+      // A delivery needs every phase delivered; this phase has no recorded delivery yet.
+      expect(yield* prewarm(single, 'deliver-pr', {status: 'delivered', receipt: {headSha: head}})).toBeUndefined();
+      // A later phase moves HEAD, so a validation while another phase waits for delivery starts nothing.
+      const multiHead = yield* headOf(multi);
+      expect(yield* prewarm(multi, 'record-validation', {status: 'recorded', validation: {head: multiHead}})).toBe(
+        undefined,
+      );
+      expect(spawned).toEqual([]);
+      expect(yield* prewarm(single, 'record-validation', validated)).toMatchObject({state: 'started'});
+      expect(spawned).toEqual([['graph', 'index', '--no-vectors']]);
+      // Uncommitted changes would make a dirty snapshot that closeout cannot use.
+      yield* single.fs.writeFileString(single.path.join(single.repo, 'untracked.ts'), 'export {};\n');
+      expect(yield* prewarm(single, 'record-validation', validated)).toBeUndefined();
+      expect(spawned).toHaveLength(1);
     }).pipe(run),
   );
 });

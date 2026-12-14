@@ -45,6 +45,7 @@ import {
   selectEdgesByIds,
   selectDirectEdgeBetweenNodes,
 } from '../queries.js';
+import {selectUnresolvedEdgeToNames} from '../query/unresolved_edges.js';
 import {
   selectDiagramAdjacentCandidates,
   selectDiagramAdjacentPage,
@@ -70,6 +71,7 @@ import {pruneRetiredSnapshotRows} from '../retirement.js';
 import {selectResumableForcedBuild, selectResumableBuildById} from '../resolution/core.js';
 import {
   claimPersistentSnapshotBuild,
+  reclaimDetachedSnapshotsForColdBuild,
   retireIncompleteWorktreeSnapshots,
   finalizePersistentMaterializationPlan,
   failBuildingSnapshot,
@@ -126,6 +128,7 @@ type CodeGraphStoreDataMethods = Pick<
   | 'cachedCommittedFileKeys'
   | 'discardInvalidCachedFacts'
   | 'edgesForNodes'
+  | 'lookupUnresolvedEdgeToNames'
   | 'diagramAdjacentCandidates'
   | 'diagramAdjacentPage'
   | 'diagramSubjectPage'
@@ -161,6 +164,7 @@ type CodeGraphStoreDataMethods = Pick<
   | 'releasePersistentBuild'
   | 'resumableForcedBuild'
   | 'resumableBuildById'
+  | 'reclaimDetachedSnapshotsForColdBuild'
   | 'retireIncompleteWorktreeSnapshots'
   | 'markFailed'
   | 'readySnapshot'
@@ -477,6 +481,11 @@ export function makeCodeGraphStoreDataMethods(runtime: CodeGraphStoreRuntime): C
         ),
         Effect.mapError(cause => storeError('load code graph adjacency', cause)),
       ),
+    lookupUnresolvedEdgeToNames: (databasePath, snapshotId, names, relations) =>
+      prepare(databasePath).pipe(
+        Effect.andThen(useReadOnlyDatabase(databasePath, selectUnresolvedEdgeToNames(snapshotId, names, relations))),
+        Effect.mapError(cause => storeError('look up unresolved code graph edges', cause)),
+      ),
     diagramAdjacentCandidates: (databasePath, snapshotId, nodeIds, direction, relations) =>
       useReadOnlyDatabase(
         databasePath,
@@ -769,6 +778,17 @@ export function makeCodeGraphStoreDataMethods(runtime: CodeGraphStoreRuntime): C
         ),
         Effect.mapError(cause => storeError('load resumable code graph snapshot by identity', cause)),
       ),
+    reclaimDetachedSnapshotsForColdBuild: (databasePath, onProgress) =>
+      Effect.gen(function* () {
+        if (!(yield* fs.exists(databasePath))) return {retired: 0, rowsDeleted: 0};
+        yield* prepare(databasePath);
+        const result = yield* useDatabase(
+          databasePath,
+          reclaimDetachedSnapshotsForColdBuild(effect => withWriterGate(databasePath, effect), onProgress),
+        );
+        for (const snapshotId of result.snapshotIds) yield* removeSnapshotSpool(databasePath, snapshotId);
+        return {retired: result.retired, rowsDeleted: result.rowsDeleted};
+      }).pipe(Effect.mapError(cause => storeError('reclaim detached code graph snapshots', cause))),
     retireIncompleteWorktreeSnapshots: (
       databasePath,
       repositoryId,

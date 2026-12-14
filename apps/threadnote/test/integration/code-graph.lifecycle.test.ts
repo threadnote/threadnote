@@ -47,10 +47,7 @@ import {
 } from '@threadnote/graph/fact/storage';
 import {codeGraphLayout} from '@threadnote/graph/layout';
 import {assessReusableCleanBaseCompatibility} from '@threadnote/graph/indexer/incremental';
-import {
-  CODE_GRAPH_INCREMENTAL_REWRITE_MAX_FACT_BYTES,
-  CODE_GRAPH_INCREMENTAL_REWRITE_MAX_SOURCE_BYTES,
-} from '@threadnote/graph/incremental/work';
+import {CODE_GRAPH_INCREMENTAL_BASE_LIMITS} from '@threadnote/graph/incremental/limits';
 import {BUILTIN_LANGUAGE_PACK_REGISTRY} from '@threadnote/graph/languages/registry';
 import {readPersistedCodeGraphLocalAssociation} from '@threadnote/graph/local_provenance';
 import {
@@ -3919,8 +3916,8 @@ describe('native code graph lifecycle', () => {
         expect(result.materialization?.stagedFiles).toBe(result.materialization?.totalFiles);
         expect(planObservations.at(-1)).toEqual({fallbackReason, mode: 'full'});
         if (label === 'an expanded changed-fact batch') {
-          expect(scanningFactsBytesCompleted).toBeGreaterThan(CODE_GRAPH_INCREMENTAL_REWRITE_MAX_FACT_BYTES);
-          expect(scanningSourceBytesTotal).toBeLessThan(CODE_GRAPH_INCREMENTAL_REWRITE_MAX_SOURCE_BYTES);
+          expect(scanningFactsBytesCompleted).toBeGreaterThan(CODE_GRAPH_INCREMENTAL_BASE_LIMITS.rewriteFactBytes);
+          expect(scanningSourceBytesTotal).toBeLessThan(CODE_GRAPH_INCREMENTAL_BASE_LIMITS.rewriteSourceBytes);
         }
         expect(
           EffectArray.some(result.diagnostics, message =>

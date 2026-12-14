@@ -338,7 +338,7 @@ const ApiSchema8193 = Schema.Struct({
 const ApiSchema8191 = Schema.Struct({
   id: Schema.String,
   rank: Schema.Finite,
-  reason: Schema.String,
+  reason: Schema.optionalKey(ApiSchema320),
   ref: Schema.String,
   repositoryKey: Schema.String,
   symbol: ApiSchema8193,

@@ -271,6 +271,35 @@ describe('code graph analysis', () => {
     }),
   );
 
+  it.effect('keeps test-source helpers out of hubs and reports how many it omitted', () =>
+    Effect.gen(function* () {
+      const helper = analysisSymbol('helper', 'test', 'packages/core/test/helpers.ts');
+      const service = analysisSymbol('service', 'core', 'packages/core/src/service.ts');
+      const callers = Array.from({length: 4}, (_, index) =>
+        analysisSymbol(`caller-${index}`, 'core', `packages/core/src/caller-${index}.ts`),
+      );
+      // Unlinked fillers keep the degree threshold at the shared degree of the two centres.
+      const fillers = Array.from({length: 10}, (_, index) =>
+        analysisSymbol(`filler-${index}`, 'core', `packages/core/src/filler-${index}.ts`),
+      );
+      const symbols = [helper, service, ...callers, ...fillers];
+      const edges = EffectArray.flatMap(callers, (caller, index) => [
+        analysisEdge(`helper-${index}`, caller, helper),
+        analysisEdge(`service-${index}`, caller, service),
+      ]);
+
+      const result = yield* analyzeCodeGraph(pagedAnalysisStore(symbols, edges), {
+        databasePath: '/analysis/graph.sqlite',
+        limits: {hubs: 5},
+        minimumHubDegree: 4,
+        snapshot: analysisSnapshot(symbols, edges),
+      });
+
+      expect(EffectArray.map(result.hubs, hub => hub.node.id)).toEqual(['service']);
+      expect(result.warnings).toContain('Omitted test-source hubs: 1.');
+    }),
+  );
+
   it.effect('keeps documents, notices, and URLs out of hubs and surprising links', () =>
     Effect.gen(function* () {
       const notices = analysisSymbol('notices', undefined, 'cli/ThirdPartyNotices.txt', {

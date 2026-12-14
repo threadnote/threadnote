@@ -518,6 +518,16 @@ export interface CodeGraphStoreShape {
     /** Optional relations ranked ahead of the default adjacency priority. */
     preferredRelations?: readonly CodeGraphRelation[],
   ) => Effect.Effect<readonly CodeGraphEdge[], CodeGraphStoreFailure>;
+  /**
+   * Whether an unresolved edge of one of the relations names one of the simple names, in the snapshot or its base.
+   * `index-pending` means the database does not have the simple-name index yet, so nothing was read.
+   */
+  readonly lookupUnresolvedEdgeToNames: (
+    databasePath: string,
+    snapshotId: string,
+    names: readonly string[],
+    relations: readonly CodeGraphRelation[],
+  ) => Effect.Effect<'absent' | 'found' | 'index-pending', CodeGraphStoreFailure>;
   readonly diagramAdjacentCandidates: (
     databasePath: string,
     snapshotId: string,
@@ -612,6 +622,11 @@ export interface CodeGraphStoreShape {
     databasePath: string,
     snapshotId: string,
   ) => Effect.Effect<CodeGraphSnapshot | undefined, CodeGraphStoreFailure>;
+  /** Before a cold build: retire and drain only detached ready snapshots, all or none. */
+  readonly reclaimDetachedSnapshotsForColdBuild: (
+    databasePath: string,
+    onProgress?: CodeGraphRetiredSnapshotCleanupProgressCallback,
+  ) => Effect.Effect<{readonly retired: number; readonly rowsDeleted: number}, CodeGraphStoreFailure>;
   readonly retireIncompleteWorktreeSnapshots: (
     databasePath: string,
     repositoryId: string,
@@ -824,11 +839,16 @@ export interface CodeGraphStoreShape {
     limit: number,
     selection?: 'exact-preview',
   ) => Effect.Effect<readonly CodeGraphQueryNode[], CodeGraphStoreFailure>;
+  /**
+   * One page of at most `limit` symbols per query. With `documentationReserve`, a full page is followed by up to that
+   * many documentation symbols that the same search ranked below the page; the first `limit` rows stay the page.
+   */
   readonly searchSymbolsMany: (
     databasePath: string,
     snapshotId: string,
     queries: readonly string[],
     limit: number,
+    documentationReserve?: number,
   ) => Effect.Effect<readonly (readonly CodeGraphQueryNode[])[], CodeGraphStoreFailure>;
   readonly searchSymbolsByPaths: (
     databasePath: string,

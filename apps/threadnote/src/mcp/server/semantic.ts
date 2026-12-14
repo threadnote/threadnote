@@ -24,7 +24,7 @@ export function registerSemanticTool(server: EffectMcpServerRegistry): void {
   );
 }
 
-const responseFormat = McpInput.literals(['agent', 'dual'], 'Default agent; dual adds structured content.');
+const responseFormat = McpInput.literals(['agent', 'dual'], 'dual adds structured content');
 // The advertised request stays compact: the handler decodes the full SemanticAgentQuery, so its refusals and
 // limits stay the single authority. Opaque view and cursor values pass through unchanged.
 const PositionIndex = Schema.Finite.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0));
@@ -32,10 +32,7 @@ const SemanticQueryToolRequest = Schema.Struct({
   callerCwd: McpInput.requiredString(),
   file: McpInput.requiredString('Absolute, or relative to project, else to callerCwd'),
   language: McpInput.requiredString('For example typescript'),
-  operation: McpInput.requiredLiterals(
-    [...SemanticAgentReadOperation.literals, 'context'],
-    'Edits use semantic_change_prepare',
-  ),
+  operation: McpInput.requiredLiterals([...SemanticAgentReadOperation.literals, 'context']),
   position: Schema.optionalKey(Schema.Struct({line: PositionIndex, character: PositionIndex})),
   project: McpInput.string(),
   environment: McpInput.string(),
@@ -52,6 +49,8 @@ export function registerSemanticQueryTool(
   server: EffectMcpServerRegistry,
   config: RuntimeConfig,
   knowledgeAuthorized = false,
+  /** Register only semantic_readiness and semantic_query, the pair a coding agent needs for compiler evidence. */
+  readinessAndQueryOnly = false,
 ): void {
   server.registerTool(
     'semantic_readiness',
@@ -69,6 +68,11 @@ export function registerSemanticQueryTool(
         })),
       ),
   );
+  if (!readinessAndQueryOnly) registerSemanticChangeAndViewTools(server, config);
+  registerSemanticQueryOnly(server, config, knowledgeAuthorized);
+}
+
+function registerSemanticChangeAndViewTools(server: EffectMcpServerRegistry, config: RuntimeConfig): void {
   const descriptions = {
     prepare:
       'Read-only V1 preview. request: callerCwd,file,language,operation; rename uses zero-based LSP position {line,character} and newName; code-action uses range and opaque choiceHandle (omit to list). Protected profile required; no writes/writer grant. Details: semantic_capabilities.',
@@ -138,12 +142,19 @@ export function registerSemanticQueryTool(
         })),
       ),
   );
+}
+
+function registerSemanticQueryOnly(
+  server: EffectMcpServerRegistry,
+  config: RuntimeConfig,
+  knowledgeAuthorized: boolean,
+): void {
   server.registerTool(
     'semantic_query',
     {
       annotations: {readOnlyHint: true, destructiveHint: false, idempotentHint: true},
       description:
-        'Read semantic evidence; disk is the default. Buffer view: {kind:"buffer",handle:{id,capability},documentVersion}. position is zero-based LSP {line,character} (UTF-16); text output cites one-based line:column. context also requires task and position. Knowledge links are document-scoped. Requires an opt-in host profile; no setup or edits.',
+        'Compiler evidence from disk or view {kind:"buffer",handle:{id,capability},documentVersion}. position: zero-based LSP {line,character}, UTF-16; output cites one-based line:column. context needs task, position. Knowledge links are document-scoped. Opt-in host profile; read-only.',
       inputSchema: {request: SemanticQueryToolRequest, responseFormat},
       strictInput: true,
     },

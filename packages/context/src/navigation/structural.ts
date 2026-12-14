@@ -1,5 +1,6 @@
 import {Array as EffectArray, type Effect} from 'effect';
 import * as EffectString from 'effect/String';
+import {isTestSourcePath} from '@threadnote/graph/test_source_path';
 import type {CodeGraphEdge, CodeGraphQueryNode, CodeGraphQueryResult, CodeGraphSpan} from '@threadnote/graph/types';
 import type {ContextBriefSourceExcerptV1} from '../types.js';
 import {assembleNavigationAnswer} from './assemble.js';
@@ -158,15 +159,16 @@ export function structuralNavigationInput(request: StructuralNavigationRequest):
   // Without an anchor or a write owner, a production caller that no production code calls is a route entrypoint.
   const productionCall = (edge: CodeGraphEdge) =>
     edge.relation === 'calls' &&
-    !isTestPath(byId.get(edge.sourceId!)!.path) &&
-    !isTestPath(byId.get(edge.targetId!)!.path);
+    !isTestSourcePath(byId.get(edge.sourceId!)!.path) &&
+    !isTestSourcePath(byId.get(edge.targetId!)!.path);
   const candidates: NavigationCandidate[] = EffectArray.map(symbols, node => {
-    const testFile = isTestPath(node.path);
+    const testFile = isTestSourcePath(node.path);
     // Every declaration in a test source is a test candidate, never production: a test class or module too.
     const testFunction = testFile;
     const direct = EffectArray.some(
       edges,
-      edge => edge.relation === 'calls' && edge.sourceId === node.id && !isTestPath(byId.get(edge.targetId!)!.path),
+      edge =>
+        edge.relation === 'calls' && edge.sourceId === node.id && !isTestSourcePath(byId.get(edge.targetId!)!.path),
     );
     const containedCall = EffectArray.some(
       edges,
@@ -176,7 +178,9 @@ export function structuralNavigationInput(request: StructuralNavigationRequest):
         EffectArray.some(
           edges,
           call =>
-            call.relation === 'calls' && call.sourceId === edge.targetId && !isTestPath(byId.get(call.targetId!)!.path),
+            call.relation === 'calls' &&
+            call.sourceId === edge.targetId &&
+            !isTestSourcePath(byId.get(call.targetId!)!.path),
         ),
     );
     // Only a test function, method or class can be a supported test; a file, module or local variable in a test
@@ -195,7 +199,7 @@ export function structuralNavigationInput(request: StructuralNavigationRequest):
                 contains.sourceId === node.id &&
                 contains.targetId === edge.sourceId,
             )) &&
-          !isTestPath(byId.get(edge.targetId!)!.path)
+          !isTestSourcePath(byId.get(edge.targetId!)!.path)
             ? [byId.get(edge.targetId!)!.score]
             : [],
         )
@@ -305,15 +309,6 @@ function sameProjectCoverage(
   );
 }
 
-/**
- * Test sources by language convention: test directories (Maven `src/test/` too), `.test.` and `.spec.` names,
- * Python `test_*.py` and `*_test.py`, Go `*_test.go`, and Java or Kotlin `*Test` and `*Tests` classes.
- */
-function isTestPath(path: string): boolean {
-  return /(?:^|\/)__tests__\/|(?:^|\/)tests?\/|\.(?:test|spec)\.[^/]+$|(?:^|\/)test_[^/]+\.py$|_test\.(?:py|go)$|Tests?\.(?:java|kt)$/u.test(
-    path,
-  );
-}
 function sameSpan(left: CodeGraphSpan, right: CodeGraphSpan): boolean {
   return (
     left.line === right.line &&

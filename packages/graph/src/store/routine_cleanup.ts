@@ -85,15 +85,27 @@ const runRoutineMaintenancePage = Effect.fn('codeGraph.runRoutineMaintenancePage
       state: 'completed',
     } satisfies CodeGraphRoutineMaintenanceResult;
   }
-  const physical = yield* pruneRoutinePhysicalRowsPage(sql);
+  const physical: RoutinePhysicalCleanupPage = yield* pruneRoutinePhysicalRowsPage(sql);
   return {
     cleanup: physical.cleanup,
     expiredLeases: leasePage.deleted,
     remaining: leasePage.remaining || physical.remaining,
     retiredSnapshots: leasePage.retiredSnapshots,
     rowsDeleted: physical.deleted,
+    ...(physical.scanned === undefined || physical.scanned === 0 ? {} : {scannedRows: physical.scanned}),
     state: 'completed',
   } satisfies CodeGraphRoutineMaintenanceResult;
 });
 
-export {pruneRoutinePhysicalRowsPage, runRoutineMaintenancePage};
+/**
+ * Whether retired-snapshot rows remain after one routine result. Lease, retention and build pages fall between retired
+ * pages, so only the cache scan (which runs after the last retired row) or a finished round proves the backlog gone.
+ */
+function codeGraphRetiredBacklogAfter(previous: boolean, result: CodeGraphRoutineMaintenanceResult): boolean {
+  if (result.state !== 'completed') return previous;
+  if (!result.remaining) return false;
+  if (result.cleanup === 'retired-snapshot') return true;
+  return previous && result.cleanup !== 'file-blob-cache' && result.cleanup !== 'materialized-shard-cache';
+}
+
+export {codeGraphRetiredBacklogAfter, pruneRoutinePhysicalRowsPage, runRoutineMaintenancePage};

@@ -25,6 +25,15 @@ export {CODE_GRAPH_BUILDER_HOME_CAPACITY, orderCodeGraphBuilderAdmissionTickets}
 export type {CodeGraphBuilderAdmissionClass} from './admission_scheduler.js';
 export const CODE_GRAPH_BUILDER_ADMISSION_CLASS_ENV = 'THREADNOTE_CODE_GRAPH_BUILDER_ADMISSION_CLASS';
 
+/** An explicit request class wins; otherwise the builder environment selects background admission. */
+export function codeGraphBuilderAdmissionClass(
+  options: {readonly admissionClass?: CodeGraphBuilderAdmissionClass},
+  environment: Readonly<Record<string, string | undefined>>,
+): CodeGraphBuilderAdmissionClass {
+  if (options.admissionClass) return options.admissionClass;
+  return environment[CODE_GRAPH_BUILDER_ADMISSION_CLASS_ENV] === 'background' ? 'background' : 'current-required';
+}
+
 interface BuilderAdmissionTicket extends Partial<CodeGraphBuilderAdmissionIdentity> {
   readonly admissionClass: CodeGraphBuilderAdmissionClass;
   readonly createdAt: number;

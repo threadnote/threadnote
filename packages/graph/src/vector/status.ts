@@ -6,7 +6,13 @@ import type {CodeGraphEmbeddingCheck, CodeGraphEmbeddingIndexShape} from '../emb
 import {CODE_GRAPH_FULL_REPOSITORY_SCOPE_KEY} from '../index_scope.js';
 import type {CodeGraphLayout} from '../layout.js';
 import type {CodeGraphSemanticStatus, CodeGraphSnapshot} from '../types.js';
-import {readCodeGraphEmbeddingDemandLane} from './demand.js';
+import {
+  CODE_GRAPH_VECTORS_DECLINED_BY_PERSON_REASON,
+  CODE_GRAPH_VECTORS_DECLINED_REASON,
+  codeGraphEmbeddingDemandDeclined,
+  readCodeGraphEmbeddingDemandLane,
+} from './demand.js';
+import {readBackgroundInferenceTurns} from '@threadnote/inference/background/admission';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
 
@@ -35,6 +41,7 @@ function buildingProgress(check: CodeGraphEmbeddingCheck | undefined) {
         completedSymbols: building.completed,
         ...(building.total === undefined ? {} : {totalSymbols: building.total}),
         ...(building.lastProgressAt === undefined ? {} : {lastProgressAt: building.lastProgressAt}),
+        ...(building.startedAt === undefined ? {} : {startedAt: building.startedAt}),
       };
 }
 
@@ -106,6 +113,16 @@ export const observeCodeGraphSemanticStatus = Effect.fn('codeGraph.observeSemant
         modelId: check.modelId,
         completedSymbols: check.reused,
       } satisfies CodeGraphSemanticStatus;
+    // A declined lane follows the active view, so it is read by worktree and scope, not by the exact target.
+    if (codeGraphEmbeddingDemandDeclined(observed.lane))
+      return {
+        state: 'not-requested',
+        snapshotId: snapshot.id,
+        reason: CODE_GRAPH_VECTORS_DECLINED_REASON,
+        ...(observed.lane?.reason === CODE_GRAPH_VECTORS_DECLINED_BY_PERSON_REASON
+          ? {declinedBy: 'person' as const}
+          : {}),
+      } satisfies CodeGraphSemanticStatus;
     if (!lane || lane.state === 'cancelled')
       return {state: 'not-requested', snapshotId: snapshot.id} satisfies CodeGraphSemanticStatus;
     const system = yield* Effect.serviceOption(SystemInfo);
@@ -122,6 +139,20 @@ export const observeCodeGraphSemanticStatus = Effect.fn('codeGraph.observeSemant
         } satisfies CodeGraphSemanticStatus;
     }
     const now = yield* Clock.currentTimeMillis;
+    // Refused turns write no lane state, so the admission record is the only trace of why the build waits.
+    const recorded = yield* readBackgroundInferenceTurns(input.threadnoteHome, 'graph');
+    const turns =
+      recorded === undefined
+        ? {}
+        : {
+            turns: {
+              refusals: recorded.refusals,
+              ...(recorded.refusedSince === undefined ? {} : {refusedSince: recorded.refusedSince}),
+              ...(recorded.reason === undefined ? {} : {reason: recorded.reason}),
+              ...(recorded.lastGrantedAt === undefined ? {} : {lastGrantedAt: recorded.lastGrantedAt}),
+              ...(recorded.lastGrantFloor === undefined ? {} : {lastGrantFloor: recorded.lastGrantFloor}),
+            },
+          };
     const timing = {attempt: lane.attempt, ...(lane.notBefore > now ? {retryAt: lane.notBefore} : {})};
     const reason = Effect2.pipe(lane.reason, effectOptionalString =>
       effectOptionalString == null ? undefined : Effect2.pipe(effectOptionalString, EffectString.slice(0, 512)),
@@ -142,6 +173,7 @@ export const observeCodeGraphSemanticStatus = Effect.fn('codeGraph.observeSemant
         snapshotId: snapshot.id,
         attempt: lane.attempt,
         ...buildingProgress(check),
+        ...turns,
         ...(lane.active && lane.active.expiresAt <= now ? {reason: 'worker-lease-expired'} : {}),
       } satisfies CodeGraphSemanticStatus;
     return {
@@ -149,6 +181,7 @@ export const observeCodeGraphSemanticStatus = Effect.fn('codeGraph.observeSemant
       snapshotId: snapshot.id,
       ...timing,
       ...buildingProgress(check),
+      ...turns,
       ...(reason ? {reason} : {}),
     } satisfies CodeGraphSemanticStatus;
   });

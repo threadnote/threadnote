@@ -8,6 +8,9 @@ import {describe, expect} from 'vitest';
 import {captureConsole} from '@threadnote/threadnote/effect/console';
 import {SystemInfo} from '@threadnote/platform/system';
 import {runCursorHookWith} from '@threadnote/threadnote/cursor/hook_runner';
+import {SESSION_START_OUTPUT_MAXIMUM_BYTES} from '@threadnote/threadnote/hooks';
+import * as EffectString from 'effect/String';
+import * as Effect2 from 'effect';
 
 const TestLayer = Layer.merge(BunPath.layer, TestSystemInfoLayer);
 
@@ -30,6 +33,24 @@ describe('Cursor hook protocol', () => {
         additional_context: '## Threadnote unread queue\n- [unread] threadnote://memory/example',
       });
     }).pipe(provideTestLayer(TestLayer)),
+  );
+
+  effectIt.effect.each(['threadnote://memory/example ', '中', '😀'])(
+    'bounds injected session context %s to the SessionStart budget without breaking characters',
+    unit =>
+      Effect.gen(function* () {
+        const payload = Effect.succeed({workspaceRoots: ['/repo']});
+        const result = yield* captureConsole(
+          runCursorHookWith('sessionStart', payload, () => Console.log(Effect2.pipe(unit, EffectString.repeat(600)))),
+        );
+        const context: unknown = JSON.parse(result.output).additional_context;
+        expect(typeof context).toBe('string');
+        const text = typeof context === 'string' ? context : '';
+        const bytes = new TextEncoder().encode(text);
+        expect(bytes.byteLength).toBeLessThanOrEqual(SESSION_START_OUTPUT_MAXIMUM_BYTES);
+        expect(new TextDecoder('utf-8', {fatal: true}).decode(bytes)).toBe(text);
+        expect(Effect2.pipe(text, EffectString.endsWith('…'))).toBe(true);
+      }).pipe(provideTestLayer(TestLayer)),
   );
 
   effectIt.effect('passes the conversation identity and keeps preCompact output outside the JSON response', () =>

@@ -30,12 +30,16 @@ import {attachAnonymousTelemetryReportedOutcome} from '../../../telemetry/diagno
 type CodeGraphInspectionOperation = CodeGraphQueryResult['operation'];
 const MCP_CODE_GRAPH_QUERY_RESERVE_MILLISECONDS = 3_000;
 
+export function codeGraphRefreshNeedsReconnect(refreshStatus: CodeGraphRefreshStatus | undefined): boolean {
+  return refreshStatus?.state === 'deferred' && refreshStatus.failure.recovery === 'reconnect-runtime';
+}
+
 export function codeGraphRefreshBlocksReadyInspection(
   status: {readonly readySnapshot?: unknown; readonly stale: boolean},
   refreshStatus: CodeGraphRefreshStatus | undefined,
   allowStaleReadySnapshot = false,
 ): boolean {
-  if (refreshStatus?.state === 'deferred' && refreshStatus.failure.recovery === 'reconnect-runtime') return true;
+  if (codeGraphRefreshNeedsReconnect(refreshStatus)) return true;
   const refreshBlocks = refreshStatus?.state === 'deferred' || refreshStatus?.state === 'indexing';
   return refreshBlocks && (!status.readySnapshot || (status.stale && !allowStaleReadySnapshot));
 }

@@ -128,6 +128,31 @@ effectIt.effect(
       );
       const nestedScope = yield* resolve({callerCwd: nested});
       expect(nestedScope.eligibility).toMatchObject({projects: {projects: ['nested', 'nested-project']}});
+      // A graph scope selects code, not memories: as in the context brief, its name recalls the repository's
+      // memories and its own. Without a caller checkout it stays the explicit project.
+      writeFileSync(
+        manifestPath,
+        JSON.stringify({
+          version: 1,
+          projects: [
+            ...projects,
+            {...project('ui', repo), graph: {closure: 'dependencies', include: [], roots: ['apps/mobile']}},
+          ],
+        }),
+      );
+      const scoped = yield* resolve({project: ' UI '});
+      expect(scoped.eligibility).toMatchObject({projects: {projects: ['legacy-repo', 'ui']}});
+      expect(scoped.preferredProject).toBe('legacy-repo');
+      expect(scoped.feedbackProjects).toEqual(['legacy-repo', 'ui']);
+      expect((yield* resolve({project: 'product'})).feedbackProjects).toBeUndefined();
+      expect((yield* resolve({project: 'ui', callerCwd: undefined})).feedbackProjects).toBeUndefined();
+      expect((yield* resolve({project: 'ui', inferScope: false})).eligibility).toMatchObject({
+        projects: {projects: ['legacy-repo', 'ui']},
+      });
+      expect((yield* resolve({project: 'ui', callerCwd: undefined})).eligibility).toMatchObject({
+        projects: {projects: ['ui']},
+      });
+      expect((yield* resolve({project: 'product'})).eligibility).toMatchObject({projects: {projects: ['product']}});
       writeFileSync(manifestPath, 'invalid: [');
       expect(Result.isFailure(yield* resolve().pipe(Effect.result))).toBe(true);
       const fallback = yield* resolveRecallScope(

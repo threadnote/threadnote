@@ -1,5 +1,6 @@
 import {Array as EffectArray} from 'effect';
 import {Clock, Context, Effect, Layer, Option, Schema} from 'effect';
+import {isTestSourcePath} from './test_source_path.js';
 import {CodeGraphStoreBusyError} from './types.js';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import {
@@ -660,6 +661,7 @@ export const analyzeCodeGraph = Effect.fn('codeGraph.analyze')(function* (
   const hubs: CodeGraphHub[] = [];
   const relationshipGroupCandidates: StructuralRelationshipGroupCandidate[] = [];
   let hubCandidateCount = 0;
+  let testSourceHubCount = 0;
   let relationshipGroupCandidateCount = 0;
   for (let index = 0; index < nodes.length; index += 1) {
     const node = nodes[index];
@@ -669,7 +671,10 @@ export const analyzeCodeGraph = Effect.fn('codeGraph.analyze')(function* (
       continue;
     }
     if (degree >= hubThreshold) {
-      if (limits.hubs > 0) {
+      // Test helpers and fixtures are wide by design; they crowd production hubs out of the list.
+      if (limits.hubs > 0 && isTestSourcePath(node.path)) {
+        testSourceHubCount += 1;
+      } else if (limits.hubs > 0) {
         hubCandidateCount += 1;
         retainBest(
           hubs,
@@ -1018,6 +1023,9 @@ export const analyzeCodeGraph = Effect.fn('codeGraph.analyze')(function* (
   }
   if (limits.hubs > 0 && hubCandidateCount > limits.hubs) {
     warnings.push(`Showing ${limits.hubs} of ${hubCandidateCount} hubs.`);
+  }
+  if (testSourceHubCount > 0) {
+    warnings.push(`Omitted test-source hubs: ${testSourceHubCount}.`);
   }
   if (limits.relationshipGroups > 0 && relationshipGroupCandidateCount > limits.relationshipGroups) {
     warnings.push(

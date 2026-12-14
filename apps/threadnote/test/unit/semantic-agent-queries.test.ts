@@ -79,7 +79,7 @@ import {
 import {SemanticProposalHandle} from '../../src/semantic/agent_change_protocol.js';
 import type {ContextBriefFollowUpV1, SemanticContextKnowledgeV1} from '@threadnote/context/types';
 import {parseContextBriefJsonText} from '@threadnote/context/projector';
-import {compactSemanticContextKnowledge} from '@threadnote/context/compiler';
+import {compactSemanticContextKnowledge, trimSemanticContextGraph} from '@threadnote/context/compiler';
 
 // This fixture grants protocol tests only their own current profile bytes; native ACL proof is tested separately.
 const protocolProfiles = new Map<
@@ -1247,7 +1247,6 @@ const budgetKnowledge = (base: SemanticContextKnowledgeV1): SemanticContextKnowl
           qualifiedName: 'Alpha.run',
           ref: 'cgs_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
           repositoryKey: 'repo',
-          reason: 'Observed source',
         },
       ],
       sources: [
@@ -1698,10 +1697,8 @@ describe('document-linked semantic context', () => {
         expect(packed.brief?.coverage).toEqual(knowledge.brief?.coverage);
         expect(packed.binding).toEqual(knowledge.binding);
         expect(packed.memorySelection).toEqual(knowledge.memorySelection);
-        expect(packed.gaps).toEqual([
-          'semantic-symbol-memory-coverage-incomplete',
-          'knowledge-output-budget-exhausted',
-        ]);
+        // The default budget is the maximum, so the gap does not advise a larger budgetTokens.
+        expect(packed.gaps).toEqual(['semantic-symbol-memory-coverage-incomplete', 'knowledge-output-budget-at-limit']);
         expect(packed.brief?.output).toEqual({
           truncated: true,
           omissions: {graphCards: 3, graphContracts: 2, sourceExcerpts: 2, recommendedFollowUps: 1},
@@ -1714,6 +1711,35 @@ describe('document-linked semantic context', () => {
         expect(knowledge).toEqual(original);
         const withoutMemory = {...knowledge, brief: {...knowledge.brief!, durableDecisions: []}};
         expect(compactSemanticContextKnowledge(withoutMemory)).toBe(withoutMemory);
+        // A brief with only graph content keeps its first cards instead of being dropped.
+        f.compose(() => Effect.succeed(withoutMemory));
+        const graphOnly = yield* runSemanticAgentQueryWith(f.host, f.config, f.input);
+        expect(graphOnly.status).toBe('ok');
+        if (graphOnly.status !== 'ok') throw new Error('Expected a trimmed graph-only brief');
+        const graphOnlyItem = yield* Schema.decodeUnknownEffect(contextKnowledgeOutput)(graphOnly.items[0]);
+        const graphOnlyBrief =
+          graphOnlyItem.knowledge.brief === null
+            ? null
+            : parseContextBriefJsonText(JSON.stringify(graphOnlyItem.knowledge.brief));
+        expect(graphOnlyBrief?.graph).toEqual({cards: knowledge.brief?.graph?.cards});
+        expect(graphOnlyBrief?.output?.omissions).toMatchObject({graphContracts: 2, sourceExcerpts: 2});
+        expect(graphOnlyItem.knowledge.gaps).toContain('knowledge-output-budget-at-limit');
+        expect(new TextEncoder().encode(JSON.stringify(graphOnly)).length).toBeLessThanOrEqual(4500);
+        const card = withoutMemory.brief.graph!.cards![0];
+        const twoCards = trimSemanticContextGraph(
+          {
+            ...withoutMemory,
+            brief: {
+              ...withoutMemory.brief,
+              graph: {cards: [card, {...card, line: 2}], continuation: {state: 'rerun-required', omittedCards: 1}},
+            },
+          },
+          1,
+        );
+        expect(twoCards.brief?.graph).toEqual({cards: [card]});
+        expect(twoCards.brief?.output?.omissions.graphCards).toBe(
+          withoutMemory.brief.output!.omissions.graphCards! + 1,
+        );
         const fits: SemanticContextKnowledgeV1 = {
           ...knowledge,
           brief: {

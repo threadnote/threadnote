@@ -473,6 +473,15 @@ describe('formatShellCommand', () => {
     expect(formatted).toContain('[REDACTED]');
     expect(formatted).not.toContain('abc123def456');
   });
+
+  it('keeps local paths so a printed setup command can be copied and run', () => {
+    expect(
+      formatShellCommand('/Users/example/.local/bin/threadnote', [
+        '--env',
+        'THREADNOTE_HOME=/Users/example/.threadnote',
+      ]),
+    ).toBe('/Users/example/.local/bin/threadnote --env THREADNOTE_HOME=/Users/example/.threadnote');
+  });
 });
 
 describe('isExecutable', () => {

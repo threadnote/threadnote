@@ -61,6 +61,8 @@ describe('project CLI', () => {
           ),
         );
         expect(created.output).toContain('Created project and graph scope for docs-web.');
+        // The empty fixture repository has no component at apps/docs: the saved scope warns that it does not resolve.
+        expect(created.output).toContain('The scope is saved but does not resolve');
         yield* captureConsole(
           runProjectCreateCommand(fixture.config, {
             json: false,

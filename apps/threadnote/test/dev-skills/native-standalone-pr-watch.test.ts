@@ -233,6 +233,9 @@ describe('standalone PR watches', () => {
           })
           .pipe(Effect.result);
         expect(missingExecutable).toMatchObject({failure: {code: 'invalid-request'}});
+        expect(yield* f.call({operation: 'inspect', prUrl}).pipe(Effect.result)).toMatchObject({
+          failure: {code: 'watch-not-found'},
+        });
         expect(f.spawns()).toBe(0);
         expect(yield* f.fs.exists(f.path.join(f.home, 'workflow-automations', 'native-watch-v1'))).toBe(false);
         expect(yield* f.fs.exists(f.path.join(f.home, 'workflow-automations', 'native-v1'))).toBe(false);
@@ -297,6 +300,8 @@ describe('standalone PR watches', () => {
           watchRef,
         ]);
         expect(cliReadback?.watchId).toBe(started.watchId);
+        // Without its reference, a later operation finds the watch from the checkout, the PR and the stored host.
+        expect(yield* f.call({operation: 'inspect', prUrl})).toMatchObject({watchId: started.watchId});
         const marker = 'threadnote-standalone-watch-v1:';
         const binding = object(
           JSON.parse(Buffer.from(EffectString.slice(marker.length)(watchRef), 'base64url').toString()),
@@ -344,7 +349,7 @@ describe('standalone PR watches', () => {
         expect((yield* f.call({operation: 'renew', watchRef}).pipe(Effect.result))._tag).toBe('Failure');
         f.setRemoteBase('main');
         expect(object(yield* f.call({operation: 'renew', watchRef})).status).toBe('watching');
-        yield* f.call({operation: 'stop', watchRef});
+        yield* f.call({operation: 'stop', prUrl});
         const stopped = object(yield* f.call({operation: 'start', prUrl, wakeup}));
         expect(stopped.status).toBe('watch-stopped');
         expect(object(stopped.result).stopRequested).toBe(true);

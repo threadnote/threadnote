@@ -1,4 +1,4 @@
-import {Array as EffectArray} from 'effect';
+import {makeCodeGraphContractCommand} from '../code_graph/commands/contract.js';
 import {makeCodexCloudCommand} from './codex_cloud_cli.js';
 import {makeServeCommand} from '../team_memory_server/cli.js';
 import {makeWorkflowMemoryCommand} from './workflow_memory_cli.js';
@@ -16,11 +16,11 @@ import {guidanceCommandMetadata, makeGuidanceCommand} from './guidance_cli.js';
 import {makeDevelopmentInstallRepairCommand} from './development_install_cli.js';
 import {makeRepairCommand, reportRecallCatchingUp} from './repair_cli.js';
 import {runCursorHook} from '../cursor/hook_runner.js';
-import {Console, Effect, Schema} from 'effect';
+import {Array as EffectArray, Console, Effect, Schema} from 'effect';
 import {Argument, CliError, Command, Flag} from 'effect/cli';
 import {THREADNOTE_MCP_NAME} from '../constants.js';
 import {makeComposerAttachFlags} from './composer/attach_flags.js';
-import {runHooksInstall, runPreCompactHook, runSessionStartHook} from '../hooks.js';
+import {runHooksInstall, runPreCompactHook} from '../hooks.js';
 import {
   runDevelopmentInstallMaintenance,
   runDoctor,
@@ -65,7 +65,7 @@ import {runRecallFeedback} from '../recall/feedback_commands.js';
 import {makeCloseoutCommand} from './closeout_cli.js';
 import {wakeContextMaintenance} from '../memory/context/maintenance.js';
 import {runProcedurePublish, runProcedureStatus, runProcedureVerify} from '../procedure/commands.js';
-import {runMcpInstall} from '../mcp/index.js';
+import {runVerifiedMcpInstall} from '../mcp/index.js';
 import {runObsidianInboxScan} from '@threadnote/integration-obsidian/inbox';
 import {runObsidianOpen} from '../integrations/obsidian/open.js';
 import {
@@ -205,6 +205,8 @@ import {
   withValueAlias,
   optionalPositional,
   resolvePositionalOrFlag,
+  agentToolsetFlag,
+  devSkillsFlag,
 } from './cli/flags.js';
 import {
   codeGraphCliBounds as graphBounds,
@@ -631,6 +633,7 @@ const graphDiagnostics = Command.make(
   'diagnostics',
   {
     analyze: boolean('analyze', 'Include bounded structural statistics for every ready indexed view'),
+    cwd: optionalPath('cwd', 'Limit the report to this repository checkout; the default is all checkouts'),
     deep: boolean('deep', 'Run full SQLite integrity and foreign-key checks for every idle database'),
     json: graphBounds.json,
   },
@@ -657,7 +660,8 @@ const graphIndex = Command.make(
     full: boolean('full', 'Ignore reusable snapshot state and rebuild the graph'),
     json: graphBounds.json,
     noVectors: boolean('no-vectors', 'Skip embedding materialization and background demand'),
-    backgroundVectors: boolean('background-vectors', 'Publish structure and queue bounded background embeddings'),
+    waitVectors: boolean('wait-vectors', 'Wait for the embedding vectors; clears a recorded vector skip'),
+    backgroundVectors: boolean('background-vectors', 'Embed in the background without the vector question'),
     project: graphBounds.project,
   },
   options => withMutationRuntimeEffect(config => runCodeGraphIndex(config, options)),
@@ -980,6 +984,10 @@ const graphCompact = Command.make(
     dryRun: boolean('dry-run', 'Inspect and verify compaction without changing the active database'),
     force: boolean('force', 'Compact even when reclaimable space is below the reviewed threshold'),
     json: graphBounds.json,
+    tempDir: optionalPath(
+      'temp-dir',
+      'Directory for the temporary rebuilt database, for example on another volume with free space',
+    ),
   },
   options => withRuntimeEffect(config => runCodeGraphCompact(config, options)),
 ).pipe(Command.withDescription('Safely reclaim free pages in the active code graph database'));
@@ -999,6 +1007,7 @@ const graphCommand = Command.make('graph').pipe(
     graphExplain,
     graphPath,
     graphImpact,
+    makeCodeGraphContractCommand(withRuntimeEffect),
     graphTopology,
     graphAnalyze,
     graphStats,
@@ -1203,14 +1212,17 @@ const mcpInstall = Command.make(
       Argument.withDescription('codex, claude, cursor, copilot, or omp'),
     ),
     apply: boolean('apply', 'Actually modify the selected agent config'),
+    devSkills: devSkillsFlag(),
+    dryRun: boolean('dry-run', 'Preview only, even with --apply; preview is the default'),
     noDevSkills: boolean('no-dev-skills', 'Persist disabled development workflow enrollment'),
     ...makeComposerAttachFlags(),
     name: defaultString('name', 'MCP server name', THREADNOTE_MCP_NAME),
     project: optionalString('project', 'Write Cursor/Copilot/omp MCP into this repository config'),
     scope: defaultChoice('scope', ['user', 'local', 'project'], 'Claude MCP config scope', 'user'),
-    toolset: optionalChoice('toolset', ['core', 'full'], 'Stdio adapter toolset'),
+    toolset: agentToolsetFlag(),
   },
-  ({agent, ...options}) => withRuntimeEffect(config => runMcpInstall(config, agent, options)),
+  ({agent, dryRun, ...options}) =>
+    withRuntimeEffect(config => runVerifiedMcpInstall(config, agent, {...options, apply: options.apply && !dryRun})),
 ).pipe(Command.withDescription('Install the Threadnote MCP config, instructions, and skills for one supported agent'));
 
 const installHooks = hooksCli.makeInstallHooksCommand((agent, options) =>
@@ -1224,11 +1236,7 @@ const preCompactHook = hooksCli.makePreCompactHookCommand(options =>
   withRuntimeEffect(config => runPreCompactHook(config, options)),
 );
 
-const sessionStartHook = Command.make(
-  'session-start-hook',
-  {dryRun: boolean('dry-run', 'Print the planned native operation without running it')},
-  options => withRuntimeEffect(config => runSessionStartHook(config, options)),
-).pipe(Command.withDescription('Print current repo handoff context at session start'), Command.unlisted);
+const sessionStartHook = hooksCli.makeSessionStartHookCommand(withRuntimeEffect);
 
 const codeBriefHook = hooksCli.makeCodeBriefHookCommand(options =>
   withRuntimeEffect(config => runCodeBriefEditHook(config, options)),
@@ -1584,6 +1592,7 @@ const cursorCloudBootstrap = Command.make(
     ...cursorCloudIdentityFlags,
     cwd: optionalPath('cwd', 'Checkout path prepared for local graph inspection'),
     dryRun: boolean('dry-run', 'Preview configuration without changing or synchronizing the share'),
+    devSkills: devSkillsFlag(),
     noDevSkills: boolean('no-dev-skills', 'Persist disabled development workflow enrollment'),
     endpoint: optionalString('endpoint', 'Managed remote Streamable HTTP MCP endpoint'),
     mode: cursorCloudMode,
@@ -1591,20 +1600,8 @@ const cursorCloudBootstrap = Command.make(
     shareId: optionalString('share-id', 'Opaque managed remote memory share identifier'),
     sync: negatedBoolean('sync', 'Configure the share without synchronizing it immediately'),
   },
-  ({agentId, cwd, dryRun, noDevSkills, endpoint, mode, remote, shareId, sync, team, user}) =>
-    withRuntimeEffect(config =>
-      runCursorCloudBootstrap(cursorCloudRuntime(config, agentId, user), {
-        cwd,
-        dryRun,
-        noDevSkills,
-        endpoint,
-        mode,
-        remote,
-        shareId,
-        sync,
-        team,
-      }),
-    ),
+  ({agentId, user, ...options}) =>
+    withRuntimeEffect(config => runCursorCloudBootstrap(cursorCloudRuntime(config, agentId, user), options)),
 ).pipe(Command.withDescription('Idempotently prepare one writable Personal Cursor Cloud memory share'));
 
 const cursorCloudStart = makeCursorCloudStartCommand(withRuntimeEffect);
@@ -1933,6 +1930,9 @@ const topLevelCommandRegistrations = [
   registerTopLevelCommand('session-start-hook', sessionStartHook),
   registerTopLevelCommand('code-brief-hook', codeBriefHook),
   registerTopLevelCommand('codex-resume-hook', codexResumeHook),
+  registerTopLevelCommand('test-run-hook', hooksCli.makeTestRunHookCommand(withRuntimeEffect), {
+    productionLog: {mode: 'never'},
+  }),
   registerTopLevelCommand('remember', remember),
   registerTopLevelCommand('finalize-code-refs', finalizeCodeRefs),
   registerTopLevelCommand('migrate', migrateHome, {productionLog: {mode: 'requires-apply'}}),

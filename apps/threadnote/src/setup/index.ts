@@ -3,6 +3,8 @@ import {
   setupWorkflowSelector,
   ensureSetupWorkflows,
   workflowSetupIdentity,
+  maintainUnrequestedWorkflows,
+  unrequestedWorkflowsNotice,
   recordSetupWorkflowCheckpoint,
   undoSetupWorkflows,
 } from './workflows.js';
@@ -13,6 +15,9 @@ import {sha256Hex} from '@threadnote/platform/digest';
 import {SystemInfo} from '@threadnote/platform/system';
 import {getThreadnoteVersion} from '@threadnote/workspace/runtime-version';
 import {resolveRepoRoot} from '../seeding.js';
+import {resolveCodeGraphScopeRoute} from '@threadnote/graph/scope/routing';
+import {readManagerManifestProject, validateManagerProjectGraph} from '../manager/worksets.js';
+import {expandPath} from '@threadnote/platform/paths';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {errorMessage} from '@threadnote/platform/errors';
 import {readFileIfExists} from '../utils.js';
@@ -28,6 +33,7 @@ import {
   type SetupReceiptOperationV1,
   type SetupReceiptV1,
   type SetupReceiptVerificationV1,
+  type SetupGraphSelectionV1,
 } from './contract.js';
 import {createSetupPlan, renderSetupPlan} from './planner.js';
 import {withSetupMutationLock} from './lock.js';
@@ -42,9 +48,14 @@ const SETUP_VERIFICATION_TASK =
   'Orient this agent to the current repository architecture, durable decisions, active handoffs, and next safe step.';
 
 export interface RunSetupOptions {
+  readonly devSkills?: boolean;
   readonly noDevSkills?: boolean;
   readonly apply?: boolean;
   readonly cwd?: string;
+  /** Configured graph project that setup indexes; with graphRoots, the scope that setup saves first. */
+  readonly graphProject?: string;
+  /** Repository-relative roots of the graph scope that setup indexes instead of the full repository. */
+  readonly graphRoots?: readonly string[];
   readonly scope?: 'user' | 'project' | 'local';
   readonly undo?: boolean;
 }
@@ -87,6 +98,7 @@ export interface SetupOrchestratorDependencies<R> {
     config: RuntimeConfig,
     projectRoot: string,
     task: string,
+    graph?: SetupGraphSelectionV1,
   ) => Effect.Effect<SetupOperationOutcome, unknown, R>;
   readonly doctor: (config: RuntimeConfig) => Effect.Effect<SetupOperationOutcome, unknown, R>;
   readonly ensureCore: (config: RuntimeConfig, apply: boolean) => Effect.Effect<SetupOperationOutcome, unknown, R>;
@@ -99,6 +111,7 @@ export interface SetupOrchestratorDependencies<R> {
     config: RuntimeConfig,
     projectRoot: string,
     apply: boolean,
+    graph?: SetupGraphSelectionV1,
   ) => Effect.Effect<SetupOperationOutcome, unknown, R>;
   readonly ensureSurface: (
     config: RuntimeConfig,
@@ -111,6 +124,7 @@ export interface SetupOrchestratorDependencies<R> {
     config: RuntimeConfig,
     projectRoot: string,
     apply: boolean,
+    graph?: SetupGraphSelectionV1,
   ) => Effect.Effect<SetupOperationOutcome, unknown, R>;
   readonly inspectReversible: (
     config: RuntimeConfig,
@@ -145,6 +159,101 @@ export const runSetup = Effect.fn('setup.run')(function* (
   return yield* runSetupWith(yield* resolveSetupRuntimeConfig(config), adapter, options, productionSetupDependencies);
 });
 
+/**
+ * The scoped graph that setup builds. --graph-root saves a scope (named by --graph-project or the last folder of the
+ * first root); --graph-project alone selects a configured scope. Without options, the caller directory selects a
+ * configured scope, as for `graph index`; the result is undefined for the full repository, so plans of earlier setups
+ * keep their hash.
+ */
+export const setupGraphSelection = Effect.fn('setup.graphSelection')(function* (
+  config: RuntimeConfig,
+  options: Pick<RunSetupOptions, 'graphProject' | 'graphRoots'>,
+  callerCwd: string,
+  projectRoot: string,
+  path: Path.Path,
+) {
+  const roots: string[] = [];
+  for (const root of options.graphRoots ?? []) {
+    const normalized = trimTrailingSlash(path.normalize(root));
+    if (root.length === 0 || path.isAbsolute(root) || normalized === '.')
+      return yield* SetupOperationError.make({
+        message: `Graph root ${root} must be a folder inside the repository, relative to ${projectRoot}.`,
+      });
+    roots.push(normalized);
+  }
+  // The same rules as `graph scope set`, so a root that apply would refuse fails at preview.
+  if (roots.length > 0)
+    yield* Effect.try({
+      try: () => validateManagerProjectGraph({closure: 'dependencies', include: [], roots}),
+      catch: cause => SetupOperationError.make({message: `Invalid --graph-root: ${errorMessage(cause)}`}),
+    });
+  const firstRoot = roots[0];
+  const project =
+    options.graphProject ??
+    (firstRoot === undefined
+      ? undefined
+      : Effect2.pipe(path.basename(firstRoot), EffectString.replace(/[^A-Za-z0-9._-]/gu, '-')));
+  if (project === undefined) {
+    const route = yield* resolveCodeGraphScopeRoute(config.manifestPath, callerCwd).pipe(
+      Effect.mapError(error =>
+        SetupOperationError.make({
+          message:
+            `${error.message}\nFor setup, pass --graph-project <name> to select a configured scope, ` +
+            'or --graph-root <path> to add one.',
+        }),
+      ),
+    );
+    return route.state === 'selected' ? ({project: route.project.name} satisfies SetupGraphSelectionV1) : undefined;
+  }
+  const fs = yield* FileSystem.FileSystem;
+  const existing = (yield* fs.exists(config.manifestPath))
+    ? yield* readManagerManifestProject(config, project).pipe(
+        Effect.asSome,
+        Effect.catchIf(
+          error => 'code' in error && error.code === 'project-not-found',
+          () => Effect.succeedNone,
+        ),
+        Effect.mapError(error => SetupOperationError.make({message: errorMessage(error)})),
+      )
+    : Option.none();
+  const existingRoot =
+    existing._tag === 'Some'
+      ? yield* expandPath(existing.value.path).pipe(
+          Effect.flatMap(expanded => fs.realPath(expanded).pipe(Effect.orElseSucceed(() => expanded))),
+        )
+      : undefined;
+  if (existing._tag === 'Some' && existingRoot !== projectRoot)
+    return yield* SetupOperationError.make({
+      message: `Project ${existing.value.name} belongs to ${existing.value.path}. Pass --graph-project <new name>.`,
+    });
+  if (roots.length === 0) {
+    // A configured project without a scope names the full-repository graph.
+    if (existing._tag === 'None')
+      return yield* SetupOperationError.make({
+        message:
+          `No project named ${project} is configured for this repository. ` +
+          'Add a scope with --graph-root <path>, or list projects with `threadnote project list`.',
+      });
+    return {project: existing.value.name} satisfies SetupGraphSelectionV1;
+  }
+  // A default name never changes an existing project: the user must name a project to change its scope.
+  if (
+    options.graphProject === undefined &&
+    existing._tag === 'Some' &&
+    JSON.stringify(existing.value.graph?.roots ?? []) !== JSON.stringify(roots)
+  )
+    return yield* SetupOperationError.make({
+      message:
+        `Project ${existing.value.name} already exists with other roots. Pass --graph-project <name> to name the new ` +
+        `scope, or --graph-project ${existing.value.name} to replace its roots.`,
+    });
+  return {project: existing._tag === 'Some' ? existing.value.name : project, roots} satisfies SetupGraphSelectionV1;
+});
+
+function trimTrailingSlash(value: string): string {
+  return Effect2.pipe(value, EffectString.replace(/\/+$/u, ''));
+}
+
 export const runSetupWith = Effect.fn('setup.runWith')(function* <R>(
   config: RuntimeConfig,
   adapter: AgentAdapter,
@@ -172,25 +281,36 @@ export const runSetupWith = Effect.fn('setup.runWith')(function* <R>(
         'or run setup with the personal ~/.threadnote home.',
     });
   }
-  const projectRoot = yield* resolveRepoRoot(options.cwd ?? system.currentDirectory());
+  const fs = yield* FileSystem.FileSystem;
+  const requestedCwd = path.resolve(options.cwd ?? system.currentDirectory());
+  // The repository root is a real path; compare the caller directory in the same form.
+  const callerCwd = yield* fs.realPath(requestedCwd).pipe(Effect.orElseSucceed(() => requestedCwd));
+  const projectRoot = yield* resolveRepoRoot(callerCwd);
   const scope = scopeResolution.scope;
   if (options.undo === true)
     return yield* runSetupUndo(config, adapter, projectRoot, scope, options.apply === true, dependencies);
+  const graph = yield* setupGraphSelection(config, options, callerCwd, projectRoot, path);
   const threadnoteVersion = yield* getThreadnoteVersion();
   const receiptId = yield* setupReceiptIdFor(projectRoot, scope, adapter.catalog.id);
   const receiptPath = setupReceiptPath(path, config.agentContextHome, adapter.catalog.id, receiptId);
   const previous = yield* readSetupReceipt(receiptPath);
-  const legacy =
-    dependencies.workflowSetup &&
-    previous &&
-    !['rolled-back', 'rolling-back'].includes(previous.receipt.status) &&
-    !EffectArray.some(previous.receipt.operations, operation => operation.kind === 'dev-skills.ensure');
+  const previousActive = previous !== undefined && !['rolled-back', 'rolling-back'].includes(previous.receipt.status);
+  const previousOwnsWorkflows =
+    previousActive &&
+    EffectArray.some(previous.receipt.operations, operation => operation.kind === 'dev-skills.ensure');
+  // Development workflows are opt-in. A receipt that already owns workflow enrollment keeps planning it.
+  const workflowSetup =
+    dependencies.workflowSetup === true &&
+    (options.devSkills === true || options.noDevSkills === true || previousOwnsWorkflows);
+  // The legacy path replays old operation hashes, which cannot record a graph selection.
+  const legacy = workflowSetup && previousActive && !previousOwnsWorkflows && graph === undefined;
   const selector = setupWorkflowSelector(adapter.catalog.id, scope, projectRoot);
-  const identity = dependencies.workflowSetup
+  const identity = workflowSetup
     ? yield* workflowSetupIdentity(config, selector, receiptId, options.noDevSkills === true)
     : undefined;
   let plan = yield* createSetupPlan({
     adapter,
+    graph,
     manifestPath: config.manifestPath,
     projectRoot,
     scope,
@@ -214,6 +334,8 @@ export const runSetupWith = Effect.fn('setup.runWith')(function* <R>(
       })),
     };
   yield* Console.log(renderSetupPlan(plan, adapter.catalog.displayName));
+  if (dependencies.workflowSetup === true && !workflowSetup && options.apply !== true)
+    yield* Console.log(yield* unrequestedWorkflowsNotice(config, selector));
   if (options.apply !== true) {
     yield* previewSetup(config, adapter, plan, dependencies);
     yield* Console.log('\nPreview complete. Re-run with --apply to execute this plan.');
@@ -241,6 +363,7 @@ export const runSetupWith = Effect.fn('setup.runWith')(function* <R>(
         );
         yield* ensureSetupWorkflows(config, selector, receiptId, options.noDevSkills === true, lease);
       }
+      if (!workflowSetup && lease) yield* maintainUnrequestedWorkflows(config, selector, lease);
       return receipt;
     });
   return yield* dependencies.workflowSetup
@@ -414,7 +537,8 @@ const previewSetup = Effect.fn('setup.preview')(function* <R>(
 ) {
   for (const operation of plan.operations) {
     if (operation.kind === 'core.ensure') yield* dependencies.ensureCore(config, false);
-    else if (operation.kind === 'manifest.ensure') yield* dependencies.ensureManifest(config, plan.projectRoot, false);
+    else if (operation.kind === 'manifest.ensure')
+      yield* dependencies.ensureManifest(config, plan.projectRoot, false, plan.graph);
     else if (operation.kind === 'project.seed') yield* dependencies.seedProject(config, plan.projectRoot, false);
     else if (operation.kind === 'surface.ensure')
       yield* dependencies.ensureSurface(config, adapter, plan.projectRoot, false, plan.scope);
@@ -425,7 +549,8 @@ const previewSetup = Effect.fn('setup.preview')(function* <R>(
           ? 'Would persist disabled workflow enrollment.'
           : 'Would ensure bundled development workflows.',
       );
-    else if (operation.kind === 'graph.index') yield* dependencies.indexGraph(config, plan.projectRoot, false);
+    else if (operation.kind === 'graph.index')
+      yield* dependencies.indexGraph(config, plan.projectRoot, false, plan.graph);
     else if (operation.kind === 'doctor.verify') yield* Console.log('Would require Threadnote doctor checks to pass.');
     else yield* Console.log('Would compile and source-verify a final Context Brief.');
   }
@@ -443,6 +568,7 @@ const applySetupPlan = Effect.fn('setup.applyPlan')(function* <R>(
 ) {
   const replanned = yield* createSetupPlan({
     adapter,
+    ...(plan.graph ? {graph: plan.graph} : {}),
     manifestPath: plan.manifestPath,
     projectRoot: plan.projectRoot,
     scope: plan.scope,
@@ -626,14 +752,15 @@ function executeSetupOperation<R>(
       };
     });
   if (operation.kind === 'core.ensure') return dependencies.ensureCore(config, true);
-  if (operation.kind === 'manifest.ensure') return dependencies.ensureManifest(config, plan.projectRoot, true);
+  if (operation.kind === 'manifest.ensure')
+    return dependencies.ensureManifest(config, plan.projectRoot, true, plan.graph);
   if (operation.kind === 'project.seed') return dependencies.seedProject(config, plan.projectRoot, true);
   if (operation.kind === 'surface.ensure')
     return dependencies.ensureSurface(config, adapter, plan.projectRoot, true, plan.scope);
   if (operation.kind === 'surface.hooks') return dependencies.ensureHooks(config, adapter, true);
-  if (operation.kind === 'graph.index') return dependencies.indexGraph(config, plan.projectRoot, true);
+  if (operation.kind === 'graph.index') return dependencies.indexGraph(config, plan.projectRoot, true, plan.graph);
   if (operation.kind === 'doctor.verify') return dependencies.doctor(config);
-  return dependencies.contextBrief(config, plan.projectRoot, SETUP_VERIFICATION_TASK);
+  return dependencies.contextBrief(config, plan.projectRoot, SETUP_VERIFICATION_TASK, plan.graph);
 }
 
 const revalidatedSetupOwnershipIds = Effect.fn('setup.revalidatedOwnership')(function* <R>(
@@ -921,7 +1048,7 @@ const completedReceiptEvidenceIsCurrent = Effect.fn('setup.completedReceiptEvide
     Effect.orElseSucceed(() => false),
   );
   if (!healthy) return undefined;
-  return yield* dependencies.contextBrief(config, plan.projectRoot, SETUP_VERIFICATION_TASK).pipe(
+  return yield* dependencies.contextBrief(config, plan.projectRoot, SETUP_VERIFICATION_TASK, plan.graph).pipe(
     Effect.map(outcome =>
       outcome.status === 'verified' &&
       outcome.verification?.repositorySourceHash === receipt.verification?.repositorySourceHash

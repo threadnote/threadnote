@@ -456,11 +456,29 @@ describe('push retry by class', () => {
 
   effectIt.effect('a non-fast-forward push fetches, rebases and pushes again', () =>
     Effect.gen(function* () {
+      const released = yield* Deferred.make<void>();
       const git = makeScriptedShareGit((_worktree, attempt) =>
-        attempt === 1 ? fails(' ! [rejected]        main -> main (fetch first)\nerror: failed to push some refs') : ok,
+        attempt === 1
+          ? fails(' ! [rejected]        main -> main (fetch first)\nerror: failed to push some refs')
+          : Effect.andThen(Deferred.await(released), ok),
       );
-      const {writer, worktrees} = yield* startWriter(git.runner);
+      // The status at the moment the good push is counted: the write is `pushed` by then (issue #1472).
+      const observed: Array<{readonly lastPushResult: unknown; readonly state: unknown}> = [];
+      let observe: Effect.Effect<void> = Effect.void;
+      const base = makeTeamMemoryMetrics();
+      const metrics: TeamMemoryMetrics = {
+        ...base,
+        sharePush: (share, result) =>
+          Effect.andThen(result === 'ok' ? observe : Effect.void, base.sharePush(share, result)),
+      };
+      const {writer, worktrees} = yield* startWriter(git.runner, metrics);
       const receipt = yield* write(writer, worktrees, 'docs', 'cache');
+      observe = Effect.gen(function* () {
+        const state = yield* stateOf(writer, String(structured(receipt).operationId)).pipe(Effect.orDie);
+        const lastPushResult = (yield* writer.shareStatuses)[0]?.lastPushResult;
+        observed.push({lastPushResult, state});
+      });
+      yield* Deferred.succeed(released, undefined);
       yield* until(
         'the push after the rebase',
         Effect.map(stateOf(writer, String(structured(receipt).operationId)), state => state === 'pushed'),
@@ -477,7 +495,32 @@ describe('push retry by class', () => {
         'rev-list',
         'push',
       ]);
+      expect(observed).toEqual([{lastPushResult: 'ok', state: 'pushed'}]);
       expect((yield* writer.shareStatuses)[0]).toMatchObject({lastPushResult: 'ok', state: 'healthy'});
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('a rebase that drops every local commit clears the push failure from the share status', () =>
+    Effect.gen(function* () {
+      // The remote already has the content: after the rebase, no local commit remains, so no push follows.
+      let rebased = false;
+      const git = makeScriptedShareGit(
+        () => fails(' ! [rejected]        main -> main (fetch first)'),
+        call => {
+          if (call.args[0] === 'rebase') rebased = true;
+          return rebased && call.args[0] === 'rev-list' ? Effect.succeed(gitResult('0\n')) : undefined;
+        },
+      );
+      const {writer, worktrees} = yield* startWriter(git.runner);
+      const receipt = yield* write(writer, worktrees, 'docs', 'cache');
+      yield* until(
+        'the write after the rebase',
+        Effect.map(stateOf(writer, String(structured(receipt).operationId)), state => state === 'pushed'),
+      );
+      expect(git.pushes()).toBe(1);
+      const status = (yield* writer.shareStatuses)[0];
+      expect(status).toMatchObject({lastPushCleared: 'backlog-empty', state: 'healthy', unpushedCommits: 0});
+      expect(status?.lastPushResult).toBeUndefined();
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 

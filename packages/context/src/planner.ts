@@ -38,6 +38,7 @@ import {
   reconcileContextBriefMemoryFreshness,
 } from '@threadnote/context/memory-evidence';
 import {taskSearchQuery} from '@threadnote/graph/query/task_discovery';
+import {isCodeGraphOutsideScopeWarning, isCodeGraphProjectScopeDisclosure} from '@threadnote/graph/query/scope';
 import {utf8Head} from './projection_text.js';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
@@ -50,6 +51,9 @@ const MAXIMUM_FOLLOW_UPS = 24;
 export function planContextBrief(input: ContextBriefRequestV1 | unknown): ContextBriefPlanV1 {
   const request = parseContextBriefRequestV1(input);
   const detail = request.detail ?? 'compact';
+  const sourceAllowance = Math.floor(
+    request.budgetTokens * AGENT_RESPONSE_ESTIMATED_BYTES_PER_TOKEN * (request.responseFormat === 'dual' ? 0.2 : 0.4),
+  );
   const modeShape =
     request.mode === 'impact' || request.mode === 'trace'
       ? {edgeLimit: 64, evidenceCards: 10, nodeLimit: 24}
@@ -72,14 +76,8 @@ export function planContextBrief(input: ContextBriefRequestV1 | unknown): Contex
       mode: request.mode,
       query: request.task,
       scope: request.scope,
-      sourceMaximumBytes:
-        detail === 'source'
-          ? Math.floor(
-              request.budgetTokens *
-                AGENT_RESPONSE_ESTIMATED_BYTES_PER_TOKEN *
-                (request.responseFormat === 'dual' ? 0.2 : 0.4),
-            )
-          : 0,
+      // Compact card spans take half of the detail=source allowance.
+      sourceMaximumBytes: detail === 'source' ? sourceAllowance : Math.floor(sourceAllowance / 2),
     },
     detail,
     memory: {
@@ -272,6 +270,7 @@ export function assembleContextBriefLogicalResult(input: {
     activeHandoffs: handoffs,
     stalenessAndConflicts: issues,
     mode: input.plan.mode,
+    ...(input.plan.detail === 'source' ? {sourceDetail: true as const} : {}),
     scope: {
       ...(input.graph.projectCoverage === undefined ? {} : {projectCoverage: input.graph.projectCoverage}),
       freshness,
@@ -303,7 +302,13 @@ export function assembleContextBriefLogicalResult(input: {
  * agent channel. Every warning produces a generic signal; known partiality
  * classes add a more actionable code without claiming more than the source.
  */
-export function contextBriefGraphWarningGaps(warnings: readonly string[]): readonly string[] {
+export function contextBriefGraphWarningGaps(allWarnings: readonly string[]): readonly string[] {
+  // The scope disclosure of a project graph is not a query problem; the brief reports the scope as coverage.
+  // An out-of-scope code ref has its own gap, outside-project-graph.
+  const warnings = EffectArray.filter(
+    allWarnings,
+    warning => !isCodeGraphProjectScopeDisclosure(warning) && !isCodeGraphOutsideScopeWarning(warning),
+  );
   if (warnings.length === 0) return [];
   const normalized = EffectArray.map(warnings, warning =>
     Effect.pipe(warning, EffectString.normalize('NFKC'), EffectString.toLowerCase),
@@ -524,17 +529,20 @@ function exactFollowUps(
       ...(plan.scope.kind === 'workset' ? {workset: plan.scope.name} : {}),
     });
   }
-  const firstCardHasCurrentSource = EffectOption.getOrUndefined(
-    EffectOption.map(EffectOption.fromNullishOr(graph.sourceExcerpts), __effectArrayReceiver =>
-      EffectArray.some(
-        __effectArrayReceiver,
-        __effectArrayValue =>
-          !!(source => source.freshness === 'fresh' && source.coveredGraphRefs.includes(graph.cards[0]?.ref ?? ''))(
-            __effectArrayValue,
-          ),
+  // Compact card spans are presentation only, so a compact brief keeps its inspect follow-ups.
+  const firstCardHasCurrentSource =
+    plan.detail === 'source' &&
+    EffectOption.getOrUndefined(
+      EffectOption.map(EffectOption.fromNullishOr(graph.sourceExcerpts), __effectArrayReceiver =>
+        EffectArray.some(
+          __effectArrayReceiver,
+          __effectArrayValue =>
+            !!(source => source.freshness === 'fresh' && source.coveredGraphRefs.includes(graph.cards[0]?.ref ?? ''))(
+              __effectArrayValue,
+            ),
+        ),
       ),
-    ),
-  );
+    );
   if (plan.scope.kind === 'repository' && new TextEncoder().encode(plan.scope.callerCwd).byteLength <= 128) {
     for (const card of firstCardHasCurrentSource
       ? []

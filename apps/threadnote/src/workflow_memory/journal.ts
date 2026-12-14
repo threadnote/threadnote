@@ -20,7 +20,7 @@ import {
   type WorkflowRequest,
   type WorkflowOperationInspectionRequest,
 } from './protocol.js';
-import {resolveWorkflowBinding, verifyWorkflowBinding} from './profile.js';
+import {checkoutDrift, resolveWorkflowBinding, verifyWorkflowBinding} from './profile.js';
 import {resolveWorkflowGraphScope} from './graph_scope.js';
 import {assertWorkflowJournalIntegrity, workflowArtifactsDigest} from './journal_validation.js';
 import {readWorkflowSharedRoots} from './scopes.js';
@@ -376,7 +376,10 @@ export const resolveExistingWorkflowBinding = Effect.fn('workflowMemory.resolveE
   const current = yield* resolveWorkflowBinding(config, request, graphProject, true);
   if (current.bindingId === bindingId) return current;
   const journal = yield* readJournalFile(config, bindingId);
-  return journal ? yield* resolveWorkflowBinding(config, request, graphProject, true, journal.binding) : current;
+  if (!journal) return current;
+  const resolved = yield* resolveWorkflowBinding(config, request, graphProject, true, journal.binding);
+  const checkout = checkoutDrift(resolved, journal.binding);
+  return checkout ? yield* checkout : resolved;
 });
 
 /** Retained job progress grants no artifact read or mutation capability. Validate only the atomic private image. */

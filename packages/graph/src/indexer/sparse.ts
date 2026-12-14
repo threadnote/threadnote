@@ -20,6 +20,7 @@ import {
   selectProjectIncrementalClosure,
 } from '../incremental/closure.js';
 import {assessCodeGraphIncrementalFactBytes, codeGraphIncrementalFactBatchesFitBudget} from '../incremental/work.js';
+import {codeGraphIncrementalLimitsFor, CurrentCodeGraphIncrementalLimits} from '../incremental/limits.js';
 import type {CodeGraphEmbeddingIndexShape} from '../embedding.js';
 import {
   CODE_GRAPH_ACTIVATION_LEASE_MILLISECONDS,
@@ -106,6 +107,8 @@ export const attemptSparseReusableOverlay = Effect.fn('codeGraph.attemptSparseRe
     input.scopeObservation?.scope?.scopeKey,
   );
   if (base === undefined || base.receipt.inventory === undefined) return Option.none<CodeGraphIndexSummary>();
+  // The sparse run never hydrates the full inventory; the base file count sizes its limits.
+  const limits = codeGraphIncrementalLimitsFor(base.snapshot.fileCount);
   const packProvenance = currentBasePackProvenance(base.receipt.packProvenance, input.languagePacks);
   if (
     packProvenance === undefined ||
@@ -124,10 +127,13 @@ export const attemptSparseReusableOverlay = Effect.fn('codeGraph.attemptSparseRe
   if (
     changedBaseMetadata.files !== base.files.length ||
     changedBaseMetadata.bytesByPath.size !== base.files.length ||
-    assessCodeGraphIncrementalFactBytes({
-      aggregateBytes: changedBaseMetadata.bytes,
-      factBytes: changedBaseMetadata.bytesByPath.values(),
-    }).mode !== 'eligible'
+    assessCodeGraphIncrementalFactBytes(
+      {
+        aggregateBytes: changedBaseMetadata.bytes,
+        factBytes: changedBaseMetadata.bytesByPath.values(),
+      },
+      limits,
+    ).mode !== 'eligible'
   ) {
     return Option.none<CodeGraphIndexSummary>();
   }
@@ -408,7 +414,7 @@ export const attemptSparseReusableOverlay = Effect.fn('codeGraph.attemptSparseRe
         ),
       );
     }),
-  );
+  ).pipe(Effect.provideService(CurrentCodeGraphIncrementalLimits, limits));
 });
 
 function currentBasePackProvenance(
@@ -459,6 +465,7 @@ export const assessReusableOverlayAdmissionCompatibility = Effect.fn(
   readonly layout: CodeGraphLayout;
   readonly store: CodeGraphStoreShape;
 }) {
+  const limits = yield* CurrentCodeGraphIncrementalLimits;
   if (input.store.existingSnapshotFilePaths === undefined) {
     return {mode: 'fallback', reason: 'staging-unavailable'} satisfies IncrementalOverlayPreassessment;
   }
@@ -537,7 +544,7 @@ export const assessReusableOverlayAdmissionCompatibility = Effect.fn(
       store: input.store,
     });
   }
-  if (!codeGraphIncrementalFactBatchesFitBudget(finalCodeGraphFactBatches(currentFacts))) {
+  if (!codeGraphIncrementalFactBatchesFitBudget(finalCodeGraphFactBatches(currentFacts), limits)) {
     return {mode: 'fallback', reason: 'fact-budget-expanded'} satisfies IncrementalOverlayPreassessment;
   }
   return {
@@ -565,6 +572,7 @@ const assessSparseProjectClosure = Effect.fn('codeGraph.assessSparseProjectClosu
   readonly repositoryAttribution: RepositoryFactAttributionContext;
   readonly store: CodeGraphStoreShape;
 }) {
+  const limits = yield* CurrentCodeGraphIncrementalLimits;
   if (input.store.snapshotProjectClosureFiles === undefined || input.store.existingSnapshotFilePaths === undefined) {
     return {mode: 'fallback', reason: 'staging-unavailable'} satisfies IncrementalOverlayPreassessment;
   }
@@ -611,6 +619,7 @@ const assessSparseProjectClosure = Effect.fn('codeGraph.assessSparseProjectClosu
   }
   const selection = selectProjectIncrementalClosure({
     files: currentFiles,
+    limits,
     modifiedPaths: EffectArray.map(input.admission.files, file => file.path),
     projects,
     seedProjectIds: seeds.seedProjectIds,
@@ -628,6 +637,7 @@ const assessSparseProjectClosure = Effect.fn('codeGraph.assessSparseProjectClosu
   const plan = planProjectIncrementalClosure({
     cachedFactBytesByPath: metadata.bytesByPath,
     files: currentFiles,
+    limits,
     modifiedPaths: EffectArray.map(input.admission.files, file => file.path),
     projects,
     seedProjectIds: seeds.seedProjectIds,
@@ -657,7 +667,7 @@ const assessSparseProjectClosure = Effect.fn('codeGraph.assessSparseProjectClosu
   const attributeRepository = input.repositoryAttribution.attribute(new Set(existingPaths));
   const attributeWorkspace = createWorkspaceAttributor(input.admission.workspace);
   const facts = attributeWorkspace(attributeRepository(rawFacts));
-  if (!codeGraphIncrementalFactBatchesFitBudget(finalCodeGraphFactBatches(facts))) {
+  if (!codeGraphIncrementalFactBatchesFitBudget(finalCodeGraphFactBatches(facts), limits)) {
     return {mode: 'fallback', reason: 'fact-budget-expanded'} satisfies IncrementalOverlayPreassessment;
   }
   return {

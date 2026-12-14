@@ -280,14 +280,15 @@ describe('doctor report resilience', () => {
         expect(report.output).toContain('FAIL storage layout:');
         expect(report.output).not.toMatch(/WARN (?:MCP configuration|codex MCP|claude MCP|cursor MCP|copilot MCP):/);
         expect(report.output).not.toMatch(/WARN (?:codex|claude|cursor|copilot) agent integration:/);
-        expect(report.output).toContain('FAIL embedding model:');
-        expect(report.output).toContain('FAIL vector recall index:');
+        expect(report.output).toContain('WARN embedding model:');
+        expect(report.output).toContain('WARN vector recall index:');
+        expect(report.output).toMatch(/WARN vector recall index: [^\n]*`threadnote repair`/u);
         expect(report.output).toContain(
           'read state structurally-unavailable; waiting unknown; lexical-only reason no embedding model selected; last refresh none',
         );
         expect(report.output).toContain('FAIL lexical recall index:');
         expect(report.output).toContain('FAIL native vector reader:');
-        expect(report.output).toContain('Summary: 5 failure(s)');
+        expect(report.output).toContain('Summary: 3 failure(s)');
       }),
     ).pipe(provideTestLayer(ApplicationLayer)),
   );
@@ -329,6 +330,21 @@ describe('doctor report resilience', () => {
       );
       const report = yield* captureConsole(runDoctor(config, {dryRun: true})).pipe(
         Effect.provideService(SystemInfo, SystemInfo.of({...system, homeDirectory: home})),
+        Effect.provideService(
+          LocalModelStore,
+          LocalModelStore.of({
+            ...store,
+            status: () =>
+              Effect.succeed({
+                bytes: manifest.size,
+                installed: true,
+                modelId: manifest.id,
+                partialBytes: 0,
+                path: path.join(home, 'test-model.gguf'),
+                verified: true,
+              }),
+          }),
+        ),
       );
       expect(report.output).toMatch(
         /OK\s+vector recall index: [^\n]+\n {2}read state current; waiting 0; last refresh full, changed 0, copied chunks 0, reused chunks 0, embedded chunks 0, build \d+ ms, stale unknown/u,

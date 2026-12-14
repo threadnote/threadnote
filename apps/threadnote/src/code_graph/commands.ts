@@ -2,6 +2,7 @@ import {SecureRandom} from 'effect/crypto';
 import {Array as EffectArray} from 'effect';
 import {CODE_GRAPH_RELATIONS, parseCodeGraphRelationList} from '@threadnote/graph/fact/validation';
 import {Clock, Console, Effect, FileSystem, Option, Path, Schema} from 'effect';
+import {runSemanticDoctor} from '../semantic/doctor.js';
 import {CodeGraphCommandError} from './commands/error.js';
 import {codeGraphRuntimeReplaced, withCodeGraphIndexInterruptionReport} from './index_interruption.js';
 import {startProgress, withProgressLine} from '../cli_ui.js';
@@ -11,6 +12,12 @@ import {SystemInfo} from '@threadnote/platform/system';
 import {healAnchorsAfterWorksetPrepare} from '../memory/deferred/code_anchor_recovery.js';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {CodeGraphIndexer} from '@threadnote/graph/indexer';
+import {configuredScopeNames} from './commands/scope_names.js';
+import {
+  codeGraphIndexVectorOutcome,
+  codeGraphIndexVectorRequest,
+  symbolVectorsAbsentSuffix,
+} from './commands/index_vectors.js';
 import {
   formatCodeGraphCompactProgressLine,
   formatCodeGraphPurgeProgressLine,
@@ -89,10 +96,17 @@ import {
 } from '@threadnote/graph/cli/freshness';
 import {exportCodeGraph, type CodeGraphExportFormat, type CodeGraphExportLimit} from '@threadnote/graph/export';
 import {readCodeGraphBuildStatuses, selectCodeGraphBuildStatuses} from '@threadnote/graph/build_status';
-import {compactCodeGraphStorage, inspectCodeGraphStorage, type CodeGraphStorage} from '@threadnote/graph/storage';
+import {
+  CodeGraphCompactionSpaceError,
+  compactCodeGraphStorage,
+  inspectCodeGraphStorage,
+  type CodeGraphStorage,
+} from '@threadnote/graph/storage';
+import {closeOutCodeGraphIndexStorage} from '@threadnote/graph/maintenance/index_closeout';
 import {
   resolveCodeGraphStatusOptions,
   serializeCodeGraphStatusV5,
+  type CodeGraphStatusCompilerSemantics,
   type CodeGraphStatusObservedLock,
 } from '@threadnote/graph/status/projection';
 import {
@@ -303,9 +317,15 @@ export const runCodeGraphRepair = Effect.fn('codeGraph.command.repair')(function
 
 export const runCodeGraphDiagnostics = Effect.fn('codeGraph.command.diagnostics')(function* (
   config: RuntimeConfig,
-  options: {readonly analyze?: boolean; readonly deep?: boolean; readonly json?: boolean},
+  options: CwdOption & {readonly analyze?: boolean; readonly deep?: boolean; readonly json?: boolean},
 ) {
+  // With --cwd the report covers only the database of that repository checkout.
+  const checkoutId =
+    options.cwd === undefined
+      ? undefined
+      : (yield* resolveRepositoryIdentity(yield* commandCwd(options.cwd))).checkoutId;
   const report = yield* inspectAllCodeGraphsLocal(config.agentContextHome, {
+    ...(checkoutId === undefined ? {} : {checkoutId}),
     analyze: options.analyze,
     deep: options.deep,
     onProgress: options.json
@@ -316,7 +336,9 @@ export const runCodeGraphDiagnostics = Effect.fn('codeGraph.command.diagnostics'
           ),
   });
   yield* writeFinalCliOutput(
-    options.json ? JSON.stringify(report) : Effect2.pipe(renderCodeGraphDiagnostics(report), EffectString.trimEnd),
+    options.json
+      ? JSON.stringify(report)
+      : Effect2.pipe(renderCodeGraphDiagnostics(report, yield* configuredScopeNames(config)), EffectString.trimEnd),
   );
 });
 
@@ -415,6 +437,7 @@ export const runCodeGraphStatus = Effect.fn('codeGraph.command.status')(function
     ) ??
     Option.getOrUndefined(EffectArray.findFirst(buildStatuses, status => status.observation.liveness === 'active'));
   const queuedWorktreeIds = [...new Set(EffectArray.map(selection.waiters, status => status.identity.worktreeId))];
+  const compilerSemantics = yield* compilerSemanticsStatus(config, cwd);
   if (options.json) {
     yield* writeFinalCliOutput(
       serializeCodeGraphStatusV5(
@@ -434,6 +457,7 @@ export const runCodeGraphStatus = Effect.fn('codeGraph.command.status')(function
           stale: ready.stale,
           ...(ready.staleReason === undefined ? {} : {staleReason: ready.staleReason}),
           ...(ready.semantic === undefined ? {} : {semantic: ready.semantic}),
+          compilerSemantics,
           storage,
         },
       ),
@@ -441,6 +465,7 @@ export const runCodeGraphStatus = Effect.fn('codeGraph.command.status')(function
     return;
   }
   if (ready.semantic !== undefined) yield* Console.log(formatSemanticVectors(ready.semantic));
+  yield* Console.log(formatCompilerSemantics(compilerSemantics));
   if (current !== undefined) {
     yield* Console.log(`Repository: ${identity.displayName}`);
     yield* Console.log(`Database: ${layout.databasePath}`);
@@ -856,8 +881,12 @@ export const runCodeGraphIndex = Effect.fn('codeGraph.command.index')(function* 
       readonly full?: boolean;
       readonly json?: boolean;
       readonly noVectors?: boolean;
+      readonly waitVectors?: boolean;
+      /** Background policy without the large-repository vector question; the refresh child route passes it. */
       readonly backgroundVectors?: boolean;
       readonly project?: string;
+      /** Setup: structural-only below the large-repository threshold; the vector gate applies above it. */
+      readonly structuralBelowVectorThreshold?: boolean;
     },
 ) {
   const indexer = yield* CodeGraphIndexer;
@@ -876,17 +905,28 @@ export const runCodeGraphIndex = Effect.fn('codeGraph.command.index')(function* 
       message: 'Repository identity does not match the requested graph target.',
     });
   }
-  const vectorPolicy = options.noVectors === true ? 'off' : options.backgroundVectors === true ? 'background' : 'wait';
+  // Structure is queryable when it is promoted; by default the embedding continues in a background worker.
+  const {vectorRequest, vectorPolicy, deferVectors} = codeGraphIndexVectorRequest(options);
   const withInterruptionReport = withCodeGraphIndexInterruptionReport(options, codeGraphRuntimeReplaced);
+  const storageCloseoutInput = {
+    checkoutId: identity.checkoutId,
+    threadnoteHome: config.agentContextHome,
+    worktreeId: identity.worktreeId,
+  };
+  const vectorOutcome = (
+    indexed: Effect.Success<ReturnType<typeof indexer.index>>,
+    log: (line: string) => Effect.Effect<void>,
+  ) => codeGraphIndexVectorOutcome(config, {indexed, vectorRequest, vectorPolicy, json: options.json === true, log});
   if (options.json) {
     const reportProgress = yield* makeCodeGraphJsonProgressReporter({
       displayName: identity.displayName,
       repositoryId: identity.repositoryId,
     });
-    const summary = yield* indexer
+    const indexed = yield* indexer
       .index({
         cwd,
         vectorPolicy,
+        ...deferVectors,
         ...(options.expectedIdentity ? {expectedIdentity: options.expectedIdentity} : {}),
         force: options.full,
         onProgress: reportProgress,
@@ -894,13 +934,15 @@ export const runCodeGraphIndex = Effect.fn('codeGraph.command.index')(function* 
         threadnoteHome: config.agentContextHome,
       })
       .pipe(withInterruptionReport);
-    yield* writeFinalCliOutput(JSON.stringify({type: 'code-graph-index', version: 1, ...summary}));
+    const {summary, vectors} = yield* vectorOutcome(indexed, () => Effect.void);
+    const storage = yield* closeOutCodeGraphIndexStorage(storageCloseoutInput);
+    yield* writeFinalCliOutput(JSON.stringify({type: 'code-graph-index', version: 1, ...summary, vectors, storage}));
     return;
   }
   yield* Console.log(`Indexing code graph: ${identity.displayName}`);
   const progressSession = yield* makeCodeGraphHumanProgressSession();
   const formatProgress = progressSession.format;
-  const summary = yield* withProgressLine('Scanning repository source from Git.', update =>
+  const indexed = yield* withProgressLine('Scanning repository source from Git.', update =>
     withCodeGraphProgressHeartbeat(
       progressSession,
       update,
@@ -908,6 +950,7 @@ export const runCodeGraphIndex = Effect.fn('codeGraph.command.index')(function* 
         .index({
           cwd,
           vectorPolicy,
+          ...deferVectors,
           ...(options.expectedIdentity ? {expectedIdentity: options.expectedIdentity} : {}),
           force: options.full,
           onProgress: state => formatProgress(state).pipe(Effect.flatMap(update)),
@@ -925,22 +968,96 @@ export const runCodeGraphIndex = Effect.fn('codeGraph.command.index')(function* 
     ),
   ).pipe(withInterruptionReport);
   yield* Console.log(
-    `Code graph ready for ${summary.identity.displayName}: ${summary.snapshot.fileCount} file(s), ` +
-      `${summary.snapshot.symbolCount} symbol(s), ${summary.snapshot.edgeCount} relationship(s); ` +
-      `${summary.reusedFiles} file(s) reused.`,
+    `Code graph ready for ${indexed.identity.displayName}: ${indexed.snapshot.fileCount} file(s), ` +
+      `${indexed.snapshot.symbolCount} symbol(s), ${indexed.snapshot.edgeCount} relationship(s); ` +
+      `${indexed.reusedFiles} file(s) reused.`,
   );
+  const {summary, vectors} = yield* vectorOutcome(indexed, line => Console.log(line));
   if (summary.semantic !== undefined) yield* Console.log(`Semantic vectors: ${summary.semantic.state}`);
+  if (vectors.nextAction !== undefined) yield* Console.log(vectors.nextAction);
+  const storage = yield* closeOutCodeGraphIndexStorage(storageCloseoutInput);
+  if (storage.retiredSnapshots > 0 || storage.reclaimedBytes > 0) {
+    yield* Console.log(
+      `Superseded snapshots retired: ${storage.retiredSnapshots}; storage reclaimed: ${formatBytes(storage.reclaimedBytes)}.`,
+    );
+  }
+  if (storage.maintenanceRemaining) {
+    yield* Console.log(
+      `Snapshot cleanup stopped (${storage.maintenanceFailure ?? storage.maintenanceStop}); next: ${storage.maintenanceNext}.`,
+    );
+  }
+  if (storage.compactionReason !== undefined) {
+    yield* Console.log(
+      `Storage compaction ${storage.compaction} (${storage.compactionReason}); next: ${storage.compactionNext}.`,
+    );
+  }
 });
 
-/** One bounded line: progress and the last claim renewal make a stalled embedding build visible. */
+/**
+ * Compiler semantic analysis has its own setup and refusals (for example a data home on a volume that ignores
+ * ownership), independent of the embedding vectors. Status reports it separately, with the same check as
+ * `threadnote semantic status`, so an agent can tell which capability works.
+ */
+const compilerSemanticsStatus = (config: RuntimeConfig, cwd: string) =>
+  Effect.scoped(runSemanticDoctor(config, {version: 1, callerCwd: cwd}, 'status')).pipe(
+    Effect.map((result): CodeGraphStatusCompilerSemantics => ({
+      ready: result.state === 'configured',
+      state: result.state,
+      nextAction: result.nextAction,
+    })),
+    Effect.timeout('5 seconds'),
+    // Graph status never fails because of this optional check, so the fallback also covers defects.
+    Effect.catchCause(() =>
+      Effect.succeed<CodeGraphStatusCompilerSemantics>({
+        ready: false,
+        state: 'not-assessed',
+        nextAction: 'Run `threadnote semantic status` in this directory',
+      }),
+    ),
+  );
+
+export function formatCompilerSemantics(status: CodeGraphStatusCompilerSemantics): string {
+  return `Compiler semantics (threadnote semantic setup and queries): ${status.state}${status.ready ? '' : `. ${status.nextAction}`}`;
+}
+
+const BACKGROUND_TURN_REFUSALS: Record<string, string> = {
+  'cpu-busy': 'CPU busy',
+  'cpu-unknown': 'CPU load unknown',
+  foreground: 'foreground inference running',
+  'foreground-quiet': 'foreground inference just finished',
+  'inference-active': 'another background inference running',
+  'fair-turn': 'memory recall has the turn',
+  'identity-unavailable': 'process identity unavailable',
+  'admission-unavailable': 'admission state unavailable',
+};
+
+/**
+ * One bounded line: progress and the last claim renewal make a stalled embedding build visible; the admission
+ * record says why background turns wait and when the progress floor ran.
+ */
 export function formatSemanticVectors(semantic: NonNullable<CodeGraphStatus['semantic']>): string {
-  const progress =
-    semantic.completedSymbols !== undefined && semantic.totalSymbols !== undefined
-      ? ` ${semantic.completedSymbols}/${semantic.totalSymbols} symbols`
-      : '';
-  const at =
-    semantic.lastProgressAt === undefined ? '' : `, last progress ${new Date(semantic.lastProgressAt).toISOString()}`;
-  return `Semantic vectors: ${semantic.state}${progress}${progress ? at : ''}`;
+  const iso = (at: number) => new Date(at).toISOString();
+  const {completedSymbols: completed, totalSymbols: total, lastProgressAt, startedAt} = semantic;
+  const parts = [`Semantic vectors: ${semantic.state}`];
+  if (completed !== undefined && total !== undefined) {
+    parts[0] += ` ${completed}/${total} symbols`;
+    if (lastProgressAt !== undefined) parts.push(`last progress ${iso(lastProgressAt)}`);
+    // The average rate since the generation started; a rough figure while admission refuses turns.
+    if (startedAt !== undefined && lastProgressAt !== undefined && completed > 0 && lastProgressAt > startedAt)
+      parts.push(
+        `about ${formatStatusDuration(((total - completed) * (lastProgressAt - startedAt)) / completed)} left at the average rate`,
+      );
+  }
+  if (semantic.state !== 'ready' && semantic.reason !== undefined) parts.push(`reason ${semantic.reason}`);
+  const turns = semantic.state === 'ready' ? undefined : semantic.turns;
+  if (turns !== undefined && turns.refusals > 0 && turns.reason !== undefined)
+    parts.push(
+      `background graph turns (all repositories) refused: ${BACKGROUND_TURN_REFUSALS[turns.reason] ?? turns.reason}` +
+        `${turns.refusedSince === undefined ? '' : ` since ${iso(turns.refusedSince)}`} (${turns.refusals} refused)`,
+    );
+  if (turns?.lastGrantFloor === true && turns.lastGrantedAt !== undefined)
+    parts.push(`last turn ran on the progress floor at ${iso(turns.lastGrantedAt)}`);
+  return EffectArray.join(parts, ', ') + symbolVectorsAbsentSuffix(semantic);
 }
 
 export const runCodeGraphWorksetPrepare = Effect.fn('codeGraph.command.worksetPrepare')(function* (
@@ -1679,27 +1796,63 @@ export const runCodeGraphRemoveView = Effect.fn('codeGraph.command.removeView')(
   if (targetFailure) return yield* Effect.fail(targetFailure);
 });
 
+/** JSON refusal for `graph compact --json`; the command then exits non-zero. */
+function codeGraphCompactionRefusal(checkoutId: string, error: CodeGraphCompactionSpaceError) {
+  return {
+    action: 'refused',
+    availableBytes: error.availableBytes,
+    checkoutId,
+    databaseVolumeBytes: error.databaseVolumeBytes,
+    message: error.message,
+    next:
+      error.volume === 'shared' && error.availableBytes >= error.databaseVolumeBytes
+        ? 'rerun-with-temp-dir-on-another-volume'
+        : 'free-disk-space',
+    reason: 'insufficient-disk-space',
+    requiredBytes: error.requiredBytes,
+    temporaryVolumeBytes: error.temporaryVolumeBytes,
+    type: 'code-graph-compaction',
+    version: 1,
+    volume: error.volume,
+  };
+}
+
 export const runCodeGraphCompact = Effect.fn('codeGraph.command.compact')(function* (
   config: RuntimeConfig,
   options: CwdOption &
-    ExpectedRepositoryIdentityOption & {readonly dryRun?: boolean; readonly force?: boolean; readonly json?: boolean},
+    ExpectedRepositoryIdentityOption & {
+      readonly dryRun?: boolean;
+      readonly force?: boolean;
+      readonly json?: boolean;
+      readonly tempDir?: string;
+    },
 ) {
   const cwd = yield* commandCwd(options.cwd);
+  const path = yield* Path.Path;
+  const temporaryDirectory = options.tempDir === undefined ? undefined : path.resolve(cwd, options.tempDir);
   const identity = yield* resolveRepositoryIdentity(cwd);
   if (options.expectedIdentity && !repositoryIdentityMatchesExpectation(identity, options.expectedIdentity)) {
     return yield* CodeGraphCommandError.make({
       message: 'Repository identity does not match the requested graph target.',
     });
   }
+  const compactOptions = {
+    drainRetired: true,
+    dryRun: options.dryRun === true,
+    force: options.force,
+    temporaryDirectory,
+  };
   const summary = options.json
-    ? yield* compactCodeGraphStorage(config.agentContextHome, identity.checkoutId, {
-        dryRun: options.dryRun === true,
-        force: options.force,
-      })
+    ? yield* compactCodeGraphStorage(config.agentContextHome, identity.checkoutId, compactOptions).pipe(
+        Effect.catchIf(Schema.is(CodeGraphCompactionSpaceError), error =>
+          writeFinalCliOutput(JSON.stringify(codeGraphCompactionRefusal(identity.checkoutId, error))).pipe(
+            Effect.andThen(Effect.fail(CodeGraphCommandError.make({message: error.message}))),
+          ),
+        ),
+      )
     : yield* withProgressLine(formatCodeGraphCompactProgressLine('inspecting'), update =>
         compactCodeGraphStorage(config.agentContextHome, identity.checkoutId, {
-          dryRun: options.dryRun === true,
-          force: options.force,
+          ...compactOptions,
           onProgress: phase => update(formatCodeGraphCompactProgressLine(phase)),
         }),
       );

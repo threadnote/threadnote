@@ -135,6 +135,8 @@ const KNOWLEDGE_GAP_HINTS: Readonly<Record<string, string>> = {
   'knowledge-unavailable': 'the context brief could not be read; the compiler facts above are still valid',
   'knowledge-not-authorized': 'this caller is not authorized to read memory; only compiler facts are shown',
   'knowledge-output-budget-exhausted': 'the brief did not fit the output budget; retry with a larger budgetTokens',
+  'knowledge-output-budget-at-limit':
+    'the compiler facts and the brief did not fit the largest output budget this request allows, so the brief was shortened or omitted; read the omitted context with context_brief or inspect_code_graph for this file',
 };
 const DEFINITION_GAP_HINT =
   'the definition at this position did not resolve to one symbol in this document, so no symbol-linked memory is shown';

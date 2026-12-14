@@ -141,6 +141,8 @@ interface RoutinePhysicalCleanupPage {
   readonly cleanup: 'file-blob-cache' | 'materialized-shard-cache' | 'none' | 'retired-snapshot';
   readonly deleted: number;
   readonly remaining: boolean;
+  /** Cache rows a keyset scan inspected; a scan can advance its cursor without deleting a row. */
+  readonly scanned?: number;
 }
 
 type RoutineCacheCleanupState =
@@ -602,6 +604,7 @@ const pruneRoutineMaterializedShardCacheRowsPage = Effect.fn('codeGraph.pruneRou
       cleanup: deleted > 0 ? 'materialized-shard-cache' : 'none',
       deleted,
       remaining,
+      scanned: candidates.length,
     } satisfies RoutinePhysicalCleanupPage;
   },
 );
@@ -645,6 +648,7 @@ const pruneRoutineCacheRowsPage = Effect.fn('codeGraph.pruneRoutineCacheRowsPage
         deleted,
         // A complete file-blob scan still needs the materialized-shard phase.
         remaining: true,
+        scanned: candidates.length,
       } satisfies RoutinePhysicalCleanupPage;
     }),
   );

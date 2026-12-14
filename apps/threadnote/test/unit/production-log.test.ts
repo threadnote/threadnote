@@ -22,6 +22,7 @@ import {TestClock} from 'effect/testing';
 import fc from 'fast-check';
 import {describe, expect} from 'vitest';
 import {
+  appendMcpBrokerUnansweredRequests,
   PRODUCTION_LOG_FILE_NAME,
   productionLogSupportExcerpt,
   runProductionLogs,
@@ -594,6 +595,45 @@ describe('production log writer', () => {
         expect(excerpt.discardedEntries).toBeGreaterThan(0);
       }),
     ).pipe(provideTestLayer(ApplicationLayer)),
+  );
+});
+
+describe('MCP broker production diagnostics', () => {
+  effectIt.effect('records an unanswered broker request as a closed, decodable entry without unsafe names', () =>
+    Effect.gen(function* () {
+      const {fs, home, path} = yield* ownedTestHome('mcp-broker-unanswered');
+      yield* appendMcpBrokerUnansweredRequests(home, [
+        {
+          elapsedMilliseconds: 30_000.4,
+          method: 'tools/call',
+          reason: 'client-cancelled',
+          tool: 'workflow_task_snapshot',
+        },
+        {elapsedMilliseconds: 12, method: 'tools/call', reason: 'client-disconnected', tool: '/Users/private/token'},
+      ]);
+      const lines = EffectArray.map(
+        EffectArray.filter(
+          Effect2.pipe(yield* fs.readFileString(productionLogPath(path, home)), EffectString.split('\n')),
+          Boolean,
+        ),
+        line => Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Unknown))(JSON.parse(line)),
+      );
+      expect(lines).toEqual([
+        expect.objectContaining({
+          elapsedMilliseconds: 30_000,
+          event: 'mcp.broker-request-unanswered',
+          level: 'warn',
+          method: 'tools.call',
+          reason: 'client-cancelled',
+          tool: 'workflow_task_snapshot',
+        }),
+        expect.objectContaining({reason: 'client-disconnected', tool: 'unknown'}),
+      ]);
+      expect(yield* productionLogSupportExcerpt(home, 100_000)).toMatchObject({
+        discardedEntries: 0,
+        includedEntries: 2,
+      });
+    }).pipe(provideTestLayer(ApplicationLayer)),
   );
 });
 

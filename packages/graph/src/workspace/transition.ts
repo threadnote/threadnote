@@ -3,10 +3,7 @@ import {Array as EffectArray} from 'effect';
 import type {CodeGraphBuildWorkspace, CodeGraphWorkspace, CodeGraphWorkspaceProject} from '../languages/types.js';
 import {compareCodeUnits} from '../ordering.js';
 import {codeGraphPackageMoniker} from '../cross_repository/monikers.js';
-import {
-  PROJECT_INCREMENTAL_CLOSURE_MAX_FILES,
-  PROJECT_INCREMENTAL_CLOSURE_MAX_SOURCE_BYTES,
-} from '../incremental/closure.js';
+import {CODE_GRAPH_INCREMENTAL_BASE_LIMITS, type CodeGraphIncrementalLimits} from '../incremental/limits.js';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
@@ -48,6 +45,8 @@ export interface WorkspaceTransitionInput {
   readonly current: WorkspaceTransitionSide;
   /** Caller-supplied proof precondition for unchanged resolver/extractor/domain configuration. */
   readonly resolverExtractorContextUnchanged: boolean;
+  /** Limits of the current index run; the base limits when absent. The max fields may only lower them. */
+  readonly limits?: CodeGraphIncrementalLimits;
   readonly maxFiles?: number;
   readonly maxSourceBytes?: number;
 }
@@ -228,15 +227,16 @@ export function classifyWorkspaceTransition(input: WorkspaceTransitionInput): Wo
         )),
   );
   const affected = [...new Set([...baseAffected, ...currentAffected, ...changedPaths])].sort(compareCodeUnits);
-  const maxFiles = input.maxFiles ?? PROJECT_INCREMENTAL_CLOSURE_MAX_FILES;
-  const maxBytes = input.maxSourceBytes ?? PROJECT_INCREMENTAL_CLOSURE_MAX_SOURCE_BYTES;
+  const limits = input.limits ?? CODE_GRAPH_INCREMENTAL_BASE_LIMITS;
+  const maxFiles = input.maxFiles ?? limits.closureFiles;
+  const maxBytes = input.maxSourceBytes ?? limits.closureSourceBytes;
   if (
     !Number.isSafeInteger(maxFiles) ||
     maxFiles < 0 ||
-    maxFiles > PROJECT_INCREMENTAL_CLOSURE_MAX_FILES ||
+    maxFiles > limits.closureFiles ||
     !Number.isSafeInteger(maxBytes) ||
     maxBytes < 0 ||
-    maxBytes > PROJECT_INCREMENTAL_CLOSURE_MAX_SOURCE_BYTES
+    maxBytes > limits.closureSourceBytes
   )
     return fallback('closure-over-budget');
   let sourceBytes = 0;

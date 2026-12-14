@@ -13,6 +13,8 @@ import type {
 import {
   CONTEXT_BRIEF_GRAPH_GIT_TIMEOUT_GAP,
   CONTEXT_BRIEF_GRAPH_READ_INCOMPLETE_GAPS,
+  CONTEXT_BRIEF_GRAPH_WEAK_MATCH_GAP,
+  CONTEXT_BRIEF_OUTSIDE_PROJECT_GRAPH_GAP,
   CONTEXT_BRIEF_AGENT_VIEW_VERSION,
   CONTEXT_BRIEF_PROCEDURE_AGENT_VIEW_VERSION,
   CONTEXT_BRIEF_PROCEDURE_VERSION,
@@ -20,6 +22,7 @@ import {
   CONTEXT_BRIEF_TOPIC_VERSION,
 } from './types.js';
 import {contextBriefAnswerWithSourceReadSignal} from './source_projection.js';
+import {codeGraphProjectWidenHint} from '@threadnote/graph/query/scope';
 import {isContextBriefExactCurrentContinuation} from './memory_projection.js';
 import {CONTEXT_BRIEF_PATH_BYTES, jsonStringPrefix, utf8Prefix} from './projection_text.js';
 
@@ -91,7 +94,7 @@ export const CONTEXT_BRIEF_AGENT_VIEW_MEMORY_FIELD_POLICY = {
 export const CONTEXT_BRIEF_AGENT_VIEW_GRAPH_CARD_FIELD_POLICY = {
   id: 'represented',
   rank: 'represented',
-  reason: 'agent-view',
+  reason: 'audit-only',
   ref: 'agent-view',
   repositoryKey: 'agent-view',
   symbol: 'represented',
@@ -253,7 +256,6 @@ export function projectContextBriefAgentView(brief: ContextBriefV1, includeAnswe
     line: card.symbol.line,
     path: utf8Prefix(card.symbol.path, CONTEXT_BRIEF_PATH_BYTES),
     qualifiedName: utf8Prefix(card.symbol.qualifiedName, 96),
-    reason: utf8Prefix(card.reason, 46),
     ref: card.ref,
     repositoryKey: card.repositoryKey,
   }));
@@ -352,6 +354,9 @@ export function projectContextBriefAgentView(brief: ContextBriefV1, includeAnswe
 /** The answer names up to two locations in this many bytes; one location is always named whole. */
 const ANSWER_LOCATIONS_BYTES = 160;
 
+/** Scope answers carry a command, so they get more room than other answers. */
+const SCOPE_ANSWER_BYTES = 480;
+
 function projectAgentAnswer(
   brief: ContextBriefV1,
   cards: readonly {readonly line: number; readonly path: string; readonly qualifiedName: string}[],
@@ -369,6 +374,19 @@ function projectAgentAnswer(
         ? 'Start at graph.cards[0] and verify cited source; broaden only for a named gap.'
         : 'Verify cited source directly; use the graph only if source differs or a dependency question remains.';
     return utf8Prefix(`Resume from current handoff. ${evidence}${next}`, 192);
+  }
+  const scope = brief.scope.projectCoverage?.kind === 'project' ? brief.scope.projectCoverage : undefined;
+  const widen = scope === undefined ? '' : codeGraphProjectWidenHint(scope.project, scope.configuredRoots);
+  // A rationale memory answers an explain brief even when its code ref is outside the scope.
+  const rationaleAnswers =
+    brief.mode === 'explain' && (brief.activeHandoffs[0] ?? brief.durableDecisions[0]) !== undefined;
+  if (
+    scope !== undefined &&
+    cards.length === 0 &&
+    !rationaleAnswers &&
+    brief.coverage.gaps.includes(CONTEXT_BRIEF_OUTSIDE_PROJECT_GRAPH_GAP)
+  ) {
+    return utf8Prefix(`The code ref is outside graph scope ${scope.project}; ${widen}.`, SCOPE_ANSWER_BYTES);
   }
   if (brief.mode === 'explain') {
     const rationale = brief.activeHandoffs[0] ?? brief.durableDecisions[0];
@@ -399,6 +417,24 @@ function projectAgentAnswer(
     return contextBriefAnswerWithSourceReadSignal(
       brief,
       `${utf8Prefix(`${label}: ${contract.relation}`, 72)} at ${utf8Prefix(contract.evidence.path, CONTEXT_BRIEF_PATH_BYTES)}:${contract.evidence.line}.`,
+    );
+  }
+  if (brief.coverage.gaps.includes(CONTEXT_BRIEF_GRAPH_WEAK_MATCH_GAP)) {
+    const leads = EffectArray.join(
+      EffectArray.map(cards.slice(0, 2), card => `${card.path}:${card.line}`),
+      '; ',
+    );
+    if (scope !== undefined)
+      return contextBriefAnswerWithSourceReadSignal(
+        brief,
+        utf8Prefix(
+          `No strong match in graph scope ${scope.project}${leads === '' ? '' : `; weak path leads: ${leads}`}. Search the source for exact task terms; if the target is outside the scope, ${widen}.`,
+          SCOPE_ANSWER_BYTES,
+        ),
+      );
+    return contextBriefAnswerWithSourceReadSignal(
+      brief,
+      `No strong match${leads === '' ? '' : `; weak path leads: ${leads}`}. Search the source for exact task terms.`,
     );
   }
   if (cards.length > 0) {

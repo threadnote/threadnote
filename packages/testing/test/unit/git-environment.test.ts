@@ -7,6 +7,8 @@ import {afterEach, expect, it} from '@effect/vitest';
 import * as Effect from 'effect';
 import * as EffectString from 'effect/String';
 import {withoutGitRepositoryEnvironment} from '../../src/git-environment.js';
+// Keeps the child-process helper in the Bazel source closure; the test runs it only from a `bun --eval` script.
+import '../../src/git-share-worktree.js';
 
 // The contract is the environment a git child process inherits, so a child Bun process starts with GIT_DIR set, as
 // under a git hook or a bisect script, and runs the shared fixture helpers.

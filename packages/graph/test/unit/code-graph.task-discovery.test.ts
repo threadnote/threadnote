@@ -35,6 +35,7 @@ import {
 } from '@threadnote/graph/query/task_discovery';
 import {BODY_DISCOVERY_PREFIX} from '@threadnote/graph/languages/body_discovery';
 import {
+  TASK_COOCCURRENCE_ANCHOR_OWNERS,
   taskCooccurrenceV2Statement,
   taskPostingStatement,
   taskPostingV2Statement,
@@ -42,7 +43,6 @@ import {
   taskEligibleStatement,
   taskNodeStatement,
   taskHeaderStatement,
-  TASK_COOCCURRENCE_ANCHOR_OWNERS,
 } from '@threadnote/graph/store/query/core';
 import {decodeStoredCodeGraphFact} from '@threadnote/graph/fact/storage';
 import {sha256HexSync} from '@threadnote/platform/sha256';
@@ -962,13 +962,12 @@ effectIt.layer(citationPlatformLayer)(it => {
                         });
                         expect(budget.remainingReads).toBeGreaterThanOrEqual(0);
                         expect(budget.remainingBytes).toBeGreaterThanOrEqual(0);
-                        // The co-occurrence read examines up to the anchor-owner bound, not only the returned postings.
-                        expect(acquired.evidence.counters.metadataPostings).toBeLessThanOrEqual(
-                          TASK_COOCCURRENCE_ANCHOR_OWNERS,
-                        );
-                        expect(acquired.evidence.counters.bodyPostings).toBeLessThanOrEqual(
-                          TASK_COOCCURRENCE_ANCHOR_OWNERS,
-                        );
+                        // A self-contained snapshot examines up to the co-occurrence anchor-owner bound, not only the returned
+                        // postings; an overlay keeps the 128-row merged cursor.
+                        const postingBound =
+                          current.snapshot.baseSnapshotId === undefined ? TASK_COOCCURRENCE_ANCHOR_OWNERS : 128;
+                        expect(acquired.evidence.counters.metadataPostings).toBeLessThanOrEqual(postingBound);
+                        expect(acquired.evidence.counters.bodyPostings).toBeLessThanOrEqual(postingBound);
                         return acquired;
                       });
                     const ordinary = yield* store.searchSymbols(
@@ -1206,6 +1205,82 @@ effectIt.layer(citationPlatformLayer)(it => {
           ),
         30000,
       );
+  });
+
+  describe('literal body search', () => {
+    it.effect(
+      'scores a body that holds a distinctive hyphenated literal above name matches, and ignores a common literal',
+      () =>
+        TestClock.withLive(
+          Effect.gen(function* () {
+            const fs = yield* FileSystem.FileSystem;
+            const path = yield* Path.Path;
+            const root = yield* fs.makeTempDirectoryScoped({prefix: 'literal-body-search-'});
+            return yield* Effect.scoped(
+              Effect.gen(function* () {
+                const fixtureServices = yield* Layer.build(dependencies);
+                return yield* Effect.gen(function* () {
+                  const cwd = path.join(root, 'repo');
+                  const home = path.join(root, 'home');
+                  yield* fs.makeDirectory(cwd);
+                  yield* fs.makeDirectory(home);
+                  const git = (args: readonly string[]) => runCommandEffect('git', ['-C', cwd, ...args]);
+                  yield* git(['init', '--quiet']);
+                  yield* fs.writeFileString(
+                    path.join(cwd, 'sandbox.py'),
+                    'def data_directory(home):\n    return home + "/extension-data"\n',
+                  );
+                  // Names that share the task words, with no literal.
+                  yield* fs.writeFileString(
+                    path.join(cwd, 'storage.py'),
+                    'def extension_storage_write_access():\n    return True\n',
+                  );
+                  // A literal in more bodies than the owner limit is not distinctive.
+                  yield* fs.writeFileString(
+                    path.join(cwd, 'common.py'),
+                    EffectArray.join(
+                      Array.from({length: 9}, (_, i) => `def common_${i}():\n    return "shared-value"\n`),
+                      '\n',
+                    ),
+                  );
+                  yield* git(['add', '.']);
+                  yield* git([
+                    '-c',
+                    'user.name=Fixture',
+                    '-c',
+                    'user.email=fixture@example.invalid',
+                    '-c',
+                    'core.hooksPath=/dev/null',
+                    '-c',
+                    'commit.gpgsign=false',
+                    'commit',
+                    '-qm',
+                    'literal fixture',
+                  ]);
+                  const store = yield* CodeGraphStore;
+                  const indexer = Context.get(yield* Layer.build(CodeGraphIndexer.layer), CodeGraphIndexer);
+                  const summary = yield* indexer.index({
+                    cwd,
+                    threadnoteHome: home,
+                    sourceOnly: true,
+                    vectorPolicy: 'off',
+                  });
+                  const layout = codeGraphLayout(path, home, summary.identity.checkoutId, summary.identity.worktreeId);
+                  const search = (query: string) =>
+                    store.searchSymbols(layout.databasePath, summary.snapshot.id, query, 3);
+                  const literal = yield* search('extension storage write access under extension-data');
+                  expect(literal[0]).toMatchObject({name: 'data_directory', path: 'sandbox.py'});
+                  expect(literal[0].score).toBeGreaterThan(literal[1]?.score ?? 0);
+                  const common = yield* search('fix shared-value');
+                  // No name or path shares a query word, so only the literal could bring a common_ symbol in.
+                  expect(EffectArray.some(common, node => EffectString.startsWith('common_')(node.name))).toBe(false);
+                }).pipe(Effect.provideContext(fixtureServices));
+              }),
+            );
+          }),
+        ),
+      30000,
+    );
   });
 });
 
@@ -1735,6 +1810,19 @@ describe('task query repository identity words', () => {
     expect(taskSearchQuery('IntelliJ', intellij)).toBe('IntelliJ');
     expect(taskSearchQuery('Where does IntelliJ do it?', intellij)).toBe('IntelliJ');
     expect(taskSearchQuery('VS Code?', repositoryIdentityWords({displayName: 'microsoft/vscode'}))).toBe('VS Code');
+  });
+
+  plainIt('drops orientation words as standalone words and keeps them inside identifiers', () => {
+    const words = queryWords(
+      taskSearchQuery(
+        'Orient this agent to the current repository architecture, durable decisions, active handoffs, and next safe step.',
+      ),
+    );
+    for (const word of ['Orient', 'architecture', 'next', 'safe', 'step'] as const) expect(words).not.toContain(word);
+    expect(words).toEqual(expect.arrayContaining(['durable', 'handoffs']));
+    expect(queryWords(taskSearchQuery('fix nextStep and architectureView next step'))).toEqual(
+      expect.arrayContaining(['nextStep', 'architectureView']),
+    );
   });
 
   plainIt('never uses a linked worktree folder name', () => {

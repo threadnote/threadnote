@@ -5,16 +5,12 @@ import { Array as EffectArray } from "effect"
 import {Clock, DateTime, Effect} from 'effect';
 import * as SqlClient from 'effect/sql/SqlClient';
 import {
-  codeGraphUtf8ByteLength,
+  codeGraphJsonUtf8ByteLength,
   saturatingCapacityAdd,
   saturatingCapacityMultiply,
   type CodeGraphDirectPersistentCapacityBoundary,
 } from '../../disk/capacity.js';
-import {
-  CODE_GRAPH_INCREMENTAL_FOLD_FORWARD_MAX_FILES,
-  CODE_GRAPH_INCREMENTAL_FOLD_FORWARD_MAX_PAYLOAD_BYTES,
-  CODE_GRAPH_INCREMENTAL_FOLD_FORWARD_MAX_ROWS,
-} from '../../incremental/work.js';
+import {CurrentCodeGraphIncrementalLimits} from '../../incremental/limits.js';
 import {isCodeGraphReferenceWithinCandidateBudget} from '../../fact/budget.js';
 import {compareCodeUnits} from '../../ordering.js';
 import {type CodeGraphDirectPersistentCapacityProtector, type CodeGraphStagingBatch} from '../models.js';
@@ -542,6 +538,7 @@ const preparePersistedIncrementalActivation = Effect.fn('codeGraph.preparePersis
     readonly resolutionClosure?: 'changed' | 'full' | 'project';
   } = {},
 ) {
+  const limits = yield* CurrentCodeGraphIncrementalLimits;
   const sql = yield* SqlClient.SqlClient;
   const resolutionClosure = options.resolutionClosure ?? 'changed';
   if (!isPersistedIncrementalResolutionClosure(resolutionClosure)) return false;
@@ -572,7 +569,7 @@ const preparePersistedIncrementalActivation = Effect.fn('codeGraph.preparePersis
   const freshPayloadBytes = options.foldForward
     ? yield* Effect.try({
         catch: () => undefined,
-        try: () => codeGraphUtf8ByteLength(JSON.stringify([files, facts, deletedPaths])),
+        try: () => codeGraphJsonUtf8ByteLength([files, facts, deletedPaths]),
       }).pipe(Effect.orElseSucceed(() => undefined))
     : 0;
   if (freshPayloadBytes === undefined) return false;
@@ -584,7 +581,7 @@ const preparePersistedIncrementalActivation = Effect.fn('codeGraph.preparePersis
     return false;
   }
   const incrementalPaths = [...new Set([...(foldForwardPaths ?? []), ...freshPaths])].sort(compareCodeUnits);
-  if (incrementalPaths.length > CODE_GRAPH_INCREMENTAL_FOLD_FORWARD_MAX_FILES) {
+  if (incrementalPaths.length > limits.foldForwardFiles) {
     yield* prepareActivationTables(sql);
     return false;
   }
@@ -634,7 +631,7 @@ const preparePersistedIncrementalActivation = Effect.fn('codeGraph.preparePersis
   if (
     !Number.isSafeInteger(stagedRows) ||
     stagedRows <= 0 ||
-    stagedRows > CODE_GRAPH_INCREMENTAL_FOLD_FORWARD_MAX_ROWS
+    stagedRows > limits.foldForwardRows
   ) {
     yield* prepareActivationTables(sql);
     return false;
@@ -666,6 +663,7 @@ const stageFoldForwardCarry = Effect.fn('codeGraph.stageFoldForwardCarry')(funct
   freshPaths: readonly string[],
   freshPayloadBytes: number,
 ) {
+  const limits = yield* CurrentCodeGraphIncrementalLimits;
   if (
     !Number.isSafeInteger(expected.stagedPayloadBytes) ||
     expected.stagedPayloadBytes < 0 ||
@@ -704,8 +702,8 @@ const stageFoldForwardCarry = Effect.fn('codeGraph.stageFoldForwardCarry')(funct
     !receipt ||
     Number(receipt.staged_row_count) !== expected.stagedRows ||
     Number(receipt.staged_payload_bytes) !== expected.stagedPayloadBytes ||
-    expected.stagedRows > CODE_GRAPH_INCREMENTAL_FOLD_FORWARD_MAX_ROWS ||
-    expected.stagedPayloadBytes > CODE_GRAPH_INCREMENTAL_FOLD_FORWARD_MAX_PAYLOAD_BYTES
+    expected.stagedRows > limits.foldForwardRows ||
+    expected.stagedPayloadBytes > limits.foldForwardPayloadBytes
   ) {
     return undefined;
   }
@@ -718,7 +716,7 @@ const stageFoldForwardCarry = Effect.fn('codeGraph.stageFoldForwardCarry')(funct
   if (
     priorPaths.length !== Number(receipt.delta_path_count) ||
     priorPaths.length === 0 ||
-    priorPaths.length > CODE_GRAPH_INCREMENTAL_FOLD_FORWARD_MAX_FILES
+    priorPaths.length > limits.foldForwardFiles
   ) {
     return undefined;
   }
@@ -785,7 +783,7 @@ const stageFoldForwardCarry = Effect.fn('codeGraph.stageFoldForwardCarry')(funct
     return undefined;
   }
   if (!Number.isSafeInteger(freshPayloadBytes) || freshPayloadBytes < 0) return undefined;
-  if (expected.stagedPayloadBytes + freshPayloadBytes > CODE_GRAPH_INCREMENTAL_FOLD_FORWARD_MAX_PAYLOAD_BYTES) {
+  if (expected.stagedPayloadBytes + freshPayloadBytes > limits.foldForwardPayloadBytes) {
     return undefined;
   }
   const fresh = new Set(freshPaths);
@@ -1041,6 +1039,7 @@ export {
 const stageFactoredCarry = Effect.fn('codeGraph.stageFactoredCarry')(function* (
   sql: SqlClient.SqlClient,snapshotId: string,
 ) {
+  const limits = yield* CurrentCodeGraphIncrementalLimits;
   const rows=yield* sql<SymbolRow>`SELECT symbol.* FROM activation_symbols symbol
     JOIN activation_fold_carry_paths carry ON carry.path=symbol.path`;
   const symbols=EffectArray.map(rows,symbolFromRow);
@@ -1052,7 +1051,7 @@ const stageFactoredCarry = Effect.fn('codeGraph.stageFactoredCarry')(function* (
     const statement=lexicalV2PageStatement(snapshotId,cursor,500);
     const page=yield* sql.unsafe<{readonly term: string;readonly symbol_id: string;readonly weight: number}>(statement.text,statement.parameters);
     for (const row of page) {
-      if (++decoded>CODE_GRAPH_INCREMENTAL_FOLD_FORWARD_MAX_ROWS) return false;
+      if (++decoded>limits.foldForwardRows) return false;
       const symbol=byId.get(row.symbol_id);
       if (symbol) logical.get(symbol)!.push([row.term,row.weight]);
     }

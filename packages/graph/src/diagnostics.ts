@@ -39,6 +39,8 @@ type PrivacySafeStorage<Storage = CodeGraphStorage> = Storage extends {readonly 
 
 export interface CodeGraphDiagnosticsOptions {
   readonly analyze?: boolean;
+  /** Inspect only the database of this checkout; the summary counts only it. */
+  readonly checkoutId?: string;
   readonly deep?: boolean;
   readonly onProgress?: (progress: CodeGraphDiagnosticsProgress) => Effect.Effect<void, never>;
 }
@@ -159,9 +161,17 @@ export const inspectAllCodeGraphs = Effect.fn('codeGraph.inspectAllDiagnostics')
 ) {
   const path = yield* Path.Path;
   const store = yield* CodeGraphStore;
-  const databases = yield* codeGraphDatabasePaths(threadnoteHome);
-  const buildSelection = selectCodeGraphBuildStatuses(yield* readAllCodeGraphBuildStatuses(threadnoteHome));
-  const obsolete = yield* inspectObsoleteCodeGraphStores(threadnoteHome);
+  const databases = EffectArray.filter(
+    yield* codeGraphDatabasePaths(threadnoteHome),
+    database => options.checkoutId === undefined || path.basename(path.dirname(database)) === options.checkoutId,
+  );
+  const buildSelection = selectCodeGraphBuildStatuses(
+    EffectArray.filter(
+      yield* readAllCodeGraphBuildStatuses(threadnoteHome),
+      status => options.checkoutId === undefined || status.identity.checkoutId === options.checkoutId,
+    ),
+  );
+  const obsolete = yield* inspectObsoleteCodeGraphStores(threadnoteHome, options.checkoutId);
   const entries = yield* Effect.forEach(
     databases,
     (database, index) =>
@@ -482,8 +492,13 @@ export function codeGraphLifecycleDiagnosticIssue(
   };
 }
 
+/**
+ * Render diagnostics as text. `scopeNames` maps a view's graph-scope id to its configured project name, so a scoped
+ * view is labeled by its scope and a full-repository view of the same worktree stays distinct.
+ */
 export function renderCodeGraphDiagnostics(
   report: CodeGraphDiagnosticsReport | CodeGraphLocalDiagnosticsReport,
+  scopeNames: ReadonlyMap<string, string> = new Map(),
 ): string {
   const lines = [
     'Native code graph diagnostics',
@@ -554,10 +569,15 @@ export function renderCodeGraphDiagnostics(
     }
     for (const view of database.views) {
       lines.push(
-        `View ${Effect2.pipe(view.viewWorktreeId, EffectString.slice(-8))}: ${view.snapshot.fileCount} files · ${view.snapshot.symbolCount} symbols · ${view.snapshot.edgeCount} edges`,
+        `View ${Effect2.pipe(view.viewWorktreeId, EffectString.slice(-8))} (${codeGraphDiagnosticsScopeLabel(view.viewScopeId, scopeNames)}): ${view.snapshot.fileCount} files · ${view.snapshot.symbolCount} symbols · ${view.snapshot.edgeCount} edges`,
       );
       if ('localAssociation' in view) {
         lines.push(`Folder: ${codeGraphLocalAssociationLabel(view.localAssociation)} · ${view.localAssociation.state}`);
+        // remove-view selects unscoped views only, so a scoped view gets no command.
+        if (view.localAssociation.state === 'missing' && view.viewScopeId === undefined)
+          lines.push(
+            `Clean-up: the folder of this view is missing. Preview the removal with \`threadnote graph remove-view --checkout-id ${database.checkoutId} --worktree-id ${view.viewWorktreeId} --snapshot-id ${view.snapshot.id}\`, then add --apply.`,
+          );
       }
       if (view.analysis) {
         const topology = view.analysis.coverage.topology;
@@ -651,4 +671,12 @@ function formatBytes(bytes: number): string {
     unit = candidate;
   }
   return `${value >= 10 ? value.toFixed(1) : value.toFixed(2)} ${unit}`;
+}
+
+function codeGraphDiagnosticsScopeLabel(scopeId: string | undefined, scopeNames: ReadonlyMap<string, string>): string {
+  if (scopeId === undefined) return 'full repository';
+  const name = scopeNames.get(scopeId);
+  return name === undefined
+    ? `scope ${Effect2.pipe(scopeId, EffectString.slice('code-graph-scope:'.length, 'code-graph-scope:'.length + 8))}`
+    : `scope ${name}`;
 }

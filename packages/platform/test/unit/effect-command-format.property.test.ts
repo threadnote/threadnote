@@ -14,9 +14,15 @@ const windowsPath = fc
   .map(([drive, segments]) => `${drive}:\\${EffectArray.join(segments, '\\')}`);
 
 describe.each([
-  {name: 'runnable shell', format: formatShellCommand, configArgument: 'core.symlinks=false'},
-  {name: 'diagnostic display', format: formatCommandDisplay, configArgument: "'core.symlinks=false'"},
-])('$name git command formatting', ({format, configArgument}) => {
+  // A runnable command keeps a local path the user can run; a diagnostic display hides it.
+  {name: 'runnable shell', format: formatShellCommand, configArgument: 'core.symlinks=false', localPath: undefined},
+  {
+    name: 'diagnostic display',
+    format: formatCommandDisplay,
+    configArgument: "'core.symlinks=false'",
+    localPath: '<local-path>',
+  },
+])('$name git command formatting', ({format, configArgument, localPath}) => {
   it('uses role-specific placeholders for Windows share paths, including paths with spaces', () => {
     const git = 'C:\\Program Files\\Git\\cmd\\git.exe';
     const repository = 'C:\\Users\\alice\\Customer Repo';
@@ -89,10 +95,11 @@ describe.each([
   });
 
   it('does not assign option roles to operands after the separator', () => {
-    expect(format('git', ['show', '--', '--git-dir=C:\\Users\\alice\\repo'])).toBe(
-      "git show -- '--git-dir=<local-path>'",
+    const repository = 'C:\\Users\\alice\\repo';
+    expect(format('git', ['show', '--', `--git-dir=${repository}`])).toBe(
+      `git show -- '--git-dir=${localPath ?? repository}'`,
     );
-    expect(format('git', ['show', 'clone', '--', 'C:\\Users\\alice\\repo'])).toBe("git show clone -- '<local-path>'");
+    expect(format('git', ['show', 'clone', '--', repository])).toBe(`git show clone -- '${localPath ?? repository}'`);
   });
 });
 

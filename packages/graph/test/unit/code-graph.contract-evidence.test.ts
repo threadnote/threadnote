@@ -1,0 +1,615 @@
+import * as EffectArray from 'effect/Array';
+import * as EffectString from 'effect/String';
+import * as EffectRecord from 'effect/Record';
+import * as EffectOption from 'effect/Option';
+import {describe, expect} from 'vitest';
+import {it as effectIt} from '@effect/vitest';
+import {Context, Effect, FileSystem, Layer, Order, Path} from 'effect';
+import {TestClock} from 'effect/testing';
+import * as FetchHttpClient from 'effect/http/FetchHttpClient';
+import {CodeGraphIndexer} from '@threadnote/graph/indexer';
+import {CodeGraphStore, type CodeGraphStoreShape} from '@threadnote/graph/store';
+import {CodeGraphLanguagePackRegistry} from '@threadnote/graph/languages/registry';
+import {CodeGraphMaintenanceCoordinator} from '@threadnote/graph/maintenance/coordinator';
+import {CodeGraphParserPool} from '@threadnote/graph/parser_worker';
+import {TreeSitterRuntime} from '@threadnote/graph/tree_sitter/runtime';
+import {CodeGraphEmbeddingIndex} from '@threadnote/graph/embedding';
+import {CodeGraphObservability, CodeGraphProcessActivity} from '@threadnote/graph/runtime_ports';
+import {codeGraphLayout} from '@threadnote/graph/layout';
+import {
+  CODE_GRAPH_CONTRACT_MAXIMUM_TOKENS,
+  readCodeGraphContractEvidence,
+  type CodeGraphContractEvidence,
+  renderCodeGraphContractEvidence,
+} from '@threadnote/graph/query/contract_evidence';
+import {AGENT_RESPONSE_ESTIMATED_BYTES_PER_TOKEN} from '@threadnote/protocol/agent-response';
+import {SystemInfo} from '@threadnote/platform/system';
+import {runCommandEffect} from '@threadnote/platform/command';
+import {citationPlatformLayer} from '../helpers/citation-platform.js';
+
+const platform = Layer.effect(
+  SystemInfo,
+  Effect.gen(function* () {
+    const system = yield* SystemInfo;
+    const path = yield* Path.Path;
+    return SystemInfo.of({
+      ...system,
+      developmentEntrypoint: yield* path.fromFileUrl(
+        new URL('../../../../apps/threadnote/src/standalone.ts', import.meta.url),
+      ),
+      environment: () => ({...system.environment(), THREADNOTE_CODE_GRAPH_PARSER_WORKERS: '1'}),
+    });
+  }),
+).pipe(Layer.provideMerge(citationPlatformLayer));
+const ports = Layer.mergeAll(
+  Layer.succeed(CodeGraphProcessActivity, {withActivity: (_role, _operation, program) => program}),
+  Layer.succeed(CodeGraphObservability, {
+    makeBuildReporter: () =>
+      Effect.succeed({
+        observeExtractedFactBytes: () => Effect.void,
+        observeInventory: () => Effect.void,
+        observeOverlay: () => Effect.void,
+        progress: () => Effect.void,
+        terminal: () => Effect.void,
+      }),
+    makeWorksetReporter: Effect.succeed({
+      failure: () => Effect.void,
+      progress: () => Effect.void,
+      terminal: () => Effect.void,
+    }),
+    backgroundFailure: () => Effect.void,
+  }),
+  Layer.succeed(CodeGraphEmbeddingIndex, {
+    check: () => Effect.succeed({state: 'unavailable' as const, reason: 'vectors disabled'}),
+    ensure: () => Effect.die('No inference'),
+    search: () => Effect.die('No query inference'),
+  }),
+  FetchHttpClient.layer,
+);
+const base = Layer.mergeAll(platform, ports);
+const storeLayer = CodeGraphStore.layer.pipe(Layer.provideMerge(base));
+const dependencies = Layer.mergeAll(
+  CodeGraphMaintenanceCoordinator.layer.pipe(Layer.provideMerge(storeLayer)),
+  CodeGraphParserPool.layer.pipe(Layer.provideMerge(base)),
+  TreeSitterRuntime.layer.pipe(Layer.provideMerge(base)),
+  CodeGraphLanguagePackRegistry.layer,
+);
+
+type Files = Readonly<Record<string, string>>;
+type ContractOptions = Omit<
+  Parameters<typeof readCodeGraphContractEvidence>[0],
+  'databasePath' | 'identity' | 'layout' | 'selector' | 'snapshot' | 'store' | 'threadnoteHome'
+> & {
+  readonly path?: string;
+  readonly query?: string;
+  readonly symbol?: string;
+  readonly wrapStore?: (store: CodeGraphStoreShape) => CodeGraphStoreShape;
+};
+
+/** Index a committed fixture repository with vectors off, then run `use` with a contract reader over it. */
+const withIndexedFixture = <A, E>(
+  files: Files,
+  use: (fixture: {
+    readonly contract: (options: ContractOptions) => Effect.Effect<CodeGraphContractEvidence, unknown>;
+    readonly lookupUnresolved: (
+      names: readonly string[],
+    ) => Effect.Effect<'absent' | 'found' | 'index-pending', unknown>;
+    readonly write: (path: string, content: string) => Effect.Effect<void, unknown>;
+  }) => Effect.Effect<A, E>,
+) =>
+  TestClock.withLive(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({prefix: 'contract-evidence-'});
+      return yield* Effect.scoped(
+        Effect.gen(function* () {
+          const services = yield* Layer.build(dependencies);
+          return yield* Effect.gen(function* () {
+            const cwd = path.join(root, 'repo');
+            const home = path.join(root, 'home');
+            yield* fs.makeDirectory(cwd);
+            yield* fs.makeDirectory(home);
+            const git = (args: readonly string[]) => runCommandEffect('git', ['-C', cwd, ...args]);
+            yield* git(['init', '--quiet']);
+            for (const [file, content] of EffectRecord.toEntries(files)) {
+              yield* fs.makeDirectory(path.dirname(path.join(cwd, file)), {recursive: true});
+              yield* fs.writeFileString(path.join(cwd, file), content);
+            }
+            yield* git(['add', '.']);
+            yield* git([
+              '-c',
+              'user.name=Fixture',
+              '-c',
+              'user.email=fixture@example.invalid',
+              '-c',
+              'core.hooksPath=/dev/null',
+              '-c',
+              'commit.gpgsign=false',
+              'commit',
+              '-qm',
+              'contract fixture',
+            ]);
+            const store = yield* CodeGraphStore;
+            const indexer = Context.get(yield* Layer.build(CodeGraphIndexer.layer), CodeGraphIndexer);
+            const summary = yield* indexer.index({cwd, threadnoteHome: home, sourceOnly: true, vectorPolicy: 'off'});
+            const layout = codeGraphLayout(path, home, summary.identity.checkoutId, summary.identity.worktreeId);
+            return yield* use({
+              contract: ({path: file, query, symbol, wrapStore, ...options}) =>
+                readCodeGraphContractEvidence({
+                  ...options,
+                  selector:
+                    file !== undefined
+                      ? {kind: 'file', value: file}
+                      : query !== undefined
+                        ? {kind: 'query', value: query}
+                        : {kind: 'symbol', value: symbol ?? ''},
+                  databasePath: layout.databasePath,
+                  identity: summary.identity,
+                  layout,
+                  snapshot: summary.snapshot,
+                  store: wrapStore === undefined ? store : wrapStore(store),
+                  threadnoteHome: home,
+                }).pipe(Effect.provideContext(services)),
+              lookupUnresolved: names =>
+                store.lookupUnresolvedEdgeToNames(layout.databasePath, summary.snapshot.id, names, [
+                  'calls',
+                  'constructs',
+                ]),
+              write: (file, content) => fs.writeFileString(path.join(cwd, file), content),
+            });
+          }).pipe(Effect.provideContext(services));
+        }),
+      );
+    }),
+  );
+
+const SESSION_PY = 'def restore_session(token, credentials=None):\n    return token\n';
+const CALLERS_PY = EffectArray.join(
+  [
+    'from session import restore_session',
+    '',
+    'def a():',
+    '    return restore_session("t1", credentials=load_credentials())',
+    '',
+    'def b():',
+    '    return restore_session("t2")',
+    '',
+    'def c(creds):',
+    '    return restore_session(',
+    '        "t3",',
+    '        credentials=creds,',
+    '    )',
+    '',
+    'def d():',
+    '    return restore_session("t4", credentials={"user": "x"})',
+    '',
+    'def e():',
+    '    return restore_session("t5")',
+    '',
+    'def f(creds):',
+    '    return [restore_session("t6", credentials=creds)]',
+    '',
+    'def load_credentials():',
+    '    return {}',
+    '',
+  ],
+  '\n',
+);
+
+const SESSION_TS =
+  'export function restoreSession(token: string, credentials?: object): string {\n  return token;\n}\n';
+const CALLERS_TS = EffectArray.join(
+  [
+    "import {restoreSession} from './session';",
+    '',
+    'export function a(): string {',
+    "  return restoreSession('t1', {user: 'a'});",
+    '}',
+    'export function b(): string {',
+    "  return restoreSession('t2');",
+    '}',
+    'export function c(creds: object): string {',
+    '  return restoreSession(',
+    "    't3',",
+    '    creds,',
+    '  );',
+    '}',
+    'export function d(): string {',
+    "  return restoreSession('t4', loadCredentials());",
+    '}',
+    'export function e(): string {',
+    "  return restoreSession('t5');",
+    '}',
+    'export function f(creds: object): string[] {',
+    "  return [restoreSession('t6', creds)];",
+    '}',
+    'function loadCredentials(): object {',
+    '  return {};',
+    '}',
+    '',
+  ],
+  '\n',
+);
+
+interface Scenario {
+  readonly files: Files;
+  readonly language: string;
+  readonly symbol: string;
+}
+const argumentScenarios = (items: readonly (Scenario & {readonly argument: RegExp; readonly multiLine: string})[]) =>
+  items;
+const languageScenarios = (items: readonly (Scenario & {readonly text: string})[]) => items;
+
+effectIt.layer(citationPlatformLayer)(it => {
+  describe('contract evidence', () => {
+    for (const fixture of argumentScenarios([
+      {
+        language: 'Python',
+        files: {'session.py': SESSION_PY, 'callers.py': CALLERS_PY},
+        symbol: 'restore_session',
+        multiLine: 'restore_session(\n        "t3",\n        credentials=creds,\n    )',
+        argument: /credentials=/u,
+      },
+      {
+        language: 'TypeScript',
+        files: {'src/session.ts': SESSION_TS, 'src/callers.ts': CALLERS_TS},
+        symbol: 'restoreSession',
+        multiLine: "restoreSession(\n    't3',\n    creds,\n  )",
+        argument: /'t\d',\s*\S/u,
+      },
+    ]))
+      it.effect(
+        `lists every ${fixture.language} call site with lines and the exact call text including arguments`,
+        () =>
+          withIndexedFixture(fixture.files, ({contract}) =>
+            Effect.gen(function* () {
+              const evidence = yield* contract({symbol: fixture.symbol});
+              expect(evidence.callers.total).toBe(6);
+              expect(evidence.callers.omitted).toBe(0);
+              expect(evidence.callers.sites).toHaveLength(6);
+              for (const site of evidence.callers.sites) {
+                expect(site.path).toMatch(/callers\.(?:py|ts)$/u);
+                expect(site.startLine).toBeGreaterThan(0);
+                expect(site.endLine).toBeGreaterThanOrEqual(site.startLine);
+                expect(site.stale).toBeUndefined();
+                expect(EffectString.startsWith(fixture.symbol)(site.text ?? '')).toBe(true);
+              }
+              const withArguments = EffectArray.filter(evidence.callers.sites, site =>
+                fixture.argument.test(site.text ?? ''),
+              );
+              expect(withArguments).toHaveLength(4);
+              const multiLine = EffectOption.getOrUndefined(
+                EffectArray.findFirst(evidence.callers.sites, site => site.endLine > site.startLine),
+              );
+              expect(multiLine?.text).toBe(fixture.multiLine);
+              expect(multiLine?.endLine).toBe((multiLine?.startLine ?? 0) + 3);
+              expect(evidence.symbolVectors).toBe('absent');
+              expect(evidence.mayHaveUnresolvedCalls).toBe(false);
+              const rendered = renderCodeGraphContractEvidence(evidence);
+              expect(rendered).toContain('Callers: 6 resolved call sites');
+              expect(rendered).toContain('symbolVectors: absent');
+            }),
+          ),
+        60_000,
+      );
+
+    for (const fixture of languageScenarios([
+      {
+        language: 'JavaScript',
+        files: {
+          'lib.js': 'export function restoreSession(token, credentials) { return token; }\n',
+          'app.js':
+            "import {restoreSession} from './lib.js';\nexport function a() {\n  return restoreSession('t', {user: 1});\n}\n",
+        },
+        symbol: 'restoreSession',
+        text: "restoreSession('t', {user: 1})",
+      },
+      {
+        language: 'Go',
+        files: {
+          'session.go':
+            'package session\n\nfunc RestoreSession(token string, credentials map[string]string) string {\n\treturn token\n}\n\nfunc caller() string {\n\treturn RestoreSession("t", map[string]string{"user": "x"})\n}\n',
+        },
+        symbol: 'RestoreSession',
+        text: 'RestoreSession("t", map[string]string{"user": "x"})',
+      },
+      {
+        language: 'Rust',
+        files: {
+          'src/lib.rs':
+            'pub fn restore_session(token: &str, credentials: Option<&str>) -> String {\n    token.to_string()\n}\n\npub fn caller() -> String {\n    restore_session("t", Some("creds"))\n}\n',
+        },
+        symbol: 'restore_session',
+        text: 'restore_session("t", Some("creds"))',
+      },
+    ]))
+      it.effect(
+        `indexes a ${fixture.language} fixture and returns the whole call expression`,
+        () =>
+          withIndexedFixture(fixture.files, ({contract}) =>
+            Effect.gen(function* () {
+              const evidence = yield* contract({symbol: fixture.symbol});
+              expect(EffectArray.map(evidence.callers.sites, site => site.text)).toEqual([fixture.text]);
+              expect(evidence.callers.total).toBe(1);
+              expect(renderCodeGraphContractEvidence(evidence)).toContain('Callers: 1 resolved call site;');
+            }),
+          ),
+        60_000,
+      );
+
+    it.effect(
+      'bounds 300 call sites and 40 referencing tests and keeps totals, omitted counts and the output budget',
+      () => {
+        const files: Record<string, string> = {'session.py': SESSION_PY};
+        for (let file = 0; file < 30; file += 1) {
+          const lines = ['from session import restore_session', ''];
+          for (let call = 0; call < 10; call += 1)
+            lines.push(
+              `def caller_${call}():`,
+              `    return restore_session("t${file}-${call}", credentials={"n": ${call}})`,
+              '',
+            );
+          files[`pkg/callers_${file}.py`] = EffectArray.join(lines, '\n');
+        }
+        for (let test = 0; test < 40; test += 1)
+          files[`tests/test_session_${test}.py`] =
+            `from session import restore_session\n\ndef test_restore_${test}():\n    assert restore_session("t${test}") == "t${test}"\n`;
+        return withIndexedFixture(files, ({contract}) =>
+          Effect.gen(function* () {
+            const evidence = yield* contract({symbol: 'restore_session'});
+            expect(evidence.callers.total).toBe(300);
+            expect(evidence.tests.total).toBe(40);
+            expect(evidence.callers.sites.length).toBeLessThanOrEqual(12);
+            expect(evidence.tests.entries.length).toBeLessThanOrEqual(8);
+            expect(evidence.callers.omitted).toBe(300 - evidence.callers.sites.length);
+            expect(evidence.tests.omitted).toBe(40 - evidence.tests.entries.length);
+            const rendered = renderCodeGraphContractEvidence(evidence);
+            expect(new TextEncoder().encode(rendered).byteLength).toBeLessThanOrEqual(
+              CODE_GRAPH_CONTRACT_MAXIMUM_TOKENS * AGENT_RESPONSE_ESTIMATED_BYTES_PER_TOKEN,
+            );
+            expect(rendered).toContain('Callers: 300 resolved call sites');
+            expect(rendered).toContain('40 referencing sites');
+            const json = yield* contract({symbol: 'restore_session', output: 'json', maximumTokens: 600});
+            expect(new TextEncoder().encode(JSON.stringify(json)).byteLength).toBeLessThanOrEqual(
+              600 * AGENT_RESPONSE_ESTIMATED_BYTES_PER_TOKEN,
+            );
+            expect(json.callers.omitted).toBe(300 - json.callers.sites.length);
+            const long = yield* contract({
+              symbol: EffectString.repeat(5_000)('x'),
+              maximumTokens: 800,
+              notes: ['Graph snapshot is not HEAD.'],
+              output: 'text-and-json',
+            });
+            const longBytes =
+              new TextEncoder().encode(renderCodeGraphContractEvidence(long)).byteLength +
+              new TextEncoder().encode(JSON.stringify(long)).byteLength;
+            expect(longBytes).toBeLessThanOrEqual(800 * AGENT_RESPONSE_ESTIMATED_BYTES_PER_TOKEN);
+            expect(long.selector.value.length).toBeLessThan(300);
+            expect(long.warnings[0]).toContain('did not match an indexed declaration');
+            expect(long.warnings[1]).toBe('Graph snapshot is not HEAD.');
+          }),
+        );
+      },
+      120_000,
+    );
+
+    it.effect(
+      'marks a caller file edited after indexing as stale and shows no text for it',
+      () =>
+        withIndexedFixture({'session.py': SESSION_PY, 'callers.py': CALLERS_PY}, ({contract, write}) =>
+          Effect.gen(function* () {
+            yield* write('callers.py', `${CALLERS_PY}\n# edited after indexing\n`);
+            const evidence = yield* contract({symbol: 'restore_session'});
+            expect(evidence.callers.total).toBe(6);
+            for (const site of evidence.callers.sites) {
+              expect(site.stale).toBe(true);
+              expect(site.text).toBeUndefined();
+            }
+            expect(renderCodeGraphContractEvidence(evidence)).toContain('[stale: file changed since indexing]');
+          }),
+        ),
+      60_000,
+    );
+
+    it.effect(
+      'lists structural covering tests from two test files with their declaration and line',
+      () =>
+        withIndexedFixture(
+          {
+            'session.py': SESSION_PY,
+            'tests/test_restore.py':
+              'from session import restore_session\n\ndef test_restores_token():\n    assert restore_session("a") == "a"\n',
+            'session_test.py':
+              'import session\nfrom session import restore_session\n\nclass TestSession:\n    def test_with_credentials(self):\n        value = restore_session("b", credentials={})\n        assert value == "b"\n',
+          },
+          ({contract}) =>
+            Effect.gen(function* () {
+              const evidence = yield* contract({symbol: 'restore_session'});
+              expect(evidence.callers.total).toBe(0);
+              expect(evidence.tests.total).toBe(2);
+              expect(evidence.tests.label).toBe('structural');
+              const byPath = new Map(EffectArray.map(evidence.tests.entries, entry => [entry.path, entry]));
+              expect(byPath.get('tests/test_restore.py')).toMatchObject({
+                line: 4,
+                declaration: 'test_restores_token',
+                text: 'assert restore_session("a") == "a"',
+                label: 'structural',
+              });
+              expect(byPath.get('session_test.py')).toMatchObject({
+                line: 6,
+                text: 'value = restore_session("b", credentials={})',
+                label: 'structural',
+              });
+              expect(byPath.get('session_test.py')?.declaration).toMatch(/test_with_credentials$/u);
+              expect(renderCodeGraphContractEvidence(evidence)).toContain('not proof of execution or assertion');
+            }),
+        ),
+      60_000,
+    );
+
+    it.effect(
+      'flags indirect importers only for a re-exported target or a package entry file',
+      () =>
+        withIndexedFixture(
+          {
+            'package.json': '{"name": "@fixture/session", "exports": {".": "./src/index.ts"}}\n',
+            'src/session.ts': SESSION_TS,
+            'src/index.ts':
+              "export {restoreSession} from './session';\nexport function entryPoint(): string {\n  return 'e';\n}\n",
+            'src/internal.ts': 'export function internalHelper(): number {\n  return 1;\n}\n',
+            'src/callers.ts': `${CALLERS_TS}import {internalHelper} from './internal';\nexport const h = internalHelper();\n`,
+          },
+          ({contract}) =>
+            Effect.gen(function* () {
+              const reexported = yield* contract({symbol: 'src/session.ts#restoreSession'});
+              expect(reexported.callers.total).toBe(6);
+              expect(reexported.unresolvedReasons).toEqual(['indirect-import']);
+              const entry = yield* contract({symbol: 'src/index.ts#entryPoint'});
+              expect(entry.unresolvedReasons).toEqual(['indirect-import']);
+              const internal = yield* contract({symbol: 'src/internal.ts#internalHelper'});
+              expect(internal.callers.total).toBe(1);
+              expect(internal.mayHaveUnresolvedCalls).toBe(false);
+            }),
+        ),
+      60_000,
+    );
+
+    it.effect(
+      'flags an unresolved method call through an unknown receiver that spells the target name',
+      () =>
+        withIndexedFixture(
+          {
+            'src/session.ts': SESSION_TS,
+            'src/callers.ts': CALLERS_TS,
+            'src/proxy.ts':
+              'export function forward(anyValue: any, token: string): string {\n  return anyValue.restoreSession(token);\n}\n',
+            'src/queue.ts':
+              'export class Queue {\n  #drain(): number {\n    return 1;\n  }\n  run(other: any): number {\n    return other.#drain();\n  }\n}\n',
+          },
+          ({contract, lookupUnresolved}) =>
+            Effect.gen(function* () {
+              const evidence = yield* contract({symbol: 'src/session.ts#restoreSession'});
+              expect(evidence.callers.total).toBe(6);
+              expect(evidence.mayHaveUnresolvedCalls).toBe(true);
+              expect(evidence.unresolvedReasons).toEqual(['unresolved-edge']);
+              expect(yield* lookupUnresolved(['drain'])).toBe('found');
+              expect(yield* lookupUnresolved(['absentName'])).toBe('absent');
+              const resolvedOnly = yield* contract({symbol: 'src/callers.ts#loadCredentials'});
+              expect(resolvedOnly.mayHaveUnresolvedCalls).toBe(false);
+              const pending = yield* contract({
+                symbol: 'src/callers.ts#loadCredentials',
+                wrapStore: store => ({...store, lookupUnresolvedEdgeToNames: () => Effect.succeed('index-pending')}),
+              });
+              expect(pending.unresolvedReasons).toEqual(['unresolved-index-pending']);
+              expect(renderCodeGraphContractEvidence(pending)).toContain(
+                'unresolved-index-pending: the unresolved-call',
+              );
+            }),
+        ),
+      60_000,
+    );
+
+    it.effect(
+      'leads with an ambiguity warning that asks for path#symbol when a name is declared in two files',
+      () =>
+        withIndexedFixture(
+          {
+            'session.py': SESSION_PY,
+            'legacy/session.py': SESSION_PY,
+          },
+          ({contract}) =>
+            Effect.gen(function* () {
+              const evidence = yield* contract({symbol: 'restore_session'});
+              expect(evidence.targets).toHaveLength(2);
+              expect(EffectArray.map(evidence.targets, target => target.path)).toEqual(
+                expect.arrayContaining(['legacy/session.py', 'session.py']),
+              );
+              expect(evidence.warnings[0]).toContain('matched 2 declarations');
+              expect(evidence.warnings[0]).toContain('path#symbol');
+              const narrowed = yield* contract({symbol: 'legacy/session.py#restore_session'});
+              expect(narrowed.targets).toHaveLength(1);
+              expect(narrowed.warnings).toEqual([]);
+            }),
+        ),
+      60_000,
+    );
+
+    it.effect(
+      'names the enclosing TypeScript test callback as the test declaration',
+      () =>
+        withIndexedFixture(
+          {
+            'src/session.ts': SESSION_TS,
+            'src/session.test.ts':
+              "import {restoreSession} from './session';\n\ndescribe('session', () => {\n  it('restores a session', () => {\n    expect(restoreSession('t')).toBe('t');\n  });\n});\n",
+            'src/each.test.ts':
+              "import {restoreSession} from './session';\n\nit.each([['u']])('restores each', token => {\n  expect(restoreSession(token)).toBe(token);\n});\n",
+          },
+          ({contract}) =>
+            Effect.gen(function* () {
+              const evidence = yield* contract({symbol: 'restoreSession'});
+              expect(evidence.callers.total).toBe(0);
+              expect(evidence.tests.entries).toEqual([
+                {
+                  path: 'src/each.test.ts',
+                  line: 4,
+                  declaration: `it.each([['u']])("restores each")`,
+                  text: 'expect(restoreSession(token)).toBe(token);',
+                  label: 'structural',
+                },
+                {
+                  path: 'src/session.test.ts',
+                  line: 5,
+                  declaration: 'it("restores a session")',
+                  text: "expect(restoreSession('t')).toBe('t');",
+                  label: 'structural',
+                },
+              ]);
+            }),
+        ),
+      60_000,
+    );
+
+    it.effect(
+      'reads call sites of the declarations in a file and flags a value use in a file with no direct call',
+      () =>
+        withIndexedFixture(
+          {
+            'session.py': `${SESSION_PY}\ndef end_session(token):\n    return None\n`,
+            'app.py':
+              'from session import end_session, restore_session\n\ndef run(token):\n    end_session(token)\n    return restore_session(token)\n',
+            'dynamic.py':
+              'from session import restore_session\n\nHANDLERS = {"restore": restore_session}\n\ndef dispatch(name, token):\n    return HANDLERS[name](token)\n',
+          },
+          ({contract}) =>
+            Effect.gen(function* () {
+              const evidence = yield* contract({path: 'session.py'});
+              expect(evidence.selector).toEqual({kind: 'file', value: 'session.py'});
+              expect(
+                EffectArray.sort(
+                  EffectArray.map(evidence.targets, target => target.qualifiedName),
+                  Order.String,
+                ),
+              ).toEqual(['end_session', 'restore_session']);
+              expect(
+                EffectArray.sort(
+                  EffectArray.map(evidence.callers.sites, site => site.text ?? ''),
+                  Order.String,
+                ),
+              ).toEqual(['end_session(token)', 'restore_session(token)']);
+              expect(evidence.mayHaveUnresolvedCalls).toBe(true);
+              expect(evidence.unresolvedReasons).toEqual(['value-reference']);
+              const asQuery = yield* contract({query: 'session.py'});
+              expect(asQuery.selector).toEqual({kind: 'file', value: 'session.py'});
+              const dotted = yield* contract({query: 'end_session'});
+              expect(dotted.selector.kind).toBe('symbol');
+              expect(dotted.unresolvedReasons).toEqual([]);
+              const unindexed = yield* contract({query: 'session.restore'});
+              expect(unindexed.selector).toEqual({kind: 'symbol', value: 'session.restore'});
+            }),
+        ),
+      60_000,
+    );
+  });
+});

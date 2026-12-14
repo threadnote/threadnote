@@ -1,6 +1,7 @@
 import {Array as EffectArray} from 'effect';
 import {Database} from 'bun:sqlite';
 import {Effect, FileSystem, Option, Path, Schema} from 'effect';
+import * as EffectString from 'effect/String';
 import {isFileLockTimeout, withExclusiveFileLock} from '@threadnote/platform/file/lock';
 import {SystemInfo, type SystemInfoShape} from '@threadnote/platform/system';
 import {recordCodeGraphAutomaticCompactionAttempt} from './automatic/compaction_receipt.js';
@@ -13,7 +14,9 @@ import {
   withCodeGraphReportedMaintenanceIntent,
 } from './maintenance/gate.js';
 import {CODE_GRAPH_SCHEMA_VERSION, type CodeGraphSnapshot} from './types.js';
-import {CODE_GRAPH_WAL_JOURNAL_SIZE_LIMIT_BYTES} from './store/session.js';
+import {CODE_GRAPH_WAL_JOURNAL_SIZE_LIMIT_BYTES, configureConnection, useDatabaseDirect} from './store/session.js';
+import {CODE_GRAPH_RETIRED_DRAIN_STATEMENT_ROWS, pruneRetiredSnapshotRowsPage} from './store/view_cleanup.js';
+import * as SqlClient from 'effect/sql/SqlClient';
 import {
   CODE_GRAPH_STORAGE_SEMANTIC_OBJECT_LIMIT,
   readCodeGraphStorageSemanticAttribution,
@@ -30,6 +33,20 @@ class CodeGraphStorageOperationError extends Schema.TaggedError<
 
 export const CODE_GRAPH_COMPACTION_MIN_RECLAIMABLE_BYTES = 512 * 1024 * 1024;
 export const CODE_GRAPH_COMPACTION_MIN_RECLAIMABLE_RATIO = 0.2;
+/** Compaction refused before VACUUM because a volume lacks the free space it needs. */
+export class CodeGraphCompactionSpaceError extends Schema.TaggedError<
+  CodeGraphCompactionSpaceError,
+  {readonly brand: unique symbol}
+>()('CodeGraphCompactionSpaceError', {
+  availableBytes: Schema.Finite,
+  /** Database-volume need when the temporary copy is placed on another volume. */
+  databaseVolumeBytes: Schema.Finite,
+  message: Schema.String,
+  requiredBytes: Schema.Finite,
+  temporaryVolumeBytes: Schema.Finite,
+  volume: Schema.Literals(['shared', 'database', 'temporary']),
+}) {}
+
 export const CODE_GRAPH_COMPACTION_MIN_SAFETY_MARGIN_BYTES = 512 * 1024 * 1024;
 export const CODE_GRAPH_COMPACTION_SAFETY_MARGIN_RATIO = 0.1;
 export const CODE_GRAPH_STORAGE_ATTRIBUTION_OBJECT_LIMIT = 128;
@@ -210,6 +227,8 @@ export interface CodeGraphCompactionSummary {
   readonly dryRun: boolean;
   readonly reason?: 'active-build' | 'active-maintenance';
   readonly reclaimedBytes: number;
+  /** Rows of retired snapshots that `drainRetired` deleted before the space check and VACUUM. */
+  readonly retiredRowsDeleted?: number;
 }
 
 interface CodeGraphFileIdentity {
@@ -332,7 +351,18 @@ export const compactCodeGraphStorage = Effect.fn('codeGraph.compactStorage')(fun
     readonly interlock?: CodeGraphCompactionInterlock;
     /** Automatic sidecar candidates must never promote structural slack to VACUUM. */
     readonly operation?: 'automatic-journal';
-    readonly onProgress?: (phase: 'compacting' | 'inspecting' | 'waiting-builders') => Effect.Effect<void, unknown>;
+    readonly onProgress?: (
+      phase: 'compacting' | 'draining-retired' | 'inspecting' | 'waiting-builders',
+    ) => Effect.Effect<void, unknown>;
+    /**
+     * Delete the rows of every retired snapshot first, in 2M-row statements with a WAL checkpoint at 1 GiB, under
+     * the exclusive compaction locks. Small cleanup pages rewrite the same index pages on every commit, so a large
+     * retired snapshot takes hours in pages but minutes in large statements. The space check and VACUUM then size from
+     * the live pages only.
+     */
+    readonly drainRetired?: boolean;
+    /** Directory for VACUUM's temporary database; defaults to the database directory. */
+    readonly temporaryDirectory?: string;
   },
 ) {
   const fs = yield* FileSystem.FileSystem;
@@ -370,6 +400,13 @@ export const compactCodeGraphStorage = Effect.fn('codeGraph.compactStorage')(fun
         Effect.gen(function* () {
           yield* options.onProgress?.('inspecting') ?? Effect.void;
           yield* reportMaintenance({completed: 2, phase: 'verifying-graph', total: 3});
+          const retiredRowsDeleted =
+            options.drainRetired === true && !options.dryRun && (yield* fs.exists(databasePath))
+              ? yield* (options.onProgress?.('draining-retired') ?? Effect.void).pipe(
+                  Effect.andThen(drainRetiredSnapshotRows(databasePath)),
+                )
+              : 0;
+          const drained = retiredRowsDeleted > 0 ? {retiredRowsDeleted} : {};
           const before = yield* inspectCodeGraphStorage(threadnoteHome, checkoutId, {
             measureFragmentation: true,
             openWhileLocked: true,
@@ -403,6 +440,7 @@ export const compactCodeGraphStorage = Effect.fn('codeGraph.compactStorage')(fun
               databasePath,
               dryRun: options.dryRun,
               reclaimedBytes: 0,
+              ...drained,
             } satisfies CodeGraphCompactionSummary;
           }
           const identity = yield* requireRegularFileIdentity(fs, databasePath);
@@ -424,8 +462,9 @@ export const compactCodeGraphStorage = Effect.fn('codeGraph.compactStorage')(fun
           yield* options.onProgress?.('compacting') ?? Effect.void;
           yield* reportMaintenance({completed: 3, phase: 'retiring-and-cleaning', total: 3});
           if (vacuumRecommended) {
-            yield* verifyCompactionDiskHeadroom(system, path.dirname(databasePath), before);
-            yield* vacuumDatabase(databasePath);
+            const temporaryDirectory = options.temporaryDirectory ?? path.dirname(databasePath);
+            yield* verifyCompactionDiskHeadroom(system, path.dirname(databasePath), temporaryDirectory, before);
+            yield* vacuumDatabase(databasePath, temporaryDirectory);
           } else {
             yield* reclaimWalStorage(databasePath);
             const afterJournalIdentity = yield* requireRegularFileIdentity(fs, databasePath);
@@ -455,6 +494,7 @@ export const compactCodeGraphStorage = Effect.fn('codeGraph.compactStorage')(fun
             databasePath,
             dryRun: false,
             reclaimedBytes: Math.max(0, before.filesystemBytes - after.filesystemBytes),
+            ...drained,
           } satisfies CodeGraphCompactionSummary;
           yield* recordCodeGraphAutomaticCompactionAttempt(
             threadnoteHome,
@@ -504,54 +544,142 @@ function codeGraphCompactionSummaryOpportunityBytes(summary: CodeGraphCompaction
   return summary.before.pageStorage.compactionOpportunityBytes ?? summary.before.pageStorage.reclaimableBytes;
 }
 
-export function codeGraphCompactionRequiredFreeBytes(
-  storage: Pick<CodeGraphActiveStorage, 'databaseBytes' | 'walBytes'>,
-): number {
-  // SQLite may need one database-sized temporary copy and another database-sized
-  // rollback journal while VACUUM copies the compacted image back. Existing WAL
-  // bytes and a separate safety margin remain additional conservative headroom.
-  const vacuumWorkingBytes = storage.databaseBytes * 2 + storage.walBytes;
-  const safetyMargin = Math.max(
-    CODE_GRAPH_COMPACTION_MIN_SAFETY_MARGIN_BYTES,
-    Math.ceil(vacuumWorkingBytes * CODE_GRAPH_COMPACTION_SAFETY_MARGIN_RATIO),
-  );
-  const required = vacuumWorkingBytes + safetyMargin;
-  if (!Number.isSafeInteger(required) || required < 0) {
-    throw CodeGraphStorageOperationError.make({
-      message: 'Code graph compaction storage requirement exceeds the supported byte range.',
-    });
-  }
-  return required;
+type CodeGraphCompactionSpaceInput = Pick<CodeGraphActiveStorage, 'databaseBytes' | 'walBytes'> & {
+  readonly pageStorage?: CodeGraphActiveStorage['pageStorage'];
+};
+
+/**
+ * Free space that a full VACUUM needs, sized from the pages in use, not from the file size. VACUUM builds the
+ * compacted image in a temporary database, then writes every page of that image to the WAL (or rollback journal)
+ * before the checkpoint copies it into the database file in place and truncates it. So:
+ * - the temporary volume holds one compacted image;
+ * - the database volume holds one compacted image of new WAL frames plus the current WAL;
+ * - each volume adds a margin of 10%, at least 512 MiB, for the shared-memory index, page overhead and estimate error.
+ * The compacted image is at most the in-use pages (page count minus freelist pages); without page data the whole
+ * file counts.
+ */
+export function codeGraphCompactionSpaceRequirement(storage: CodeGraphCompactionSpaceInput): {
+  readonly databaseVolumeBytes: number;
+  readonly sameVolumeBytes: number;
+  readonly temporaryVolumeBytes: number;
+} {
+  const pages = storage.pageStorage?.state === 'available' ? storage.pageStorage : undefined;
+  const imageBytes = pages
+    ? Math.max(0, pages.pageCount - pages.freelistPages) * pages.pageSize
+    : storage.databaseBytes;
+  const withMargin = (bytes: number) => {
+    const required =
+      bytes +
+      Math.max(
+        CODE_GRAPH_COMPACTION_MIN_SAFETY_MARGIN_BYTES,
+        Math.ceil(bytes * CODE_GRAPH_COMPACTION_SAFETY_MARGIN_RATIO),
+      );
+    if (!Number.isSafeInteger(required) || required < 0) {
+      throw CodeGraphStorageOperationError.make({
+        message: 'Code graph compaction storage requirement exceeds the supported byte range.',
+      });
+    }
+    return required;
+  };
+  const databaseWorkBytes = imageBytes + storage.walBytes;
+  return {
+    databaseVolumeBytes: withMargin(databaseWorkBytes),
+    sameVolumeBytes: withMargin(databaseWorkBytes + imageBytes),
+    temporaryVolumeBytes: withMargin(imageBytes),
+  };
 }
+
+/** Free space for compaction with the temporary database on the database volume (the default). */
+export function codeGraphCompactionRequiredFreeBytes(storage: CodeGraphCompactionSpaceInput): number {
+  return codeGraphCompactionSpaceRequirement(storage).sameVolumeBytes;
+}
+
+const sameVolume = Effect.fn('codeGraph.compactionSameVolume')(function* (first: string, second: string) {
+  const fs = yield* FileSystem.FileSystem;
+  if (first === second) return true;
+  const [a, b] = yield* Effect.all([fs.stat(first), fs.stat(second)]);
+  return a.dev === b.dev;
+});
 
 const verifyCompactionDiskHeadroom = Effect.fn('codeGraph.verifyCompactionDiskHeadroom')(function* (
   system: SystemInfoShape,
-  directory: string,
-  storage: Pick<CodeGraphActiveStorage, 'databaseBytes' | 'walBytes'>,
+  databaseDirectory: string,
+  temporaryDirectory: string,
+  storage: CodeGraphCompactionSpaceInput,
 ) {
-  const requiredBytes = codeGraphCompactionRequiredFreeBytes(storage);
-  const availableBytes = yield* system.availableDiskBytes(directory).pipe(
+  const requirement = codeGraphCompactionSpaceRequirement(storage);
+  const temporaryInfo = yield* FileSystem.FileSystem.pipe(
+    Effect.flatMap(fs => fs.stat(temporaryDirectory)),
     Effect.mapError(cause =>
       CodeGraphStorageOperationError.make({
         cause,
-        message:
-          `Could not inspect free disk space before code graph compaction. ` +
-          `Verify at least ${requiredBytes.toLocaleString()} bytes are free and retry; the database was not modified.`,
+        message: `The compaction temporary directory is not accessible: ${temporaryDirectory}. The database was not modified.`,
       }),
     ),
   );
-  if (availableBytes === undefined) {
+  if (temporaryInfo.type !== 'Directory') {
     return yield* CodeGraphStorageOperationError.make({
-      message:
-        `Could not determine free disk space before code graph compaction. ` +
-        `Verify at least ${requiredBytes.toLocaleString()} bytes are free and retry; the database was not modified.`,
+      message: `The compaction temporary path is not a directory: ${temporaryDirectory}. The database was not modified.`,
     });
   }
-  if (availableBytes < requiredBytes) {
-    return yield* CodeGraphStorageOperationError.make({
+  // An unreadable device identity counts as one shared volume, the larger requirement. Two volumes that report the
+  // same free bytes can share one pool (APFS volumes in one container), so they count as one volume too.
+  const separateDevices = !(yield* sameVolume(databaseDirectory, temporaryDirectory).pipe(
+    Effect.orElseSucceed(() => true),
+  ));
+  const shared =
+    !separateDevices ||
+    (yield* Effect.all([
+      system.availableDiskBytes(databaseDirectory),
+      system.availableDiskBytes(temporaryDirectory),
+    ]).pipe(
+      Effect.map(([database, temporary]) => database === undefined || database === temporary),
+      Effect.orElseSucceed(() => true),
+    ));
+  const checks = shared
+    ? [{directory: databaseDirectory, requiredBytes: requirement.sameVolumeBytes, volume: 'shared' as const}]
+    : [
+        {directory: databaseDirectory, requiredBytes: requirement.databaseVolumeBytes, volume: 'database' as const},
+        {directory: temporaryDirectory, requiredBytes: requirement.temporaryVolumeBytes, volume: 'temporary' as const},
+      ];
+  for (const check of checks) {
+    const availableBytes = yield* system.availableDiskBytes(check.directory).pipe(
+      Effect.mapError(cause =>
+        CodeGraphStorageOperationError.make({
+          cause,
+          message:
+            `Could not inspect free disk space before code graph compaction. ` +
+            `Verify at least ${check.requiredBytes.toLocaleString()} bytes are free and retry; the database was not modified.`,
+        }),
+      ),
+    );
+    if (availableBytes === undefined) {
+      return yield* CodeGraphStorageOperationError.make({
+        message:
+          `Could not determine free disk space before code graph compaction. ` +
+          `Verify at least ${check.requiredBytes.toLocaleString()} bytes are free and retry; the database was not modified.`,
+      });
+    }
+    if (availableBytes >= check.requiredBytes) continue;
+    const place =
+      check.volume === 'temporary'
+        ? 'on the temporary-directory volume'
+        : check.volume === 'database'
+          ? 'on the database volume'
+          : '';
+    const alternative =
+      check.volume === 'shared' && availableBytes >= requirement.databaseVolumeBytes
+        ? ` Or rerun with --temp-dir on another volume that has ${requirement.temporaryVolumeBytes.toLocaleString()} bytes free; this volume then needs only ${requirement.databaseVolumeBytes.toLocaleString()} bytes.`
+        : '';
+    return yield* CodeGraphCompactionSpaceError.make({
+      availableBytes,
+      databaseVolumeBytes: requirement.databaseVolumeBytes,
       message:
-        `Code graph compaction needs ${requiredBytes.toLocaleString()} bytes free, but only ` +
-        `${availableBytes.toLocaleString()} bytes are available. Free disk space and retry; the database was not modified.`,
+        `Code graph compaction needs ${check.requiredBytes.toLocaleString()} bytes free${place ? ` ${place}` : ''}, but only ` +
+        `${availableBytes.toLocaleString()} bytes are available. Free disk space and retry.${alternative} The database was not modified.`,
+      requiredBytes: check.requiredBytes,
+      temporaryVolumeBytes: requirement.temporaryVolumeBytes,
+      volume: check.volume,
     });
   }
 });
@@ -778,12 +906,70 @@ function readCompactionReceipt(databasePath: string): Effect.Effect<CodeGraphCom
   });
 }
 
-function vacuumDatabase(databasePath: string): Effect.Effect<void, Error> {
+/** Page cache for the drain connection; the deleted ranges of several indexes stay hot across statements. */
+const RETIRED_DRAIN_CACHE_KIB = 512 * 1024;
+
+/**
+ * WAL size at which the drain checkpoints. A checkpoint after every statement writes the same index pages back many
+ * times; checkpointing by WAL size keeps the disk overhead bounded on a nearly full volume with fewer rewrites.
+ */
+export const CODE_GRAPH_RETIRED_DRAIN_CHECKPOINT_WAL_BYTES = 1_024 * 1_048_576;
+
+/**
+ * Deletes every retired snapshot in bounded large statements; the caller holds the writer lock. A TRUNCATE checkpoint
+ * runs when the WAL passes CODE_GRAPH_RETIRED_DRAIN_CHECKPOINT_WAL_BYTES and once at the end, so the space check that
+ * follows sees the live pages only.
+ */
+const drainRetiredSnapshotRows = (databasePath: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const walBytes = fs.stat(`${databasePath}-wal`).pipe(
+      Effect.map(info => Number(info.size)),
+      Effect.orElseSucceed(() => 0),
+    );
+    return yield* useDatabaseDirect(
+      databasePath,
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* configureConnection(sql);
+        yield* sql.unsafe(`PRAGMA cache_size = -${RETIRED_DRAIN_CACHE_KIB}`);
+        let deleted = 0;
+        for (;;) {
+          const page = yield* pruneRetiredSnapshotRowsPage(sql, undefined, CODE_GRAPH_RETIRED_DRAIN_STATEMENT_ROWS);
+          deleted += page.deleted;
+          // A retired snapshot that cannot be removed (no rows deleted) stays for routine maintenance.
+          const finished = !page.remaining || page.deleted === 0;
+          // A busy checkpoint (a reader holds an old mark) only leaves the WAL larger; the next one retries.
+          if (finished || (yield* walBytes) >= CODE_GRAPH_RETIRED_DRAIN_CHECKPOINT_WAL_BYTES) {
+            yield* sql.unsafe('PRAGMA wal_checkpoint(TRUNCATE)');
+          }
+          if (finished) return deleted;
+        }
+      }),
+    );
+  }).pipe(
+    Effect.mapError(cause =>
+      CodeGraphStorageOperationError.make({message: `Retired snapshot cleanup failed: ${errorText(cause)}`}),
+    ),
+  );
+
+function vacuumDatabase(databasePath: string, temporaryDirectory: string): Effect.Effect<void, Error> {
   return Effect.try({
     try: () => {
       const database = new Database(databasePath, {create: false, strict: true});
       try {
         database.exec('PRAGMA busy_timeout = 0');
+        // The space check counts the temporary database in this directory, so SQLite must use it. The read-back proves
+        // the setting only: if the directory stops being writable before VACUUM, SQLite falls back to its default.
+        database.exec('PRAGMA temp_store = FILE');
+        database.exec(`PRAGMA temp_store_directory = '${EffectString.replaceAll("'", "''")(temporaryDirectory)}'`);
+        const placed = database
+          .query<{readonly temp_store_directory?: string}, []>('PRAGMA temp_store_directory')
+          .get()?.temp_store_directory;
+        if (placed !== temporaryDirectory)
+          throw CodeGraphStorageOperationError.make({
+            message: 'SQLite could not place the VACUUM temporary database in the checked directory',
+          });
         const before = database.query<{readonly busy?: number}, []>('PRAGMA wal_checkpoint(TRUNCATE)').get();
         if (Number(before?.busy ?? 0) !== 0)
           throw CodeGraphStorageOperationError.make({
@@ -794,7 +980,14 @@ function vacuumDatabase(databasePath: string): Effect.Effect<void, Error> {
         if (Number(after?.busy ?? 0) !== 0)
           throw CodeGraphStorageOperationError.make({message: 'active SQLite readers prevented the final checkpoint'});
       } finally {
-        database.close(false);
+        try {
+          // The directory setting is process-wide; restore the SQLite default. SQLite clears it even when this fails.
+          database.exec("PRAGMA temp_store_directory = ''");
+        } catch {
+          // Keep the original outcome of VACUUM.
+        } finally {
+          database.close(false);
+        }
       }
     },
     catch: cause =>
