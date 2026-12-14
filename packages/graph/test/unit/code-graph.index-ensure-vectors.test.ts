@@ -14,6 +14,7 @@ import {
   cancelCodeGraphEmbeddingDemandSql,
   claimCodeGraphEmbeddingDemand,
   clearCodeGraphEmbeddingDemandDeclineSql,
+  CODE_GRAPH_VECTORS_DECLINED_BY_PERSON_REASON,
   CODE_GRAPH_VECTORS_DECLINED_REASON,
   codeGraphEmbeddingDemandDeclined,
   declineCodeGraphEmbeddingDemandSql,
@@ -94,7 +95,7 @@ effectIt.layer(declineDependencies)(it => {
 
       yield* publish(snapshot('e', 0));
       expect((yield* readLane)?.state).toBe('queued');
-      expect(yield* write(sql => declineCodeGraphEmbeddingDemandSql(sql, lane))).toBe(true);
+      expect(yield* write(sql => declineCodeGraphEmbeddingDemandSql(sql, lane, 'automatic'))).toBe(true);
 
       // Background refresh publishes a new snapshot: the decline follows the view and nothing is queued.
       const refreshed = snapshot('9', 1);
@@ -123,10 +124,27 @@ effectIt.layer(declineDependencies)(it => {
       yield* publish(rebuilt);
       expect(yield* readLane).toMatchObject({state: 'queued', snapshotId: rebuilt.id});
 
+      // A person's refusal is also honored, and clearing removes it.
+      yield* write(sql => declineCodeGraphEmbeddingDemandSql(sql, lane, 'person'));
+      const refused = yield* readLane;
+      expect(refused?.reason).toBe(CODE_GRAPH_VECTORS_DECLINED_BY_PERSON_REASON);
+      expect(codeGraphEmbeddingDemandDeclined(refused)).toBe(true);
+      // Promotion to a new active snapshot keeps the person reason.
+      const promoted = snapshot('7', 3);
+      yield* publish(promoted);
+      expect(yield* readLane).toMatchObject({
+        snapshotId: promoted.id,
+        reason: CODE_GRAPH_VECTORS_DECLINED_BY_PERSON_REASON,
+      });
+      yield* write(sql => cancelCodeGraphEmbeddingDemandSql(sql, lane));
+      expect((yield* readLane)?.reason).toBe(CODE_GRAPH_VECTORS_DECLINED_BY_PERSON_REASON);
+      yield* write(sql => clearCodeGraphEmbeddingDemandDeclineSql(sql, lane));
+      expect(yield* readLane).toBeUndefined();
+
       // An accepted question requests demand for the active snapshot even over a decline.
-      yield* write(sql => declineCodeGraphEmbeddingDemandSql(sql, lane));
+      yield* write(sql => declineCodeGraphEmbeddingDemandSql(sql, lane, 'automatic'));
       expect(yield* write(sql => requestCodeGraphEmbeddingDemandSql(sql, lane))).toBe(true);
-      expect(yield* readLane).toMatchObject({state: 'queued', snapshotId: rebuilt.id});
+      expect(yield* readLane).toMatchObject({state: 'queued', snapshotId: promoted.id});
 
       // A lane cancelled for another reason on the active target is revived and claimable too.
       yield* write(sql =>
@@ -135,7 +153,7 @@ effectIt.layer(declineDependencies)(it => {
         ]),
       );
       expect(yield* write(sql => requestCodeGraphEmbeddingDemandSql(sql, lane))).toBe(true);
-      expect(yield* readLane).toMatchObject({state: 'queued', snapshotId: rebuilt.id});
+      expect(yield* readLane).toMatchObject({state: 'queued', snapshotId: promoted.id});
       const revived = yield* write(sql =>
         claimCodeGraphEmbeddingDemand(sql, {
           ...lane,
@@ -144,7 +162,7 @@ effectIt.layer(declineDependencies)(it => {
           model: {id: 'test', sha256: EffectString.repeat(64)('f'), dimensions: 2, templateVersion: 1},
         }),
       );
-      expect(revived?.snapshotId).toBe(rebuilt.id);
+      expect(revived?.snapshotId).toBe(promoted.id);
     }).pipe(TestClock.withLive),
   );
 });

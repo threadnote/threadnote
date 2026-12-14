@@ -7,7 +7,11 @@ import {describe, expect, it} from 'vitest';
 import {codeGraphLayout} from '@threadnote/graph/layout';
 import {CodeGraphStore} from '@threadnote/graph/store';
 import type {CodeGraphIndexSummary, CodeGraphSnapshot, RepositoryIdentity} from '@threadnote/graph/types';
-import {CODE_GRAPH_VECTORS_DECLINED_REASON, readCodeGraphEmbeddingDemandLane} from '@threadnote/graph/vector/demand';
+import {
+  CODE_GRAPH_VECTORS_DECLINED_BY_PERSON_REASON,
+  CODE_GRAPH_VECTORS_DECLINED_REASON,
+  readCodeGraphEmbeddingDemandLane,
+} from '@threadnote/graph/vector/demand';
 import {applyCodeGraphVectorChoice} from '@threadnote/graph/vector/worker';
 import {SystemInfo} from '@threadnote/platform/system';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
@@ -31,7 +35,7 @@ const gate = (
     readonly request?: SymbolVectorRequest;
     readonly symbolCount?: number;
     readonly interactive: boolean;
-    readonly semantic?: {readonly state: string; readonly reason?: string};
+    readonly semantic?: {readonly state: string; readonly reason?: string; readonly declinedBy?: string};
   },
 ) => {
   const events: string[] = [];
@@ -63,12 +67,12 @@ describe('large repository symbol vector gate', () => {
   effectIt.effect('on a terminal shows the count and estimates, then asks before any vector work', () =>
     Effect.gen(function* () {
       const declined = yield* gate(false, {interactive: true});
-      expect(declined.outcome.kind).toBe('declined');
+      expect(declined.outcome).toMatchObject({kind: 'declined', declinedBy: 'person'});
       expect(declined.events).toHaveLength(3);
       expect(declined.events[0]).toContain('900,000 symbols');
       expect(declined.events[0]).toContain('estimated time about');
       expect(declined.events[0]).toContain('estimated disk about');
-      expect(declined.events.slice(1)).toEqual(['ask', 'choose:decline']);
+      expect(declined.events.slice(1)).toEqual(['ask', 'choose:decline-by-person']);
 
       const accepted = yield* gate(true, {interactive: true});
       expect(accepted.outcome).toMatchObject({kind: 'accepted', requested: true});
@@ -80,6 +84,7 @@ describe('large repository symbol vector gate', () => {
     Effect.gen(function* () {
       const skipped = yield* gate(true, {interactive: false});
       expect(skipped.outcome.kind).toBe('declined');
+      expect(skipped.outcome).not.toHaveProperty('declinedBy');
       expect(skipped.events).not.toContain('ask');
       expect(skipped.events.at(-1)).toBe('choose:decline');
     }),
@@ -123,7 +128,16 @@ describe('large repository symbol vector gate', () => {
       }),
   );
 
-  effectIt.effect('asks again on a terminal after a recorded decline, showing the cost; a refusal keeps it', () =>
+  effectIt.effect('a recorded person refusal is reported without asking on a terminal', () =>
+    Effect.gen(function* () {
+      const semantic = {state: 'not-requested', reason: 'vectors-declined', declinedBy: 'person'};
+      const result = yield* gate(true, {interactive: true, semantic});
+      expect(result.outcome.kind).toBe('declined');
+      expect(result.events).toEqual([]);
+    }),
+  );
+
+  effectIt.effect('asks again on a terminal after an automatic decline, showing the cost; a refusal keeps it', () =>
     Effect.gen(function* () {
       const semantic = {state: 'not-requested', reason: 'vectors-declined'};
       const accepted = yield* gate(true, {interactive: true, semantic});
@@ -131,8 +145,8 @@ describe('large repository symbol vector gate', () => {
       expect(accepted.events[0]).toContain('900,000 symbols');
       expect(accepted.events.slice(1)).toEqual(['ask', 'choose:request']);
       const refused = yield* gate(false, {interactive: true, semantic});
-      expect(refused.outcome.kind).toBe('declined');
-      expect(refused.events.slice(1)).toEqual(['ask', 'choose:decline']);
+      expect(refused.outcome).toMatchObject({kind: 'declined', declinedBy: 'person'});
+      expect(refused.events.slice(1)).toEqual(['ask', 'choose:decline-by-person']);
     }),
   );
 });
@@ -217,6 +231,55 @@ describe('--wait-vectors and a recorded decline', () => {
         yield* waitVectors({THREADNOTE_CODE_GRAPH_ISOLATED_BUILDER: '1'});
         expect((yield* lane)?.reason).toBe(CODE_GRAPH_VECTORS_DECLINED_REASON);
         yield* waitVectors({});
+        expect(yield* lane).toBeUndefined();
+      }),
+    ).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('an interactive refusal records the person reason, and a plain --wait-vectors run clears it', () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const {baseSystem, config, home, indexed, lane, layout} = yield* declinedGraph();
+        const outcome = yield* runSymbolVectorGate(
+          decideSymbolVectorGate({
+            request: 'default',
+            symbolCount: LARGE,
+            semantic: {state: 'not-requested', reason: CODE_GRAPH_VECTORS_DECLINED_REASON},
+            interactive: true,
+            dimensions: 768,
+          }),
+          {
+            ask: () => Effect.succeed(false),
+            choose: choice =>
+              applyCodeGraphVectorChoice({threadnoteHome: home, layout, choice}).pipe(
+                Effect.orElseSucceed(() => false),
+              ),
+            log: () => Effect.void,
+          },
+        );
+        expect(outcome).toMatchObject({kind: 'declined', declinedBy: 'person'});
+        expect((yield* lane)?.reason).toBe(CODE_GRAPH_VECTORS_DECLINED_BY_PERSON_REASON);
+        const refused = yield* codeGraphIndexVectorOutcome(config, {
+          indexed: {
+            ...indexed,
+            semantic: {state: 'not-requested', reason: CODE_GRAPH_VECTORS_DECLINED_REASON, declinedBy: 'person'},
+          },
+          vectorRequest: 'default',
+          vectorPolicy: 'background',
+          json: true,
+          log: () => Effect.void,
+        }).pipe(Effect.provideService(SystemInfo, SystemInfo.of({...baseSystem, environment: () => ({})})));
+        expect(refused.summary.semantic).toMatchObject({
+          reason: CODE_GRAPH_VECTORS_DECLINED_REASON,
+          declinedBy: 'person',
+        });
+        yield* codeGraphIndexVectorOutcome(config, {
+          indexed,
+          vectorRequest: 'wait',
+          vectorPolicy: 'wait',
+          json: true,
+          log: () => Effect.void,
+        }).pipe(Effect.provideService(SystemInfo, SystemInfo.of({...baseSystem, environment: () => ({})})));
         expect(yield* lane).toBeUndefined();
       }),
     ).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),

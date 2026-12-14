@@ -848,6 +848,8 @@ export const CodeGraphSemanticStatusSchema = Schema.Struct({
   /** Epoch milliseconds of the last claim renewal. A value that stops moving shows a stalled build. */
   lastProgressAt: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   reason: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(512))),
+  /** Present when a person refused symbol vectors at the interactive prompt; the reason stays `vectors-declined`. */
+  declinedBy: Schema.optionalKey(Schema.Literal('person')),
   retryAt: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   /** Epoch milliseconds when the unfinished generation started; with the progress it gives an estimate. */
   startedAt: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
