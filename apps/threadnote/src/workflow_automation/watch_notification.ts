@@ -297,6 +297,9 @@ export const maintainNativeWatchSubscription = Effect.fn('nativeWatch.maintainSu
   );
 });
 
+/** After a stop, the collector waits this long for an owned session wake to end before it interrupts the wake. */
+export const nativeWatchStopGraceMilliseconds = 10 * 60 * 1000;
+
 /** The controller owns actual fibers; a durable nonce alone never proves a host child is running. */
 export const makeNativeWatchNotifier = Effect.fn('nativeWatch.notifier')(function* (
   config: RuntimeConfig,
@@ -533,6 +536,7 @@ export const makeNativeWatchNotifier = Effect.fn('nativeWatch.notifier')(functio
     } else yield* delivery.pipe(Effect.mapError(() => persistenceFailure()));
   });
   const drain = Effect.fn('nativeWatch.drainNotifications')(function* () {
+    let stopDeadline: number | undefined;
     for (;;) {
       yield* maintainNativeWatchSubscription(config, watchId, collectorToken);
       yield* tick();
@@ -541,7 +545,13 @@ export const makeNativeWatchNotifier = Effect.fn('nativeWatch.notifier')(functio
       if (!stored || stored.envelope.collector?.token !== collectorToken || !notification) return;
       // The host queue owns the wait for arrival/ACK; terminal collection must also return without polling it.
       if (notification.target.host === 'codex' && notification.outbox?.status === 'queued') return;
-      if ((notification.outbox?.status === 'failed' && !owned) || (stored.envelope.stopRequested && owned)) return;
+      if (notification.outbox?.status === 'failed' && !owned) return;
+      // A stop lets the owned wake end within a bound; the wake that handles `merged` often requests the stop itself.
+      if (stored.envelope.stopRequested && owned) {
+        const now = yield* Clock.currentTimeMillis;
+        stopDeadline ??= now + nativeWatchStopGraceMilliseconds;
+        if (now >= stopDeadline) return;
+      }
       if (!notification.outbox && notification.notifiedThrough === stored.envelope.state.nextSequence - 1) return;
       if (owned) yield* Effect.sleep(100);
     }

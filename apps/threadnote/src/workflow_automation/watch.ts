@@ -2,6 +2,7 @@ import {SecureRandom} from 'effect/crypto';
 import * as Array from 'effect/Array';
 import * as Clock from 'effect/Clock';
 import * as Effect from 'effect/Effect';
+import * as EffectString from 'effect/String';
 import * as Schema from 'effect/Schema';
 import {SystemInfo} from '@threadnote/platform/system';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
@@ -127,6 +128,10 @@ const health = Effect.fn('workflowWatch.health')(function* (
   const outbox = envelope.notification?.outbox;
   const receipt = outbox?.receipt ?? null;
   const ambiguous = outbox?.status === 'sending' && !alive;
+  const sessionWakeUnconfirmed =
+    isNativeWatchSessionWakeup(envelope.notification?.target) &&
+    (ambiguous || (outbox?.status === 'failed' && outbox.error === 'host-delivery-ambiguous')) &&
+    (envelope.stopRequested || envelope.state.prState !== 'open');
   const codexChildRefused =
     envelope.notification?.target.host === 'codex' &&
     outbox?.status === 'failed' &&
@@ -190,7 +195,15 @@ const health = Effect.fn('workflowWatch.health')(function* (
                 guidance:
                   "Ask the owning top-level Codex conversation to register future watches. Preserve this watch's owner and retained events.",
               }
-            : {}),
+            : sessionWakeUnconfirmed
+              ? {
+                  guidance: !EffectString.startsWith('standalone-pr-')(envelope.state.watchId)
+                    ? 'The last session wake did not confirm. Call workflow_task_finish; it carries unacknowledged events into closeout.'
+                    : envelope.stopRequested
+                      ? 'The last session wake did not confirm. Handle the pending events through inspect, relay and ack.'
+                      : 'The last session wake did not confirm. Renew with recoverWakeup to wake the session again.',
+                }
+              : {}),
           notifiedThrough: envelope.notification.notifiedThrough,
           lastReceipt: envelope.notification.lastReceipt ?? null,
         }
@@ -561,11 +574,8 @@ export const runNativeWatchCollector = Effect.fn('workflowWatch.collector')(func
             yield* notifier.tick();
             if (before.envelope.stopRequested) {
               yield* finish('stopped', 'stop-requested', 'watcher_stopped');
-              if (
-                !isNativeWatchSessionWakeup(before.envelope.notification?.target) ||
-                before.envelope.notification?.outbox?.status !== 'sending'
-              )
-                yield* drain();
+              // Drain lets an owned session wake end within its stop grace bound instead of interrupting it here.
+              yield* drain();
               return;
             }
             if (before.envelope.state.prState !== 'open') {
