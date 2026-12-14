@@ -37,6 +37,13 @@ import {sha256HexSync} from '@threadnote/platform/sha256';
 import {parseMarkdownHeadingLine, textLines} from '@threadnote/platform/string-boundaries';
 import {compareCodeUnits} from './ordering.js';
 import {
+  collectExportTargets,
+  normalizeContainedSegments,
+  packageSubpaths,
+  resolvePackageSubpath,
+  type PackageSubpathExports,
+} from './extractor_package_exports.js';
+import {
   loadTypeScriptExtractionRuntime,
   TYPESCRIPT_FULL_TRAVERSAL_CHARACTER_LIMIT,
   withNativeTypeScriptExtractionSource,
@@ -94,10 +101,14 @@ interface PackageInfo {
 
 interface PackageCandidate extends PackageInfo {
   readonly entryPath?: string;
+  readonly hasExports: boolean;
+  readonly subpaths: PackageSubpathExports;
 }
 
 interface ResolvablePackageInfo extends PackageInfo {
-  readonly entryPath: string;
+  readonly entryPath?: string;
+  readonly hasExports: boolean;
+  readonly subpaths: PackageSubpathExports;
 }
 
 export interface PackageIndex {
@@ -1381,7 +1392,9 @@ function resolveModulePath(
   } else {
     for (const candidate of aliasCandidates(sourcePath, target, aliases)) bases.push(candidate);
     const packageInfo = packages.uniqueByName.get(target);
-    if (packageInfo) bases.push(packageInfo.entryPath);
+    if (packageInfo?.entryPath !== undefined) bases.push(packageInfo.entryPath);
+    const subpathBase = resolvePackageSubpath(target, packages.uniqueByName);
+    if (subpathBase !== undefined) bases.push(subpathBase);
   }
   for (const base of bases) {
     for (const candidate of moduleCandidates(base)) {
@@ -1411,7 +1424,13 @@ export function discoverPackages(files: readonly CodeGraphInventoryFile[]): Pack
             ? undefined
             : normalizeContainedSegments([root, Effect.pipe(declaredEntry, EffectString.replace(/^\.\//, ''))]);
         const values = candidates.get(parsed.name) ?? [];
-        values.push(entryPath === undefined ? {name: parsed.name, root} : {entryPath, name: parsed.name, root});
+        const base = {
+          hasExports: parsed.exports !== undefined,
+          name: parsed.name,
+          root,
+          subpaths: packageSubpaths(parsed.exports),
+        };
+        values.push(entryPath === undefined ? base : {...base, entryPath});
         candidates.set(parsed.name, values);
       }
     } catch {
@@ -1425,8 +1444,10 @@ export function discoverPackages(files: readonly CodeGraphInventoryFile[]): Pack
     uniqueByName: new Map(
       EffectArray.flatMap([...candidates], ([name, values]) => {
         const value = values[0];
-        if (values.length !== 1 || value?.entryPath === undefined) return [];
-        return [[name, {entryPath: value.entryPath, name: value.name, root: value.root}] as const];
+        if (values.length !== 1 || value === undefined) return [];
+        const hasSubpaths = value.subpaths.exact.size > 0 || value.subpaths.patterns.length > 0;
+        if (value.entryPath === undefined && !hasSubpaths && value.hasExports) return [];
+        return [[name, value] as const];
       }),
     ),
   };
@@ -1581,13 +1602,6 @@ function packageEntry(exportsValue: unknown, mainValue: unknown): string | undef
       : exportsValue;
   const targets = new Set(collectExportTargets(root));
   return targets.size === 1 ? [...targets][0] : undefined;
-}
-
-function collectExportTargets(value: unknown): readonly string[] {
-  if (typeof value === 'string') return [value];
-  if (EffectArray.isArray(value)) return EffectArray.flatMap(value, collectExportTargets);
-  if (!Predicate.isObject(value)) return [];
-  return EffectArray.flatMap(EffectRecord.values(value), collectExportTargets);
 }
 
 function normalizedProjectPaths(root: string, value: unknown): ReadonlySet<string> {
@@ -1949,18 +1963,6 @@ function moduleCandidates(base: string): readonly string[] {
     `${base}/index.tsx`,
     `${base}/index.js`,
   ];
-}
-
-function normalizeContainedSegments(segments: readonly string[]): string | undefined {
-  const output: string[] = [];
-  for (const segment of EffectArray.flatMap(segments, value => Effect.pipe(value, EffectString.split('/')))) {
-    if (!segment || segment === '.') continue;
-    if (segment === '..') {
-      if (output.length === 0) return undefined;
-      output.pop();
-    } else output.push(segment);
-  }
-  return EffectArray.join(output, '/');
 }
 
 function boundedMarkdownSection(content: string, start: number): string {

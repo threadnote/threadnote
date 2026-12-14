@@ -123,6 +123,7 @@ function compactResolutionContext(name: string, content: string): string | undef
       );
       return JSON.stringify({
         ...dependencySections,
+        ...(parsed.exports === undefined ? {} : {exports: compactPackageExports(parsed.exports, entry)}),
         ...(entry === undefined ? {} : {main: entry}),
         ...(typeof parsed.name === 'string' ? {name: parsed.name} : {}),
         ...(typeof parsed.packageManager === 'string' ? {packageManager: parsed.packageManager} : {}),
@@ -334,6 +335,23 @@ function packageEntryForResolution(exportsValue: unknown, mainValue: unknown): s
   }
   const targets = new Set(collectResolutionExportTargets(root));
   return targets.size === 1 ? [...targets][0] : undefined;
+}
+
+/** Keep the entry plus single-target `./` subpath keys so workspace resolution can see them. */
+function compactPackageExports(exportsValue: unknown, entry: string | undefined): Record<string, string> {
+  const output: Record<string, string> = entry === undefined ? {} : {'.': entry};
+  if (
+    Predicate.isObject(exportsValue) &&
+    !EffectArray.isArray(exportsValue) &&
+    EffectArray.some(EffectRecord.keys(exportsValue), key => Effect.pipe(key, EffectString.startsWith('.')))
+  ) {
+    for (const [key, value] of EffectRecord.toEntries(exportsValue)) {
+      if (!Effect.pipe(key, EffectString.startsWith('./'))) continue;
+      const targets = new Set(collectResolutionExportTargets(value));
+      if (targets.size === 1) output[key] = [...targets][0];
+    }
+  }
+  return output;
 }
 
 function collectResolutionExportTargets(value: unknown): readonly string[] {

@@ -7,6 +7,7 @@ import {
   decodeCodeGraphInventoryReuseReceipt,
   encodeCodeGraphInventoryReuseReceipt,
 } from '@threadnote/graph/inventory/reuse';
+import {discoverPackages} from '@threadnote/graph/extractor';
 import {retainResolutionContext} from '@threadnote/graph/inventory/content';
 import {BUILTIN_LANGUAGE_PACK_REGISTRY} from '@threadnote/graph/languages/registry';
 import {CODE_GRAPH_INVENTORY_EXCLUSION_REASONS} from '@threadnote/graph/inventory/policy';
@@ -67,6 +68,31 @@ describe('code graph inventory reuse receipts', () => {
 
     expect(EffectArray.map(retained ?? [], item => item.path)).toEqual(['tsconfig.json']);
     expect(retained?.[0]?.content).toContain('"@lib/*"');
+  });
+
+  it('keeps package exports subpaths in retained manifests for workspace resolution', () => {
+    const content = JSON.stringify({
+      exports: {'.': './src/index.ts', './feature/*': {default: './src/f/*.ts'}, './util': './src/util.ts'},
+      name: '@ws/a',
+    });
+    const manifest = retainResolutionContext(
+      {
+        blobId: 'blob:package.json',
+        content,
+        contentHash: Effect.pipe('a', EffectString.repeat(64)),
+        language: 'fixture',
+        mode: '100644',
+        path: 'packages/a/package.json',
+        size: new TextEncoder().encode(content).byteLength,
+        source: 'commit',
+      },
+      BUILTIN_LANGUAGE_PACK_REGISTRY,
+    );
+    const info = discoverPackages([manifest]).uniqueByName.get('@ws/a');
+
+    expect(info?.entryPath).toBe('packages/a/src/index.ts');
+    expect(info?.subpaths.exact.get('util')).toBe('src/util.ts');
+    expect(info?.subpaths.patterns).toHaveLength(1);
   });
 
   fcProp(
