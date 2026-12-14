@@ -142,6 +142,7 @@ const health = Effect.fn('workflowWatch.health')(function* (
       : (outbox?.error ?? null);
   const sessionWakeUnconfirmed =
     isNativeWatchSessionWakeup(envelope.notification?.target) &&
+    (ambiguous || outbox?.status === 'failed') &&
     deliveryError === 'host-delivery-ambiguous' &&
     (envelope.stopRequested || envelope.state.prState !== 'open');
   const sourceErrors = Array.flatMap(envelope.state.sources, source =>
@@ -963,7 +964,7 @@ const runNativeWatchCommand = Effect.fn('workflowWatch.run')(function* (
             return yield* fail(
               'collector-busy',
               envelope.stopRequested
-                ? 'The stopped collector is finishing its last session wake; retry after it exits, within 10 minutes.'
+                ? 'The stopped collector is still exiting; retry after it exits, within about 10 minutes.'
                 : 'This watch already has a live collector; use its existing relay.',
             );
           const stored = yield* writeNativeWatch(config, {...envelope, state}, existing!.revision);

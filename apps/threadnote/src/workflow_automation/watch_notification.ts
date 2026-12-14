@@ -309,8 +309,7 @@ export const makeNativeWatchNotifier = Effect.fn('nativeWatch.notifier')(functio
   const userHome = (yield* SystemInfo).homeDirectory;
   let failed = false;
   let owned: undefined | {outcome: Deferred.Deferred<Exit.Exit<void, unknown>>};
-  /** `settleOnly` records the owned attempt's outcome and claims no new attempt. */
-  const tick = Effect.fn('nativeWatch.notify')(function* (settleOnly = false) {
+  const tick = Effect.fn('nativeWatch.notify')(function* () {
     if (failed) return yield* persistenceFailure();
     if (owned) {
       const polled = yield* Deferred.poll(owned.outcome);
@@ -384,7 +383,8 @@ export const makeNativeWatchNotifier = Effect.fn('nativeWatch.notifier')(functio
           stored = yield* writeNativeWatch(config, {...stored.envelope, notification}, stored.revision);
           pending = notification.outbox;
         }
-        if (settleOnly) return;
+        // A stopped watch starts no new session wake; its events stay pending for closeout.
+        if (stored.envelope.stopRequested && isNativeWatchSessionWakeup(notification.target)) return;
         if (notification.recoveryRequested) {
           // An explicit recovery confirms the previous host attempt is safe to retry; it cannot steal another watch's claim.
           if (pending?.attemptId && isNativeWatchSessionWakeup(notification.target))
@@ -541,11 +541,7 @@ export const makeNativeWatchNotifier = Effect.fn('nativeWatch.notifier')(functio
     let stopDeadline: number | undefined;
     for (;;) {
       yield* maintainNativeWatchSubscription(config, watchId, collectorToken);
-      // This tick can settle the owned wake; a stop seen after it still belongs to that wake.
-      const wasOwned = owned !== undefined;
-      // Once a stop has started the grace wait, no new wake starts; later events stay pending for closeout.
-      yield* tick(stopDeadline !== undefined);
-      if (stopDeadline !== undefined && !owned) return;
+      yield* tick();
       const stored = yield* readNativeWatch(config, watchId);
       const notification = stored?.envelope.notification;
       if (!stored || stored.envelope.collector?.token !== collectorToken || !notification) return;
@@ -553,7 +549,8 @@ export const makeNativeWatchNotifier = Effect.fn('nativeWatch.notifier')(functio
       if (notification.target.host === 'codex' && notification.outbox?.status === 'queued') return;
       if (notification.outbox?.status === 'failed' && !owned) return;
       // A stop lets the owned wake end within the bound; the wake that handles `merged` often requests the stop itself.
-      if (stored.envelope.stopRequested && wasOwned) {
+      if (stored.envelope.stopRequested && isNativeWatchSessionWakeup(notification.target)) {
+        if (!owned) return;
         const now = yield* Clock.currentTimeMillis;
         stopDeadline ??= now + nativeWatchStopGraceMilliseconds;
         if (now >= stopDeadline) return;

@@ -1722,6 +1722,41 @@ effectIt.effect('lets a session wake in flight at stop end inside the grace boun
   }).pipe(provide),
 );
 
+effectIt.effect('starts no new session wake after a stop once the in-flight wake has ended', () =>
+  Effect.gen(function* () {
+    const f = yield* fixture(1);
+    yield* useTarget(f, claudeTarget);
+    const started = yield* Deferred.make<void>();
+    const completion = yield* Deferred.make<CommandResult>();
+    let calls = 0;
+    const adapter = commandLayer(() =>
+      Effect.gen(function* () {
+        calls++;
+        yield* Deferred.succeed(started, undefined);
+        return yield* Deferred.await(completion);
+      }),
+    );
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        yield* f.dispatch().pipe(adapter);
+        yield* Deferred.await(started);
+        yield* requestStop(f);
+        yield* Deferred.succeed(completion, claudeReply);
+        // The wake ends, and the collector loop's own tick settles it before the drain first looks at the stop.
+        while ((yield* f.read()).envelope.notification?.outbox !== null) {
+          yield* f.dispatch().pipe(adapter);
+          yield* TestClock.withLive(Effect.sleep(5));
+        }
+        yield* advanceUntilDone(yield* f.drain().pipe(adapter, Effect.forkChild), 100);
+      }),
+    );
+    expect(calls).toBe(1);
+    const stored = yield* f.read();
+    expect(stored.envelope.notification).toMatchObject({notifiedThrough: 1, outbox: null});
+    expect(stored.envelope.state.events.at(-1)?.kind).toBe('watcher_stopped');
+  }).pipe(provide),
+);
+
 effectIt.effect('interrupts a session wake that outlives the stop grace bound and records it as ambiguous', () =>
   Effect.gen(function* () {
     const f = yield* fixture(1);
