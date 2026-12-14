@@ -49,7 +49,7 @@ function hasNullBranch(value: unknown): boolean {
  * `./` keys of an exports map. A key with one target maps to it; a null target, a conditional with a null branch, or
  * several distinct targets map to null, which blocks the key and stops resolution from reaching a broader pattern.
  */
-export function singleTargetSubpaths(exportsValue: unknown): ReadonlyMap<string, string | null> {
+export function exportSubpathTargets(exportsValue: unknown): ReadonlyMap<string, string | null> {
   const output = new Map<string, string | null>();
   if (
     !Predicate.isObject(exportsValue) ||
@@ -73,23 +73,20 @@ export function singleTargetSubpaths(exportsValue: unknown): ReadonlyMap<string,
 export function packageSubpaths(exportsValue: unknown): PackageSubpathExports {
   const exact = new Map<string, string | null>();
   const patterns: PackageExportPattern[] = [];
-  for (const [key, rawTarget] of singleTargetSubpaths(exportsValue)) {
+  for (const [key, rawTarget] of exportSubpathTargets(exportsValue)) {
     const keyParts = Effect.pipe(key, EffectString.slice(2), EffectString.split('*'));
-    if (keyParts.length > 2) continue;
-    if (rawTarget === null) {
-      if (keyParts.length === 1) exact.set(keyParts[0], null);
-      else patterns.push({keyPrefix: keyParts[0], keySuffix: keyParts[1], target: null});
-      continue;
-    }
-    if (!Effect.pipe(rawTarget, EffectString.startsWith('./'))) continue;
-    const targetParts = Effect.pipe(rawTarget, EffectString.slice(2), EffectString.split('*'));
-    if (targetParts.length !== keyParts.length) continue;
-    if (keyParts.length === 1) exact.set(keyParts[0], targetParts[0]);
+    const targetParts =
+      rawTarget === null || !Effect.pipe(rawTarget, EffectString.startsWith('./'))
+        ? undefined
+        : Effect.pipe(rawTarget, EffectString.slice(2), EffectString.split('*'));
+    // Malformed keys (star count mismatch, several stars, target outside the package) block like a null target.
+    const target = targetParts?.length === keyParts.length && keyParts.length <= 2 ? targetParts : undefined;
+    if (keyParts.length === 1) exact.set(keyParts[0], target === undefined ? null : target[0]);
     else
       patterns.push({
         keyPrefix: keyParts[0],
-        keySuffix: keyParts[1],
-        target: {prefix: targetParts[0], suffix: targetParts[1]},
+        keySuffix: keyParts[keyParts.length - 1],
+        target: target === undefined ? null : {prefix: target[0], suffix: target[1]},
       });
   }
   return {exact, patterns};
@@ -116,10 +113,8 @@ export function resolvePackageSubpath(
   if (info === undefined) return undefined;
   const subpath = EffectArray.join(EffectArray.drop(segments, nameLength), '/');
   if (info.subpaths === undefined) return containedInPackage(info.root, subpath);
-  if (info.subpaths.exact.has(subpath)) {
-    const exact = info.subpaths.exact.get(subpath);
-    return exact === null || exact === undefined ? undefined : containedInPackage(info.root, exact);
-  }
+  const exact = info.subpaths.exact.get(subpath);
+  if (exact !== undefined) return exact === null ? undefined : containedInPackage(info.root, exact);
   let best: {readonly pattern: PackageExportPattern; readonly match: string} | undefined;
   for (const pattern of info.subpaths.patterns) {
     if (

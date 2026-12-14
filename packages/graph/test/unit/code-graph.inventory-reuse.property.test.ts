@@ -96,6 +96,7 @@ describe('code graph inventory reuse receipts', () => {
           './amb': {import: './x.js', require: './y.cjs'},
           './escape': './../../outside.ts',
           './*': './src/*.ts',
+          './feat/*': './src/feat.ts',
           './feature/*': './src/f/*.ts',
           './feature/private/*': null,
           './feature/secret': {default: './src/secret.ts', node: null},
@@ -117,6 +118,7 @@ describe('code graph inventory reuse receipts', () => {
     expect(resolve('@ws/a/feature/private/y')).toBeUndefined();
     expect(resolve('@ws/a/feature/secret')).toBeUndefined();
     expect(resolve('@ws/a/amb')).toBeUndefined();
+    expect(resolve('@ws/a/feat/x')).toBeUndefined();
     expect(resolve('@ws/a/escape')).toBeUndefined();
     expect(resolve('legacy/../../x')).toBeUndefined();
   });

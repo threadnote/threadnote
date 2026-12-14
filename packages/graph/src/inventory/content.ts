@@ -1,5 +1,5 @@
 import {Array as EffectArray} from 'effect';
-import {singleTargetSubpaths} from '../extractor_package_exports.js';
+import {exportSubpathTargets} from '../extractor_package_exports.js';
 import {Option, Predicate} from 'effect';
 import {BUILTIN_LANGUAGE_PACK_REGISTRY, type CodeGraphLanguagePackRegistryShape} from '../languages/registry.js';
 import {CORPUS_EXTRACTION_SOURCE_BYTES_LIMIT} from '../languages/corpus/policy.js';
@@ -338,11 +338,11 @@ function packageEntryForResolution(exportsValue: unknown, mainValue: unknown): s
   return targets.size === 1 ? [...targets][0] : undefined;
 }
 
-/** Keep the entry plus single-target `./` subpath keys (null marks an excluded key) for workspace resolution. */
+/** Keep the entry plus `./` subpath keys with their single target; null marks a blocked key (excluded or ambiguous). */
 function compactPackageExports(exportsValue: unknown, entry: string | undefined): Record<string, string | null> {
   return {
     ...(entry === undefined ? {} : {'.': entry}),
-    ...EffectRecord.fromEntries(singleTargetSubpaths(exportsValue)),
+    ...EffectRecord.fromEntries(exportSubpathTargets(exportsValue)),
   };
 }
 
