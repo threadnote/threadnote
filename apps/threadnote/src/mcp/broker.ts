@@ -8,8 +8,8 @@ const MCP_BROKER_MAX_LINE_BYTES = 32 * 1024 * 1024;
 const MCP_BROKER_REPLAY_TIMEOUT_MILLISECONDS = 10_000;
 const MCP_BROKER_CHILD_STOP_WAIT_MILLISECONDS = 1_000;
 const MCP_BROKER_CHILD_IDLE_TIMEOUT_MILLISECONDS = 5 * 60_000;
-// Bounds how long shutdown waits for an exited runtime's pending requests to be reported.
-const MCP_BROKER_EXIT_REPORT_SETTLE_MILLISECONDS = 5_000;
+// Bounds how long shutdown waits for failed requests to be answered and reported.
+const MCP_BROKER_FAILURE_REPORT_SETTLE_MILLISECONDS = 5_000;
 const MCP_BROKER_RUNTIME_EXIT_ERROR =
   'Threadnote MCP runtime exited before responding. A write may have committed. Read the canonical record before deciding whether to retry; do not replay the write blindly.';
 const MCP_BROKER_RUNTIME_REPLACED_ERROR =
@@ -137,7 +137,7 @@ class McpBroker {
   readonly #serverRequestRoutes = new Map<string, ServerRequestRoute>();
   readonly #serverRequestRoutesByChildId = new Map<string, ServerRequestRoute>();
   readonly #retiringChildren = new Set<Promise<void>>();
-  readonly #childExitReports = new Set<Promise<void>>();
+  readonly #failureReports = new Set<Promise<void>>();
   readonly #terminalOutputFailure = Promise.withResolvers<never>();
   #child: ActiveBrokerChild | undefined;
   #closed = false;
@@ -172,7 +172,7 @@ class McpBroker {
       this.#reportUnanswered(this.#takePendingClientRequests(), 'client-disconnected');
       await this.#stopCurrentChild();
       await Promise.all(this.#retiringChildren);
-      await settlesWithin(Promise.all(this.#childExitReports), MCP_BROKER_EXIT_REPORT_SETTLE_MILLISECONDS);
+      await settlesWithin(Promise.all(this.#failureReports), MCP_BROKER_FAILURE_REPORT_SETTLE_MILLISECONDS);
       await this.#outputTail.catch(() => undefined);
     }
   }
@@ -239,9 +239,13 @@ class McpBroker {
       if (this.#closed) return;
       const pending = this.#takePendingClientRequests();
       const failedChild = this.#child;
-      await this.#stopCurrentChild();
-      const runtimeReason = failedChild ? await this.#runtimeFailureReason(failedChild) : 'runtime-interrupted';
-      await this.#failPendingRequests(pending, runtimeReason);
+      await this.#trackFailureReport(
+        (async () => {
+          await this.#stopCurrentChild();
+          const runtimeReason = failedChild ? await this.#runtimeFailureReason(failedChild) : 'runtime-interrupted';
+          await this.#failPendingRequests(pending, runtimeReason);
+        })(),
+      );
       if (requestId !== undefined && !trackedRequest) {
         const reason =
           Schema.is(McpBrokerError)(cause) && cause.reason === 'no-active-release'
@@ -262,8 +266,12 @@ class McpBroker {
       await this.#writeChildLine(route.child.child, replaceJsonRpcId(line, route.originalId));
     } catch {
       const pending = this.#takePendingClientRequests();
-      await this.#stopCurrentChild();
-      await this.#failPendingRequests(pending, await this.#runtimeFailureReason(route.child));
+      await this.#trackFailureReport(
+        (async () => {
+          await this.#stopCurrentChild();
+          await this.#failPendingRequests(pending, await this.#runtimeFailureReason(route.child));
+        })(),
+      );
     }
   }
 
@@ -333,14 +341,19 @@ class McpBroker {
     active.replay?.reject(McpBrokerError.make({message: 'Threadnote MCP runtime exited during session promotion.'}));
     active.replay = undefined;
     const pending = this.#takePendingClientRequests();
-    // Shutdown waits for this report, so a disconnect right after the exit
-    // cannot drop the exited runtime's pending requests.
-    const report = this.#failExitedChildRequests(active, pending);
-    this.#childExitReports.add(report);
+    await this.#trackFailureReport(this.#failExitedChildRequests(active, pending));
+  }
+
+  /**
+   * Registers a report for requests already taken from the pending map, so a
+   * disconnect while it runs cannot drop them: shutdown waits (bounded) for it.
+   */
+  async #trackFailureReport(report: Promise<void>): Promise<void> {
+    this.#failureReports.add(report);
     try {
       await report;
     } finally {
-      this.#childExitReports.delete(report);
+      this.#failureReports.delete(report);
     }
   }
 
@@ -498,19 +511,19 @@ class McpBroker {
     } catch {
       // A closed stdin still needs the bounded exit and signal sequence.
     }
-    if (await exitsWithin(active.child, MCP_BROKER_CHILD_STOP_WAIT_MILLISECONDS)) return;
+    if (await settlesWithin(active.child.exited, MCP_BROKER_CHILD_STOP_WAIT_MILLISECONDS)) return;
     try {
       active.child.kill('SIGTERM');
     } catch {
       // The child can exit between the bounded wait and the signal.
     }
-    if (await exitsWithin(active.child, MCP_BROKER_CHILD_STOP_WAIT_MILLISECONDS)) return;
+    if (await settlesWithin(active.child.exited, MCP_BROKER_CHILD_STOP_WAIT_MILLISECONDS)) return;
     try {
       active.child.kill('SIGKILL');
     } catch {
       // The child already exited.
     }
-    await exitsWithin(active.child, MCP_BROKER_CHILD_STOP_WAIT_MILLISECONDS);
+    await settlesWithin(active.child.exited, MCP_BROKER_CHILD_STOP_WAIT_MILLISECONDS);
   }
 
   #childIsIdle(active: ActiveBrokerChild): boolean {
@@ -673,21 +686,18 @@ async function writeChildLine(child: McpBrokerChild, line: string): Promise<void
   await child.input.flush();
 }
 
-async function settlesWithin(work: Promise<unknown>, timeoutMilliseconds: number): Promise<void> {
-  const timeout = Promise.withResolvers<void>();
-  const timer = setTimeout(() => timeout.resolve(), timeoutMilliseconds);
-  try {
-    await Promise.race([work.catch(() => undefined), timeout.promise]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-async function exitsWithin(child: McpBrokerChild, timeoutMilliseconds: number): Promise<boolean> {
+/** Resolves true when the work settles (either way) within the bound, false on timeout. */
+async function settlesWithin(work: Promise<unknown>, timeoutMilliseconds: number): Promise<boolean> {
   const timeout = Promise.withResolvers<boolean>();
   const timer = setTimeout(() => timeout.resolve(false), timeoutMilliseconds);
   try {
-    return await Promise.race([child.exited.then(() => true).catch(() => true), timeout.promise]);
+    return await Promise.race([
+      work.then(
+        () => true,
+        () => true,
+      ),
+      timeout.promise,
+    ]);
   } finally {
     clearTimeout(timer);
   }
