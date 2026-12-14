@@ -1,7 +1,7 @@
 import {Effect, FileSystem, Option, Path} from 'effect';
 import {codeGraphLayout} from '@threadnote/graph/layout';
 import type {CodeGraphIndexSummary} from '@threadnote/graph/types';
-import {CODE_GRAPH_VECTORS_DECLINED_REASON} from '@threadnote/graph/vector/demand';
+import {isCodeGraphVectorsDeclinedReason} from '@threadnote/graph/vector/demand';
 import {applyCodeGraphVectorChoice} from '@threadnote/graph/vector/worker';
 import {CODE_GRAPH_ISOLATED_BUILDER_ENV} from '@threadnote/graph/scope/routing';
 import {SystemInfo} from '@threadnote/platform/system';
@@ -141,7 +141,7 @@ function summaryAfterVectorGate(summary: CodeGraphIndexSummary, gate: SymbolVect
   if (gate.kind === 'declined')
     return {
       ...summary,
-      semantic: {state: 'not-requested', snapshotId: summary.snapshot.id, reason: CODE_GRAPH_VECTORS_DECLINED_REASON},
+      semantic: {state: 'not-requested', snapshotId: summary.snapshot.id, reason: gate.reason},
     };
   return summary;
 }
@@ -155,7 +155,7 @@ function vectorsAfterGate(vectors: ReturnType<typeof codeGraphIndexVectors>, gat
     return {
       policy: vectors.policy,
       state: 'not-requested',
-      reason: CODE_GRAPH_VECTORS_DECLINED_REASON,
+      reason: gate.reason,
       nextAction: SYMBOL_VECTORS_SKIPPED_NEXT_ACTION,
       estimate,
     };
@@ -192,7 +192,7 @@ export const codeGraphIndexVectorOutcome = Effect.fn('codeGraph.command.indexVec
     indexed.identity.worktreeId,
     indexed.snapshot.scopeId,
   );
-  const choose = (choice: 'decline' | 'request' | 'clear') =>
+  const choose = (choice: 'decline' | 'defer' | 'request' | 'clear') =>
     applyCodeGraphVectorChoice({threadnoteHome: config.agentContextHome, layout, choice}).pipe(
       Effect.orElseSucceed(() => false),
     );
@@ -206,7 +206,7 @@ export const codeGraphIndexVectorOutcome = Effect.fn('codeGraph.command.indexVec
       interactive: !input.json && system.stdinIsTTY && system.stdoutIsTTY,
       dimensions:
         indexed.snapshot.symbolCount >= LARGE_REPOSITORY_SYMBOL_THRESHOLD ||
-        indexed.semantic?.reason === CODE_GRAPH_VECTORS_DECLINED_REASON
+        isCodeGraphVectorsDeclinedReason(indexed.semantic?.reason)
           ? yield* selectedGraphEmbeddingDimensions(config)
           : undefined,
     }),
@@ -226,6 +226,6 @@ export const codeGraphIndexVectorOutcome = Effect.fn('codeGraph.command.indexVec
 
 /** The status line suffix of skipped symbol vectors: they are absent, and how to build them. */
 export const symbolVectorsAbsentSuffix = (semantic: {readonly state: string; readonly reason?: string}) =>
-  semantic.state === 'not-requested' && semantic.reason === CODE_GRAPH_VECTORS_DECLINED_REASON
+  semantic.state === 'not-requested' && isCodeGraphVectorsDeclinedReason(semantic.reason)
     ? `. ${SYMBOL_VECTORS_SKIPPED_NEXT_ACTION}`
     : '';

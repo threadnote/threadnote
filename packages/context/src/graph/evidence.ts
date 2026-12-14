@@ -18,7 +18,7 @@ import {
 } from '@threadnote/graph/types';
 import {repositoryIdentityWords, taskSearchQuery} from '@threadnote/graph/query/task_discovery';
 import {codeGraphOutsideScopeWarning} from '@threadnote/graph/query/scope';
-import {CODE_GRAPH_VECTORS_DECLINED_REASON} from '@threadnote/graph/vector/demand';
+import {isCodeGraphVectorsDeclinedReason} from '@threadnote/graph/vector/demand';
 import {queryCodeGraphWorksetV2, type QueryCodeGraphWorksetV2OptionsV1} from '@threadnote/graph/workset/query_v2';
 import type {CodeGraphWorksetEvidenceProjectionV2} from '@threadnote/graph/workset/evidence';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
@@ -260,7 +260,7 @@ export function withSymbolVectorsAbsentGap(
 ): ContextBriefGraphEvidenceV1 {
   return status.readySnapshot !== undefined &&
     status.semantic?.state === 'not-requested' &&
-    status.semantic.reason === CODE_GRAPH_VECTORS_DECLINED_REASON
+    isCodeGraphVectorsDeclinedReason(status.semantic.reason)
     ? {
         ...evidence,
         gaps: stableGraphStrings([

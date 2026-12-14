@@ -1,6 +1,10 @@
 import {Effect} from 'effect';
 import {formatCodeGraphStatusDuration} from '@threadnote/graph/status/render';
-import {CODE_GRAPH_VECTORS_DECLINED_REASON} from '@threadnote/graph/vector/demand';
+import {
+  CODE_GRAPH_VECTORS_DECLINED_REASON,
+  CODE_GRAPH_VECTORS_DEFERRED_REASON,
+  isCodeGraphVectorsDeclinedReason,
+} from '@threadnote/graph/vector/demand';
 import {formatBytes} from '../materialization_output.js';
 
 /** At or above this many symbols, setup and `threadnote graph index` ask before building symbol vectors. */
@@ -58,12 +62,19 @@ export type SymbolVectorRequest = 'wait' | 'off' | 'background' | 'default';
 
 export type SymbolVectorGateDecision =
   | {readonly kind: 'unchanged'}
-  | {readonly kind: 'previously-declined' | 'ask' | 'skip'; readonly estimate: SymbolVectorCostEstimate};
+  | {readonly kind: 'ask' | 'skip'; readonly estimate: SymbolVectorCostEstimate}
+  | {
+      readonly kind: 'previously-declined';
+      readonly estimate: SymbolVectorCostEstimate;
+      /** The recorded decline reason, kept as is. */
+      readonly reason: string;
+    };
 
 /**
  * The gate decision after structural promotion. --wait-vectors builds the vectors, so it never gates. A recorded
- * decline is reported at any size; an unflagged run on a terminal asks again for a large repository, because the decline may come from an
- * agent without one (the cost is shown, a refusal keeps the decline, an accepted answer requests the vectors).
+ * decline is reported at any size. An unflagged run on a terminal asks again for a large repository only when the
+ * decline was automatic (a run without a terminal); a person's own refusal stays declined silently. The ask shows
+ * the cost; a refusal records a person decline, an accepted answer requests the vectors.
  * Otherwise only an unflagged large repository without vector demand asks (on a terminal) or skips; every other
  * case keeps the current behavior.
  */
@@ -76,10 +87,14 @@ export function decideSymbolVectorGate(input: {
 }): SymbolVectorGateDecision {
   if (input.request === 'wait') return {kind: 'unchanged'};
   const estimate = estimateSymbolVectorCost(input.symbolCount, input.dimensions);
-  if (input.semantic?.reason === CODE_GRAPH_VECTORS_DECLINED_REASON)
-    return input.request === 'default' && input.interactive && input.symbolCount >= LARGE_REPOSITORY_SYMBOL_THRESHOLD
+  const recorded = input.semantic?.reason;
+  if (recorded !== undefined && isCodeGraphVectorsDeclinedReason(recorded))
+    return recorded === CODE_GRAPH_VECTORS_DEFERRED_REASON &&
+      input.request === 'default' &&
+      input.interactive &&
+      input.symbolCount >= LARGE_REPOSITORY_SYMBOL_THRESHOLD
       ? {kind: 'ask', estimate}
-      : {kind: 'previously-declined', estimate};
+      : {kind: 'previously-declined', estimate, reason: recorded};
   if (
     input.request !== 'default' ||
     input.symbolCount < LARGE_REPOSITORY_SYMBOL_THRESHOLD ||
@@ -91,11 +106,12 @@ export function decideSymbolVectorGate(input: {
 
 export type SymbolVectorGateOutcome =
   | {readonly kind: 'unchanged'}
-  | {readonly kind: 'declined'; readonly estimate: SymbolVectorCostEstimate}
+  | {readonly kind: 'declined'; readonly estimate: SymbolVectorCostEstimate; readonly reason: string}
   | {readonly kind: 'accepted'; readonly estimate: SymbolVectorCostEstimate; readonly requested: boolean};
 
 /**
- * Shows the count and estimates before any vector work, then asks or skips. A skip persists the decline; the caller
+ * Shows the count and estimates before any vector work, then asks or skips. A refusal at the prompt persists a person
+ * decline and a skip without a terminal persists an automatic one; the caller
  * prints the build command once, from the outcome.
  */
 export const runSymbolVectorGate = <RAsk, RChoose, RLog>(
@@ -104,14 +120,14 @@ export const runSymbolVectorGate = <RAsk, RChoose, RLog>(
     /** Asks the person; true builds symbol vectors. Called only on an interactive terminal. */
     readonly ask: (question: string) => Effect.Effect<boolean, unknown, RAsk>;
     /** Persists the choice for the view; false when it could not be recorded. */
-    readonly choose: (choice: 'decline' | 'request') => Effect.Effect<boolean, never, RChoose>;
+    readonly choose: (choice: 'decline' | 'defer' | 'request') => Effect.Effect<boolean, never, RChoose>;
     readonly log: (line: string) => Effect.Effect<void, never, RLog>;
   },
 ): Effect.Effect<SymbolVectorGateOutcome, never, RAsk | RChoose | RLog> =>
   Effect.gen(function* () {
     if (decision.kind === 'unchanged') return decision;
     const {estimate} = decision;
-    if (decision.kind === 'previously-declined') return {kind: 'declined', estimate};
+    if (decision.kind === 'previously-declined') return {kind: 'declined', estimate, reason: decision.reason};
     yield* dependencies.log(formatSymbolVectorCost(estimate));
     if (decision.kind === 'skip') yield* dependencies.log('Symbol vectors skipped: no interactive terminal.');
     const accepted =
@@ -121,6 +137,11 @@ export const runSymbolVectorGate = <RAsk, RChoose, RLog>(
       const requested = yield* dependencies.choose('request');
       return {kind: 'accepted', estimate, requested};
     }
-    yield* dependencies.choose('decline');
-    return {kind: 'declined', estimate};
+    const automatic = decision.kind === 'skip';
+    yield* dependencies.choose(automatic ? 'defer' : 'decline');
+    return {
+      kind: 'declined',
+      estimate,
+      reason: automatic ? CODE_GRAPH_VECTORS_DEFERRED_REASON : CODE_GRAPH_VECTORS_DECLINED_REASON,
+    };
   });

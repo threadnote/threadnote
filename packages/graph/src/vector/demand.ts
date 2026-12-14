@@ -286,12 +286,19 @@ export const enqueueCodeGraphEmbeddingDemandSql = Effect.fn('codeGraph.enqueueEm
   return next;
 });
 
-/** Lane reason of a person's or a non-interactive run's choice to skip symbol vectors for one view. */
+/** Lane reason of a person's own refusal of symbol vectors for one view, answered at a terminal prompt. */
 export const CODE_GRAPH_VECTORS_DECLINED_REASON = 'vectors-declined';
+/** Lane reason of an automatic skip (a run without a terminal); an interactive run on a large repository asks again. */
+export const CODE_GRAPH_VECTORS_DEFERRED_REASON = 'vectors-deferred';
+
+/** Whether a lane reason records declined symbol vectors, by a person or automatically. */
+export function isCodeGraphVectorsDeclinedReason(reason: string | undefined): boolean {
+  return reason === CODE_GRAPH_VECTORS_DECLINED_REASON || reason === CODE_GRAPH_VECTORS_DEFERRED_REASON;
+}
 
 /** Whether a lane records declined symbol vectors: promotion then enqueues no embedding demand for its view. */
 export function codeGraphEmbeddingDemandDeclined(lane: CodeGraphEmbeddingDemandLane | undefined): boolean {
-  return lane?.state === 'cancelled' && lane.reason === CODE_GRAPH_VECTORS_DECLINED_REASON;
+  return lane?.state === 'cancelled' && isCodeGraphVectorsDeclinedReason(lane.reason);
 }
 
 const activeTarget = Effect.fn('codeGraph.embeddingDemandActiveTarget')(function* (
@@ -309,12 +316,15 @@ const activeTarget = Effect.fn('codeGraph.embeddingDemandActiveTarget')(function
 
 /**
  * Records declined symbol vectors in the view's existing demand lane (no schema change). The lane stays cancelled
- * with the declined reason, and later promotions keep it so: background refresh enqueues no embedding demand.
+ * with the declined reason (a person's by default, or the automatic one for a skip without a terminal), and later promotions keep it so: background refresh enqueues no embedding demand.
  * Returns false when the view has no active ready snapshot.
  */
 export const declineCodeGraphEmbeddingDemandSql = Effect.fn('codeGraph.declineEmbeddingDemandSql')(function* (
   sql: SqlClient.SqlClient,
   lane: CodeGraphEmbeddingDemandLaneIdentity,
+  reason:
+    | typeof CODE_GRAPH_VECTORS_DECLINED_REASON
+    | typeof CODE_GRAPH_VECTORS_DEFERRED_REASON = CODE_GRAPH_VECTORS_DECLINED_REASON,
 ) {
   yield* requireDemandSchema(sql, true);
   const target = yield* activeTarget(sql, lane);
@@ -328,7 +338,7 @@ export const declineCodeGraphEmbeddingDemandSql = Effect.fn('codeGraph.declineEm
     state: 'cancelled',
     attempt: 0,
     notBefore: 0,
-    reason: CODE_GRAPH_VECTORS_DECLINED_REASON,
+    reason,
   });
   return true;
 });
@@ -340,8 +350,8 @@ export const clearCodeGraphEmbeddingDemandDeclineSql = Effect.fn('codeGraph.clea
 ) {
   if (!(yield* requireDemandSchema(sql, false))) return false;
   yield* sql.unsafe(
-    `DELETE FROM embedding_demand WHERE worktree_id=? AND scope_id=? AND state='cancelled' AND reason=?`,
-    [lane.worktreeId, scopeOf(lane), CODE_GRAPH_VECTORS_DECLINED_REASON],
+    `DELETE FROM embedding_demand WHERE worktree_id=? AND scope_id=? AND state='cancelled' AND reason IN (?, ?)`,
+    [lane.worktreeId, scopeOf(lane), CODE_GRAPH_VECTORS_DECLINED_REASON, CODE_GRAPH_VECTORS_DEFERRED_REASON],
   );
   return true;
 });
@@ -502,9 +512,10 @@ export const cancelCodeGraphEmbeddingDemandSql = Effect.fn('codeGraph.cancelEmbe
   if (!(yield* requireDemandSchema(sql, false))) return;
   yield* sql.unsafe(
     // A recorded decline survives removal, so a restored view keeps it.
-    `UPDATE embedding_demand SET state='cancelled', reason=CASE WHEN state='cancelled' AND reason=? THEN reason ELSE 'removed' END, active_json=NULL WHERE worktree_id=? AND scope_id=? AND (? IS NULL OR snapshot_id=?)`,
+    `UPDATE embedding_demand SET state='cancelled', reason=CASE WHEN state='cancelled' AND reason IN (?, ?) THEN reason ELSE 'removed' END, active_json=NULL WHERE worktree_id=? AND scope_id=? AND (? IS NULL OR snapshot_id=?)`,
     [
       CODE_GRAPH_VECTORS_DECLINED_REASON,
+      CODE_GRAPH_VECTORS_DEFERRED_REASON,
       input.worktreeId,
       scopeOf(input),
       input.snapshotId ?? null,

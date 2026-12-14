@@ -117,7 +117,7 @@ export const observeCodeGraphSemanticStatus = Effect.fn('codeGraph.observeSemant
       return {
         state: 'not-requested',
         snapshotId: snapshot.id,
-        reason: CODE_GRAPH_VECTORS_DECLINED_REASON,
+        reason: observed.lane?.reason ?? CODE_GRAPH_VECTORS_DECLINED_REASON,
       } satisfies CodeGraphSemanticStatus;
     if (!lane || lane.state === 'cancelled')
       return {state: 'not-requested', snapshotId: snapshot.id} satisfies CodeGraphSemanticStatus;

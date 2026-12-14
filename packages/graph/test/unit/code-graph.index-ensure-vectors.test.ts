@@ -15,6 +15,7 @@ import {
   claimCodeGraphEmbeddingDemand,
   clearCodeGraphEmbeddingDemandDeclineSql,
   CODE_GRAPH_VECTORS_DECLINED_REASON,
+  CODE_GRAPH_VECTORS_DEFERRED_REASON,
   codeGraphEmbeddingDemandDeclined,
   declineCodeGraphEmbeddingDemandSql,
   readCodeGraphEmbeddingDemandLane,
@@ -145,6 +146,28 @@ effectIt.layer(declineDependencies)(it => {
         }),
       );
       expect(revived?.snapshotId).toBe(rebuilt.id);
+
+      // An automatic decline blocks promotion and claiming exactly like a person decline, and a request revives it.
+      yield* write(sql => declineCodeGraphEmbeddingDemandSql(sql, lane, CODE_GRAPH_VECTORS_DEFERRED_REASON));
+      const deferredView = snapshot('7', 3);
+      yield* publish(deferredView);
+      const deferred = yield* readLane;
+      expect(deferred).toMatchObject({state: 'cancelled', reason: CODE_GRAPH_VECTORS_DEFERRED_REASON});
+      expect(deferred?.snapshotId).toBe(deferredView.id);
+      expect(codeGraphEmbeddingDemandDeclined(deferred)).toBe(true);
+      yield* write(sql => cancelCodeGraphEmbeddingDemandSql(sql, lane));
+      expect((yield* readLane)?.reason).toBe(CODE_GRAPH_VECTORS_DEFERRED_REASON);
+      const deferredClaim = yield* write(sql =>
+        claimCodeGraphEmbeddingDemand(sql, {
+          ...lane,
+          now: 1,
+          owner: {token: 'worker', processId: 123, processStartIdentity: 'instance'},
+          model: {id: 'test', sha256: EffectString.repeat(64)('f'), dimensions: 2, templateVersion: 1},
+        }),
+      );
+      expect(deferredClaim).toBeUndefined();
+      expect(yield* write(sql => requestCodeGraphEmbeddingDemandSql(sql, lane))).toBe(true);
+      expect(yield* readLane).toMatchObject({state: 'queued', snapshotId: deferredView.id});
     }).pipe(TestClock.withLive),
   );
 });
