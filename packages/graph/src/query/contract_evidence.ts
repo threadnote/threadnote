@@ -37,7 +37,7 @@ const TRUNCATION_MARKER = '…[truncated]';
 const QUALIFIED_LANGUAGES = ['typescript', 'javascript', 'python', 'go', 'rust'] as const;
 type CodeGraphContractLanguage = (typeof QUALIFIED_LANGUAGES)[number];
 
-const TARGET_LIMIT = 200;
+export const CODE_GRAPH_CONTRACT_TARGET_LIMIT = 200;
 const SHOWN_TARGET_LIMIT = 8;
 /** Declarations read from one file in file mode. */
 const FILE_DECLARATION_LIMIT = 500;
@@ -607,7 +607,7 @@ export const readCodeGraphContractEvidence = Effect.fn('codeGraph.contract.read'
   const warnings: string[] = [];
   const selector = yield* normalizeSelector(input);
   const allTargets: readonly (CodeGraphSymbol | CodeGraphQueryNode)[] = yield* resolveTargets(input, selector);
-  const targets = allTargets.slice(0, TARGET_LIMIT);
+  const targets = allTargets.slice(0, CODE_GRAPH_CONTRACT_TARGET_LIMIT);
   // Exact ids that match nothing need no warning: the caller already knows which ids it asked for.
   if (targets.length === 0 && selector.kind !== 'ids')
     leadingWarnings.push(
@@ -646,7 +646,7 @@ export const readCodeGraphContractEvidence = Effect.fn('codeGraph.contract.read'
   if (EffectArray.some(incoming, edge => isCall(edge) && !AUTHORITATIVE_PROVENANCES.has(edge.provenance)))
     unresolvedReasons.add('unresolved-edge');
   if (names.size > 0 && !unresolvedReasons.has('edge-limit')) {
-    // At most TARGET_LIMIT names, so one lookup statement binds them all.
+    // At most CODE_GRAPH_CONTRACT_TARGET_LIMIT names, so one lookup statement binds them all.
     const lookup = yield* input.store.lookupUnresolvedEdgeToNames(
       input.databasePath,
       input.snapshot.id,

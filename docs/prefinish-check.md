@@ -55,8 +55,9 @@ grouped by path.
 | `unknown`      | Capture is not active for this session, or the host gave no session id.                            |
 
 `run` and `run-in-suite` show the runner and the exit status. A test file is `passed` only when its latest matching
-run comes from this session, exited 0, and finished after the last change to a changed file. A run that finished before
-that change shows `before the last change` and is not `passed`. The check never reports `passed` for `unknown`.
+run comes from this session, exited 0, finished after the last change to a changed file, and proves that it collected
+the file (see below). A run that finished before that change shows `before the last change` and is not `passed`. The
+check never reports `passed` for `unknown`.
 
 The last change is the latest modification time of the changed files. A deleted or renamed file counts with the
 modification time of its nearest existing directory. Two changes are not seen:
@@ -66,31 +67,52 @@ modification time of its nearest existing directory. Two changes are not seen:
 - A file that was reverted to the base content leaves the diff and adds no time.
 
 The session is the host session id. MCP reads `CLAUDE_CODE_SESSION_ID`, which Claude Code gives to the MCP server
-process. The CLI uses `--session`, else `CLAUDE_CODE_SESSION_ID`. Capture is active for a session only when the
+process. The CLI uses `--session`, else `CLAUDE_CODE_SESSION_ID`, else `CURSOR_CONVERSATION_ID`. Capture is active for a session only when the
 capture store holds an unexpired boundary marker for that session and worktree. Runs stored without a session never
 count; the output gives their number.
 
-Codex captures nothing in 6.0.0, so its run status is `unknown`. Cursor and Grok Build agents store runs under the
+Codex captures nothing, so its run status is `unknown`. Cursor and Grok Build agents store runs under the
 conversation id, but their MCP server process does not receive that id, so their run status through MCP is `unknown`.
-Pass the id with `threadnote context prefinish --session <id>` to use those runs.
+Their agent shells export the same id as `CURSOR_CONVERSATION_ID`, so `threadnote context prefinish` in that shell
+uses those runs; `--session <id>` names the id directly. Install capture with
+`threadnote install-hooks <claude|cursor> --apply`.
 
 A target matches a test file as follows:
 
 - The target is the file.
-- The target is a directory that holds the file or a glob that matches it, and the runner collects the file as a test
-  (see below).
-- For `vitest`, `jest` and `bun test`, the file path contains the target and the runner collects the file, because
-  these runners treat a target as a path filter.
+- The target is a directory that holds the file, at a path-segment boundary, or a glob that matches it, and the runner
+  collects the file as a test (see below). A path that only contains the target, or a sibling directory with the same
+  prefix, does not match.
 - For `go test`, the target is the package directory of a `_test.go` file, or a parent of it with `/...`.
 - A pytest node id (`file::test`) runs part of a file and does not match. A Bazel label names no file and does not
   match.
 
-A runner collects a file as a test by its default convention: `.test.` and `.spec.` JavaScript and TypeScript files,
-and files directly in `__tests__`, for `vitest`, `jest` and `bun test`; `test_*.py` and `*_test.py` for `pytest`;
-`*_test.go` for `go test`; Rust test sources for `cargo test`; any test source for `bazel test` and the package-manager
-`test` scripts. A whole-suite run includes the files that its runner collects. Helpers and fixtures in a test directory
-are not collected. The check does not read runner configuration, so a file that the configuration excludes can show
-`run-in-suite`.
+The check reads the test-file patterns of `vitest`, `jest` and `bun test` from the worktree root without running any
+configuration:
+
+- `vitest`: the first `vitest.config.*`, else `vite.config.*` (`ts`, `mts`, `cts`, `js`, `mjs` or `cjs`). The check reads
+  `test.include` and an optional `test.exclude`.
+- `jest`: the first `jest.config.*` (the same extensions or `json`), else the `jest` key of `package.json`. The check
+  reads `testMatch`; each pattern must start with `**/`, because Jest matches it against absolute paths.
+- `bun test`: a `bunfig.toml` with a `[test]` table makes the patterns unreadable.
+
+A configuration is readable only when the pattern key appears once as an array of string literals. Supported glob
+syntax is `*`, `**`, `?`, a leading `./` and one level of `{a,b}`. Any other value or glob syntax, a spread, a
+`mergeConfig` call, a `vitest.workspace` file, or a key that moves the root or adds projects (`root`, `dir`,
+`projects`, `workspace`; for Jest `rootDir`, `roots`, `projects`, `testRegex`, `testPathIgnorePatterns`, `preset`)
+makes it unreadable.
+
+Without a configuration file, a runner collects files by its default convention: `.test.` and `.spec.` JavaScript and
+TypeScript files for `vitest`; those and files directly in `__tests__` for `jest`; `*.test.*`, `*_test.*`, `*.spec.*`
+and `*_spec.*` JavaScript and TypeScript files for `bun test`; `test_*.py` and `*_test.py` for `pytest`; `*_test.go` for
+`go test`; Rust test sources for `cargo test`. Files under `node_modules` are not collected. Helpers and fixtures in a
+test directory are not collected.
+
+An unreadable configuration, a package-manager `test` script and `bazel test` fall back to any test source. A run that
+matches a file only by that fallback shows `run` or `run-in-suite` with `runner test patterns not read`, and is never
+`passed`. A directory or glob target of `vitest`, `jest` or `bun test` is also not `passed` when that directory, or one
+between it and the root, holds its own runner configuration or `package.json`. For `vitest`, such a target must also
+match the default convention, because a run from a subdirectory reads only that directory's configuration.
 
 ## Cited memories
 

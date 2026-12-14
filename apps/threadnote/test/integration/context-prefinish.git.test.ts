@@ -120,6 +120,22 @@ describe('context prefinish over a real Git worktree and graph', () => {
 
         const missing = yield* readPrefinishCheck(config, {cwd: repo, base: 'no-such-ref'});
         expect(missing).toEqual({unavailable: 'Base "no-such-ref" is not a commit in this repository.'});
+        const optionLike = yield* readPrefinishCheck(config, {cwd: repo, base: '--all'});
+        expect(optionLike).toEqual({unavailable: 'Base "--all" is not a commit in this repository.'});
+
+        // A whole-suite run passes a file only when the root config that the check reads collects it.
+        yield* write('vitest.config.ts', "export default {test: {include: ['tests/test_b.py']}};\n");
+        yield* recordTestRun(home, repo, 'session-1', {runner: 'vitest', targets: [], wholeSuite: true, exitStatus: 0});
+        const readable = report(yield* readPrefinishCheck(config, {cwd: repo, sessionId: 'session-1'}));
+        const suite = new Map(EffectArray.map(readable.tests.files, file => [file.path, file]));
+        expect(suite.get('tests/test_b.py')).toMatchObject({status: 'run-in-suite', exitStatus: 0, passed: true});
+        expect(suite.get('tests/test_a.py')).toMatchObject({status: 'run', passed: false});
+        yield* write('vitest.config.ts', "export default {test: {dir: 'tests', include: ['tests/test_b.py']}};\n");
+        yield* recordTestRun(home, repo, 'session-1', {runner: 'vitest', targets: [], wholeSuite: true, exitStatus: 0});
+        const unreadable = report(yield* readPrefinishCheck(config, {cwd: repo, sessionId: 'session-1'}));
+        expect(EffectArray.findFirst(unreadable.tests.files, file => file.path === 'tests/test_b.py')).toMatchObject({
+          value: {status: 'run-in-suite', patterns: 'inferred', passed: false},
+        });
       }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
     120_000,
   );

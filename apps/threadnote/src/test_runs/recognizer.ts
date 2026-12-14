@@ -137,9 +137,12 @@ function shapeRun(invocation: RecognizedInvocation, cwd: string, root: string): 
   if (invocation.words.length > 0) {
     // Every candidate was dropped: the run is about something this record cannot name.
     if (targets.length === 0 && !whole) return undefined;
+    // A scope flag may change which files the targets collect, so a target cannot prove that a file ran.
+    if (targets.length > 0 && invocation.narrowed) return undefined;
     return {runner: invocation.runner, targets, wholeSuite: targets.length === 0 && !invocation.narrowed};
   }
   if (invocation.targetKind === 'bazel-label') return undefined;
+  if ((directory !== '' || invocation.targetKind === 'go-package') && invocation.narrowed) return undefined;
   if (invocation.targetKind === 'go-package') {
     // `go test` without packages tests only the package in the current directory.
     return {runner: invocation.runner, targets: [directory === '' ? '.' : directory], wholeSuite: false};

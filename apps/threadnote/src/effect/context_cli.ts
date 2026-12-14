@@ -17,7 +17,7 @@ import {runContextHealthRepairApply, runContextHealthRepairPreview} from '../mem
 import {runContextMaintainCommand} from '../memory/context/maintenance.js';
 import {runMaintenanceMetadataApply, runMaintenanceMetadataPreview} from '../memory/maintenance/metadata_commands.js';
 import {runContextCheck} from '../context_check/commands.js';
-import {Effect} from 'effect';
+import {Array as EffectArray, Effect, Option} from 'effect';
 import * as EffectString from 'effect/String';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {SystemInfo} from '@threadnote/platform/system';
@@ -80,13 +80,17 @@ const runPrefinishCommand = Effect.fn('contextPrefinish.command')(function* (
 ) {
   const system = yield* SystemInfo;
   const trimmed = (value: string | undefined) => (value === undefined ? '' : EffectString.trim(value));
-  const sessionId = trimmed(options.session) || trimmed(system.environment().CLAUDE_CODE_SESSION_ID);
+  const environment = system.environment();
+  const sessionId = EffectArray.findFirst(
+    [options.session, environment.CLAUDE_CODE_SESSION_ID, environment.CURSOR_CONVERSATION_ID],
+    (value): value is string => trimmed(value) !== '',
+  );
   const read: PrefinishRead = yield* readPrefinishCheck(config, {
     cwd: trimmed(options.cwd) || system.currentDirectory(),
     output: options.json ? 'json' : 'text',
     ...(trimmed(options.base) === '' ? {} : {base: trimmed(options.base)}),
     ...(trimmed(options.project) === '' ? {} : {project: trimmed(options.project)}),
-    ...(sessionId === '' ? {} : {sessionId}),
+    ...Option.match(sessionId, {onNone: () => ({}), onSome: value => ({sessionId: value})}),
   });
   if ('unavailable' in read)
     return yield* CodeGraphCommandError.make({
@@ -106,7 +110,7 @@ function makeContextPrefinishCommand(withRuntime: CliRuntimeRunner) {
       project: optionalString('project', 'Configured project whose scoped graph and memories to read'),
       session: optionalString(
         'session',
-        'Host session id whose captured test runs count; defaults to CLAUDE_CODE_SESSION_ID',
+        'Host session id whose captured test runs count; defaults to CLAUDE_CODE_SESSION_ID, else CURSOR_CONVERSATION_ID',
       ),
     },
     options => withRuntime(config => runPrefinishCommand(config, options)),
