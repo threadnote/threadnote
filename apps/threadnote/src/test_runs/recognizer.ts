@@ -127,6 +127,8 @@ function isStorableTarget(kind: RecognizedInvocation['targetKind'], target: stri
 function shapeRun(invocation: RecognizedInvocation, cwd: string, root: string): RecognizedTestRun | undefined {
   const directory = repoRelative(cwd, root);
   if (directory === undefined) return undefined;
+  // These runners read the configuration in their working directory, which the record does not keep.
+  if (directory !== '' && JAVASCRIPT_RUNNERS.has(invocation.runner)) return undefined;
   const targets: string[] = [];
   let whole = false;
   for (const word of invocation.words) {
@@ -137,9 +139,12 @@ function shapeRun(invocation: RecognizedInvocation, cwd: string, root: string): 
   if (invocation.words.length > 0) {
     // Every candidate was dropped: the run is about something this record cannot name.
     if (targets.length === 0 && !whole) return undefined;
+    // A scope flag may change which files the targets collect, so a target cannot prove that a file ran.
+    if (targets.length > 0 && invocation.narrowed) return undefined;
     return {runner: invocation.runner, targets, wholeSuite: targets.length === 0 && !invocation.narrowed};
   }
   if (invocation.targetKind === 'bazel-label') return undefined;
+  if ((directory !== '' || invocation.targetKind === 'go-package') && invocation.narrowed) return undefined;
   if (invocation.targetKind === 'go-package') {
     // `go test` without packages tests only the package in the current directory.
     return {runner: invocation.runner, targets: [directory === '' ? '.' : directory], wholeSuite: false};
@@ -149,6 +154,7 @@ function shapeRun(invocation: RecognizedInvocation, cwd: string, root: string): 
 }
 
 const WHOLE_WORKTREE = '\u0000whole-worktree';
+const JAVASCRIPT_RUNNERS: ReadonlySet<TestRunner> = new Set(['vitest', 'jest', 'bun-test']);
 
 function normalizeTarget(
   kind: RecognizedInvocation['targetKind'],
@@ -429,6 +435,7 @@ const PYTEST_FLAGS: FlagGrammar = {
     '-o',
     '-n',
     '-W',
+    '--override-ini',
     '--rootdir',
     '--maxfail',
     '--junitxml',
@@ -476,7 +483,7 @@ const PYTEST_FLAGS: FlagGrammar = {
     '--co',
     '--collect-only',
   ],
-  scopes: ['-c', '--rootdir', '--confcutdir', '--pyargs'],
+  scopes: ['-c', '-o', '--override-ini', '--rootdir', '--confcutdir', '--pyargs'],
 };
 const GO_TEST_FLAGS: FlagGrammar = {
   valued: [

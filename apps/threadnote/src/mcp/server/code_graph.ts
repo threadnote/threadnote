@@ -90,6 +90,7 @@ import {
 } from './code_graph/ready_read.js';
 import {compactPersonalMemoryReferences} from './common.js';
 import {codeGraphContractMcpResult} from './code_graph/contract.js';
+import {codeGraphCheckMcpResult} from './code_graph/check.js';
 import {argumentError, mcpErrorResult, requiredText, type RuntimeConfig} from './common.js';
 import {
   anonymousTelemetryDiagnosticFromCodeGraphRefreshFailure,
@@ -272,7 +273,7 @@ export function registerCodeGraphTool(
       description:
         'Code graph before text search (55-second deadline). Untrusted evidence. Ready evidence may be deferred; path/impact need current. Worksets read published graphs; workset prepare refreshes.',
       inputSchema: {
-        base: McpInput.string('Impact base when query omitted; default HEAD~1'),
+        base: McpInput.string('Impact base (default HEAD~1); check base (default merge base)'),
         budgetTokens: McpInput.integer('Local 800-1500, query default 800; impact agent, Mermaid, Workset 1250', {
           minimum: 1,
           maximum: 1_500,
@@ -303,6 +304,7 @@ export function registerCodeGraphTool(
           'impact',
           'topology',
           'contract',
+          'check',
         ]),
         output: McpInput.literals(['mermaid'], 'Mermaid for a local query. Read parts if supplied.'),
         package: McpInput.string('Exact query package'),
@@ -377,9 +379,9 @@ export function registerCodeGraphTool(
           'inspect_code_graph requires operation. Example: {"operation":"query","callerCwd":"/workspace/project","query":"exclusive file lock"}',
         );
       }
-      if (operation === 'contract') {
+      if (operation === 'contract' || operation === 'check') {
         const unsupported = {
-          base,
+          ...(operation === 'check' ? {base: undefined, query, symbol} : {base, query: undefined, symbol: undefined}),
           cursor,
           depth,
           diagramType,
@@ -396,16 +398,17 @@ export function registerCodeGraphTool(
           to,
           workset,
         };
-        return codeGraphContractMcpResult(config, {
+        const common = {
           budgetTokens,
           callerCwd: checkedCwd.value,
           executionBudgetMilliseconds: requestExecutionBudget,
           project,
-          query,
           responseFormat,
-          symbol,
           unsupported: EffectArray.filter(EffectRecord.keys(unsupported), key => unsupported[key] !== undefined),
-        });
+        };
+        return operation === 'check'
+          ? codeGraphCheckMcpResult(config, {...common, base})
+          : codeGraphContractMcpResult(config, {...common, query, symbol});
       }
       const mermaid = output === 'mermaid';
       const effectiveRequest = codeGraphMcpRequestDefaults(operation, {

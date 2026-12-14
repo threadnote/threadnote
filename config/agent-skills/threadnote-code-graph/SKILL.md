@@ -27,6 +27,13 @@ qualified Workset endpoints; `impact` finds reverse dependencies; `topology` sum
 Before changing a symbol or file contract, run `contract` (ready graph; `path#symbol`): call sites with call text and
 structural covering tests. `impact` is transitive.
 
+Before you finish a change, use `check` (optional `base`; default: merge base with the default branch). It lists the
+changed symbols, their call sites and covering tests with the run status that test-run capture recorded in this
+session, and memories cited to the changed files. A test passed only when the check says `passed`; `unknown` is not a
+pass. CLI: `threadnote context prefinish`. If the status is `unknown`, use the CLI with `--session`. If a test is
+`unknown`, `not-run` or run before the last change, run it by path after the last edit. Otherwise, if it is not
+`passed`, follow the next action in its status note.
+
 Freshness defaults to `current`. `ready` can use stale evidence or refresh. `allow-stale` never indexes.
 A missing graph needs `threadnote graph index` or `analyze_code_graph` with `freshness: "ready"`. Structural queries need no embedding.
 Use `current` for exact path, impact, or citation claims.

@@ -757,7 +757,7 @@ jobs:
       - run: bun install --frozen-lockfile
 
       - name: Capture serialized database load evidence
-        run: bun --bun vitest run
+        run: bun --bun vitest run --config tools/ci/vitest-ci.config.ts
         env:
           THREADNOTE_VITEST_LONG_GROUP: load-evidence
 

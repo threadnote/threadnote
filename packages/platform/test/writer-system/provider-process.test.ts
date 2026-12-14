@@ -967,7 +967,6 @@ it.skipIf(process.platform !== 'win32' || !supported)(
             cwd: repository,
             env: {
               ...process.env,
-              THREADNOTE_VITEST_LONG_GROUP: undefined,
               THREADNOTE_NATIVE_RELEASE_FAILURE_HOST: '1',
             },
             stdout: 'pipe',

@@ -27,7 +27,8 @@
     "./windows-command-launcher": "./src/windows-command-launcher.ts",
     "./node-stream": "./src/node-stream.ts",
     "./native-vector-fixture": "./src/native-vector-fixture.ts",
-    "./slow-platform-timeout": "./src/slow-platform-timeout.ts"
+    "./slow-platform-timeout": "./src/slow-platform-timeout.ts",
+    "./vitest-setup": "./src/vitest-setup.ts"
   },
   "dependencies": {
     "@effect/vitest": "4.1.4",

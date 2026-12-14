@@ -37,7 +37,7 @@ const TRUNCATION_MARKER = '…[truncated]';
 const QUALIFIED_LANGUAGES = ['typescript', 'javascript', 'python', 'go', 'rust'] as const;
 type CodeGraphContractLanguage = (typeof QUALIFIED_LANGUAGES)[number];
 
-const TARGET_LIMIT = 200;
+export const CODE_GRAPH_CONTRACT_TARGET_LIMIT = 200;
 const SHOWN_TARGET_LIMIT = 8;
 /** Declarations read from one file in file mode. */
 const FILE_DECLARATION_LIMIT = 500;
@@ -116,7 +116,7 @@ interface CodeGraphContractTarget {
 export interface CodeGraphContractEvidence {
   readonly version: 1;
   readonly operation: 'contract';
-  readonly selector: {readonly kind: 'file' | 'symbol'; readonly value: string};
+  readonly selector: {readonly kind: 'file' | 'ids' | 'symbol'; readonly value: string};
   readonly snapshot: {readonly commit: string; readonly id: string};
   readonly targets: readonly CodeGraphContractTarget[];
   readonly targetsOmitted: number;
@@ -142,9 +142,13 @@ export interface CodeGraphContractEvidence {
   };
 }
 
-/** What the caller asked for: a file, a symbol or path#symbol, or a query that is a file only when one is indexed. */
+/**
+ * What the caller asked for: a file, a symbol or path#symbol, a query that is a file only when one is indexed, or
+ * exact symbol ids of the snapshot with a display label in `value`.
+ */
 export type CodeGraphContractSelector =
   | {readonly kind: 'file'; readonly value: string}
+  | {readonly kind: 'ids'; readonly value: string; readonly ids: readonly string[]}
   | {readonly kind: 'symbol'; readonly value: string}
   | {readonly kind: 'query'; readonly value: string};
 
@@ -442,12 +446,15 @@ const PACKAGE_MANIFEST_LIMIT = 64;
 const normalizeRepositoryPath = (value: string) =>
   EffectString.replace(/^\.\/+/u, '')(EffectString.replaceAll('\\', '/')(value));
 
-type NormalizedSelector = {readonly kind: 'file' | 'symbol'; readonly value: string};
+type NormalizedSelector =
+  | {readonly kind: 'file' | 'symbol'; readonly value: string}
+  | {readonly kind: 'ids'; readonly value: string; readonly ids: readonly string[]};
 
 /** A query is a file when it names an indexed file or has a directory part; otherwise it is a symbol. */
 const normalizeSelector = Effect.fn('codeGraph.contract.normalizeSelector')(function* (
   input: CodeGraphContractRequest,
 ): Effect.fn.Return<NormalizedSelector, unknown> {
+  if (input.selector.kind === 'ids') return input.selector;
   const value = EffectString.trim(input.selector.value);
   if (input.selector.kind === 'symbol') return {kind: 'symbol', value};
   const path = normalizeRepositoryPath(value);
@@ -462,6 +469,10 @@ const resolveTargets = Effect.fn('codeGraph.contract.resolveTargets')(function* 
   input: CodeGraphContractRequest,
   selector: NormalizedSelector,
 ) {
+  if (selector.kind === 'ids')
+    return selector.ids.length === 0
+      ? []
+      : yield* input.store.symbolsByIds(input.databasePath, input.snapshot.id, selector.ids);
   if (selector.value === '') return [];
   if (selector.kind === 'file') {
     const grouped = yield* input.store.searchSymbolsByPaths(
@@ -596,8 +607,9 @@ export const readCodeGraphContractEvidence = Effect.fn('codeGraph.contract.read'
   const warnings: string[] = [];
   const selector = yield* normalizeSelector(input);
   const allTargets: readonly (CodeGraphSymbol | CodeGraphQueryNode)[] = yield* resolveTargets(input, selector);
-  const targets = allTargets.slice(0, TARGET_LIMIT);
-  if (targets.length === 0)
+  const targets = allTargets.slice(0, CODE_GRAPH_CONTRACT_TARGET_LIMIT);
+  // Exact ids that match nothing need no warning: the caller already knows which ids it asked for.
+  if (targets.length === 0 && selector.kind !== 'ids')
     leadingWarnings.push(
       selector.kind === 'file'
         ? `No indexed declarations were found in "${capLine(selector.value)}".`
@@ -634,7 +646,7 @@ export const readCodeGraphContractEvidence = Effect.fn('codeGraph.contract.read'
   if (EffectArray.some(incoming, edge => isCall(edge) && !AUTHORITATIVE_PROVENANCES.has(edge.provenance)))
     unresolvedReasons.add('unresolved-edge');
   if (names.size > 0 && !unresolvedReasons.has('edge-limit')) {
-    // At most TARGET_LIMIT names, so one lookup statement binds them all.
+    // At most CODE_GRAPH_CONTRACT_TARGET_LIMIT names, so one lookup statement binds them all.
     const lookup = yield* input.store.lookupUnresolvedEdgeToNames(
       input.databasePath,
       input.snapshot.id,

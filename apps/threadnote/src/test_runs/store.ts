@@ -158,6 +158,29 @@ export const listTestRuns = Effect.fn('testRuns.list')(function* (
 });
 
 /**
+ * Whether capture is active for a host session in a worktree: the session partition holds an unexpired boundary
+ * marker. Only then can a missing capture mean that a test did not run. Reads never create anything.
+ */
+export const testRunSessionActive = Effect.fn('testRuns.sessionActive')(function* (
+  home: string,
+  worktreeRoot: string,
+  hostSessionId: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const now = yield* Clock.currentTimeMillis;
+  const opened = yield* openStore(home, 'read').pipe(Effect.option);
+  if (Option.isNone(opened)) return false;
+  const worktree = path.join(opened.value.root, partitionName(opened.value.salt, 'worktree', worktreeRoot));
+  const session = path.join(worktree, partitionName(opened.value.salt, 'session', hostSessionId));
+  if ((yield* isSymbolicLink(worktree)) || (yield* isSymbolicLink(session))) return false;
+  const marker = path.join(session, BOUNDARY_FILE);
+  if (!(yield* fs.exists(marker)) || (yield* isSymbolicLink(marker))) return false;
+  const seen = yield* boundaryTime(marker);
+  return seen !== undefined && seen >= now - TEST_RUN_RETENTION_MILLISECONDS;
+});
+
+/**
  * The store root and its salt. The store refuses a symbolic-link root or salt. `read` never creates anything; `create`
  * creates the root and salt on first use and atomically replaces an invalid salt.
  */

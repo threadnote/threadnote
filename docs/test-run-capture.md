@@ -170,7 +170,15 @@ path-based runner), and has no extra script argument or scope-changing flag (con
 project or package). `cargo test` is whole-suite only with `--workspace`. For `go test`, `.` at the root is the root
 package target and is not whole-suite. From a subdirectory without targets, the record names that subdirectory as its
 target and is not whole-suite; `go test` without packages names the current package. `bazel test` without a target
-produces no record.
+produces no record. A run with an extra script argument or a scope-changing flag produces no record when it has a
+target, including the subdirectory target of a run without targets, because the scope can change which files the
+target collects. For `pytest`, `-o` and `--override-ini` count as scope-changing flags. A `vitest`, `jest` or
+`bun test` run that does not start at the worktree root produces no record, because these runners read the
+configuration in their working directory and the record does not keep it.
+
+A record shows that a run happened and its exit status. `threadnote context prefinish` can prove a pass only from a
+`vitest`, `jest` or `bun test` record; a record of another runner shows its exit status as unproven. See
+[the pre-finish check](prefinish-check.md).
 
 ## Store
 
@@ -192,3 +200,6 @@ its session partition only when that marker exists. A payload without a session 
 to the `unknown` partition. `listTestRuns(home, worktreeRoot, sessionId?)` returns the matched session's records and
 every `unknown` record, each marked with its session state; an `unknown` record can never verify an outcome
 (`testRunCaptureVerifies`).
+
+The [pre-finish check](prefinish-check.md) reads these records to show the run status of covering tests. It uses
+`testRunSessionActive` to tell `not-run` from `unknown`.

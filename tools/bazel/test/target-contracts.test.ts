@@ -5,7 +5,7 @@ import {readPreparedInventory} from '../prepare.mjs';
 import fc from 'fast-check';
 import {ciRequiredLongRunningTestGroupNames} from '../../ci/vitest-plan.js';
 import {selectTargets} from '../../ci/selection.mjs';
-import {createVitestConfig} from '../../../vitest.config.js';
+import {createVitestConfig} from '../../ci/vitest-ci.config.js';
 import {DECLARED_WINDOWS_DEV_SKILLS, platformNeutralDevSkills} from '../../ci/windows-smoke.config.js';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';

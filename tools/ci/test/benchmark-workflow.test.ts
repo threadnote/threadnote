@@ -770,7 +770,7 @@ describe('platform benchmark workflow', () => {
     expect(loadEvidence['timeout-minutes']).toBe(30);
     expect(loadEvidenceStep).toMatchObject({
       env: {THREADNOTE_VITEST_LONG_GROUP: 'load-evidence'},
-      run: 'bun --bun vitest run',
+      run: 'bun --bun vitest run --config tools/ci/vitest-ci.config.ts',
     });
     for (const jobName of ['code-graph-100k', 'code-graph-vectors-100k', 'recall-100k']) {
       expect(workflow.jobs[jobName]?.if).toContain("github.event_name == 'schedule'");
