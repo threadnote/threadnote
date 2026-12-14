@@ -116,7 +116,7 @@ interface CodeGraphContractTarget {
 export interface CodeGraphContractEvidence {
   readonly version: 1;
   readonly operation: 'contract';
-  readonly selector: {readonly kind: 'file' | 'symbol'; readonly value: string};
+  readonly selector: {readonly kind: 'file' | 'ids' | 'symbol'; readonly value: string};
   readonly snapshot: {readonly commit: string; readonly id: string};
   readonly targets: readonly CodeGraphContractTarget[];
   readonly targetsOmitted: number;
@@ -142,9 +142,13 @@ export interface CodeGraphContractEvidence {
   };
 }
 
-/** What the caller asked for: a file, a symbol or path#symbol, or a query that is a file only when one is indexed. */
+/**
+ * What the caller asked for: a file, a symbol or path#symbol, a query that is a file only when one is indexed, or
+ * exact symbol ids of the snapshot with a display label in `value`.
+ */
 export type CodeGraphContractSelector =
   | {readonly kind: 'file'; readonly value: string}
+  | {readonly kind: 'ids'; readonly value: string; readonly ids: readonly string[]}
   | {readonly kind: 'symbol'; readonly value: string}
   | {readonly kind: 'query'; readonly value: string};
 
@@ -442,12 +446,15 @@ const PACKAGE_MANIFEST_LIMIT = 64;
 const normalizeRepositoryPath = (value: string) =>
   EffectString.replace(/^\.\/+/u, '')(EffectString.replaceAll('\\', '/')(value));
 
-type NormalizedSelector = {readonly kind: 'file' | 'symbol'; readonly value: string};
+type NormalizedSelector =
+  | {readonly kind: 'file' | 'symbol'; readonly value: string}
+  | {readonly kind: 'ids'; readonly value: string; readonly ids: readonly string[]};
 
 /** A query is a file when it names an indexed file or has a directory part; otherwise it is a symbol. */
 const normalizeSelector = Effect.fn('codeGraph.contract.normalizeSelector')(function* (
   input: CodeGraphContractRequest,
 ): Effect.fn.Return<NormalizedSelector, unknown> {
+  if (input.selector.kind === 'ids') return input.selector;
   const value = EffectString.trim(input.selector.value);
   if (input.selector.kind === 'symbol') return {kind: 'symbol', value};
   const path = normalizeRepositoryPath(value);
@@ -462,6 +469,10 @@ const resolveTargets = Effect.fn('codeGraph.contract.resolveTargets')(function* 
   input: CodeGraphContractRequest,
   selector: NormalizedSelector,
 ) {
+  if (selector.kind === 'ids')
+    return selector.ids.length === 0
+      ? []
+      : yield* input.store.symbolsByIds(input.databasePath, input.snapshot.id, selector.ids);
   if (selector.value === '') return [];
   if (selector.kind === 'file') {
     const grouped = yield* input.store.searchSymbolsByPaths(
@@ -599,9 +610,11 @@ export const readCodeGraphContractEvidence = Effect.fn('codeGraph.contract.read'
   const targets = allTargets.slice(0, TARGET_LIMIT);
   if (targets.length === 0)
     leadingWarnings.push(
-      selector.kind === 'file'
-        ? `No indexed declarations were found in "${capLine(selector.value)}".`
-        : `Symbol "${capLine(selector.value)}" did not match an indexed declaration; run a graph query first.`,
+      selector.kind === 'ids'
+        ? 'No changed declarations were found in the graph snapshot.'
+        : selector.kind === 'file'
+          ? `No indexed declarations were found in "${capLine(selector.value)}".`
+          : `Symbol "${capLine(selector.value)}" did not match an indexed declaration; run a graph query first.`,
     );
   const ambiguous =
     selector.kind === 'symbol' &&
