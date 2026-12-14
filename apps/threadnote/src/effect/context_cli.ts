@@ -17,6 +17,7 @@ import {runContextHealthRepairApply, runContextHealthRepairPreview} from '../mem
 import {runContextMaintainCommand} from '../memory/context/maintenance.js';
 import {runMaintenanceMetadataApply, runMaintenanceMetadataPreview} from '../memory/maintenance/metadata_commands.js';
 import {runContextCheck} from '../context_check/commands.js';
+import {makeContextPrefinishCommand} from '../context_check/prefinish.js';
 
 export function makeContextRuntimeCommand(
   withRuntimeEffect: CliRuntimeRunner,
@@ -53,6 +54,7 @@ export function makeContextRuntimeCommand(
       contextHealthRepair,
       contextMetadata,
       contextCheck,
+      makeContextPrefinishCommand(withRuntimeEffect),
       contextMaintain,
       makeContextTopicCommand(withRuntimeEffect),
     ]),

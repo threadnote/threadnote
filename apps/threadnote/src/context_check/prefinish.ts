@@ -19,6 +19,12 @@ import {resolveWorktreeRoot} from '../semantic/worktree_root.js';
 import {listTestRuns, testRunCaptureVerifies, testRunSessionActive, type TestRunCapture} from '../test_runs/store.js';
 import type {TestRunner} from '../test_runs/recognizer.js';
 import {resolveWorkspaceRepoName} from '../utils.js';
+import {Command} from 'effect/cli';
+import {SystemInfo} from '@threadnote/platform/system';
+import {CodeGraphCommandError} from '../code_graph/commands/error.js';
+import {boolean, optionalPath, optionalString} from '../effect/cli/flags.js';
+import {writeFinalCliOutput} from '../effect/cli/output.js';
+import type {CliRuntimeRunner} from '../effect/cli_runtime_contract.js';
 import {changedRepositoryPaths, selectAffectedMemories} from './commands.js';
 
 /**
@@ -677,3 +683,52 @@ export const readPrefinishCheck = Effect.fn('contextPrefinish.read')(function* (
   const bounded = boundPrefinishReport(report, maximumTokens, input.output ?? 'text');
   return {report: bounded, text: renderPrefinishReport(bounded)} satisfies PrefinishRead;
 });
+
+const runPrefinishCommand = Effect.fn('contextPrefinish.command')(function* (
+  config: RuntimeConfig,
+  options: {
+    readonly base?: string;
+    readonly cwd?: string;
+    readonly json: boolean;
+    readonly project?: string;
+    readonly session?: string;
+  },
+) {
+  const system = yield* SystemInfo;
+  const present = (value: string | undefined) => (value === undefined ? '' : EffectString.trim(value));
+  const sessionId = present(options.session) || present(system.environment().CLAUDE_CODE_SESSION_ID);
+  const read: PrefinishRead = yield* readPrefinishCheck(config, {
+    cwd: present(options.cwd) || system.currentDirectory(),
+    output: options.json ? 'json' : 'text',
+    ...(present(options.base) === '' ? {} : {base: present(options.base)}),
+    ...(present(options.project) === '' ? {} : {project: present(options.project)}),
+    ...(sessionId === '' ? {} : {sessionId}),
+  });
+  if ('unavailable' in read)
+    return yield* CodeGraphCommandError.make({
+      message:
+        read.indexCommand === undefined ? read.unavailable : `${read.unavailable} Run \`${read.indexCommand}\` first.`,
+    });
+  yield* writeFinalCliOutput(options.json ? JSON.stringify(read.report) : read.text);
+});
+
+export function makeContextPrefinishCommand(withRuntime: CliRuntimeRunner) {
+  return Command.make(
+    'prefinish',
+    {
+      base: optionalString('base', 'Base commit or ref; defaults to the merge base of HEAD with the default branch'),
+      cwd: optionalPath('cwd', 'Repository or worktree directory; defaults to the current directory'),
+      json: boolean('json', 'Emit versioned machine-readable JSON'),
+      project: optionalString('project', 'Configured project whose scoped graph and memories to read'),
+      session: optionalString(
+        'session',
+        'Host session id whose captured test runs count; defaults to CLAUDE_CODE_SESSION_ID',
+      ),
+    },
+    options => withRuntime(config => runPrefinishCommand(config, options)),
+  ).pipe(
+    Command.withDescription(
+      'Check the worktree diff before finishing: changed symbols, call sites, covering tests with run status, cited memories',
+    ),
+  );
+}
