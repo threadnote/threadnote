@@ -181,10 +181,10 @@ const health = Effect.fn('workflowWatch.health')(function* (
       alive && envelope.stopRequested
         ? 'stopping'
         : alive && consumerLive
-        ? envelope.notification
-          ? 'collector-and-event-subscription-recorded'
-          : 'collector-and-consumer-recorded'
-        : 'interrupted',
+          ? envelope.notification
+            ? 'collector-and-event-subscription-recorded'
+            : 'collector-and-consumer-recorded'
+          : 'interrupted',
     notification: envelope.notification
       ? {
           host: envelope.notification.target.host,
