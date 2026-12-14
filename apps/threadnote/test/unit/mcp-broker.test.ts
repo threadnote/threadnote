@@ -109,6 +109,37 @@ describe('MCP session broker', () => {
     ]);
   });
 
+  it('fails and reports pending requests when a client response cannot reach the runtime', async () => {
+    const clientInput = new AsyncByteQueue();
+    const clientOutput = new AsyncByteQueue();
+    const release = {releaseRoot: '/threadnote/versions/4.2.2', version: '4.2.2'};
+    const child = new FakeMcpChild(release.version, {failClientResponses: true, respondToTools: false});
+    const unanswered: McpBrokerUnansweredRequest[] = [];
+    const running = runMcpBroker({
+      input: clientInput,
+      now: () => 0,
+      onUnansweredRequest: event => unanswered.push(event),
+      readActiveRelease: async () => release,
+      spawn: () => child,
+      writeOutput: async line => clientOutput.pushLine(line),
+    });
+    clientInput.pushLine(JSON.stringify({id: 1, jsonrpc: '2.0', method: 'initialize', params: {}}));
+    await clientOutput.nextLine();
+    clientInput.pushLine(
+      JSON.stringify({id: 2, jsonrpc: '2.0', method: 'tools/call', params: {name: 'workflow_task_snapshot'}}),
+    );
+    await child.receivedCount(2);
+    child.emitServerRequest('sample');
+    const externalId = readStringId(await clientOutput.nextLine());
+    clientInput.pushLine(JSON.stringify({id: externalId, jsonrpc: '2.0', result: {}}));
+    expect(JSON.parse(await clientOutput.nextLine())).toMatchObject({id: 2, error: {code: -32_080}});
+    clientInput.end();
+    await running;
+    expect(unanswered).toEqual([
+      {elapsedMilliseconds: 0, method: 'tools/call', reason: 'runtime-interrupted', tool: 'workflow_task_snapshot'},
+    ]);
+  });
+
   it('reports a request that fails before dispatch as a runtime start failure', async () => {
     const clientInput = new AsyncByteQueue();
     const clientOutput = new AsyncByteQueue();
@@ -925,6 +956,7 @@ class FakeMcpChild implements McpBrokerChild {
     readonly version: string,
     readonly options: {
       readonly exitBeforeFirstToolWrite?: boolean;
+      readonly failClientResponses?: boolean;
       readonly ignoreInitialize?: boolean;
       readonly onFailedToolWrite?: () => void;
       readonly progressFramesBeforeToolResult?: number;
@@ -983,6 +1015,9 @@ class FakeMcpChild implements McpBrokerChild {
         method: Schema.optional(Schema.String),
       }),
     )(parseJsonLine(line));
+    if (envelope.method === undefined && this.options.failClientResponses) {
+      throw new Error('Child rejected a client response write.');
+    }
     if (envelope.method === 'initialize') {
       if (this.options.ignoreInitialize) return;
       this.#output.pushLine(

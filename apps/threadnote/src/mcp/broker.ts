@@ -8,6 +8,8 @@ const MCP_BROKER_MAX_LINE_BYTES = 32 * 1024 * 1024;
 const MCP_BROKER_REPLAY_TIMEOUT_MILLISECONDS = 10_000;
 const MCP_BROKER_CHILD_STOP_WAIT_MILLISECONDS = 1_000;
 const MCP_BROKER_CHILD_IDLE_TIMEOUT_MILLISECONDS = 5 * 60_000;
+// Bounds how long shutdown waits for an exited runtime's pending requests to be reported.
+const MCP_BROKER_EXIT_REPORT_SETTLE_MILLISECONDS = 5_000;
 const MCP_BROKER_RUNTIME_EXIT_ERROR =
   'Threadnote MCP runtime exited before responding. A write may have committed. Read the canonical record before deciding whether to retry; do not replay the write blindly.';
 const MCP_BROKER_RUNTIME_REPLACED_ERROR =
@@ -48,8 +50,14 @@ export type McpBrokerFailureEvent =
   | {readonly area: 'promotion'; readonly reason: 'protocol' | 'timeout'};
 
 /** Why an admitted client request ended without a runtime response. */
-export type McpBrokerUnansweredReason =
-  'client-cancelled' | 'client-disconnected' | 'runtime-interrupted' | 'runtime-replaced' | 'runtime-start-failed';
+export const MCP_BROKER_UNANSWERED_REASONS = [
+  'client-cancelled',
+  'client-disconnected',
+  'runtime-interrupted',
+  'runtime-replaced',
+  'runtime-start-failed',
+] as const;
+export type McpBrokerUnansweredReason = (typeof MCP_BROKER_UNANSWERED_REASONS)[number];
 
 /**
  * One admitted client request that ended without a runtime response. It holds
@@ -129,6 +137,7 @@ class McpBroker {
   readonly #serverRequestRoutes = new Map<string, ServerRequestRoute>();
   readonly #serverRequestRoutesByChildId = new Map<string, ServerRequestRoute>();
   readonly #retiringChildren = new Set<Promise<void>>();
+  readonly #childExitReports = new Set<Promise<void>>();
   readonly #terminalOutputFailure = Promise.withResolvers<never>();
   #child: ActiveBrokerChild | undefined;
   #closed = false;
@@ -163,6 +172,7 @@ class McpBroker {
       this.#reportUnanswered(this.#takePendingClientRequests(), 'client-disconnected');
       await this.#stopCurrentChild();
       await Promise.all(this.#retiringChildren);
+      await settlesWithin(Promise.all(this.#childExitReports), MCP_BROKER_EXIT_REPORT_SETTLE_MILLISECONDS);
       await this.#outputTail.catch(() => undefined);
     }
   }
@@ -251,7 +261,9 @@ class McpBroker {
     try {
       await this.#writeChildLine(route.child.child, replaceJsonRpcId(line, route.originalId));
     } catch {
+      const pending = this.#takePendingClientRequests();
       await this.#stopCurrentChild();
+      await this.#failPendingRequests(pending, await this.#runtimeFailureReason(route.child));
     }
   }
 
@@ -321,6 +333,18 @@ class McpBroker {
     active.replay?.reject(McpBrokerError.make({message: 'Threadnote MCP runtime exited during session promotion.'}));
     active.replay = undefined;
     const pending = this.#takePendingClientRequests();
+    // Shutdown waits for this report, so a disconnect right after the exit
+    // cannot drop the exited runtime's pending requests.
+    const report = this.#failExitedChildRequests(active, pending);
+    this.#childExitReports.add(report);
+    try {
+      await report;
+    } finally {
+      this.#childExitReports.delete(report);
+    }
+  }
+
+  async #failExitedChildRequests(active: ActiveBrokerChild, pending: readonly PendingClientRequest[]): Promise<void> {
     const runtimeReason = await this.#runtimeFailureReason(active);
     await this.#cancelServerRequestRoutes(active);
     this.#deleteServerRequestRoutes(active);
@@ -428,9 +452,11 @@ class McpBroker {
           outgoingLine = replaceCancelledRequestId(line, route.externalId);
         }
       }
+      // Settle the request before its response write, so a disconnect or cancel
+      // during that write cannot also report it as unanswered.
+      if (this.#child === active && completedRequest !== undefined) this.#clientRequests.delete(completedRequest);
       await this.#queueOutput(outgoingLine).catch(() => undefined);
       if (this.#closed) return;
-      if (this.#child === active && completedRequest !== undefined) this.#clientRequests.delete(completedRequest);
       this.#scheduleIdleChildRetirement();
     }
   }
@@ -645,6 +671,16 @@ class McpBroker {
 async function writeChildLine(child: McpBrokerChild, line: string): Promise<void> {
   await child.input.write(`${line}\n`);
   await child.input.flush();
+}
+
+async function settlesWithin(work: Promise<unknown>, timeoutMilliseconds: number): Promise<void> {
+  const timeout = Promise.withResolvers<void>();
+  const timer = setTimeout(() => timeout.resolve(), timeoutMilliseconds);
+  try {
+    await Promise.race([work.catch(() => undefined), timeout.promise]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function exitsWithin(child: McpBrokerChild, timeoutMilliseconds: number): Promise<boolean> {

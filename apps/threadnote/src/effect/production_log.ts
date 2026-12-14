@@ -24,7 +24,7 @@ import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {getThreadnoteVersion} from '@threadnote/workspace/runtime-version';
 import {withExclusiveFileLock} from '@threadnote/platform/file/lock';
 import {SystemInfo} from '@threadnote/platform/system';
-import type {McpBrokerUnansweredReason, McpBrokerUnansweredRequest} from '../mcp/broker.js';
+import {MCP_BROKER_UNANSWERED_REASONS, type McpBrokerUnansweredRequest} from '../mcp/broker.js';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
 import {
@@ -207,13 +207,6 @@ const diagnosticBase = {
   ...diagnosticProcessBase,
   scope: Schema.Literals(RECALL_DIAGNOSTIC_SCOPES),
 };
-const MCP_BROKER_UNANSWERED_REASONS = [
-  'client-cancelled',
-  'client-disconnected',
-  'runtime-interrupted',
-  'runtime-replaced',
-  'runtime-start-failed',
-] as const satisfies readonly McpBrokerUnansweredReason[];
 /** Standalone records carry closed reasons, counts and error types; writes and support excerpts both decode them. */
 const ProductionLogDiagnosticEntry = Schema.Union([
   Schema.Struct({
@@ -574,36 +567,42 @@ const INFO_DIAGNOSTIC_EVENTS: ReadonlySet<RecallDiagnostic['event']> = new Set([
 
 /** One best-effort record per recall diagnostic; like invocation entries it never fails the caller. */
 function appendRecallProductionDiagnostic(home: string, diagnostic: RecallDiagnostic) {
-  return appendProductionDiagnostic(home, {
-    ...diagnostic,
-    level: INFO_DIAGNOSTIC_EVENTS.has(diagnostic.event) ? 'info' : 'warn',
-    ...('error' in diagnostic && diagnostic.error !== undefined
-      ? {errorType: diagnosticErrorType(diagnostic.error)}
-      : {}),
-  });
+  return appendProductionDiagnostics(home, [
+    {
+      ...diagnostic,
+      level: INFO_DIAGNOSTIC_EVENTS.has(diagnostic.event) ? 'info' : 'warn',
+      ...('error' in diagnostic && diagnostic.error !== undefined
+        ? {errorType: diagnosticErrorType(diagnostic.error)}
+        : {}),
+    },
+  ]);
 }
 
 /**
- * Records one MCP broker request that ended without a runtime response, so a
- * host-side timeout or cancel still leaves a Threadnote log entry. Method and
- * tool become closed labels; an unsafe name is logged as `unknown`.
+ * Records MCP broker requests that ended without a runtime response, so a
+ * host-side timeout or cancel still leaves a Threadnote log entry. One call is
+ * one locked append. Method and tool become closed labels; an unsafe name is
+ * logged as `unknown`.
  */
-export function appendMcpBrokerUnansweredRequest(home: string, event: McpBrokerUnansweredRequest) {
-  return appendProductionDiagnostic(home, {
-    event: 'mcp.broker-request-unanswered',
-    level: 'warn',
-    reason: event.reason,
-    method: safeDiagnosticLabel(Effect2.pipe(event.method, EffectString.replaceAll('/', '.')), 'unknown'),
-    ...(event.tool === undefined ? {} : {tool: safeDiagnosticLabel(event.tool, 'unknown')}),
-    elapsedMilliseconds: Math.max(0, Math.round(event.elapsedMilliseconds)),
-  });
+export function appendMcpBrokerUnansweredRequests(home: string, events: readonly McpBrokerUnansweredRequest[]) {
+  return appendProductionDiagnostics(
+    home,
+    EffectArray.map(events, event => ({
+      event: 'mcp.broker-request-unanswered',
+      level: 'warn',
+      reason: event.reason,
+      method: safeDiagnosticLabel(Effect2.pipe(event.method, EffectString.replaceAll('/', '.')), 'unknown'),
+      ...(event.tool === undefined ? {} : {tool: safeDiagnosticLabel(event.tool, 'unknown')}),
+      elapsedMilliseconds: Math.round(event.elapsedMilliseconds),
+    })),
+  );
 }
 
-/** Decodes one closed diagnostic and appends it; it is bounded and never fails the caller. */
-function appendProductionDiagnostic(home: string, fields: Readonly<Record<string, unknown>>) {
+/** Decodes closed diagnostics and appends them in one batch; it is bounded and never fails the caller. */
+function appendProductionDiagnostics(home: string, records: readonly Readonly<Record<string, unknown>>[]) {
   return Effect.gen(function* () {
     const system = yield* SystemInfo;
-    const entry = Schema.decodeUnknownOption(ProductionLogDiagnosticEntry)({
+    const base = {
       architecture: system.architecture,
       platform: system.platform,
       processId: system.processId,
@@ -612,9 +611,13 @@ function appendProductionDiagnostic(home: string, fields: Readonly<Record<string
       schemaVersion: PRODUCTION_LOG_SCHEMA_VERSION,
       timestamp: timestamp(yield* Clock.currentTimeMillis),
       version: yield* getThreadnoteVersion().pipe(Effect.orElseSucceed(() => 'unknown')),
-      ...fields,
-    });
-    if (Option.isSome(entry)) yield* appendProductionLogs(home, [entry.value], DEFAULT_PRODUCTION_LOG_POLICY);
+    };
+    const entries = EffectArray.getSomes(
+      EffectArray.map(records, fields =>
+        Schema.decodeUnknownOption(ProductionLogDiagnosticEntry)({...base, ...fields}),
+      ),
+    );
+    if (entries.length > 0) yield* appendProductionLogs(home, entries, DEFAULT_PRODUCTION_LOG_POLICY);
   }).pipe(Effect.timeout(PRODUCTION_LOG_DIAGNOSTIC_WRITE_TIMEOUT_MILLISECONDS), Effect.ignore);
 }
 

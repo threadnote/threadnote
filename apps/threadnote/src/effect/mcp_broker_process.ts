@@ -1,4 +1,4 @@
-import {Cause, Effect, Logger, Queue, Schema} from 'effect';
+import {Cause, Effect, Fiber, Logger, Queue, Schema} from 'effect';
 import {succeedUndefined} from '@threadnote/platform/optional';
 import {activeInstalledRelease} from '../installations.js';
 import {
@@ -8,7 +8,7 @@ import {
   type McpBrokerFailureEvent,
   type McpBrokerUnansweredRequest,
 } from '../mcp/broker.js';
-import {appendMcpBrokerUnansweredRequest} from './production_log.js';
+import {appendMcpBrokerUnansweredRequests} from './production_log.js';
 import {
   makeCodeGraphDiagramResources,
   MCP_DIAGRAM_OWNER_DIRECTORY_ENV,
@@ -33,6 +33,7 @@ import {
 } from '../process/diagnostics.js';
 
 const AUTO_UPDATE_CHECK_INTERVAL_MILLISECONDS = 15 * 60 * 1_000;
+const UNANSWERED_REQUEST_DRAIN_TIMEOUT = '3 seconds';
 
 interface ActiveReleaseRequest {
   readonly kind: 'release';
@@ -48,107 +49,107 @@ interface BrokerResourceRequest {
 }
 
 /** Runtime boundary for the stable MCP broker's stdio and child process. */
-const mcpBrokerProgram = (home: string) =>
-  Effect.gen(function* () {
-    const system = yield* SystemInfo;
-    const diagrams = yield* makeCodeGraphDiagramResources('broker');
-    const agentSession = yield* Effect.sync(() =>
-      takePreparedAgentSessionEnvironment(system.environment(), 'mcp-broker-runtime'),
-    ).pipe(Effect.catchCause(() => succeedUndefined));
-    const brokerFailureEvents = yield* Queue.dropping<McpBrokerFailureEvent>(64);
-    const unansweredRequests = yield* Queue.dropping<McpBrokerUnansweredRequest>(64);
-    yield* Effect.forkScoped(
-      Effect.forever(
-        Queue.take(unansweredRequests).pipe(Effect.flatMap(event => appendMcpBrokerUnansweredRequest(home, event))),
+const mcpBrokerProgram = Effect.fnUntraced(function* (home: string) {
+  const system = yield* SystemInfo;
+  const diagrams = yield* makeCodeGraphDiagramResources('broker');
+  const agentSession = yield* Effect.sync(() =>
+    takePreparedAgentSessionEnvironment(system.environment(), 'mcp-broker-runtime'),
+  ).pipe(Effect.catchCause(() => succeedUndefined));
+  const brokerFailureEvents = yield* Queue.dropping<McpBrokerFailureEvent>(64);
+  const unansweredRequests = yield* Queue.dropping<McpBrokerUnansweredRequest, Cause.Done>(64);
+  // Each pass writes every queued report in one append; the loop ends once the
+  // queue is ended and drained.
+  const unansweredWriter = yield* Effect.forkScoped(
+    Effect.forever(
+      Queue.takeAll(unansweredRequests).pipe(
+        Effect.flatMap(events => appendMcpBrokerUnansweredRequests(home, events).pipe(Effect.ignoreCause)),
       ),
-    );
-    const clientInfoEvents = yield* Queue.dropping<ThreadnoteProcessClientInfo>(1);
-    yield* Effect.forkScoped(
-      Effect.forever(Queue.take(clientInfoEvents).pipe(Effect.flatMap(setThreadnoteProcessClientInfo))),
-    );
-    yield* Effect.forkScoped(
-      Effect.forever(
-        Queue.take(brokerFailureEvents).pipe(Effect.flatMap(emitMcpBrokerFailureEvent), Effect.ignoreCause),
+    ).pipe(Effect.ignore),
+  );
+  const clientInfoEvents = yield* Queue.dropping<ThreadnoteProcessClientInfo>(1);
+  yield* Effect.forkScoped(
+    Effect.forever(Queue.take(clientInfoEvents).pipe(Effect.flatMap(setThreadnoteProcessClientInfo))),
+  );
+  yield* Effect.forkScoped(
+    Effect.forever(Queue.take(brokerFailureEvents).pipe(Effect.flatMap(emitMcpBrokerFailureEvent), Effect.ignoreCause)),
+  );
+  yield* triggerAutoUpdateIfEnabled(agentSession).pipe(Effect.ignore);
+  yield* Effect.forkScoped(
+    Effect.forever(
+      Effect.sleep(AUTO_UPDATE_CHECK_INTERVAL_MILLISECONDS).pipe(
+        Effect.andThen(triggerAutoUpdateIfEnabled(agentSession)),
+        Effect.ignore,
       ),
-    );
-    yield* triggerAutoUpdateIfEnabled(agentSession).pipe(Effect.ignore);
-    yield* Effect.forkScoped(
-      Effect.forever(
-        Effect.sleep(AUTO_UPDATE_CHECK_INTERVAL_MILLISECONDS).pipe(
-          Effect.andThen(triggerAutoUpdateIfEnabled(agentSession)),
-          Effect.ignore,
+    ),
+  );
+  const brokerRequests = yield* Queue.unbounded<ActiveReleaseRequest | BrokerResourceRequest>();
+  yield* Effect.forkScoped(
+    Effect.forever(
+      Queue.take(brokerRequests).pipe(
+        Effect.flatMap(request =>
+          request.kind === 'resource'
+            ? readBrokerCodeGraphDiagramResource(diagrams, request.params).pipe(
+                Effect.matchCauseEffect({
+                  onFailure: () => Effect.sync(() => request.resolve(undefined)),
+                  onSuccess: reply => Effect.sync(() => request.resolve(reply)),
+                }),
+              )
+            : activeInstalledRelease().pipe(
+                Effect.matchCauseEffect({
+                  onFailure: cause =>
+                    Effect.sync(() => request.reject(McpBrokerError.make({message: Cause.pretty(cause)}))),
+                  onSuccess: release => Effect.sync(() => request.resolve(release)),
+                }),
+              ),
         ),
       ),
-    );
-    const brokerRequests = yield* Queue.unbounded<ActiveReleaseRequest | BrokerResourceRequest>();
-    yield* Effect.forkScoped(
-      Effect.forever(
-        Queue.take(brokerRequests).pipe(
-          Effect.flatMap(request =>
-            request.kind === 'resource'
-              ? readBrokerCodeGraphDiagramResource(diagrams, request.params).pipe(
-                  Effect.matchCauseEffect({
-                    onFailure: () => Effect.sync(() => request.resolve(undefined)),
-                    onSuccess: reply => Effect.sync(() => request.resolve(reply)),
-                  }),
-                )
-              : activeInstalledRelease().pipe(
-                  Effect.matchCauseEffect({
-                    onFailure: cause =>
-                      Effect.sync(() => request.reject(McpBrokerError.make({message: Cause.pretty(cause)}))),
-                    onSuccess: release => Effect.sync(() => request.resolve(release)),
-                  }),
-                ),
-          ),
-        ),
+    ),
+  );
+  yield* Effect.tryPromise({
+    try: () =>
+      runMcpBroker({
+        onClientInfo: value => {
+          const info = sanitizeThreadnoteProcessClientInfo(value);
+          if (info) Queue.offerUnsafe(clientInfoEvents, info);
+        },
+        input: Bun.stdin.stream() as AsyncIterable<Uint8Array>,
+        onFailure: event => {
+          Queue.offerUnsafe(brokerFailureEvents, event);
+        },
+        onUnansweredRequest: event => {
+          Queue.offerUnsafe(unansweredRequests, event);
+        },
+        readActiveRelease: () => {
+          const {promise, reject, resolve} = Promise.withResolvers<StandaloneActiveRelease | undefined>();
+          if (!Queue.offerUnsafe(brokerRequests, {kind: 'release', reject, resolve})) {
+            reject(McpBrokerError.make({message: 'Threadnote MCP broker active-release reader is unavailable.'}));
+          }
+          return promise;
+        },
+        readPrivateResource: params => {
+          const {promise, resolve} = Promise.withResolvers<BrokerResourceReply>();
+          if (!Queue.offerUnsafe(brokerRequests, {kind: 'resource', params, resolve})) resolve(undefined);
+          return promise;
+        },
+        spawn: release => spawnMcpRuntime(release, system, agentSession, diagrams.directory),
+        writeOutput: writeBrokerOutput,
+      }),
+    catch: cause =>
+      Schema.is(McpBrokerError)(cause)
+        ? cause
+        : McpBrokerError.make({message: cause instanceof Error ? cause.message : String(cause)}),
+  }).pipe(
+    // A disconnect reports its pending requests just before the broker exits;
+    // end the queue and let the writer finish them before the scope closes.
+    Effect.ensuring(
+      Queue.end(unansweredRequests).pipe(
+        Effect.andThen(Fiber.join(unansweredWriter)),
+        Effect.timeout(UNANSWERED_REQUEST_DRAIN_TIMEOUT),
+        Effect.ignore,
       ),
-    );
-    yield* Effect.tryPromise({
-      try: () =>
-        runMcpBroker({
-          onClientInfo: value => {
-            const info = sanitizeThreadnoteProcessClientInfo(value);
-            if (info) Queue.offerUnsafe(clientInfoEvents, info);
-          },
-          input: Bun.stdin.stream() as AsyncIterable<Uint8Array>,
-          onFailure: event => {
-            Queue.offerUnsafe(brokerFailureEvents, event);
-          },
-          onUnansweredRequest: event => {
-            Queue.offerUnsafe(unansweredRequests, event);
-          },
-          readActiveRelease: () => {
-            const {promise, reject, resolve} = Promise.withResolvers<StandaloneActiveRelease | undefined>();
-            if (!Queue.offerUnsafe(brokerRequests, {kind: 'release', reject, resolve})) {
-              reject(McpBrokerError.make({message: 'Threadnote MCP broker active-release reader is unavailable.'}));
-            }
-            return promise;
-          },
-          readPrivateResource: params => {
-            const {promise, resolve} = Promise.withResolvers<BrokerResourceReply>();
-            if (!Queue.offerUnsafe(brokerRequests, {kind: 'resource', params, resolve})) resolve(undefined);
-            return promise;
-          },
-          spawn: release => spawnMcpRuntime(release, system, agentSession, diagrams.directory),
-          writeOutput: writeBrokerOutput,
-        }),
-      catch: cause =>
-        Schema.is(McpBrokerError)(cause)
-          ? cause
-          : McpBrokerError.make({message: cause instanceof Error ? cause.message : String(cause)}),
-    }).pipe(
-      // A disconnect reports its pending requests just before the broker exits;
-      // write them before the scope interrupts the background writer.
-      Effect.ensuring(
-        Queue.clear(unansweredRequests).pipe(
-          Effect.flatMap(events =>
-            Effect.forEach(events, event => appendMcpBrokerUnansweredRequest(home, event), {discard: true}),
-          ),
-          Effect.ignore,
-        ),
-      ),
-    );
-  });
+    ),
+  );
+});
 
 export const mcpBrokerEffect = (home: string) =>
   withAnonymousTelemetry({component: 'mcp', operation: 'mcp-broker'}, mcpBrokerProgram(home)).pipe(

@@ -22,7 +22,7 @@ import {TestClock} from 'effect/testing';
 import fc from 'fast-check';
 import {describe, expect} from 'vitest';
 import {
-  appendMcpBrokerUnansweredRequest,
+  appendMcpBrokerUnansweredRequests,
   PRODUCTION_LOG_FILE_NAME,
   productionLogSupportExcerpt,
   runProductionLogs,
@@ -602,18 +602,15 @@ describe('MCP broker production diagnostics', () => {
   effectIt.effect('records an unanswered broker request as a closed, decodable entry without unsafe names', () =>
     Effect.gen(function* () {
       const {fs, home, path} = yield* ownedTestHome('mcp-broker-unanswered');
-      yield* appendMcpBrokerUnansweredRequest(home, {
-        elapsedMilliseconds: 30_000.4,
-        method: 'tools/call',
-        reason: 'client-cancelled',
-        tool: 'workflow_task_snapshot',
-      });
-      yield* appendMcpBrokerUnansweredRequest(home, {
-        elapsedMilliseconds: 12,
-        method: 'tools/call',
-        reason: 'client-disconnected',
-        tool: '/Users/private/token',
-      });
+      yield* appendMcpBrokerUnansweredRequests(home, [
+        {
+          elapsedMilliseconds: 30_000.4,
+          method: 'tools/call',
+          reason: 'client-cancelled',
+          tool: 'workflow_task_snapshot',
+        },
+        {elapsedMilliseconds: 12, method: 'tools/call', reason: 'client-disconnected', tool: '/Users/private/token'},
+      ]);
       const lines = EffectArray.map(
         EffectArray.filter(
           Effect2.pipe(yield* fs.readFileString(productionLogPath(path, home)), EffectString.split('\n')),
