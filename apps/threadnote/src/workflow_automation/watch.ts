@@ -938,6 +938,17 @@ const runNativeWatchCommand = Effect.fn('workflowWatch.run')(function* (
         yield* from(() => assertQualifiedBinding(existing?.envelope));
         if (existing && existing.envelope.state.pr !== pr)
           return yield* fail('watch-identity-conflict', 'This watch belongs to another PR.');
+        // A stopped watch of a closed PR starts no new session wake, so its recovery would do nothing.
+        if (
+          request.recoverWakeup &&
+          existing?.envelope.stopRequested &&
+          existing.envelope.state.prState !== 'open' &&
+          isNativeWatchSessionWakeup(existing.envelope.notification?.target)
+        )
+          return yield* fail(
+            'watch-stopped',
+            'A stopped watch cannot wake its session again. Call workflow_task_finish to carry its events into closeout.',
+          );
         let envelope = existing?.envelope ?? {
           ...initialEnvelope(yield* from(() => initializeNativeWatch(request.watchId, pr, now))),
           ...(owner ? {owner} : {}),
