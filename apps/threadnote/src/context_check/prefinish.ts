@@ -217,9 +217,13 @@ const readChangedHunks = Effect.fn('contextPrefinish.hunks')(function* (repoRoot
     : {hunks: new Map<string, readonly LineRange[]>(), complete: false};
 });
 
+/** Kinds whose nested declarations are locals, not separate contracts. */
+const LOCAL_SCOPE_KINDS = new Set(['constant', 'constructor', 'function', 'method', 'variable']);
+
 /**
- * Graph declarations of the changed paths whose span intersects a changed range. A path without ranges, or whose
- * current content differs from the indexed content, contributes every declaration.
+ * Graph declarations of the changed paths whose span intersects a changed range, by path and line. A path without
+ * ranges, or whose current content differs from the indexed content, contributes every declaration. Locals nested in a
+ * selected function or value are left out; class and namespace members stay.
  */
 export function selectChangedSymbols(
   declarations: readonly (readonly CodeGraphQueryNode[])[],
@@ -227,7 +231,7 @@ export function selectChangedSymbols(
   hunks: ChangedHunks,
   currentPaths: ReadonlySet<string>,
 ): readonly CodeGraphQueryNode[] {
-  return EffectArray.flatMap(paths, (path, index) => {
+  const selected = EffectArray.flatMap(paths, (path, index) => {
     const ranges = currentPaths.has(path) ? hunks.get(path) : undefined;
     return EffectArray.filter(
       declarations[index] ?? [],
@@ -237,6 +241,27 @@ export function selectChangedSymbols(
           EffectArray.some(ranges, range => symbol.span.line <= range.end && symbol.span.endLine >= range.start)),
     );
   });
+  const scopes = new Set(
+    EffectArray.flatMap(selected, symbol =>
+      LOCAL_SCOPE_KINDS.has(symbol.kind) ? [`${symbol.path}\0${symbol.qualifiedName}.`] : [],
+    ),
+  );
+  const outer = EffectArray.filter(selected, symbol => {
+    const parts = EffectString.split('.')(symbol.qualifiedName);
+    return (
+      parts.length < 2 ||
+      !EffectArray.some(EffectArray.range(1, parts.length - 1), size =>
+        scopes.has(`${symbol.path}\0${EffectArray.join(EffectArray.take(parts, size), '.')}.`),
+      )
+    );
+  });
+  return EffectArray.sort(
+    outer,
+    Order.mapInput(
+      Order.Tuple([Order.String, Order.Number]),
+      (symbol: CodeGraphQueryNode) => [symbol.path, symbol.span.line] as const,
+    ),
+  );
 }
 
 const JAVASCRIPT_SOURCE = /\.[cm]?[jt]sx?$/u;
