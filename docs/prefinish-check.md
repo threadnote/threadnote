@@ -131,7 +131,8 @@ at most 256 KiB, and the check reads it in full within one second. Any other fil
 the open file.
 
 - `vitest`: the first `vitest.config.*`, else `vite.config.*` (`ts`, `mts`, `cts`, `js`, `mjs` or `cjs`), at the worktree
-  root. A `vitest.workspace.*` or `vitest.projects.*` file makes the patterns unread.
+  root. A `vitest.workspace.*` or `vitest.projects.*` file makes the patterns unread. This repository keeps its root
+  `vitest.config.ts` in the readable shape; the CI long groups live in `tools/ci/vitest-ci.config.ts`.
 - `jest`: the first `jest.config.*` (the same extensions or `json`), else the `jest` key of `package.json`. The check
   reads the top-level `testMatch`; each pattern must start with `**/`, because Jest matches it against absolute paths.
   JSON files are parsed as JSON.

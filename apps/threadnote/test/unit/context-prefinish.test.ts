@@ -1,6 +1,7 @@
 import {Array as EffectArray, Option} from 'effect';
 import * as EffectString from 'effect/String';
 import {describe, expect, it} from 'vitest';
+import {readFileSync} from '@threadnote/testing/node-fs';
 import type {CodeGraphQueryNode} from '@threadnote/graph/types';
 import type {MemoryRecord} from '@threadnote/memory/document';
 import {AGENT_RESPONSE_ESTIMATED_BYTES_PER_TOKEN} from '@threadnote/protocol/agent-response';
@@ -333,6 +334,19 @@ describe('pre-finish proof of a run', () => {
       scope,
     ).files[0];
   const vitestConfig = (text: string): RunnerScope => ({vitest: parseRunnerConfig('vitest', text)});
+
+  it("proves a whole-suite run under this repository's root vitest config", () => {
+    const scope = vitestConfig(readFileSync(new URL('../../../../vitest.config.ts', import.meta.url), 'utf8'));
+    expect(scope.vitest).toMatchObject({source: 'config'});
+    expect(statusOf('apps/threadnote/test/unit/context-prefinish.test.ts', {wholeSuite: true}, scope)).toMatchObject({
+      status: 'run-in-suite',
+      passed: true,
+    });
+    expect(statusOf('apps/threadnote/test/helpers/effect-layer.ts', {wholeSuite: true}, scope)).toMatchObject({
+      status: 'not-run',
+      passed: false,
+    });
+  });
 
   it('passes a whole-suite run only for files that read patterns collect', () => {
     const scope = vitestConfig("export default {test: {include: ['packages/*/test/**/*.test.ts']}};");
