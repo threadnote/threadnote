@@ -9,6 +9,7 @@ import type {CodeGraphSemanticStatus, CodeGraphSnapshot} from '../types.js';
 import {
   CODE_GRAPH_VECTORS_DECLINED_REASON,
   codeGraphEmbeddingDemandDeclined,
+  codeGraphEmbeddingDemandDeclinedByPerson,
   readCodeGraphEmbeddingDemandLane,
 } from './demand.js';
 import {readBackgroundInferenceTurns} from '@threadnote/inference/background/admission';
@@ -118,6 +119,7 @@ export const observeCodeGraphSemanticStatus = Effect.fn('codeGraph.observeSemant
         state: 'not-requested',
         snapshotId: snapshot.id,
         reason: CODE_GRAPH_VECTORS_DECLINED_REASON,
+        ...(codeGraphEmbeddingDemandDeclinedByPerson(observed.lane) ? {declinedBy: 'person' as const} : {}),
       } satisfies CodeGraphSemanticStatus;
     if (!lane || lane.state === 'cancelled')
       return {state: 'not-requested', snapshotId: snapshot.id} satisfies CodeGraphSemanticStatus;

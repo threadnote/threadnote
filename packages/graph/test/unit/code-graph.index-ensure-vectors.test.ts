@@ -14,6 +14,7 @@ import {
   cancelCodeGraphEmbeddingDemandSql,
   claimCodeGraphEmbeddingDemand,
   clearCodeGraphEmbeddingDemandDeclineSql,
+  CODE_GRAPH_VECTORS_DECLINED_BY_PERSON_REASON,
   CODE_GRAPH_VECTORS_DECLINED_REASON,
   codeGraphEmbeddingDemandDeclined,
   declineCodeGraphEmbeddingDemandSql,
@@ -122,6 +123,16 @@ effectIt.layer(declineDependencies)(it => {
       const rebuilt = snapshot('8', 2);
       yield* publish(rebuilt);
       expect(yield* readLane).toMatchObject({state: 'queued', snapshotId: rebuilt.id});
+
+      // A person's refusal is also honored, and clearing removes it.
+      yield* write(sql => declineCodeGraphEmbeddingDemandSql(sql, lane, 'person'));
+      const refused = yield* readLane;
+      expect(refused?.reason).toBe(CODE_GRAPH_VECTORS_DECLINED_BY_PERSON_REASON);
+      expect(codeGraphEmbeddingDemandDeclined(refused)).toBe(true);
+      yield* write(sql => cancelCodeGraphEmbeddingDemandSql(sql, lane));
+      expect((yield* readLane)?.reason).toBe(CODE_GRAPH_VECTORS_DECLINED_BY_PERSON_REASON);
+      yield* write(sql => clearCodeGraphEmbeddingDemandDeclineSql(sql, lane));
+      expect(yield* readLane).toBeUndefined();
 
       // An accepted question requests demand for the active snapshot even over a decline.
       yield* write(sql => declineCodeGraphEmbeddingDemandSql(sql, lane));

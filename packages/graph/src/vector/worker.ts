@@ -632,13 +632,13 @@ export const runCodeGraphEmbeddingWorker = Effect.fn('codeGraph.embeddingWorker'
 
 /**
  * Applies one symbol vector choice to the view's demand lane: `decline` records a skip that promotion and background
- * refresh honor, `clear` removes it, and `request` enqueues demand for the active snapshot and wakes the worker.
+ * refresh honor (`decline-by-person` marks a person's refusal, which an interactive run does not ask again), `clear` removes it, and `request` enqueues demand for the active snapshot and wakes the worker.
  * Returns false when there is no database, store or active view to record it on.
  */
 export const applyCodeGraphVectorChoice = Effect.fn('codeGraph.applyVectorChoice')(function* (input: {
   readonly threadnoteHome: string;
   readonly layout: Pick<CodeGraphLayout, 'checkoutId' | 'databasePath' | 'scopeId' | 'worktreeId'>;
-  readonly choice: 'decline' | 'clear' | 'request';
+  readonly choice: 'decline' | 'decline-by-person' | 'clear' | 'request';
 }) {
   const store = yield* Effect.serviceOption(CodeGraphStore);
   if (Option.isNone(store) || !(yield* (yield* FileSystem.FileSystem).exists(input.layout.databasePath))) return false;
@@ -647,8 +647,13 @@ export const applyCodeGraphVectorChoice = Effect.fn('codeGraph.applyVectorChoice
     ...(input.layout.scopeId === undefined ? {} : {scopeId: input.layout.scopeId}),
   };
   const change =
-    input.choice === 'decline'
-      ? declineCodeGraphEmbeddingDemandSql
+    input.choice === 'decline' || input.choice === 'decline-by-person'
+      ? (sql: SqlClient.SqlClient, laneIdentity: typeof lane) =>
+          declineCodeGraphEmbeddingDemandSql(
+            sql,
+            laneIdentity,
+            input.choice === 'decline-by-person' ? 'person' : 'automatic',
+          )
       : input.choice === 'clear'
         ? clearCodeGraphEmbeddingDemandDeclineSql
         : requestCodeGraphEmbeddingDemandSql;

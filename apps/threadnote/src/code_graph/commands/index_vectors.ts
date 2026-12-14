@@ -192,7 +192,7 @@ export const codeGraphIndexVectorOutcome = Effect.fn('codeGraph.command.indexVec
     indexed.identity.worktreeId,
     indexed.snapshot.scopeId,
   );
-  const choose = (choice: 'decline' | 'request' | 'clear') =>
+  const choose = (choice: 'decline' | 'decline-by-person' | 'request' | 'clear') =>
     applyCodeGraphVectorChoice({threadnoteHome: config.agentContextHome, layout, choice}).pipe(
       Effect.orElseSucceed(() => false),
     );

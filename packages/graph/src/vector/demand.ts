@@ -286,12 +286,23 @@ export const enqueueCodeGraphEmbeddingDemandSql = Effect.fn('codeGraph.enqueueEm
   return next;
 });
 
-/** Lane reason of a person's or a non-interactive run's choice to skip symbol vectors for one view. */
+/** Lane reason of an automatic decline (a non-interactive skip or an unanswered ask) or one of unknown origin. */
 export const CODE_GRAPH_VECTORS_DECLINED_REASON = 'vectors-declined';
+
+/** Lane reason of a person's refusal at the interactive prompt; an interactive run does not ask again. */
+export const CODE_GRAPH_VECTORS_DECLINED_BY_PERSON_REASON = 'vectors-declined-by-person';
 
 /** Whether a lane records declined symbol vectors: promotion then enqueues no embedding demand for its view. */
 export function codeGraphEmbeddingDemandDeclined(lane: CodeGraphEmbeddingDemandLane | undefined): boolean {
-  return lane?.state === 'cancelled' && lane.reason === CODE_GRAPH_VECTORS_DECLINED_REASON;
+  return (
+    lane?.state === 'cancelled' &&
+    (lane.reason === CODE_GRAPH_VECTORS_DECLINED_REASON || lane.reason === CODE_GRAPH_VECTORS_DECLINED_BY_PERSON_REASON)
+  );
+}
+
+/** Whether the recorded decline is a person's refusal at the interactive prompt. */
+export function codeGraphEmbeddingDemandDeclinedByPerson(lane: CodeGraphEmbeddingDemandLane | undefined): boolean {
+  return lane?.state === 'cancelled' && lane.reason === CODE_GRAPH_VECTORS_DECLINED_BY_PERSON_REASON;
 }
 
 const activeTarget = Effect.fn('codeGraph.embeddingDemandActiveTarget')(function* (
@@ -309,12 +320,14 @@ const activeTarget = Effect.fn('codeGraph.embeddingDemandActiveTarget')(function
 
 /**
  * Records declined symbol vectors in the view's existing demand lane (no schema change). The lane stays cancelled
- * with the declined reason, and later promotions keep it so: background refresh enqueues no embedding demand.
+ * with the declined reason of its origin (a person's refusal or an automatic decline), and later promotions keep it
+ * so: background refresh enqueues no embedding demand.
  * Returns false when the view has no active ready snapshot.
  */
 export const declineCodeGraphEmbeddingDemandSql = Effect.fn('codeGraph.declineEmbeddingDemandSql')(function* (
   sql: SqlClient.SqlClient,
   lane: CodeGraphEmbeddingDemandLaneIdentity,
+  origin: 'person' | 'automatic' = 'automatic',
 ) {
   yield* requireDemandSchema(sql, true);
   const target = yield* activeTarget(sql, lane);
@@ -328,7 +341,7 @@ export const declineCodeGraphEmbeddingDemandSql = Effect.fn('codeGraph.declineEm
     state: 'cancelled',
     attempt: 0,
     notBefore: 0,
-    reason: CODE_GRAPH_VECTORS_DECLINED_REASON,
+    reason: origin === 'person' ? CODE_GRAPH_VECTORS_DECLINED_BY_PERSON_REASON : CODE_GRAPH_VECTORS_DECLINED_REASON,
   });
   return true;
 });
@@ -340,8 +353,8 @@ export const clearCodeGraphEmbeddingDemandDeclineSql = Effect.fn('codeGraph.clea
 ) {
   if (!(yield* requireDemandSchema(sql, false))) return false;
   yield* sql.unsafe(
-    `DELETE FROM embedding_demand WHERE worktree_id=? AND scope_id=? AND state='cancelled' AND reason=?`,
-    [lane.worktreeId, scopeOf(lane), CODE_GRAPH_VECTORS_DECLINED_REASON],
+    `DELETE FROM embedding_demand WHERE worktree_id=? AND scope_id=? AND state='cancelled' AND reason IN (?, ?)`,
+    [lane.worktreeId, scopeOf(lane), CODE_GRAPH_VECTORS_DECLINED_REASON, CODE_GRAPH_VECTORS_DECLINED_BY_PERSON_REASON],
   );
   return true;
 });
@@ -502,9 +515,10 @@ export const cancelCodeGraphEmbeddingDemandSql = Effect.fn('codeGraph.cancelEmbe
   if (!(yield* requireDemandSchema(sql, false))) return;
   yield* sql.unsafe(
     // A recorded decline survives removal, so a restored view keeps it.
-    `UPDATE embedding_demand SET state='cancelled', reason=CASE WHEN state='cancelled' AND reason=? THEN reason ELSE 'removed' END, active_json=NULL WHERE worktree_id=? AND scope_id=? AND (? IS NULL OR snapshot_id=?)`,
+    `UPDATE embedding_demand SET state='cancelled', reason=CASE WHEN state='cancelled' AND reason IN (?, ?) THEN reason ELSE 'removed' END, active_json=NULL WHERE worktree_id=? AND scope_id=? AND (? IS NULL OR snapshot_id=?)`,
     [
       CODE_GRAPH_VECTORS_DECLINED_REASON,
+      CODE_GRAPH_VECTORS_DECLINED_BY_PERSON_REASON,
       input.worktreeId,
       scopeOf(input),
       input.snapshotId ?? null,
