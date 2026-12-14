@@ -31,7 +31,7 @@ export interface CodeGraphContentIdentityAccumulator {
  * can never reuse a snapshot that an earlier build of the same request published.
  */
 export const CODE_GRAPH_EXTRACTOR_SET_POLICY =
-  'ignore-policy:3\nresolution-context-policy:semantic-workspace-v1\nfixture-lookup-scope:v1';
+  'ignore-policy:3\nresolution-context-policy:semantic-workspace-v1\nfixture-lookup-scope:v1\npackage-subpath-exports:v1';
 
 export function extractorSetIdentity(
   files: readonly {readonly path: string}[],

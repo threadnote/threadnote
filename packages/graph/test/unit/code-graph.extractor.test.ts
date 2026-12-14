@@ -819,6 +819,7 @@ native(describe)('native code graph extraction', () => {
     expect(targetPath('useCond')).toBe('packages/a/src/cond.ts');
     expect(targetPath('useFeat')).toBe('packages/a/src/features/x.ts');
     expect(targetPath('useOld')).toBe('packages/legacy/lib/old.ts');
+    expect(EffectArray.some(edges, edge => edge.sourceName === 'useHidden' && edge.relation === 'calls')).toBe(true);
     expect(targetPath('useHidden')).toBeUndefined();
   });
 

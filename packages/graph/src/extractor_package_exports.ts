@@ -5,19 +5,19 @@ import * as EffectString from 'effect/String';
 interface PackageExportPattern {
   readonly keyPrefix: string;
   readonly keySuffix: string;
-  readonly targetPrefix: string;
-  readonly targetSuffix: string;
+  /** Null marks an excluded pattern. */
+  readonly target: {readonly prefix: string; readonly suffix: string} | null;
 }
 
 export interface PackageSubpathExports {
-  readonly exact: ReadonlyMap<string, string>;
+  /** Null marks an excluded key. */
+  readonly exact: ReadonlyMap<string, string | null>;
   readonly patterns: readonly PackageExportPattern[];
 }
 
 interface SubpathPackage {
-  readonly hasExports: boolean;
   readonly root: string;
-  readonly subpaths: PackageSubpathExports;
+  readonly subpaths?: PackageSubpathExports;
 }
 
 export function collectExportTargets(value: unknown): readonly string[] {
@@ -41,39 +41,72 @@ export function normalizeContainedSegments(segments: readonly string[]): string 
 
 const starCount = (value: string) => Effect.pipe(value, EffectString.split('*')).length - 1;
 
-/** Single-target `./` subpath exports and `*` patterns; ambiguous conditional targets are skipped. */
-export function packageSubpaths(exportsValue: unknown): PackageSubpathExports {
-  const exact = new Map<string, string>();
-  const patterns: PackageExportPattern[] = [];
+function hasNullBranch(value: unknown): boolean {
+  if (value === null) return true;
+  if (EffectArray.isArray(value)) return EffectArray.some(value, hasNullBranch);
+  return Predicate.isObject(value) && EffectArray.some(EffectRecord.values(value), hasNullBranch);
+}
+
+/**
+ * `./` keys of an exports map with exactly one target; a null target or a conditional with a null branch maps to
+ * null (excluded). Keys with several distinct targets are skipped.
+ */
+export function singleTargetSubpaths(exportsValue: unknown): ReadonlyMap<string, string | null> {
+  const output = new Map<string, string | null>();
   if (
-    Predicate.isObject(exportsValue) &&
-    !EffectArray.isArray(exportsValue) &&
-    EffectArray.some(EffectRecord.keys(exportsValue), key => Effect.pipe(key, EffectString.startsWith('.')))
-  ) {
-    for (const [key, value] of EffectRecord.toEntries(exportsValue)) {
-      if (!Effect.pipe(key, EffectString.startsWith('./'))) continue;
-      const targets = new Set(collectExportTargets(value));
-      if (targets.size !== 1) continue;
-      const rawTarget = [...targets][0];
-      if (!Effect.pipe(rawTarget, EffectString.startsWith('./'))) continue;
-      const keyPath = Effect.pipe(key, EffectString.slice(2));
-      const target = Effect.pipe(rawTarget, EffectString.slice(2));
-      const keyStars = starCount(keyPath);
-      const targetStars = starCount(target);
-      if (keyStars === 0 && targetStars === 0) exact.set(keyPath, target);
-      else if (keyStars === 1 && targetStars === 1) {
+    !Predicate.isObject(exportsValue) ||
+    !EffectArray.some(EffectRecord.keys(exportsValue), key => Effect.pipe(key, EffectString.startsWith('.')))
+  )
+    return output;
+  for (const [key, value] of EffectRecord.toEntries(exportsValue)) {
+    if (!Effect.pipe(key, EffectString.startsWith('./'))) continue;
+    if (hasNullBranch(value)) {
+      output.set(key, null);
+      continue;
+    }
+    const targets = new Set(collectExportTargets(value));
+    if (targets.size === 1) output.set(key, [...targets][0]);
+  }
+  return output;
+}
+
+/** Exact `./` keys and single-`*` patterns from an exports map. */
+export function packageSubpaths(exportsValue: unknown): PackageSubpathExports {
+  const exact = new Map<string, string | null>();
+  const patterns: PackageExportPattern[] = [];
+  for (const [key, rawTarget] of singleTargetSubpaths(exportsValue)) {
+    const keyPath = Effect.pipe(key, EffectString.slice(2));
+    const keyStars = starCount(keyPath);
+    if (rawTarget === null) {
+      if (keyStars === 0) exact.set(keyPath, null);
+      else if (keyStars === 1) {
         const [keyPrefix, keySuffix] = Effect.pipe(keyPath, EffectString.split('*'));
-        const [targetPrefix, targetSuffix] = Effect.pipe(target, EffectString.split('*'));
-        patterns.push({keyPrefix, keySuffix, targetPrefix, targetSuffix});
+        patterns.push({keyPrefix, keySuffix, target: null});
       }
+      continue;
+    }
+    if (!Effect.pipe(rawTarget, EffectString.startsWith('./'))) continue;
+    const target = Effect.pipe(rawTarget, EffectString.slice(2));
+    const targetStars = starCount(target);
+    if (keyStars === 0 && targetStars === 0) exact.set(keyPath, target);
+    else if (keyStars === 1 && targetStars === 1) {
+      const [keyPrefix, keySuffix] = Effect.pipe(keyPath, EffectString.split('*'));
+      const [prefix, suffix] = Effect.pipe(target, EffectString.split('*'));
+      patterns.push({keyPrefix, keySuffix, target: {prefix, suffix}});
     }
   }
   return {exact, patterns};
 }
 
+/** Join a package-relative path onto its root, refusing results that leave the package directory. */
+function containedInPackage(root: string, relative: string): string | undefined {
+  const inside = normalizeContainedSegments([relative]);
+  return inside === undefined ? undefined : normalizeContainedSegments([root, inside]);
+}
+
 /**
- * Resolve `<pkg>/<subpath>` through the exports map: exact key, then the longest-prefix pattern.
- * Packages without `exports` fall back to the package directory layout.
+ * Resolve `<pkg>/<subpath>` through the exports map: exact key, then the best pattern (longest prefix, then longest
+ * key). A null target blocks the key. Packages without `exports` fall back to the package directory layout.
  */
 export function resolvePackageSubpath(
   specifier: string,
@@ -85,9 +118,11 @@ export function resolvePackageSubpath(
   const info = packages.get(EffectArray.join(EffectArray.take(segments, nameLength), '/'));
   if (info === undefined) return undefined;
   const subpath = EffectArray.join(EffectArray.drop(segments, nameLength), '/');
-  if (!info.hasExports) return normalizeContainedSegments([info.root, subpath]);
-  const exact = info.subpaths.exact.get(subpath);
-  if (exact !== undefined) return normalizeContainedSegments([info.root, exact]);
+  if (info.subpaths === undefined) return containedInPackage(info.root, subpath);
+  if (info.subpaths.exact.has(subpath)) {
+    const exact = info.subpaths.exact.get(subpath);
+    return exact === null || exact === undefined ? undefined : containedInPackage(info.root, exact);
+  }
   let best: {readonly pattern: PackageExportPattern; readonly match: string} | undefined;
   for (const pattern of info.subpaths.patterns) {
     if (
@@ -96,7 +131,12 @@ export function resolvePackageSubpath(
       !Effect.pipe(subpath, EffectString.endsWith(pattern.keySuffix))
     )
       continue;
-    if (best === undefined || pattern.keyPrefix.length > best.pattern.keyPrefix.length)
+    const better =
+      best === undefined ||
+      pattern.keyPrefix.length > best.pattern.keyPrefix.length ||
+      (pattern.keyPrefix.length === best.pattern.keyPrefix.length &&
+        pattern.keySuffix.length > best.pattern.keySuffix.length);
+    if (better)
       best = {
         match: Effect.pipe(
           subpath,
@@ -105,9 +145,6 @@ export function resolvePackageSubpath(
         pattern,
       };
   }
-  if (best === undefined) return undefined;
-  return normalizeContainedSegments([
-    info.root,
-    `${best.pattern.targetPrefix}${best.match}${best.pattern.targetSuffix}`,
-  ]);
+  if (best === undefined || best.pattern.target === null) return undefined;
+  return containedInPackage(info.root, `${best.pattern.target.prefix}${best.match}${best.pattern.target.suffix}`);
 }

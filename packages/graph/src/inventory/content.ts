@@ -1,4 +1,5 @@
 import {Array as EffectArray} from 'effect';
+import {singleTargetSubpaths} from '../extractor_package_exports.js';
 import {Option, Predicate} from 'effect';
 import {BUILTIN_LANGUAGE_PACK_REGISTRY, type CodeGraphLanguagePackRegistryShape} from '../languages/registry.js';
 import {CORPUS_EXTRACTION_SOURCE_BYTES_LIMIT} from '../languages/corpus/policy.js';
@@ -337,21 +338,12 @@ function packageEntryForResolution(exportsValue: unknown, mainValue: unknown): s
   return targets.size === 1 ? [...targets][0] : undefined;
 }
 
-/** Keep the entry plus single-target `./` subpath keys so workspace resolution can see them. */
-function compactPackageExports(exportsValue: unknown, entry: string | undefined): Record<string, string> {
-  const output: Record<string, string> = entry === undefined ? {} : {'.': entry};
-  if (
-    Predicate.isObject(exportsValue) &&
-    !EffectArray.isArray(exportsValue) &&
-    EffectArray.some(EffectRecord.keys(exportsValue), key => Effect.pipe(key, EffectString.startsWith('.')))
-  ) {
-    for (const [key, value] of EffectRecord.toEntries(exportsValue)) {
-      if (!Effect.pipe(key, EffectString.startsWith('./'))) continue;
-      const targets = new Set(collectResolutionExportTargets(value));
-      if (targets.size === 1) output[key] = [...targets][0];
-    }
-  }
-  return output;
+/** Keep the entry plus single-target `./` subpath keys (null marks an excluded key) for workspace resolution. */
+function compactPackageExports(exportsValue: unknown, entry: string | undefined): Record<string, string | null> {
+  return {
+    ...(entry === undefined ? {} : {'.': entry}),
+    ...EffectRecord.fromEntries(singleTargetSubpaths(exportsValue)),
+  };
 }
 
 function collectResolutionExportTargets(value: unknown): readonly string[] {

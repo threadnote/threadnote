@@ -95,26 +95,17 @@ interface SymbolIdentityAllocator {
 }
 
 interface PackageInfo {
+  readonly entryPath?: string;
   readonly name: string;
   readonly root: string;
-}
-
-interface PackageCandidate extends PackageInfo {
-  readonly entryPath?: string;
-  readonly hasExports: boolean;
-  readonly subpaths: PackageSubpathExports;
-}
-
-interface ResolvablePackageInfo extends PackageInfo {
-  readonly entryPath?: string;
-  readonly hasExports: boolean;
-  readonly subpaths: PackageSubpathExports;
+  /** Undefined when the manifest has no `exports` field. */
+  readonly subpaths?: PackageSubpathExports;
 }
 
 export interface PackageIndex {
   readonly all: readonly PackageInfo[];
   readonly nameByRoot: ReadonlyMap<string, string>;
-  readonly uniqueByName: ReadonlyMap<string, ResolvablePackageInfo>;
+  readonly uniqueByName: ReadonlyMap<string, PackageInfo>;
 }
 
 interface ResolutionCache {
@@ -1409,7 +1400,7 @@ function resolveModulePath(
 }
 
 export function discoverPackages(files: readonly CodeGraphInventoryFile[]): PackageIndex {
-  const candidates = new Map<string, PackageCandidate[]>();
+  const candidates = new Map<string, PackageInfo[]>();
   for (const file of files) {
     if (!/package\.json$/i.test(file.path)) continue;
     try {
@@ -1424,13 +1415,13 @@ export function discoverPackages(files: readonly CodeGraphInventoryFile[]): Pack
             ? undefined
             : normalizeContainedSegments([root, Effect.pipe(declaredEntry, EffectString.replace(/^\.\//, ''))]);
         const values = candidates.get(parsed.name) ?? [];
-        const base = {
-          hasExports: parsed.exports !== undefined,
-          name: parsed.name,
-          root,
-          subpaths: packageSubpaths(parsed.exports),
-        };
-        values.push(entryPath === undefined ? base : {...base, entryPath});
+        const base = {name: parsed.name, root};
+        const subpaths = parsed.exports === undefined ? undefined : packageSubpaths(parsed.exports);
+        values.push({
+          ...base,
+          ...(entryPath === undefined ? {} : {entryPath}),
+          ...(subpaths === undefined ? {} : {subpaths}),
+        });
         candidates.set(parsed.name, values);
       }
     } catch {
@@ -1445,8 +1436,6 @@ export function discoverPackages(files: readonly CodeGraphInventoryFile[]): Pack
       EffectArray.flatMap([...candidates], ([name, values]) => {
         const value = values[0];
         if (values.length !== 1 || value === undefined) return [];
-        const hasSubpaths = value.subpaths.exact.size > 0 || value.subpaths.patterns.length > 0;
-        if (value.entryPath === undefined && !hasSubpaths && value.hasExports) return [];
         return [[name, value] as const];
       }),
     ),
