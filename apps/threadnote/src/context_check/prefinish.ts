@@ -471,11 +471,21 @@ const shown = (value: string) =>
     : value;
 
 const UNPROVEN_TEXT: Readonly<Record<PrefinishUnproven, string>> = {
-  config: ', the runner config cannot be read, so a pass cannot be proved',
-  collect: ', the runner test patterns do not collect this file, so a pass cannot be proved',
+  config:
+    ', the runner config is not in the readable shape (see docs/prefinish-check.md); report the exit status as unproven',
+  collect: ', the runner patterns do not collect this file; report the exit status as unproven',
   target: ', this target does not prove the file ran; run the file by path to confirm',
-  runner: ', this runner cannot prove a pass; the exit status is shown',
+  runner: ', this runner cannot prove a pass; report the exit status as unproven',
 };
+/** Running a path with a regular-expression character by path cannot prove a jest run, so only a suite run can. */
+const JEST_PATH_TEXT = ', jest reads this path as a regular expression; run the whole suite to confirm';
+
+const unprovenText = (test: PrefinishTestFile) =>
+  test.unproven === undefined
+    ? ''
+    : test.unproven === 'target' && test.runner === 'jest' && JEST_PATTERN_SYNTAX.test(test.path)
+      ? JEST_PATH_TEXT
+      : UNPROVEN_TEXT[test.unproven];
 
 const testLine = (test: PrefinishTestFile) => {
   const reference = test.references === 0 ? 'changed test' : `${test.references} reference(s)`;
@@ -487,7 +497,7 @@ const testLine = (test: PrefinishTestFile) => {
         ? 'not run'
         : `${test.status === 'run' ? 'run' : 'run in a whole-suite run'} (${test.runner}), exit ${test.exitStatus}` +
           (test.beforeLastChange === true ? ', before the last change' : '') +
-          (test.unproven === undefined ? '' : UNPROVEN_TEXT[test.unproven]) +
+          unprovenText(test) +
           (test.passed ? ', passed' : '');
   return `- ${shown(test.path)} (${reference}${changed}): ${run}`;
 };

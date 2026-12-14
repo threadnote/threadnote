@@ -144,7 +144,7 @@ describe('context prefinish over a real Git worktree and graph', () => {
         const inferredSuiteRun = {value: {status: 'run-in-suite', unproven: 'config', passed: false}};
         expect(yield* testB).toMatchObject(inferredSuiteRun);
 
-        // A symbolic link, a workspace file or a bunfig [test] table makes the patterns unread.
+        // A symbolic link, a workspace file or a bunfig that names `test` makes the patterns unread.
         yield* fs.remove(path.join(repo, 'vitest.config.ts'));
         yield* write('real.config.ts', "export default {test: {include: ['tests/test_b.py']}};\n");
         yield* fs.symlink('real.config.ts', path.join(repo, 'vitest.config.ts'));
@@ -155,7 +155,7 @@ describe('context prefinish over a real Git worktree and graph', () => {
         yield* write('vitest.workspace.ts', 'export default [];\n');
         yield* recordTestRun(home, repo, 'session-1', {runner: 'vitest', targets: [], wholeSuite: true, exitStatus: 0});
         expect(yield* testB).toMatchObject(inferredSuiteRun);
-        yield* write('bunfig.toml', '[test]\nroot = "tests"\n');
+        yield* write('bunfig.toml', 'test.root = "tests"\n');
         yield* recordTestRun(home, repo, 'session-1', {
           runner: 'bun-test',
           targets: [],
@@ -177,6 +177,15 @@ describe('context prefinish over a real Git worktree and graph', () => {
         expect(yield* withUserHome(testB)).toMatchObject({value: {runner: 'vitest'}});
         yield* fs.writeFileString(path.join(userHome, 'xdg', '.bunfig.toml'), '[test]\nroot = "tests"\n');
         expect(yield* withUserHome(testB)).toMatchObject({value: {...inferredSuiteRun.value, runner: 'bun-test'}});
+
+        // A FIFO in place of the config is unreadable, and the check does not wait for a writer.
+        if (process.platform !== 'win32') {
+          yield* fs.remove(path.join(repo, 'vitest.workspace.ts'));
+          expect(yield* testB).toMatchObject({value: {runner: 'vitest', passed: true}});
+          yield* fs.remove(path.join(repo, 'vitest.config.ts'));
+          yield* runCommandEffect('mkfifo', [path.join(repo, 'vitest.config.ts')]);
+          expect(yield* testB).toMatchObject(inferredSuiteRun);
+        }
       }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
     120_000,
   );

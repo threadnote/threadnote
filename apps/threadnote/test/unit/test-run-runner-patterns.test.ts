@@ -49,6 +49,8 @@ describe('runner test-file patterns', () => {
       vitest("{test: {testNamePattern: 'x', include: ['**/*.test.ts']}}"),
       vitest("{test: {typecheck: {enabled: true}, include: ['**/*.test.ts']}}"),
       vitest('{test: {include}}'),
+      vitest("{test: {setup: () => 1, include: ['**/*.test.ts']}}"),
+      vitest("{__proto__: {root: 'web'}, test: {include: ['**/*.test.ts']}}"),
     ])
       expect(parseRunnerConfig('vitest', text)).toEqual(INFERRED);
   });
@@ -65,8 +67,11 @@ describe('runner test-file patterns', () => {
     expect(expandConfigGlob(EffectString.repeat(8)('{a}'))).toEqual(['aaaaaaaa']);
     expect(expandConfigGlob(EffectString.repeat(9)('{a}'))).toBeUndefined();
     expect(expandConfigGlob(EffectString.repeat(5)('{a,b,c,d}'))).toBeUndefined();
-    expect(expandConfigGlob(EffectString.repeat(32_000)('{a}'))).toBeUndefined();
+  });
+
+  it('refuses a pattern over the 256-character limit quickly, before it expands any group', () => {
     const started = performance.now();
+    expect(expandConfigGlob(EffectString.repeat(32_000)('{a}'))).toBeUndefined();
     expect(
       expandConfigGlob(
         `{${EffectArray.join(
@@ -75,6 +80,7 @@ describe('runner test-file patterns', () => {
         )}}`,
       ),
     ).toBeUndefined();
+    expect(expandConfigGlob(EffectString.repeat(257)('a'))).toBeUndefined();
     expect(performance.now() - started).toBeLessThan(1_000);
   });
 
@@ -119,6 +125,8 @@ describe('runner test-file patterns', () => {
       "module.exports = {testMatch: ['unit/*.test.js']};",
       "module.exports = {testNamePattern: 'x', testMatch: ['**/*.test.js']};",
       "module.exports = {modulePathIgnorePatterns: ['x'], testMatch: ['**/*.test.js']};",
+      "module.exports = {moduleFileExtensions: ['mjs'], testMatch: ['**/*.test.js']};",
+      "module.exports = {testRunner: 'jest-jasmine2', testMatch: ['**/*.test.js']};",
       "module.exports = {testMatch: ['**/*.test.js']};\nmodule.exports.roots = ['<rootDir>/web'];",
       "module.exports = {other: {testMatch: ['**/*.test.js']}};",
       "import {defineConfig} from 'vitest/config';\nexport default defineConfig({testMatch: ['**/*.test.js']});",

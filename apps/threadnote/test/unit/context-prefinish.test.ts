@@ -14,6 +14,7 @@ import {
   selectChangedSymbols,
   targetIncludes,
   type PrefinishReport,
+  type PrefinishTestFile,
 } from '../../src/context_check/prefinish.js';
 import {parseRunnerConfig, runnerCollects, type RunnerScope} from '../../src/test_runs/runner_patterns.js';
 import type {TestRunner} from '../../src/test_runs/recognizer.js';
@@ -344,13 +345,18 @@ describe('pre-finish proof of a run', () => {
     expect(statusOf('src/__tests__/a.ts', {wholeSuite: true})).toMatchObject({status: 'not-run'});
     expect(statusOf('src/__tests__/a.ts', {runner: 'jest', wholeSuite: true})).toMatchObject({passed: true});
     expect(statusOf('src/a_test.ts', {runner: 'bun-test', wholeSuite: true})).toMatchObject({passed: true});
+    expect(statusOf('src/a.test.mjs', {runner: 'jest', wholeSuite: true})).toMatchObject({status: 'not-run'});
+    expect(statusOf('src/a.test.mjs', {runner: 'jest', targets: ['src/a.test.mjs']})).toMatchObject({
+      unproven: 'collect',
+      passed: false,
+    });
   });
 
   it('shows a run under unread patterns or a package script, but never as passed', () => {
     const unread = statusOf('test/a.test.ts', {wholeSuite: true}, {vitest: {source: 'inferred'}});
     expect(unread).toMatchObject({status: 'run-in-suite', exitStatus: 0, unproven: 'config', passed: false});
     expect(renderPrefinishReport({...emptyReport(), tests: {...emptyReport().tests, files: [unread]}})).toContain(
-      'the runner config cannot be read, so a pass cannot be proved',
+      'the runner config is not in the readable shape (see docs/prefinish-check.md); report the exit status as unproven',
     );
     expect(statusOf('test/a.test.ts', {runner: 'bun-test-script', wholeSuite: true})).toMatchObject({
       status: 'run-in-suite',
@@ -375,6 +381,14 @@ describe('pre-finish proof of a run', () => {
     expect(statusOf('test/a.test.ts', {runner: 'jest', targets: ['test/a.test.ts']})).toMatchObject({passed: true});
     for (const file of ['test/a+b.test.ts', 'test/[id].test.ts', 'test/{id}.test.ts'])
       expect(statusOf(file, {runner: 'jest', targets: [file]})).toMatchObject({unproven: 'target', passed: false});
+    const render = (file: PrefinishTestFile) =>
+      renderPrefinishReport({...emptyReport(), tests: {...emptyReport().tests, files: [file]}});
+    expect(render(statusOf('test/[id].test.ts', {runner: 'jest', targets: ['test/[id].test.ts']}))).toContain(
+      'jest reads this path as a regular expression; run the whole suite to confirm',
+    );
+    expect(render(statusOf('test/a.test.ts', {runner: 'jest', targets: ['test/*.test.ts']}))).toContain(
+      'this target does not prove the file ran; run the file by path to confirm',
+    );
   });
 
   it('shows pytest, go and cargo runs with their exit status, but never as passed', () => {

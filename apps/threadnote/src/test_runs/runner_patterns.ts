@@ -23,15 +23,16 @@ const CONFIG_BYTES_LIMIT = 262_144;
 const GLOB_LIMIT = 256;
 
 const VITEST_TEST = /\.(?:test|spec)\.[cm]?[jt]sx?$/u;
-const JEST_TEST = /(?:\.(?:test|spec)\.[cm]?[jt]sx?|(?:^|\/)__tests__\/[^/]+\.[cm]?[jt]sx?)$/u;
+/** The defaults that every jest version shares; later versions add `.mjs`, `.cjs`, `.mts` and `.cts`. */
+const JEST_TEST = /(?:\.(?:test|spec)\.[jt]sx?|(?:^|\/)__tests__\/[^/]+\.[jt]sx?)$/u;
 const BUN_TEST = /[._](?:test|spec)\.[cm]?[jt]sx?$/u;
 const DEFAULT_EXCLUDED = /(?:^|\/)(?:node_modules|\.git)\//u;
 const PYTEST_MODULE = /(?:^|\/)(?:test_[^/]*|[^/]*_test)\.py$/u;
 
 /**
- * Where a runner's test-file patterns come from: a statically read worktree-root configuration, the runner defaults
- * when there is no configuration, or `isTestSourcePath` when the configuration cannot be read or the real command is
- * unknown. Only `config` and `default` patterns can show that a JavaScript runner collected a file.
+ * Where a runner's test-file patterns come from: a statically read worktree-root configuration, or the runner defaults
+ * when there is no configuration. `inferred` means only that a vitest, jest or bun configuration exists but is
+ * unreadable or refused; a run then matches files by `isTestSourcePath` and never proves a pass.
  */
 export interface RunnerPatterns {
   readonly source: 'config' | 'default' | 'inferred';
@@ -234,11 +235,14 @@ function objectLiteral(tokens: readonly ConfigToken[], start: number): ObjectLit
 const DEFINE_CALLS = new Set(['defineConfig', 'defineProject']);
 const DEFINE_SOURCES = new Set(['vitest/config', 'vite']);
 const IMPORT_CLAUSE = new Set(['{', '}', ',', '*']);
+/** An assignment, arrow function or call could compute or change a value, so none may appear in the exported object. */
+const REFUSED_VALUE_TOKENS = new Set(['=', '(']);
 
 /**
  * The exported object of a config that holds only `import` statements and then one export of an object literal:
  * `export default {…}`, `module.exports = {…}` or, for vitest, `export default defineConfig({…})` (also
- * `defineProject`) imported from `vitest/config` or `vite`. Any other statement or expression makes it undefined.
+ * `defineProject`) imported from `vitest/config` or `vite`. Any other statement or expression makes it undefined, and so
+ * does `=`, `=>`, a call or a `__proto__` key anywhere in the object.
  */
 function exportedObject(runner: 'jest' | 'vitest', tokens: readonly ConfigToken[]): ObjectLiteral | undefined {
   const defines = new Set<string>();
@@ -285,6 +289,10 @@ function exportedObject(runner: 'jest' | 'vitest', tokens: readonly ConfigToken[
   else return undefined;
   const object = objectLiteral(tokens, start);
   if (object === undefined || (call && !isOther(tokens, object.end, ')'))) return undefined;
+  for (let inner = start; inner < object.end; inner += 1) {
+    const token = tokens[inner];
+    if (token !== undefined && (REFUSED_VALUE_TOKENS.has(token.value) || token.value === '__proto__')) return undefined;
+  }
   const end = object.end + (call ? 1 : 0);
   return end + (isOther(tokens, end, ';') ? 1 : 0) === tokens.length ? object : undefined;
 }
@@ -328,7 +336,7 @@ export function expandConfigGlob(pattern: string): readonly string[] | undefined
     const group = EffectString.slice(open + 1, close)(rest);
     if (EffectString.includes('{')(group)) return undefined;
     const alternatives = EffectString.split(',')(group);
-    if (alternatives.length > GLOB_LIMIT || alternatives.length * globs.length > GLOB_LIMIT) return undefined;
+    if (alternatives.length * globs.length > GLOB_LIMIT) return undefined;
     const head = EffectString.slice(0, open)(rest);
     globs = EffectArray.flatMap(globs, glob =>
       EffectArray.map(alternatives, alternative => `${glob}${head}${alternative}`),
@@ -384,6 +392,10 @@ const JEST_UNREADABLE_KEYS = new Set([
   'modulePathIgnorePatterns',
   'preset',
   'testNamePattern',
+  'moduleFileExtensions',
+  'runner',
+  'testRunner',
+  'haste',
 ]);
 
 const hasUnreadableKey = (object: ObjectLiteral, keys: ReadonlySet<string>) =>
@@ -488,6 +500,9 @@ export const readRunnerPatterns = Effect.fn('testRuns.runnerPatterns')(function*
   const read = (file: string) =>
     Effect.scoped(
       Effect.gen(function* () {
+        // Opening a FIFO for reading blocks until a writer appears, so only a regular file is opened.
+        const entry = yield* fs.lstat(file);
+        if (entry.type !== 'File') return Option.none<string>();
         const handle = yield* fs.open(file, {noFollow: true});
         const info = yield* handle.stat;
         const size = Number(info.size);
@@ -548,7 +563,8 @@ export const readRunnerPatterns = Effect.fn('testRuns.runnerPatterns')(function*
     if (bun === DEFAULT && (yield* exists(bunfig)))
       bun = Option.match(yield* read(bunfig), {
         onNone: () => INFERRED,
-        onSome: text => (/^[ \t]*\[test\]/mu.test(text) ? INFERRED : DEFAULT),
+        // TOML sets the test table in many forms (`[test]`, `[ "test" ]`, `test.root = …`), so any word `test` counts.
+        onSome: text => (/\btest\b/u.test(text) ? INFERRED : DEFAULT),
       });
   const patterns: RunnerScope = {vitest, jest, 'bun-test': bun};
   return {patterns, changedAt};

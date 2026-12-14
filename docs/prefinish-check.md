@@ -109,16 +109,24 @@ runners read the configuration in their working directory.
 A run that does not prove that it ran the file still shows `run` or `run-in-suite` with the runner and the exit status.
 The JSON adds `unproven` with the reason, and the text adds a short note:
 
-| `unproven` | Reason                                                                 | Text note                                                                       |
-| ---------- | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| `config`   | A JavaScript runner configuration exists but cannot be read.           | `the runner config cannot be read, so a pass cannot be proved`                  |
-| `collect`  | The runner patterns do not collect the file.                           | `the runner test patterns do not collect this file, so a pass cannot be proved` |
-| `target`   | A glob target, or a `jest` target with a regular-expression character. | `this target does not prove the file ran; run the file by path to confirm`      |
-| `runner`   | `pytest`, `go test`, `cargo test`, `bazel test` or a package script.   | `this runner cannot prove a pass; the exit status is shown`                     |
+| `unproven` | Reason                                                                                              | Next action                                                                        |
+| ---------- | --------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `config`   | A `vitest`, `jest` or `bun test` configuration exists but is not in the readable shape (see below). | Report the exit status as unproven.                                                |
+| `collect`  | The runner patterns do not collect the file.                                                        | Report the exit status as unproven.                                                |
+| `target`   | A glob target, or a `jest` target with a regular-expression character.                              | Run the file by path, or for `jest` a path with such a character, the whole suite. |
+| `runner`   | `pytest`, `go test`, `cargo test`, `bazel test` or a package script.                                | Report the exit status as unproven.                                                |
+
+These cases give `config`:
+
+- The configuration file is not a regular file (a symbolic link or a FIFO), is over 256 KiB, or is not read in one
+  second.
+- A `vitest.workspace.*` or `vitest.projects.*` file exists.
+- A project, `~/.bunfig.toml` or `$XDG_CONFIG_HOME/.bunfig.toml` bunfig contains the word `test`.
+- The configuration is not in the shape below, has a blocked key, or has a pattern over a glob limit.
 
 The check reads the test-file patterns of `vitest`, `jest` and `bun test` without running any configuration. It reads
-a file only when the file opens without following a symbolic link, is a regular file of at most 256 KiB, and is read in
-full within one second. Any other file makes the patterns unread. The last-change time uses the modification time from
+a file only when `lstat` reports a regular file, the file opens without following a symbolic link as a regular file of
+at most 256 KiB, and the check reads it in full within one second. Any other file makes the patterns unread. The last-change time uses the modification time from
 the open file.
 
 - `vitest`: the first `vitest.config.*`, else `vite.config.*` (`ts`, `mts`, `cts`, `js`, `mjs` or `cjs`), at the worktree
@@ -126,15 +134,18 @@ the open file.
 - `jest`: the first `jest.config.*` (the same extensions or `json`), else the `jest` key of `package.json`. The check
   reads the top-level `testMatch`; each pattern must start with `**/`, because Jest matches it against absolute paths.
   JSON files are parsed as JSON.
-- `bun test`: a `bunfig.toml` at the worktree root, `~/.bunfig.toml` or `$XDG_CONFIG_HOME/.bunfig.toml` with a `[test]`
-  table makes the patterns unread.
+- `bun test`: a `bunfig.toml` at the worktree root, `~/.bunfig.toml` or `$XDG_CONFIG_HOME/.bunfig.toml` that contains
+  the word `test` makes the patterns unread. TOML can set the test table in many forms, such as `[test]`, `["test"]`
+  and `test.root = …`.
 
 A JavaScript or TypeScript configuration is readable only in this shape: after comments, the file holds only `import`
 statements and then one export of an object literal, with an optional `;`. The export is `export default {…}`,
 `module.exports = {…}` or, for `vitest`, `export default defineConfig({…})` or `defineProject({…})` imported from
 `vitest/config` or `vite`. Any other statement or expression makes the configuration unreadable, for example an
 assignment, `Object.assign`, a variable or a function. In the object, a key is a name or a string with a value, or a
-shorthand name; a computed key, a spread, a method or a repeated key makes the configuration unreadable.
+shorthand name; a computed key, a spread, a method or a repeated key makes the configuration unreadable. Anywhere in
+the object, `=`, `=>`, a call or a `__proto__` key makes the configuration unreadable, also in a key the check does not
+read.
 
 The check reads the `vitest` patterns only at `test.include` and `test.exclude` of the exported object, and the `jest`
 patterns only at the top-level `testMatch`. Each must be a literal array of string literals. Without `test.exclude`,
@@ -142,8 +153,8 @@ patterns only at the top-level `testMatch`. Each must be a literal array of stri
 
 - `vitest`, at the top level or in `test`: `root`, `dir`, `projects`, `workspace`, `extends`, `plugins`,
   `testNamePattern` and `typecheck`.
-- `jest`: `rootDir`, `roots`, `projects`, `testRegex`, `testPathIgnorePatterns`, `modulePathIgnorePatterns`, `preset`
-  and `testNamePattern`.
+- `jest`: `rootDir`, `roots`, `projects`, `testRegex`, `testPathIgnorePatterns`, `modulePathIgnorePatterns`, `preset`,
+  `testNamePattern`, `moduleFileExtensions`, `runner`, `testRunner` and `haste`.
 
 Supported glob syntax is `*`, `**`, `?`, a leading `./` and `{a,b}` groups that do not nest. These limits apply, and a
 pattern over a limit makes the configuration unreadable:
@@ -152,7 +163,8 @@ pattern over a limit makes the configuration unreadable:
 - The include and exclude globs after brace expansion are at most 256 globs and 16 KiB in total.
 
 Without a configuration file, a runner collects files by its default convention: `.test.` and `.spec.` JavaScript and
-TypeScript files for `vitest`; those and files directly in `__tests__` for `jest`; `*.test.*`, `*_test.*`, `*.spec.*`
+TypeScript files for `vitest`; for `jest`, the defaults that every version shares: `.test.` and `.spec.` files and files
+directly in `__tests__`, with the extensions `js`, `jsx`, `ts` and `tsx` only; `*.test.*`, `*_test.*`, `*.spec.*`
 and `*_spec.*` JavaScript and TypeScript files for `bun test`. The `vitest` default excludes are the union of the
 defaults of `vitest` 3 and later: `node_modules`, `dist`, `cypress`, `.idea`, `.git`, `.cache`, `.output` and `.temp`
 directories, and the configuration files of common tools (`vite.config.*`, `jest.config.*` and others). `jest` and
