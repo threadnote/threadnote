@@ -241,6 +241,14 @@
       }
     },
     {
+      "files": ["tools/bazel/install.mjs"],
+      "rules": {
+        "effecttsgo/prefer-effect-array": "off",
+        "effecttsgo/prefer-effect-record": "off",
+        "effecttsgo/prefer-effect-string": "off"
+      }
+    },
+    {
       "files": [
         "apps/**/*.test.ts",
         "apps/**/*.spec.ts",
