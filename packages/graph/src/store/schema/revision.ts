@@ -15,7 +15,8 @@ export const CODE_GRAPH_SCHEMA_INITIALIZATION_RECEIPT_REVISION = {
   foldForwardPredecessor: 3,
   endpointIndexPredecessor: 4,
   resolutionCandidateIndexPredecessor: 8,
-  current: 9,
+  unresolvedSimpleNameIndexPredecessor: 9,
+  current: 10,
 } as const;
 export const CODE_GRAPH_SCHEMA_INITIALIZATION_CITATION_PREDECESSOR_CONTRACT_REVISION =
   CODE_GRAPH_SCHEMA_INITIALIZATION_RECEIPT_REVISION.citationAliasPredecessor;

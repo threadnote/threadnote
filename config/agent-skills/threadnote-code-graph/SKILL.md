@@ -18,16 +18,14 @@ partial. Examples:
 
 Selectors: `query` -> `query`; `node`/`neighbors` -> `nodeId`; `explain` -> `symbol` or `query`; `path` -> `from` + `to`;
 `impact` normally -> `query`; `contract` -> `symbol`, or `query` with a file path; analysis `community` also needs
-`communityId`. Fix the same payload when validation names a missing key.
+`communityId`. On a missing-key error, fix the same payload.
 
 `query` discovers; `node`/`neighbors` round-trip `cgs_`/`cgr_`; `explain` expands symbols; `path` connects local `cgs_` or
-qualified Workset endpoints; `impact` finds reverse dependencies; `contract` shows call sites with call text and
-structural covering tests; `topology` summarizes Worksets. `analyze_code_graph` supports `stats`, `communities`,
+qualified Workset endpoints; `impact` finds reverse dependencies; `topology` summarizes Worksets. `analyze_code_graph` supports `stats`, `communities`,
 `community`, `groups`, `hubs`, `surprises`, `confidence`, and `full`.
 
-Before you change the signature or behavior of one symbol or file, use `contract` for its direct call sites and
-covering tests; use `impact` for the transitive or changed-file blast radius. `contract` reads only a ready graph;
-prefer `path#symbol`.
+Before changing a symbol or file contract, run `contract` (ready graph; `path#symbol`): call sites with call text and
+structural covering tests. `impact` is transitive.
 
 Before you finish a change, use `check` (optional `base`; default: merge base with the default branch). It lists the
 changed symbols, their call sites and covering tests with the run status that test-run capture recorded in this
@@ -35,14 +33,14 @@ session, and memories cited to the changed files. A test passed only when the ch
 pass. CLI: `threadnote context prefinish`.
 
 Freshness defaults to `current`. `ready` can use stale evidence or refresh. `allow-stale` never indexes.
-A missing graph needs `threadnote graph index` or `analyze_code_graph` with `freshness: "ready"`. Structural queries work when `graph index` returns; embedding runs later.
-Use current evidence for exact path, impact, or citation claims.
+A missing graph needs `threadnote graph index` or `analyze_code_graph` with `freshness: "ready"`. Structural queries need no embedding.
+Use `current` for exact path, impact, or citation claims.
 
 For local `inspect_code_graph`, omit `responseFormat` for schema-aware text-only `agent` output; budgets apply after
-formatting/truncation. Analysis is bounded text. Worksets lack agent projection and default to lossless JSON; request `dual`
+formatting/truncation. Worksets lack agent projection and default to lossless JSON; request `dual`
 for canonical structured content and inspect older schemas (`text`/`dual`).
 
-For Mermaid, set `output: "mermaid"` on a local query.
+Mermaid: `output: "mermaid"` on a local query.
 
 `context_brief.codeRefs` accept repository-relative POSIX paths or lowercase `cgs_<32 hex>` IDs, not `cgr_`. Follow retained
 selectors when truncated; bounded cards cannot prove absence. During indexing verify stale/deferred evidence against source;
@@ -52,15 +50,15 @@ Preserve the Context Brief `project` selector and `projectCoverage`. Project gra
 includes, not repository-wide absence. For `outside-project-graph`, partial coverage, or ambiguity, follow returned actions;
 never guess, silently widen, or force a full rebuild.
 
-For fresher Workset evidence run `threadnote workset prepare <name>`. Skip graph for remote reviews without a checkout
-or binary/visual evidence.
+Refresh Worksets with `threadnote workset prepare <name>`. Skip graph for checkout-less remote reviews or
+binary/visual evidence.
 
 ## Compiler queries
 
 After `threadnote semantic setup`, prefer compiler evidence for TypeScript/JavaScript definitions, references, types,
 implementations, and hierarchies. Call `semantic_readiness` `start` for the file, follow `status` until ready, then
-`semantic_query`; `context` with `task` + `position` returns a bounded brief. `position` is zero-based: subtract 1 from
-each cited one-based location. `semantic_view` (`core`) covers unsaved text. If no profile or not ready, use the graph and say so.
+`semantic_query`; `context` with `task` + `position` returns a bounded brief. `position` is zero-based; cited
+lines are one-based. `semantic_view` (`core`) covers unsaved text. Without a ready profile, use the graph and say so.
 `semantic_change_*` (`core`) previews; apply only after user approval.
 
 <!-- END THREADNOTE USER INSTRUCTIONS -->

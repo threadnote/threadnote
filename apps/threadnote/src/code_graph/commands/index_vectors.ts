@@ -141,7 +141,12 @@ function summaryAfterVectorGate(summary: CodeGraphIndexSummary, gate: SymbolVect
   if (gate.kind === 'declined')
     return {
       ...summary,
-      semantic: {state: 'not-requested', snapshotId: summary.snapshot.id, reason: CODE_GRAPH_VECTORS_DECLINED_REASON},
+      semantic: {
+        state: 'not-requested',
+        snapshotId: summary.snapshot.id,
+        reason: CODE_GRAPH_VECTORS_DECLINED_REASON,
+        ...(gate.declinedBy === undefined ? {} : {declinedBy: gate.declinedBy}),
+      },
     };
   return summary;
 }
@@ -156,6 +161,7 @@ function vectorsAfterGate(vectors: ReturnType<typeof codeGraphIndexVectors>, gat
       policy: vectors.policy,
       state: 'not-requested',
       reason: CODE_GRAPH_VECTORS_DECLINED_REASON,
+      ...(gate.declinedBy === undefined ? {} : {declinedBy: gate.declinedBy}),
       nextAction: SYMBOL_VECTORS_SKIPPED_NEXT_ACTION,
       estimate,
     };
@@ -192,7 +198,7 @@ export const codeGraphIndexVectorOutcome = Effect.fn('codeGraph.command.indexVec
     indexed.identity.worktreeId,
     indexed.snapshot.scopeId,
   );
-  const choose = (choice: 'decline' | 'request' | 'clear') =>
+  const choose = (choice: 'decline' | 'decline-by-person' | 'request' | 'clear') =>
     applyCodeGraphVectorChoice({threadnoteHome: config.agentContextHome, layout, choice}).pipe(
       Effect.orElseSucceed(() => false),
     );

@@ -309,7 +309,7 @@ export function registerCodeGraphTool(
         output: McpInput.literals(['mermaid'], 'Mermaid for a local query. Read parts if supplied.'),
         package: McpInput.string('Exact query package'),
         project: McpInput.string(MCP_CODE_GRAPH_PROJECT_SELECTOR_DESCRIPTION),
-        query: McpInput.string('Query/path/impact target; contract file; neighbors seed when nodeId omitted'),
+        query: McpInput.string('Query/path/impact/contract target; neighbors seed without nodeId'),
         relationTypes: McpInput.literalsOrLiterals(CODE_GRAPH_RELATIONS, 'Neighbors relation filter', {
           maximumItems: CODE_GRAPH_RELATIONS.length,
         }),

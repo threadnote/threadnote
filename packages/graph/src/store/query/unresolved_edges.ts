@@ -3,34 +3,39 @@ import * as SqlClient from 'effect/sql/SqlClient';
 import {type CodeGraphRelation} from '../../types.js';
 import {configureConnection} from '../session.js';
 import {selectBaseSnapshotId} from './core.js';
+import {CODE_GRAPH_UNRESOLVED_SIMPLE_NAME_INDEX} from './indexes.js';
 import {codeGraphUnresolvedEdgesToNamesQueryStatement} from './traversal.js';
 
-/** Names checked in one unresolved-edge scan; a longer list makes the scan bounded. */
-const UNRESOLVED_EDGE_NAME_LIMIT = 64;
-/** Edge rows that one unresolved-edge scan reads from a snapshot and from its base. */
-const UNRESOLVED_EDGE_SCAN_ROW_LIMIT = 300_000;
-
-export const selectUnresolvedEdgeScan = Effect.fn('codeGraph.selectUnresolvedEdgeScan')(function* (
+/**
+ * Whether an unresolved edge of one of the relations names one of the simple names. A read-only connection never runs
+ * the schema initializer, so a database from before receipt revision 10 can lack the index: that gives
+ * `index-pending` instead of a full edge scan.
+ */
+export const selectUnresolvedEdgeToNames = Effect.fn('codeGraph.selectUnresolvedEdgeToNames')(function* (
   snapshotId: string,
   names: readonly string[],
   relations: readonly CodeGraphRelation[],
-  rowLimit = UNRESOLVED_EDGE_SCAN_ROW_LIMIT,
 ) {
-  if (names.length === 0 || relations.length === 0) return {found: false, bounded: false};
-  const uniqueNames = [...new Set(names)];
-  const checkedNames = uniqueNames.slice(0, UNRESOLVED_EDGE_NAME_LIMIT);
-  const effectiveRowLimit = Math.max(1, Math.floor(rowLimit));
+  if (names.length === 0 || relations.length === 0) return 'absent' as const;
   const sql = yield* SqlClient.SqlClient;
   yield* configureConnection(sql);
-  const baseSnapshotId = yield* selectBaseSnapshotId(sql, snapshotId);
-  const statement = codeGraphUnresolvedEdgesToNamesQueryStatement(
-    snapshotId,
-    baseSnapshotId,
-    checkedNames,
-    [...new Set(relations)],
-    effectiveRowLimit,
+  // One read transaction keeps the index check and the INDEXED BY lookup on the same schema.
+  return yield* sql.withTransaction(
+    Effect.gen(function* () {
+      const index = yield* sql<{readonly present: number}>`
+        SELECT 1 AS present FROM sqlite_master
+        WHERE type = 'index' AND name = ${CODE_GRAPH_UNRESOLVED_SIMPLE_NAME_INDEX} LIMIT 1
+      `;
+      if (index.length === 0) return 'index-pending' as const;
+      const baseSnapshotId = yield* selectBaseSnapshotId(sql, snapshotId);
+      const statement = codeGraphUnresolvedEdgesToNamesQueryStatement(
+        snapshotId,
+        baseSnapshotId,
+        [...new Set(names)],
+        [...new Set(relations)],
+      );
+      const rows = yield* sql.unsafe<Record<'found', number>>(statement.text, statement.parameters);
+      return rows[0]?.found === 1 ? ('found' as const) : ('absent' as const);
+    }),
   );
-  const rows = yield* sql.unsafe<Record<'bounded' | 'found', number>>(statement.text, statement.parameters);
-  const found = rows[0]?.found === 1;
-  return {found, bounded: !found && (uniqueNames.length > checkedNames.length || rows[0]?.bounded === 1)};
 });

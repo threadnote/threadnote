@@ -7,6 +7,7 @@ import {CODE_GRAPH_FULL_REPOSITORY_SCOPE_KEY} from '../index_scope.js';
 import type {CodeGraphLayout} from '../layout.js';
 import type {CodeGraphSemanticStatus, CodeGraphSnapshot} from '../types.js';
 import {
+  CODE_GRAPH_VECTORS_DECLINED_BY_PERSON_REASON,
   CODE_GRAPH_VECTORS_DECLINED_REASON,
   codeGraphEmbeddingDemandDeclined,
   readCodeGraphEmbeddingDemandLane,
@@ -118,6 +119,9 @@ export const observeCodeGraphSemanticStatus = Effect.fn('codeGraph.observeSemant
         state: 'not-requested',
         snapshotId: snapshot.id,
         reason: CODE_GRAPH_VECTORS_DECLINED_REASON,
+        ...(observed.lane?.reason === CODE_GRAPH_VECTORS_DECLINED_BY_PERSON_REASON
+          ? {declinedBy: 'person' as const}
+          : {}),
       } satisfies CodeGraphSemanticStatus;
     if (!lane || lane.state === 'cancelled')
       return {state: 'not-requested', snapshotId: snapshot.id} satisfies CodeGraphSemanticStatus;
