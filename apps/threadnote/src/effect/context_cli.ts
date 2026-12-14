@@ -17,11 +17,11 @@ import {runContextHealthRepairApply, runContextHealthRepairPreview} from '../mem
 import {runContextMaintainCommand} from '../memory/context/maintenance.js';
 import {runMaintenanceMetadataApply, runMaintenanceMetadataPreview} from '../memory/maintenance/metadata_commands.js';
 import {runContextCheck} from '../context_check/commands.js';
-import {Array as EffectArray, Effect, Option} from 'effect';
+import {Effect, Option} from 'effect';
 import * as EffectString from 'effect/String';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {SystemInfo} from '@threadnote/platform/system';
-import {readPrefinishCheck, type PrefinishRead} from '../context_check/prefinish.js';
+import {prefinishSessionId, readPrefinishCheck, type PrefinishRead} from '../context_check/prefinish.js';
 import {CodeGraphCommandError} from '../code_graph/commands/error.js';
 import {boolean, optionalPath, optionalString} from './cli/flags.js';
 import {writeFinalCliOutput} from './cli/output.js';
@@ -80,11 +80,7 @@ const runPrefinishCommand = Effect.fn('contextPrefinish.command')(function* (
 ) {
   const system = yield* SystemInfo;
   const trimmed = (value: string | undefined) => (value === undefined ? '' : EffectString.trim(value));
-  const environment = system.environment();
-  const sessionId = EffectArray.findFirst(
-    [options.session, environment.CLAUDE_CODE_SESSION_ID, environment.CURSOR_CONVERSATION_ID],
-    (value): value is string => trimmed(value) !== '',
-  );
+  const sessionId = prefinishSessionId(options.session, system.environment());
   const read: PrefinishRead = yield* readPrefinishCheck(config, {
     cwd: trimmed(options.cwd) || system.currentDirectory(),
     output: options.json ? 'json' : 'text',

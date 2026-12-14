@@ -132,10 +132,32 @@ describe('context prefinish over a real Git worktree and graph', () => {
         expect(suite.get('tests/test_a.py')).toMatchObject({status: 'run', passed: false});
         yield* write('vitest.config.ts', "export default {test: {dir: 'tests', include: ['tests/test_b.py']}};\n");
         yield* recordTestRun(home, repo, 'session-1', {runner: 'vitest', targets: [], wholeSuite: true, exitStatus: 0});
-        const unreadable = report(yield* readPrefinishCheck(config, {cwd: repo, sessionId: 'session-1'}));
-        expect(EffectArray.findFirst(unreadable.tests.files, file => file.path === 'tests/test_b.py')).toMatchObject({
-          value: {status: 'run-in-suite', patterns: 'inferred', passed: false},
+        const testB = Effect.gen(function* () {
+          const read = report(yield* readPrefinishCheck(config, {cwd: repo, sessionId: 'session-1'}));
+          return EffectArray.findFirst(read.tests.files, file => file.path === 'tests/test_b.py');
         });
+        const inferredSuiteRun = {value: {status: 'run-in-suite', patterns: 'inferred', passed: false}};
+        expect(yield* testB).toMatchObject(inferredSuiteRun);
+
+        // A symbolic link, a workspace file or a bunfig [test] table makes the patterns unread.
+        yield* fs.remove(path.join(repo, 'vitest.config.ts'));
+        yield* write('real.config.ts', "export default {test: {include: ['tests/test_b.py']}};\n");
+        yield* fs.symlink('real.config.ts', path.join(repo, 'vitest.config.ts'));
+        yield* recordTestRun(home, repo, 'session-1', {runner: 'vitest', targets: [], wholeSuite: true, exitStatus: 0});
+        expect(yield* testB).toMatchObject(inferredSuiteRun);
+        yield* fs.remove(path.join(repo, 'vitest.config.ts'));
+        yield* write('vitest.config.ts', "export default {test: {include: ['tests/test_b.py']}};\n");
+        yield* write('vitest.workspace.ts', 'export default [];\n');
+        yield* recordTestRun(home, repo, 'session-1', {runner: 'vitest', targets: [], wholeSuite: true, exitStatus: 0});
+        expect(yield* testB).toMatchObject(inferredSuiteRun);
+        yield* write('bunfig.toml', '[test]\nroot = "tests"\n');
+        yield* recordTestRun(home, repo, 'session-1', {
+          runner: 'bun-test',
+          targets: [],
+          wholeSuite: true,
+          exitStatus: 0,
+        });
+        expect(yield* testB).toMatchObject({value: {...inferredSuiteRun.value, runner: 'bun-test'}});
       }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
     120_000,
   );

@@ -57,11 +57,9 @@ describe('test-run recognizer', () => {
   });
 
   it('normalizes targets to repo-relative POSIX paths and drops paths outside the worktree', () => {
-    expect(recognize('vitest run test/a.test.ts', '/repo/apps/threadnote')).toEqual(
-      run('vitest', ['apps/threadnote/test/a.test.ts']),
-    );
-    expect(recognize('bunx vitest run ./test/../test/a.test.ts', '/repo/apps/threadnote')).toEqual(
-      run('vitest', ['apps/threadnote/test/a.test.ts']),
+    expect(recognize('pytest tests/test_a.py', '/repo/apps/py')).toEqual(run('pytest', ['apps/py/tests/test_a.py']));
+    expect(recognize('pytest ./tests/../tests/test_a.py', '/repo/apps/py')).toEqual(
+      run('pytest', ['apps/py/tests/test_a.py']),
     );
     expect(recognize('vitest run /repo/test/a.test.ts /elsewhere/b.test.ts')).toEqual(
       run('vitest', ['test/a.test.ts']),
@@ -137,14 +135,21 @@ describe('test-run recognizer', () => {
   });
 
   it.each([
-    ['bunx vitest run', '/repo/apps/web', run('vitest', ['apps/web'], false)],
+    ['bunx vitest run', '/repo/apps/web', undefined],
+    ['vitest run test/a.test.ts', '/repo/apps/web', undefined],
+    ['vitest run ../..', '/repo/apps/web', undefined],
+    ['jest', '/repo/apps/web', undefined],
+    ['bun test', '/repo/apps/web', undefined],
+    ['pytest', '/repo/apps/py', run('pytest', ['apps/py'], false)],
+    ['pytest -o python_files=*.py tests/a.py', '/repo', undefined],
+    ['pytest --override-ini=python_files=*.py tests/a.py', '/repo', undefined],
     ['export CI=1 && bunx vitest run', '/repo', run('vitest')],
     ['vitest run --root apps/web', '/repo', run('vitest', [], false)],
     ['vitest run -c vitest.e2e.config.ts', '/repo', run('vitest', [], false)],
     ['vitest run --config vitest.e2e.config.ts apps/threadnote/test/e2e', '/repo', undefined],
-    ['vitest run -c vitest.e2e.config.ts', '/repo/apps/threadnote', undefined],
     ['jest --rootDir web src/a.test.ts', '/repo', undefined],
     ['npm test -- --watch=false', '/repo/apps/web', undefined],
+    ['npm test', '/repo/apps/web', run('npm-test-script', ['apps/web'], false)],
     ['go test -C sub', '/repo', undefined],
     ['jest --rootDir web', '/repo', run('jest', [], false)],
     ['cargo test --manifest-path crates/a/Cargo.toml --workspace', '/repo', run('cargo-test', [], false)],

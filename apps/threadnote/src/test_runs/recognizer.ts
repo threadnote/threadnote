@@ -127,6 +127,8 @@ function isStorableTarget(kind: RecognizedInvocation['targetKind'], target: stri
 function shapeRun(invocation: RecognizedInvocation, cwd: string, root: string): RecognizedTestRun | undefined {
   const directory = repoRelative(cwd, root);
   if (directory === undefined) return undefined;
+  // These runners read the configuration in their working directory, which the record does not keep.
+  if (directory !== '' && JAVASCRIPT_RUNNERS.has(invocation.runner)) return undefined;
   const targets: string[] = [];
   let whole = false;
   for (const word of invocation.words) {
@@ -152,6 +154,7 @@ function shapeRun(invocation: RecognizedInvocation, cwd: string, root: string): 
 }
 
 const WHOLE_WORKTREE = '\u0000whole-worktree';
+const JAVASCRIPT_RUNNERS: ReadonlySet<TestRunner> = new Set(['vitest', 'jest', 'bun-test']);
 
 function normalizeTarget(
   kind: RecognizedInvocation['targetKind'],
@@ -432,6 +435,7 @@ const PYTEST_FLAGS: FlagGrammar = {
     '-o',
     '-n',
     '-W',
+    '--override-ini',
     '--rootdir',
     '--maxfail',
     '--junitxml',
@@ -479,7 +483,7 @@ const PYTEST_FLAGS: FlagGrammar = {
     '--co',
     '--collect-only',
   ],
-  scopes: ['-c', '--rootdir', '--confcutdir', '--pyargs'],
+  scopes: ['-c', '-o', '--override-ini', '--rootdir', '--confcutdir', '--pyargs'],
 };
 const GO_TEST_FLAGS: FlagGrammar = {
   valued: [

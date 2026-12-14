@@ -19,6 +19,13 @@ import {readActiveProjectMemoryRecords} from '../memory/maintenance/records.js';
 import {resolveWorktreeRoot} from '../semantic/worktree_root.js';
 import {listTestRuns, testRunCaptureVerifies, testRunSessionActive, type TestRunCapture} from '../test_runs/store.js';
 import type {TestRunner} from '../test_runs/recognizer.js';
+import {
+  globMatches,
+  readRunnerPatterns,
+  runnerCollects,
+  runnerPatterns,
+  type RunnerScope,
+} from '../test_runs/runner_patterns.js';
 import {resolveWorkspaceRepoName} from '../utils.js';
 import {changedRepositoryPaths, selectAffectedMemories} from './commands.js';
 
@@ -37,10 +44,6 @@ const MEMORY_LIMIT = 5;
 const GRAPH_PATH_LIMIT = 256;
 const FILE_DECLARATION_LIMIT = 500;
 const MAXIMUM_TARGET_LENGTH = 1_024;
-const CONFIG_BYTES_LIMIT = 262_144;
-const GLOB_EXPANSION_LIMIT = 64;
-/** Directories checked for a runner configuration of their own below the worktree root. */
-const NESTED_CONFIG_DIRECTORY_LIMIT = 64;
 const GIT_OUTPUT_BYTES = 8 * 1_048_576;
 const GIT_TIMEOUT_MILLISECONDS = 30_000;
 
@@ -284,442 +287,18 @@ export function selectChangedSymbols(
   );
 }
 
-const VITEST_TEST = /\.(?:test|spec)\.[cm]?[jt]sx?$/u;
-const JEST_TEST = /(?:\.(?:test|spec)\.[cm]?[jt]sx?|(?:^|\/)__tests__\/[^/]+\.[cm]?[jt]sx?)$/u;
-const BUN_TEST = /[._](?:test|spec)\.[cm]?[jt]sx?$/u;
-const DEFAULT_EXCLUDED = /(?:^|\/)(?:node_modules|\.git)\//u;
-const PYTEST_MODULE = /(?:^|\/)(?:test_[^/]*|[^/]*_test)\.py$/u;
-
-/**
- * Where a runner's test-file patterns come from: a statically read worktree-root configuration, the runner defaults
- * when there is no configuration, or `isTestSourcePath` when the configuration cannot be read or the real command is
- * unknown. Only `config` and `default` patterns can show that a run collected a file.
- */
-export interface RunnerPatterns {
-  readonly source: 'config' | 'default' | 'inferred';
-  /** Expanded include and exclude globs of a read configuration. */
-  readonly include?: readonly string[];
-  readonly exclude?: readonly string[];
-}
-
-export interface PrefinishRunnerScope {
-  /** Patterns read for `vitest`, `jest` and `bun test`; other runners use their fixed convention or none. */
-  readonly patterns: Partial<Readonly<Record<TestRunner, RunnerPatterns>>>;
-  /** Targets in or below a directory with a runner configuration of its own, or that were not checked. */
-  readonly nestedTargets: ReadonlySet<string>;
-}
-
-/** The scope of a worktree without runner configuration files. */
-export const DEFAULT_RUNNER_SCOPE: PrefinishRunnerScope = {patterns: {}, nestedTargets: new Set()};
-
-const INFERRED: RunnerPatterns = {source: 'inferred'};
-const CONVENTION_RUNNERS: ReadonlySet<TestRunner> = new Set([
-  'vitest',
-  'jest',
-  'bun-test',
-  'pytest',
-  'go-test',
-  'cargo-test',
-]);
-const VITEST_DEFAULT_EXCLUDE = ['**/node_modules/**', '**/.git/**'];
-const JEST_DEFAULT_EXCLUDE = ['**/node_modules/**'];
-
-const runnerPatterns = (scope: PrefinishRunnerScope, runner: TestRunner): RunnerPatterns =>
-  scope.patterns[runner] ?? (CONVENTION_RUNNERS.has(runner) ? {source: 'default'} : INFERRED);
-
-/**
- * Whether the runner collects the file as a test when it runs a directory, a glob or the whole suite: by the read
- * configuration patterns, else the runner's default convention, else `isTestSourcePath`. Helpers and fixtures under a
- * test directory are not collected by a convention.
- */
-export function runnerCollects(
-  runner: TestRunner,
-  file: string,
-  scope: PrefinishRunnerScope = DEFAULT_RUNNER_SCOPE,
-): boolean {
-  const patterns = runnerPatterns(scope, runner);
-  if (patterns.source === 'inferred') return isTestSourcePath(file);
-  if (patterns.include !== undefined)
-    return (
-      EffectArray.some(patterns.include, glob => globMatches(glob, file)) &&
-      !EffectArray.some(patterns.exclude ?? [], glob => globMatches(glob, file))
-    );
-  switch (runner) {
-    case 'vitest':
-      return VITEST_TEST.test(file) && !DEFAULT_EXCLUDED.test(file);
-    case 'jest':
-      return JEST_TEST.test(file) && !DEFAULT_EXCLUDED.test(file);
-    case 'bun-test':
-      return BUN_TEST.test(file) && !DEFAULT_EXCLUDED.test(file);
-    case 'pytest':
-      return PYTEST_MODULE.test(file);
-    case 'go-test':
-      return EffectString.endsWith('_test.go')(file);
-    case 'cargo-test':
-      return EffectString.endsWith('.rs')(file) && isTestSourcePath(file);
-    default:
-      return isTestSourcePath(file);
-  }
-}
-
-const characterAt = (text: string, index: number) => Option.getOrElse(EffectString.charAt(index)(text), () => '');
-
-type GlobToken = 'any' | 'any-directories' | 'one' | 'segment' | {readonly literal: string};
-
-/**
- * Match a glob in linear time per token: `**` matches anything, `**\/` any leading directories, `*` within one path
- * segment and `?` one character other than `/`. A backtracking regular expression would let a stored target with many
- * wildcards block the process.
- */
-export function globMatches(pattern: string, path: string): boolean {
-  const tokens: GlobToken[] = [];
-  for (let index = 0; index < pattern.length; index += 1) {
-    const character = characterAt(pattern, index);
-    if (character === '*' && characterAt(pattern, index + 1) === '*') {
-      const directories = characterAt(pattern, index + 2) === '/';
-      tokens.push(directories ? 'any-directories' : 'any');
-      index += directories ? 2 : 1;
-    } else if (character === '*') tokens.push('segment');
-    else if (character === '?') tokens.push('one');
-    else tokens.push({literal: character});
-  }
-  let reach = EffectArray.makeBy(path.length + 1, index => index === 0);
-  for (const token of tokens) {
-    const next = EffectArray.makeBy(path.length + 1, () => false);
-    let earlier = false;
-    for (let index = 0; index <= path.length; index += 1) {
-      const previous = characterAt(path, index - 1);
-      if (token === 'any') next[index] = earlier || reach[index] === true;
-      else if (token === 'any-directories')
-        next[index] = reach[index] === true || (earlier && index > 0 && previous === '/');
-      else if (token === 'segment')
-        next[index] = reach[index] === true || (index > 0 && next[index - 1] === true && previous !== '/');
-      else if (token === 'one') next[index] = index > 0 && reach[index - 1] === true && previous !== '/';
-      else next[index] = index > 0 && reach[index - 1] === true && previous === token.literal;
-      earlier = earlier || reach[index] === true;
-    }
-    reach = next;
-  }
-  return reach[path.length] === true;
-}
-
 const directoryOf = (file: string) =>
   Option.match(EffectString.lastIndexOf('/')(file), {
     onNone: () => '.',
     onSome: index => EffectString.slice(0, index)(file),
   });
 
-type ConfigToken =
-  | {readonly kind: 'string'; readonly value: string}
-  | {readonly kind: 'word'; readonly value: string}
-  | {readonly kind: 'other'; readonly value: string};
-
-/** Every alternative is a bounded loop without nesting, so one pass over the text is linear. */
-const CONFIG_TOKEN = /\s+|\/\/[^\n]*|\/\*[\s\S]*?\*\/|"[^"\\\n]*"|'[^'\\\n]*'|`[^`\\$]*`|[\w$]+|\.\.\.|\S/uy;
-/** A lone character that starts a regular expression, an escaped or unterminated string, or a template substitution. */
-const REFUSED_CONFIG_CHARACTERS = new Set(['/', '"', "'", '`', '\\']);
-
-/** Tokens of JavaScript or JSON configuration text without comments, or undefined for text this scanner refuses. */
-function configTokens(text: string): readonly ConfigToken[] | undefined {
-  const tokens: ConfigToken[] = [];
-  CONFIG_TOKEN.lastIndex = 0;
-  while (CONFIG_TOKEN.lastIndex < text.length) {
-    const match = CONFIG_TOKEN.exec(text);
-    if (match === null) return undefined;
-    const value = match[0];
-    const first = characterAt(value, 0);
-    if (/\s/u.test(first) || EffectString.startsWith('//')(value) || EffectString.startsWith('/*')(value)) continue;
-    if (value.length > 1 && (first === '"' || first === "'"))
-      tokens.push({kind: 'string', value: EffectString.slice(1, -1)(value)});
-    else if (/^[\w$]/u.test(value)) tokens.push({kind: 'word', value});
-    else if (REFUSED_CONFIG_CHARACTERS.has(value)) return undefined;
-    else tokens.push({kind: 'other', value});
-  }
-  return tokens;
-}
-
-interface ConfigKey {
-  readonly name: string;
-  /** The key of the enclosing object, or '' for an object without one. */
-  readonly parent: string;
-  readonly within: readonly string[];
-  /** Index of the first value token, or -1 for a shorthand property. */
-  readonly value: number;
-}
-
-const OPEN_ARRAY = '\u0000[';
-const OPEN_CALL = '\u0000(';
-const CLOSING = new Map([
-  ['}', undefined],
-  [']', OPEN_ARRAY],
-  [')', OPEN_CALL],
-]);
-
-/** Object keys with their enclosing object keys, or undefined when brackets do not balance. */
-function configKeys(tokens: readonly ConfigToken[]): readonly ConfigKey[] | undefined {
-  const stack: string[] = [];
-  const keys: ConfigKey[] = [];
-  const otherAt = (index: number) => {
-    const token = tokens[index];
-    return token?.kind === 'other' ? token.value : undefined;
-  };
-  for (let index = 0; index < tokens.length; index += 1) {
-    const token = tokens[index];
-    if (token === undefined) break;
-    if (token.kind === 'other') {
-      if (token.value === '{') {
-        const name = tokens[index - 2];
-        stack.push(otherAt(index - 1) === ':' && name !== undefined && name.kind !== 'other' ? name.value : '');
-      } else if (token.value === '[') stack.push(OPEN_ARRAY);
-      else if (token.value === '(') stack.push(OPEN_CALL);
-      else if (CLOSING.has(token.value)) {
-        const open = stack.pop();
-        const expected = CLOSING.get(token.value);
-        if (
-          open === undefined ||
-          (expected === undefined ? open === OPEN_ARRAY || open === OPEN_CALL : open !== expected)
-        )
-          return undefined;
-      }
-      continue;
-    }
-    const parent = stack[stack.length - 1];
-    if (parent === undefined || parent === OPEN_ARRAY || parent === OPEN_CALL) continue;
-    const within = EffectArray.filter(stack, key => key !== OPEN_ARRAY && key !== OPEN_CALL);
-    const next = otherAt(index + 1);
-    const previous = otherAt(index - 1);
-    if (next === ':') keys.push({name: token.value, parent, within, value: index + 2});
-    else if (token.kind === 'word' && (previous === '{' || previous === ',') && (next === ',' || next === '}'))
-      keys.push({name: token.value, parent, within, value: -1});
-  }
-  return stack.length === 0 ? keys : undefined;
-}
-
-/** A literal array of string literals that ends its property, or undefined for any other value. */
-function stringArray(tokens: readonly ConfigToken[], start: number): readonly string[] | undefined {
-  const isOther = (index: number, value: string) => {
-    const token = tokens[index];
-    return token?.kind === 'other' && token.value === value;
-  };
-  if (!isOther(start, '[')) return undefined;
-  const values: string[] = [];
-  let index = start + 1;
-  for (;;) {
-    if (isOther(index, ']')) return isOther(index + 1, ',') || isOther(index + 1, '}') ? values : undefined;
-    const token = tokens[index];
-    if (token?.kind !== 'string') return undefined;
-    values.push(token.value);
-    if (isOther(index + 1, ',')) index += 2;
-    else if (isOther(index + 1, ']')) index += 1;
-    else return undefined;
-  }
-}
-
-const UNSUPPORTED_GLOB = /[!()[\]+@<>\\]/u;
-
-/**
- * The globs of a configuration pattern with a leading `./` removed and each `{a,b}` group expanded, or undefined for
- * syntax that the linear matcher does not support.
- */
-export function expandConfigGlob(pattern: string): readonly string[] | undefined {
-  const relative = EffectString.startsWith('./')(pattern) ? EffectString.slice(2)(pattern) : pattern;
-  if (relative === '' || EffectString.startsWith('/')(relative) || UNSUPPORTED_GLOB.test(relative)) return undefined;
-  const indexOf = (text: string, search: string) => Option.getOrElse(EffectString.indexOf(search)(text), () => -1);
-  const expand = (text: string): readonly string[] | undefined => {
-    const open = indexOf(text, '{');
-    const close = indexOf(text, '}');
-    if (open < 0) return close < 0 ? [text] : undefined;
-    if (close < open) return undefined;
-    const group = EffectString.slice(open + 1, close)(text);
-    if (EffectString.includes('{')(group)) return undefined;
-    const rest = expand(EffectString.slice(close + 1)(text));
-    if (rest === undefined) return undefined;
-    const head = EffectString.slice(0, open)(text);
-    const expanded = EffectArray.flatMap(EffectString.split(',')(group), alternative =>
-      EffectArray.map(rest, tail => `${head}${alternative}${tail}`),
-    );
-    return expanded.length > GLOB_EXPANSION_LIMIT ? undefined : expanded;
-  };
-  return expand(relative);
-}
-
-const expandConfigGlobs = (patterns: readonly string[]): readonly string[] | undefined => {
-  const globs: string[] = [];
-  for (const pattern of patterns) {
-    const expanded = expandConfigGlob(pattern);
-    if (expanded === undefined) return undefined;
-    globs.push(...expanded);
-  }
-  return globs;
-};
-
-const VITEST_UNREADABLE_KEYS = new Set(['projects', 'workspace', 'root', 'dir', 'extends']);
-const JEST_UNREADABLE_KEYS = new Set(['testRegex', 'roots', 'rootDir', 'projects', 'testPathIgnorePatterns', 'preset']);
-
-/**
- * Read the test-file patterns of a vitest config, a jest config or the `jest` key of `package.json` without running
- * it. The pattern key (`include` in the vitest `test` object, `testMatch` for jest) must appear exactly once as an array
- * of string literals; for vitest an `exclude` beside it must be absent or the same shape. A spread, `mergeConfig`, a
- * key that moves the root or adds projects, or any other value shape makes the config inferred.
- */
-export function parseRunnerConfig(runner: 'jest' | 'vitest', text: string, packageJson = false): RunnerPatterns {
-  const tokens = configTokens(text);
-  const allKeys = tokens === undefined ? undefined : configKeys(tokens);
-  if (tokens === undefined || allKeys === undefined) return INFERRED;
-  if (
-    EffectArray.some(tokens, token => token.value === '...' || (token.kind === 'word' && token.value === 'mergeConfig'))
-  )
-    return INFERRED;
-  let keys = allKeys;
-  if (packageJson) {
-    const jest = EffectArray.filter(allKeys, key => key.name === 'jest' && key.within.length === 1);
-    if (jest.length === 0) return {source: 'default'};
-    const opening = tokens[jest[0]?.value ?? -1];
-    if (jest.length > 1 || opening?.kind !== 'other' || opening.value !== '{') return INFERRED;
-    keys = EffectArray.filter(allKeys, key => EffectArray.contains(key.within, 'jest'));
-  }
-  const unreadable = runner === 'vitest' ? VITEST_UNREADABLE_KEYS : JEST_UNREADABLE_KEYS;
-  if (EffectArray.some(keys, key => unreadable.has(key.name))) return INFERRED;
-  const parent = runner === 'vitest' ? 'test' : packageJson ? 'jest' : '';
-  const entries = (name: string) =>
-    EffectArray.filter(keys, key => key.name === name && (key.parent === parent || key.value < 0));
-  const literal = (name: string) => {
-    const found = entries(name);
-    return found.length === 1 && found[0] !== undefined && found[0].value >= 0
-      ? stringArray(tokens, found[0].value)
-      : undefined;
-  };
-  const includeLiteral = literal(runner === 'vitest' ? 'include' : 'testMatch');
-  const include = includeLiteral === undefined ? undefined : expandConfigGlobs(includeLiteral);
-  if (include === undefined) return INFERRED;
-  // Jest matches testMatch against absolute paths, so only a pattern that starts with `**/` is root-independent.
-  if (runner === 'jest')
-    return EffectArray.every(include, glob => EffectString.startsWith('**/')(glob))
-      ? {source: 'config', include, exclude: JEST_DEFAULT_EXCLUDE}
-      : INFERRED;
-  if (entries('exclude').length === 0) return {source: 'config', include, exclude: VITEST_DEFAULT_EXCLUDE};
-  const excludeLiteral = literal('exclude');
-  const exclude = excludeLiteral === undefined ? undefined : expandConfigGlobs(excludeLiteral);
-  return exclude === undefined ? INFERRED : {source: 'config', include, exclude};
-}
-
-const CONFIG_EXTENSIONS = ['ts', 'mts', 'cts', 'js', 'mjs', 'cjs'];
-const RUNNER_CONFIG_NAME =
-  /^(?:(?:vitest|vite|jest)\.config\.|vitest\.(?:workspace|projects)\.)|^(?:package\.json|bunfig\.toml)$/u;
-
-/** The runner patterns read from the configuration files at the worktree root. */
-const readRunnerPatterns = Effect.fn('contextPrefinish.runnerPatterns')(function* (repoRoot: string) {
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const exists = (name: string) => fs.exists(path.join(repoRoot, name)).pipe(Effect.orElseSucceed(() => false));
-  const firstExisting = (names: readonly string[]) => Effect.findFirst(names, name => exists(name));
-  const read = (name: string) =>
-    fs.stat(path.join(repoRoot, name)).pipe(
-      Effect.flatMap(info =>
-        Number(info.size) > CONFIG_BYTES_LIMIT
-          ? Effect.succeed(Option.none<string>())
-          : fs.readFileString(path.join(repoRoot, name)).pipe(Effect.asSome),
-      ),
-      Effect.orElseSucceed(() => Option.none<string>()),
-    );
-  const named = (stems: readonly string[], extensions: readonly string[]) =>
-    EffectArray.flatMap(stems, stem => EffectArray.map(extensions, extension => `${stem}.${extension}`));
-
-  const workspace = yield* firstExisting(
-    named(['vitest.workspace', 'vitest.projects'], [...CONFIG_EXTENSIONS, 'json']),
-  );
-  const vitestConfig = yield* firstExisting(named(['vitest.config', 'vite.config'], CONFIG_EXTENSIONS));
-  const vitest: RunnerPatterns = Option.isSome(workspace)
-    ? INFERRED
-    : Option.isNone(vitestConfig)
-      ? {source: 'default'}
-      : Option.match(yield* read(vitestConfig.value), {
-          onNone: () => INFERRED,
-          onSome: text => parseRunnerConfig('vitest', text),
-        });
-
-  const jestConfig = yield* firstExisting(named(['jest.config'], [...CONFIG_EXTENSIONS, 'json']));
-  const jestText = Option.isSome(jestConfig)
-    ? yield* read(jestConfig.value)
-    : (yield* exists('package.json'))
-      ? yield* read('package.json')
-      : Option.some('{}');
-  const jest = Option.match(jestText, {
-    onNone: () => INFERRED,
-    onSome: text => parseRunnerConfig('jest', text, Option.isNone(jestConfig)),
-  });
-
-  const bunfig = (yield* exists('bunfig.toml')) ? yield* read('bunfig.toml') : Option.some('');
-  const bun: RunnerPatterns = Option.match(bunfig, {
-    onNone: () => INFERRED,
-    onSome: text => (/^\s*\[test\]/mu.test(text) ? INFERRED : {source: 'default'}),
-  });
-  return {vitest, jest, 'bun-test': bun} satisfies PrefinishRunnerScope['patterns'];
-});
-
-const PATH_FILTER_RUNNERS: ReadonlySet<TestRunner> = new Set(['vitest', 'jest', 'bun-test']);
-
-/**
- * The literal directory of a stored target: the target itself, or the directories of a glob before its first
- * wildcard. A no-argument run from a subdirectory stores that directory, and its runner reads that directory's config.
- */
-const targetDirectory = (target: string) => {
-  if (!hasGlob(target)) return target;
-  const segments = EffectString.split('/')(target);
-  const literal = EffectArray.takeWhile(segments, segment => !hasGlob(segment));
-  return literal.length === 0 ? '.' : EffectArray.join(literal, '/');
-};
-
-/**
- * Targets of matched vitest, jest and `bun test` captures that are in or below a directory with a runner
- * configuration of its own. Past the directory limit, a target counts as nested.
- */
-const readNestedTargets = Effect.fn('contextPrefinish.nestedTargets')(function* (
-  repoRoot: string,
-  captures: readonly TestRunCapture[],
-) {
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const targets = new Set(
-    EffectArray.flatMap(captures, capture =>
-      capture.session === 'matched' && PATH_FILTER_RUNNERS.has(capture.record.runner) ? capture.record.targets : [],
-    ),
-  );
-  const holdsConfig = new Map<string, boolean>();
-  const nested = new Set<string>();
-  for (const target of targets) {
-    for (let directory = targetDirectory(target); directory !== '.' && directory !== '';) {
-      let holds = holdsConfig.get(directory);
-      if (holds === undefined) {
-        holds =
-          holdsConfig.size >= NESTED_CONFIG_DIRECTORY_LIMIT ||
-          EffectArray.some(
-            yield* fs.readDirectory(path.join(repoRoot, directory)).pipe(Effect.orElseSucceed(() => [])),
-            name => RUNNER_CONFIG_NAME.test(name),
-          );
-        holdsConfig.set(directory, holds);
-      }
-      if (holds) {
-        nested.add(target);
-        break;
-      }
-      directory = directoryOf(directory);
-    }
-  }
-  return nested;
-});
-
 /**
  * Whether a recorded target runs the whole file. An exact path matches. A directory at a path-segment boundary and a
  * glob match only files the runner collects as tests. Go package targets match their `_test.go` files. A pytest node id
  * runs part of a file and a Bazel label names no file, so neither matches.
  */
-export function targetIncludes(
-  runner: TestRunner,
-  target: string,
-  file: string,
-  scope: PrefinishRunnerScope = DEFAULT_RUNNER_SCOPE,
-): boolean {
+export function targetIncludes(runner: TestRunner, target: string, file: string, scope: RunnerScope = {}): boolean {
   if (target.length === 0 || target.length > MAXIMUM_TARGET_LENGTH || runner === 'bazel-test') return false;
   if (EffectString.includes('::')(target)) return false;
   if (target === file) return true;
@@ -734,16 +313,33 @@ export function targetIncludes(
   return EffectString.startsWith(`${target}/`)(file);
 }
 
+const JEST_PATTERN_SYNTAX = /[[\]()+?*{}|^$\\]/u;
+
 /**
- * Whether a matched target, or a whole-suite run without one, proves which files ran: the file itself, or read runner
- * patterns. A directory or glob of a path-filter runner also needs no nested configuration, and for vitest, which
- * reads only the configuration in its working directory, the default convention as well.
+ * Whether a matched target, or a whole-suite run without one, proves that the run collected the file. `pytest`
+ * collects a file named by path. A JavaScript runner filters even a named file through its patterns, so it proves the
+ * run only with read patterns that collect the file, and never for a glob or for a jest target that is a regular
+ * expression. Go, cargo, Bazel and package scripts collect by build and workspace rules the check does not read.
  */
-function matchProves(runner: TestRunner, target: string | undefined, file: string, scope: PrefinishRunnerScope) {
-  if (target === file) return true;
-  if (runnerPatterns(scope, runner).source === 'inferred') return false;
-  if (target === undefined || !PATH_FILTER_RUNNERS.has(runner)) return true;
-  return !scope.nestedTargets.has(target) && (runner !== 'vitest' || runnerCollects('vitest', file));
+function matchProves(
+  runner: TestRunner,
+  target: string | undefined,
+  file: string,
+  collects: boolean,
+  scope: RunnerScope,
+) {
+  switch (runner) {
+    case 'pytest':
+      return target === file;
+    case 'vitest':
+    case 'jest':
+    case 'bun-test':
+      if (target !== undefined && (hasGlob(target) || (runner === 'jest' && JEST_PATTERN_SYNTAX.test(target))))
+        return false;
+      return runnerPatterns(scope, runner).source !== 'inferred' && collects;
+    default:
+      return false;
+  }
 }
 
 /**
@@ -756,20 +352,33 @@ export function prefinishTestStatus(
   captures: readonly TestRunCapture[],
   state: PrefinishCaptureState,
   lastChangeAt: number | undefined,
-  scope: PrefinishRunnerScope = DEFAULT_RUNNER_SCOPE,
+  scope: RunnerScope = {},
 ): Omit<PrefinishTestFile, 'changed' | 'path' | 'references'> {
   if (state !== 'active') return {status: 'unknown', passed: false};
+  const collected = new Map<TestRunner, boolean>();
+  const collects = (runner: TestRunner) => {
+    const known = collected.get(runner);
+    if (known !== undefined) return known;
+    const result = runnerCollects(runner, file, scope);
+    collected.set(runner, result);
+    return result;
+  };
   for (let index = captures.length - 1; index >= 0; index -= 1) {
     const capture = captures[index];
     if (capture === undefined || capture.session !== 'matched') continue;
     const {record} = capture;
-    const matched = record.wholeSuite
-      ? runnerCollects(record.runner, file, scope)
+    const matched: readonly (string | undefined)[] = record.wholeSuite
+      ? collects(record.runner)
         ? [undefined]
         : []
-      : EffectArray.filter(record.targets, target => targetIncludes(record.runner, target, file, scope));
+      : EffectArray.filter(
+          record.targets,
+          target => target === file || (collects(record.runner) && targetIncludes(record.runner, target, file, scope)),
+        );
     if (matched.length === 0) continue;
-    const proves = EffectArray.some(matched, target => matchProves(record.runner, target, file, scope));
+    const proves = EffectArray.some(matched, target =>
+      matchProves(record.runner, target, file, collects(record.runner), scope),
+    );
     const beforeLastChange = lastChangeAt !== undefined && !(Date.parse(record.observedAt) >= lastChangeAt);
     return {
       status: record.wholeSuite ? 'run-in-suite' : 'run',
@@ -795,7 +404,7 @@ export function prefinishTestFiles(
   state: PrefinishCaptureState,
   lastChangeAt: number | undefined,
   existingPaths: ReadonlySet<string> = new Set(changedPaths),
-  scope: PrefinishRunnerScope = DEFAULT_RUNNER_SCOPE,
+  scope: RunnerScope = {},
 ): PrefinishReport['tests'] {
   const references = new Map<string, number>();
   for (const entry of evidence.tests.entries) references.set(entry.path, (references.get(entry.path) ?? 0) + 1);
@@ -809,6 +418,16 @@ export function prefinishTestFiles(
   }));
   return {total: paths.length, omitted: paths.length - files.length, label: 'structural', files};
 }
+
+/** The host session id for the CLI: `--session`, else `CLAUDE_CODE_SESSION_ID`, else `CURSOR_CONVERSATION_ID`. */
+export const prefinishSessionId = (
+  session: string | undefined,
+  environment: Readonly<Record<string, string | undefined>>,
+): Option.Option<string> =>
+  EffectArray.findFirst(
+    [session, environment.CLAUDE_CODE_SESSION_ID, environment.CURSOR_CONVERSATION_ID],
+    (value): value is string => value !== undefined && EffectString.trim(value) !== '',
+  );
 
 /** Active memories that cite a changed file of this repository, in URI order. */
 export function prefinishCitedMemories(
@@ -829,8 +448,29 @@ export function prefinishCitedMemories(
   return {total: entries.length, omitted: 0, entries};
 }
 
-/** Repository text with a control character, which could forge a report line, is shown as a JSON string. */
-const shown = (value: string) => (/\p{Cc}/u.test(value) ? JSON.stringify(value) : value);
+const UNSAFE_TEXT = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
+
+/**
+ * Repository text with a control, format or line-separator character, which could forge or hide a report line, is
+ * shown as a JSON string with each such character as a `\u` escape.
+ */
+const shown = (value: string) =>
+  UNSAFE_TEXT.test(value)
+    ? EffectArray.join(
+        EffectArray.map(EffectArray.fromIterable(JSON.stringify(value)), character =>
+          UNSAFE_TEXT.test(character)
+            ? EffectArray.join(
+                EffectArray.map(EffectString.split('')(character), unit => {
+                  const code = Option.getOrElse(EffectString.charCodeAt(0)(unit), () => 0);
+                  return `\\u${EffectString.padStart(4, '0')(code.toString(16))}`;
+                }),
+                '',
+              )
+            : character,
+        ),
+        '',
+      )
+    : value;
 
 const testLine = (test: PrefinishTestFile) => {
   const reference = test.references === 0 ? 'changed test' : `${test.references} reference(s)`;
@@ -842,7 +482,9 @@ const testLine = (test: PrefinishTestFile) => {
         ? 'not run'
         : `${test.status === 'run' ? 'run' : 'run in a whole-suite run'} (${test.runner}), exit ${test.exitStatus}` +
           (test.beforeLastChange === true ? ', before the last change' : '') +
-          (test.patterns === 'inferred' ? ', runner test patterns not read' : '') +
+          (test.patterns === 'inferred'
+            ? ', runner test patterns not read, so not passed; run this test file by path to confirm'
+            : '') +
           (test.passed ? ', passed' : '');
   return `- ${shown(test.path)} (${reference}${changed}): ${run}`;
 };
@@ -853,13 +495,15 @@ const RUN_THE_TESTS =
 const CAPTURE_TEXT: Readonly<Record<PrefinishCaptureState, string>> = {
   active: 'Run status: test-run capture is active for this session; "not run" means no captured run.',
   inactive: `Run status: unknown. This session has no test-run capture. ${RUN_THE_TESTS} Install capture with \`threadnote install-hooks <claude|cursor> --apply\`.`,
-  'no-session': `Run status: unknown. The host gave no session id (Codex captures nothing). ${RUN_THE_TESTS}`,
+  'no-session':
+    'Run status: unknown. The host gave no session id (Codex captures nothing). ' +
+    `${RUN_THE_TESTS} In a Cursor or Grok Build agent shell, the CLI reads \`CURSOR_CONVERSATION_ID\`.`,
 };
 
 export function renderPrefinishReport(report: PrefinishReport): string {
   const omitted = (count: number) => (count > 0 ? `, ${count} omitted` : '');
   const lines = [
-    `Pre-finish check against ${report.base.ref} @ ${EffectString.slice(0, 12)(report.base.commit)}` +
+    `Pre-finish check against ${shown(report.base.ref)} @ ${EffectString.slice(0, 12)(report.base.commit)}` +
       `${report.base.mergeBase ? ' (merge base with HEAD)' : ''}: ${report.changedPaths.total} changed file(s)` +
       `${omitted(report.changedPaths.omitted)}.`,
     ...EffectArray.map(report.changedPaths.paths, path => `- ${shown(path)}`),
@@ -1163,21 +807,21 @@ export const readPrefinishCheck = Effect.fn('contextPrefinish.read')(function* (
     sessionId === '' ? undefined : sessionId,
   ).pipe(Effect.orElseSucceed(() => []));
   const lastChange = yield* lastChangeTime(identity.repoRoot, paths);
-  const scope: PrefinishRunnerScope =
-    captureState === 'active'
-      ? {
-          patterns: yield* readRunnerPatterns(identity.repoRoot),
-          nestedTargets: yield* readNestedTargets(identity.repoRoot, captures),
-        }
-      : DEFAULT_RUNNER_SCOPE;
+  // A changed runner configuration can change which files a run collects, so it counts as a change.
+  const runners =
+    captureState === 'active' ? yield* readRunnerPatterns(identity.repoRoot) : {patterns: {}, changedAt: undefined};
+  const lastChangeAt =
+    runners.changedAt === undefined || (lastChange.latest !== undefined && lastChange.latest >= runners.changedAt)
+      ? lastChange.latest
+      : runners.changedAt;
   const tests = prefinishTestFiles(
     evidence,
     paths,
     captures,
     captureState,
-    lastChange.latest,
+    lastChangeAt,
     lastChange.existing,
-    scope,
+    runners.patterns,
   );
   if (evidence.tests.omitted > 0)
     warnings.push(`${evidence.tests.omitted} more test reference(s) were not read; their files may be missing above.`);

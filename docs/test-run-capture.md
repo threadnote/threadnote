@@ -172,7 +172,9 @@ package target and is not whole-suite. From a subdirectory without targets, the 
 target and is not whole-suite; `go test` without packages names the current package. `bazel test` without a target
 produces no record. A run with an extra script argument or a scope-changing flag produces no record when it has a
 target, including the subdirectory target of a run without targets, because the scope can change which files the
-target collects.
+target collects. For `pytest`, `-o` and `--override-ini` count as scope-changing flags. A `vitest`, `jest` or
+`bun test` run that does not start at the worktree root produces no record, because these runners read the
+configuration in their working directory and the record does not keep it.
 
 ## Store
 

@@ -59,16 +59,18 @@ run comes from this session, exited 0, finished after the last change to a chang
 the file (see below). A run that finished before that change shows `before the last change` and is not `passed`. The
 check never reports `passed` for `unknown`.
 
-The last change is the latest modification time of the changed files. A deleted or renamed file counts with the
-modification time of its nearest existing directory. Two changes are not seen:
+The last change is the latest modification time of the changed files and, when capture is active, of the runner
+configuration files that the check read. A deleted or renamed file counts with the modification time of its nearest
+existing directory. A symbolic link counts with the later of its own time and its target's time. Two changes are not
+seen:
 
 - A capture records when the run finished, not when it started, so an edit made while the run was in progress counts
   as covered.
 - A file that was reverted to the base content leaves the diff and adds no time.
 
 The session is the host session id. MCP reads `CLAUDE_CODE_SESSION_ID`, which Claude Code gives to the MCP server
-process. The CLI uses `--session`, else `CLAUDE_CODE_SESSION_ID`, else `CURSOR_CONVERSATION_ID`. Capture is active for a session only when the
-capture store holds an unexpired boundary marker for that session and worktree. Runs stored without a session never
+process. The CLI uses `--session`, else `CLAUDE_CODE_SESSION_ID`, else `CURSOR_CONVERSATION_ID`, and skips blank values.
+Capture is active for a session only when the capture store holds an unexpired boundary marker for that session and worktree. Runs stored without a session never
 count; the output gives their number.
 
 Codex captures nothing, so its run status is `unknown`. Cursor and Grok Build agents store runs under the
@@ -87,32 +89,51 @@ A target matches a test file as follows:
 - A pytest node id (`file::test`) runs part of a file and does not match. A Bazel label names no file and does not
   match.
 
+A matching run proves that it collected the file, and so can be `passed`, only in these cases:
+
+| Runner                        | Proves a run                                                                                         |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `vitest`, `jest`, `bun test`  | A whole-suite run, a directory target or a named file, when read patterns collect the file.          |
+| `pytest`                      | A target that is the file. A directory or whole-suite run depends on configuration it does not read. |
+| `go test`, `cargo test`       | Never. Build tags, `testdata`, nested modules and workspace members decide what runs.                |
+| `bazel test`, package scripts | Never. The real command is unknown.                                                                  |
+
+A JavaScript runner filters even a named file through its patterns, so a named file needs read patterns too. A glob
+target never proves a JavaScript run, and neither does a `jest` target with a regular-expression character (`[`, `]`,
+`(`, `)`, `+`, `?`, `*`, `{`, `}`, `|`, `^`, `$` or `\`), because Jest reads a target as a regular expression. Test-run
+capture records a `vitest`, `jest` or `bun test` run only when it starts at the worktree root, because these runners
+read the configuration in their working directory.
+
+A run that does not prove collection still shows `run` or `run-in-suite` with the runner and the exit status. The text
+adds `runner test patterns not read, so not passed; run this test file by path to confirm`, and the JSON adds
+`patterns: "inferred"`.
+
 The check reads the test-file patterns of `vitest`, `jest` and `bun test` from the worktree root without running any
-configuration:
+configuration. It reads a file only when it is a regular file of at most 256 KiB; a symbolic link or any other file
+type makes the patterns unread.
 
 - `vitest`: the first `vitest.config.*`, else `vite.config.*` (`ts`, `mts`, `cts`, `js`, `mjs` or `cjs`). The check reads
-  `test.include` and an optional `test.exclude`.
+  `test.include` and an optional `test.exclude`. A `vitest.workspace.*` or `vitest.projects.*` file makes the patterns
+  unread.
 - `jest`: the first `jest.config.*` (the same extensions or `json`), else the `jest` key of `package.json`. The check
-  reads `testMatch`; each pattern must start with `**/`, because Jest matches it against absolute paths.
-- `bun test`: a `bunfig.toml` with a `[test]` table makes the patterns unreadable.
+  reads `testMatch`; each pattern must start with `**/`, because Jest matches it against absolute paths. JSON files are
+  parsed as JSON.
+- `bun test`: a `bunfig.toml` with a `[test]` table makes the patterns unread.
 
-A configuration is readable only when the pattern key appears once as an array of string literals. Supported glob
-syntax is `*`, `**`, `?`, a leading `./` and one level of `{a,b}`. Any other value or glob syntax, a spread, a
-`mergeConfig` call, a `vitest.workspace` file, or a key that moves the root or adds projects (`root`, `dir`,
-`projects`, `workspace`; for Jest `rootDir`, `roots`, `projects`, `testRegex`, `testPathIgnorePatterns`, `preset`)
-makes it unreadable.
+A JavaScript configuration is readable only when the pattern key appears once, only as a key, with an array of string
+literals. Supported glob syntax is `*`, `**`, `?`, a leading `./` and one level of `{a,b}`, with at most 256 include
+and exclude globs after expansion. These make a configuration unreadable: any other value or glob syntax, a spread, a
+`mergeConfig` call, a variable with the pattern key's name, or a key that moves the root, adds projects or filters
+tests. For `vitest` these keys are `root`, `dir`, `projects`, `workspace`, `extends`, `testNamePattern` and `typecheck`;
+for Jest they are `rootDir`, `roots`, `projects`, `testRegex`, `testPathIgnorePatterns`, `preset` and
+`testNamePattern`.
 
 Without a configuration file, a runner collects files by its default convention: `.test.` and `.spec.` JavaScript and
 TypeScript files for `vitest`; those and files directly in `__tests__` for `jest`; `*.test.*`, `*_test.*`, `*.spec.*`
-and `*_spec.*` JavaScript and TypeScript files for `bun test`; `test_*.py` and `*_test.py` for `pytest`; `*_test.go` for
-`go test`; Rust test sources for `cargo test`. Files under `node_modules` are not collected. Helpers and fixtures in a
-test directory are not collected.
-
-An unreadable configuration, a package-manager `test` script and `bazel test` fall back to any test source. A run that
-matches a file only by that fallback shows `run` or `run-in-suite` with `runner test patterns not read`, and is never
-`passed`. A directory or glob target of `vitest`, `jest` or `bun test` is also not `passed` when that directory, or one
-between it and the root, holds its own runner configuration or `package.json`. For `vitest`, such a target must also
-match the default convention, because a run from a subdirectory reads only that directory's configuration.
+and `*_spec.*` JavaScript and TypeScript files for `bun test`. Files under `node_modules` are not collected. To show a
+run, `pytest` uses `test_*.py` and `*_test.py`, `go test` uses `*_test.go`, `cargo test` uses Rust test sources, and an
+unread configuration, `bazel test` and package scripts use any test source. Helpers and fixtures in a test directory
+are not collected.
 
 ## Cited memories
 
