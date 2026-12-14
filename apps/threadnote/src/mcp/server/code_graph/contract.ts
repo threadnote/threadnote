@@ -1,4 +1,5 @@
 import {Array as EffectArray, Effect, Option, Path} from 'effect';
+import type {CallToolResult} from '@modelcontextprotocol/sdk/types.js';
 import * as EffectString from 'effect/String';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import type {RepositoryIdentity} from '@threadnote/graph/types';
@@ -30,12 +31,13 @@ export function codeGraphContractMcpResult(
     readonly unsupported: readonly string[];
   },
 ) {
-  if (input.unsupported.length > 0)
-    return Effect.succeed(
-      argumentError(
-        `inspect_code_graph operation=contract uses callerCwd, symbol or query, project, budgetTokens and responseFormat; omit ${EffectArray.join(input.unsupported, ', ')}.`,
-      ),
-    );
+  const checked = localReadArguments(
+    'contract',
+    'callerCwd, symbol or query, project, budgetTokens and responseFormat',
+    input,
+  );
+  if ('error' in checked) return Effect.succeed(checked.error);
+  const {output, project} = checked;
   const symbol = trimmed(input.symbol);
   const query = trimmed(input.query);
   if (symbol === '' && query === '')
@@ -44,22 +46,10 @@ export function codeGraphContractMcpResult(
     );
   if (symbol !== '' && query !== '')
     return Effect.succeed(argumentError('inspect_code_graph operation=contract uses symbol or query, not both.'));
-  if (
-    input.budgetTokens !== undefined &&
-    (input.budgetTokens < MCP_CODE_GRAPH_MINIMUM_ESTIMATED_TOKENS ||
-      input.budgetTokens > CODE_GRAPH_CONTRACT_MAXIMUM_TOKENS)
-  )
-    return Effect.succeed(
-      argumentError(
-        `Local inspect_code_graph budgetTokens must be an integer from ${MCP_CODE_GRAPH_MINIMUM_ESTIMATED_TOKENS} to ${CODE_GRAPH_CONTRACT_MAXIMUM_TOKENS}.`,
-      ),
-    );
-  const output = input.responseFormat === 'text' ? 'json' : input.responseFormat === 'dual' ? 'text-and-json' : 'text';
   return Effect.gen(function* () {
     const path = yield* Path.Path;
     if (!path.isAbsolute(input.callerCwd))
       return argumentError('inspect_code_graph callerCwd must be an absolute workspace path.');
-    const project = trimmed(input.project) || undefined;
     const read = yield* readCodeGraphContract(config, {
       cwd: input.callerCwd,
       output,
@@ -76,6 +66,42 @@ export function codeGraphContractMcpResult(
       'Contract evidence did not finish within the request deadline. Retry, or name one symbol with path#symbol.',
     ),
   );
+}
+
+/**
+ * Shared checks of a local ready-graph read operation: no unused parameter, a budget in range, the output
+ * representations for `responseFormat`, and the trimmed project.
+ */
+export function localReadArguments(
+  operation: string,
+  uses: string,
+  input: {
+    readonly budgetTokens?: number;
+    readonly project?: string;
+    readonly responseFormat?: 'agent' | 'dual' | 'text';
+    readonly unsupported: readonly string[];
+  },
+):
+  | {readonly error: CallToolResult}
+  | {readonly output: 'json' | 'text' | 'text-and-json'; readonly project: string | undefined} {
+  if (input.unsupported.length > 0)
+    return {
+      error: argumentError(
+        `inspect_code_graph operation=${operation} uses ${uses}; omit ${EffectArray.join(input.unsupported, ', ')}.`,
+      ),
+    };
+  if (
+    input.budgetTokens !== undefined &&
+    (input.budgetTokens < MCP_CODE_GRAPH_MINIMUM_ESTIMATED_TOKENS ||
+      input.budgetTokens > CODE_GRAPH_CONTRACT_MAXIMUM_TOKENS)
+  )
+    return {
+      error: argumentError(
+        `Local inspect_code_graph budgetTokens must be an integer from ${MCP_CODE_GRAPH_MINIMUM_ESTIMATED_TOKENS} to ${CODE_GRAPH_CONTRACT_MAXIMUM_TOKENS}.`,
+      ),
+    };
+  const output = input.responseFormat === 'text' ? 'json' : input.responseFormat === 'dual' ? 'text-and-json' : 'text';
+  return {output, project: trimmed(input.project) || undefined};
 }
 
 /** A refresh that must reconnect the runtime blocks every ready read, as it does for the other operations. */

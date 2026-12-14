@@ -17,7 +17,14 @@ import {runContextHealthRepairApply, runContextHealthRepairPreview} from '../mem
 import {runContextMaintainCommand} from '../memory/context/maintenance.js';
 import {runMaintenanceMetadataApply, runMaintenanceMetadataPreview} from '../memory/maintenance/metadata_commands.js';
 import {runContextCheck} from '../context_check/commands.js';
-import {makeContextPrefinishCommand} from '../context_check/prefinish.js';
+import {Effect} from 'effect';
+import * as EffectString from 'effect/String';
+import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {SystemInfo} from '@threadnote/platform/system';
+import {readPrefinishCheck, type PrefinishRead} from '../context_check/prefinish.js';
+import {CodeGraphCommandError} from '../code_graph/commands/error.js';
+import {boolean, optionalPath, optionalString} from './cli/flags.js';
+import {writeFinalCliOutput} from './cli/output.js';
 
 export function makeContextRuntimeCommand(
   withRuntimeEffect: CliRuntimeRunner,
@@ -58,5 +65,54 @@ export function makeContextRuntimeCommand(
       contextMaintain,
       makeContextTopicCommand(withRuntimeEffect),
     ]),
+  );
+}
+
+const runPrefinishCommand = Effect.fn('contextPrefinish.command')(function* (
+  config: RuntimeConfig,
+  options: {
+    readonly base?: string;
+    readonly cwd?: string;
+    readonly json: boolean;
+    readonly project?: string;
+    readonly session?: string;
+  },
+) {
+  const system = yield* SystemInfo;
+  const trimmed = (value: string | undefined) => (value === undefined ? '' : EffectString.trim(value));
+  const sessionId = trimmed(options.session) || trimmed(system.environment().CLAUDE_CODE_SESSION_ID);
+  const read: PrefinishRead = yield* readPrefinishCheck(config, {
+    cwd: trimmed(options.cwd) || system.currentDirectory(),
+    output: options.json ? 'json' : 'text',
+    ...(trimmed(options.base) === '' ? {} : {base: trimmed(options.base)}),
+    ...(trimmed(options.project) === '' ? {} : {project: trimmed(options.project)}),
+    ...(sessionId === '' ? {} : {sessionId}),
+  });
+  if ('unavailable' in read)
+    return yield* CodeGraphCommandError.make({
+      message:
+        read.indexCommand === undefined ? read.unavailable : `${read.unavailable} Run \`${read.indexCommand}\` first.`,
+    });
+  yield* writeFinalCliOutput(options.json ? JSON.stringify(read.report) : read.text);
+});
+
+function makeContextPrefinishCommand(withRuntime: CliRuntimeRunner) {
+  return Command.make(
+    'prefinish',
+    {
+      base: optionalString('base', 'Base commit or ref; defaults to the merge base of HEAD with the default branch'),
+      cwd: optionalPath('cwd', 'Repository or worktree directory; defaults to the current directory'),
+      json: boolean('json', 'Emit versioned machine-readable JSON'),
+      project: optionalString('project', 'Configured project whose scoped graph and memories to read'),
+      session: optionalString(
+        'session',
+        'Host session id whose captured test runs count; defaults to CLAUDE_CODE_SESSION_ID',
+      ),
+    },
+    options => withRuntime(config => runPrefinishCommand(config, options)),
+  ).pipe(
+    Command.withDescription(
+      'Check the worktree diff before finishing: changed symbols, call sites, covering tests with run status, cited memories',
+    ),
   );
 }

@@ -608,13 +608,12 @@ export const readCodeGraphContractEvidence = Effect.fn('codeGraph.contract.read'
   const selector = yield* normalizeSelector(input);
   const allTargets: readonly (CodeGraphSymbol | CodeGraphQueryNode)[] = yield* resolveTargets(input, selector);
   const targets = allTargets.slice(0, TARGET_LIMIT);
-  if (targets.length === 0)
+  // Exact ids that match nothing need no warning: the caller already knows which ids it asked for.
+  if (targets.length === 0 && selector.kind !== 'ids')
     leadingWarnings.push(
-      selector.kind === 'ids'
-        ? 'No changed declarations were found in the graph snapshot.'
-        : selector.kind === 'file'
-          ? `No indexed declarations were found in "${capLine(selector.value)}".`
-          : `Symbol "${capLine(selector.value)}" did not match an indexed declaration; run a graph query first.`,
+      selector.kind === 'file'
+        ? `No indexed declarations were found in "${capLine(selector.value)}".`
+        : `Symbol "${capLine(selector.value)}" did not match an indexed declaration; run a graph query first.`,
     );
   const ambiguous =
     selector.kind === 'symbol' &&

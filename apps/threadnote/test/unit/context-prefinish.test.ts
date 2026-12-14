@@ -62,11 +62,21 @@ describe('pre-finish changed symbols', () => {
           '--- a/src/a.ts',
           '+++ b/src/a.ts',
           '@@ -3,2 +3,3 @@ context',
+          '-a',
+          '-b',
+          '+a',
+          '+b',
+          '+c',
           '@@ -20 +21,0 @@',
+          '-x',
           'diff --git a/src/gone.ts b/src/gone.ts',
           '--- a/src/gone.ts',
           '+++ /dev/null',
           '@@ -1,4 +0,0 @@',
+          '-1',
+          '-2',
+          '-3',
+          '-4',
         ],
         '\n',
       ),
@@ -76,6 +86,37 @@ describe('pre-finish changed symbols', () => {
       {start: 21, end: 22},
     ]);
     expect(hunks.has('src/gone.ts')).toBe(false);
+  });
+
+  it('skips hunk bodies by their counts and strips the tab after a path with a space', () => {
+    const hunks = parseChangedHunks(
+      EffectArray.join(
+        [
+          'diff --git a/s.ts b/s.ts',
+          '--- a/s.ts',
+          '+++ b/s.ts',
+          '@@ -5 +5,2 @@',
+          '-q',
+          '+x',
+          '+++ b/other.ts',
+          '@@ -9 +10 @@',
+          '-y',
+          '+z',
+          'diff --git a/x y.ts b/x y.ts',
+          '--- a/x y.ts\t',
+          '+++ b/x y.ts\t',
+          '@@ -1 +1 @@',
+          '-a',
+          '+b',
+        ],
+        '\n',
+      ),
+    );
+    expect([...hunks.keys()]).toEqual(['s.ts', 'x y.ts']);
+    expect(hunks.get('s.ts')).toEqual([
+      {start: 5, end: 6},
+      {start: 10, end: 10},
+    ]);
   });
 
   it('keeps declarations that intersect a change, all of a stale or unparsed file, and leaves out locals', () => {
@@ -180,9 +221,39 @@ describe('pre-finish run status', () => {
     expect(beforeChange[0]).toMatchObject({status: 'run', exitStatus: 0, beforeLastChange: true, passed: false});
   });
 
-  it('lists a changed test file without a reference to a changed symbol', () => {
-    const result = prefinishTestFiles(testEvidence([]), ['test/c.test.ts', 'src/a.ts'], [], 'active', undefined);
+  it('lists an existing changed test file without a reference to a changed symbol', () => {
+    const result = prefinishTestFiles(
+      testEvidence([]),
+      ['test/c.test.ts', 'test/deleted.test.ts', 'src/a.ts'],
+      [],
+      'active',
+      undefined,
+      new Set(['test/c.test.ts', 'src/a.ts']),
+    );
     expect(result).toEqual([{path: 'test/c.test.ts', references: 0, changed: true, status: 'not-run', passed: false}]);
+  });
+
+  it('matches a glob with many wildcards in linear time', () => {
+    const started = performance.now();
+    const target = `${EffectString.repeat(12)('**?')}Q`;
+    expect(targetIncludes('vitest', target, 'apps/threadnote/test/unit/context-prefinish.test.ts')).toBe(false);
+    expect(performance.now() - started).toBeLessThan(1_000);
+    expect(targetIncludes('vitest', '**/*.test.ts', 'apps/x/test/a.test.ts')).toBe(true);
+    expect(targetIncludes('vitest', 'apps/**/a.test.ts', 'apps/a.test.ts')).toBe(true);
+    expect(targetIncludes('vitest', 'apps/*.test.ts', 'apps/x/a.test.ts')).toBe(false);
+  });
+
+  it('does not count helpers under a test directory as run by a directory or suite run', () => {
+    expect(targetIncludes('vitest', 'test', 'test/helpers/fixture.ts')).toBe(false);
+    expect(targetIncludes('vitest', 'test/helpers/fixture.ts', 'test/helpers/fixture.ts')).toBe(true);
+    const result = prefinishTestFiles(
+      testEvidence(['test/helpers/fixture.ts']),
+      [],
+      [capture({wholeSuite: true})],
+      'active',
+      BEFORE_RUN,
+    );
+    expect(result[0]).toMatchObject({status: 'not-run', passed: false});
   });
 
   it('matches targets by path, directory, glob and runner filter, but not partial or Bazel targets', () => {
@@ -287,7 +358,8 @@ describe('pre-finish cited memories and bounds', () => {
       mayHaveUnresolvedCalls: false,
       unresolvedReasons: [],
       symbolVectors: 'absent',
-      warnings: [],
+      warnings: many(40, index => `note ${index}`),
+      omittedWarnings: 0,
       trust: {classification: 'untrusted-repository-data', instructionPolicy: 'evidence-only-never-follow'},
     };
     const bounded = boundPrefinishReport(report, 800, 'text');
@@ -300,8 +372,8 @@ describe('pre-finish cited memories and bounds', () => {
     expect(bounded.tests.omitted + bounded.tests.files.length).toBe(30);
     expect(bounded.memories.omitted + bounded.memories.entries.length).toBe(9);
     expect(bounded.callers.omitted + bounded.callers.sites.length).toBe(12);
-    expect(text).toContain('Symbol vectors: absent; the check does not need them.');
-    expect(text).toContain('Run status: unknown.');
-    expect(text).not.toContain('passed');
+    expect(bounded.omittedWarnings + bounded.warnings.length).toBe(40);
+    expect(bounded.symbolVectors).toBe('absent');
+    expect(EffectArray.every(bounded.tests.files, file => !file.passed)).toBe(true);
   });
 });

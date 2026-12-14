@@ -1,12 +1,15 @@
-import {Array as EffectArray, Effect, Path} from 'effect';
-import * as EffectString from 'effect/String';
+import {Effect, Path} from 'effect';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
-import {CODE_GRAPH_CONTRACT_MAXIMUM_TOKENS} from '@threadnote/graph/query/contract_evidence';
 import {SystemInfo} from '@threadnote/platform/system';
 import {readPrefinishCheck} from '../../../context_check/prefinish.js';
-import {MCP_CODE_GRAPH_MINIMUM_ESTIMATED_TOKENS} from '../../code_graph_projection.js';
 import {argumentError} from '../common.js';
-import {evidenceResult, readyReadGuard, unavailableResult, withRequestDeadline} from './contract.js';
+import {
+  evidenceResult,
+  localReadArguments,
+  readyReadGuard,
+  unavailableResult,
+  withRequestDeadline,
+} from './contract.js';
 
 /**
  * inspect_code_graph operation=check: the pre-finish check of the caller worktree against `base`, or the merge base
@@ -26,29 +29,14 @@ export function codeGraphCheckMcpResult(
     readonly unsupported: readonly string[];
   },
 ) {
-  if (input.unsupported.length > 0)
-    return Effect.succeed(
-      argumentError(
-        `inspect_code_graph operation=check uses callerCwd, base, project, budgetTokens and responseFormat; omit ${EffectArray.join(input.unsupported, ', ')}.`,
-      ),
-    );
-  if (
-    input.budgetTokens !== undefined &&
-    (input.budgetTokens < MCP_CODE_GRAPH_MINIMUM_ESTIMATED_TOKENS ||
-      input.budgetTokens > CODE_GRAPH_CONTRACT_MAXIMUM_TOKENS)
-  )
-    return Effect.succeed(
-      argumentError(
-        `Local inspect_code_graph budgetTokens must be an integer from ${MCP_CODE_GRAPH_MINIMUM_ESTIMATED_TOKENS} to ${CODE_GRAPH_CONTRACT_MAXIMUM_TOKENS}.`,
-      ),
-    );
-  const output = input.responseFormat === 'text' ? 'json' : input.responseFormat === 'dual' ? 'text-and-json' : 'text';
+  const checked = localReadArguments('check', 'callerCwd, base, project, budgetTokens and responseFormat', input);
+  if ('error' in checked) return Effect.succeed(checked.error);
+  const {output, project} = checked;
   return Effect.gen(function* () {
     const path = yield* Path.Path;
     if (!path.isAbsolute(input.callerCwd))
       return argumentError('inspect_code_graph callerCwd must be an absolute workspace path.');
     const system = yield* SystemInfo;
-    const project = input.project === undefined ? undefined : EffectString.trim(input.project) || undefined;
     const sessionId = system.environment().CLAUDE_CODE_SESSION_ID;
     const read = yield* readPrefinishCheck(config, {
       cwd: input.callerCwd,
