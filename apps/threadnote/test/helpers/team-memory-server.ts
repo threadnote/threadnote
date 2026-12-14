@@ -2,13 +2,15 @@ import {Array as EffectArray, Effect, FileSystem, Path, type Scope, String as Ef
 import {TestClock} from 'effect/testing';
 import * as HttpEffect from 'effect/http/HttpEffect';
 import type * as HttpServerRequest from 'effect/http/HttpServerRequest';
-import type {EffectMcpServerAdapter} from '@threadnote/threadnote/effect/ai/mcp';
+import type {EffectMcpServerAdapter, McpRequestContext} from '@threadnote/threadnote/effect/ai/mcp';
 import type {SharedMemoryServerMode} from '@threadnote/threadnote/effect/share/lock';
 import {writeSharedWorktreeFile} from '@threadnote/threadnote/share/git';
 import {
   DEFAULT_TEAM_MEMORY_LIMITS,
   makeTeamMemoryConfigSource,
+  teamMemoryRequestIdentity,
   type TeamMemoryLimits,
+  type TeamMemoryServerConfig,
 } from '@threadnote/threadnote/team_memory_server/config';
 import {makeTeamMemoryHttpApp, type TeamMemoryHttpAppOptions} from '@threadnote/threadnote/team_memory_server/http';
 import type {CommandResult} from '@threadnote/platform/command';
@@ -178,6 +180,37 @@ export const makeTeamMemoryFixture = Effect.fnUntraced(function* (
     });
   return {app, configPath, directory, initialize, request, stateless};
 });
+
+/** A gateway request context whose write permission comes from the live config. */
+export const gatewayRequestContext = (
+  config: TeamMemoryServerConfig,
+  headers: Readonly<Record<string, string | undefined>> = {},
+  token: {readonly label: string; readonly writes: boolean} = {label: 'gateway', writes: true},
+): McpRequestContext => ({
+  identity: teamMemoryRequestIdentity(config, headers, token),
+  transport: 'http',
+});
+
+/** Calls the identity fixture tool. `token` omitted sends the fixture bearer token. */
+export const callIdentity = <E, R>(
+  fixture: {readonly request: (input: TeamMemoryFixtureRequest) => Effect.Effect<TeamMemoryFixtureResponse, E, R>},
+  options: {readonly headers?: Readonly<Record<string, string>>; readonly token?: string | null} = {},
+) =>
+  fixture.request({
+    body: {
+      id: 2,
+      jsonrpc: '2.0',
+      method: 'tools/call',
+      params: {_meta: STATELESS_META, arguments: {}, name: TEAM_MEMORY_IDENTITY_TOOL},
+    },
+    headers: {
+      'mcp-method': 'tools/call',
+      'mcp-name': TEAM_MEMORY_IDENTITY_TOOL,
+      'mcp-protocol-version': '2026-07-28',
+      ...options.headers,
+    },
+    ...(options.token === undefined ? {} : {token: options.token}),
+  });
 
 /** The JSON-RPC payload of a JSON or single-event SSE response. */
 export function teamMemoryJsonRpc(body: string): unknown {

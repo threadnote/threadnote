@@ -1,6 +1,7 @@
 import {it as effectIt} from '@effect/vitest';
 import {
   Array as EffectArray,
+  Console,
   Deferred,
   Duration,
   Effect,
@@ -19,11 +20,7 @@ import {EffectMcpServerRegistry, type McpRequestContext} from '@threadnote/threa
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import {registerTeamMemoryTools} from '@threadnote/threadnote/mcp/server/index';
 import {listShareConflicts} from '@threadnote/threadnote/share/conflicts';
-import {
-  DEFAULT_TEAM_MEMORY_LIMITS,
-  teamMemoryRequestIdentity,
-  teamMemoryScope,
-} from '@threadnote/threadnote/team_memory_server/config';
+import {DEFAULT_TEAM_MEMORY_LIMITS, teamMemoryScope} from '@threadnote/threadnote/team_memory_server/config';
 import {makeTeamMemoryMetrics, type TeamMemoryMetrics} from '@threadnote/threadnote/team_memory_server/metrics';
 import {
   makeTeamMemoryRecallGate,
@@ -38,7 +35,7 @@ import {
 } from '@threadnote/threadnote/team_memory_server/write_pipeline';
 import {runCommand} from '@threadnote/threadnote/utils';
 import {provideTestLayer} from '../helpers/effect-layer.js';
-import {makeTeamMemoryFixture, renderImageGitConfig} from '../helpers/team-memory-server.js';
+import {gatewayRequestContext, makeTeamMemoryFixture, renderImageGitConfig} from '../helpers/team-memory-server.js';
 
 const USER = 'writer-git-user';
 const SHARE = 'docs';
@@ -166,10 +163,7 @@ const makeTools = Effect.fnUntraced(function* (
     resolve: () => Effect.succeed(teamMemoryScope(config, USER)),
     writer,
   });
-  const gateway: McpRequestContext = {
-    identity: teamMemoryRequestIdentity(config, {}, {label: 'gateway', writes: true}),
-    transport: 'http',
-  };
+  const gateway = gatewayRequestContext(config);
   return (name: string, args: Record<string, unknown>, requestContext?: McpRequestContext) =>
     registry.invokeTool(name, args, requestContext ?? gateway);
 });
@@ -1019,18 +1013,14 @@ describe('team memory writer over a local bare Git remote', () => {
         expect(bot).toBe('team-memory[bot] <1234+team-memory[bot]@users.noreply.github.com>');
         const {tool} = yield* startWriter(fixture);
         const remoteBefore = yield* remoteCommits(fixture.bare);
-        const gateway = {
-          identity: teamMemoryRequestIdentity(
-            {
-              bearerTokenFile: 'token',
-              limits: DEFAULT_TEAM_MEMORY_LIMITS,
-              shares: [{id: SHARE, remoteWrites: true}],
-            },
-            {'x-forwarded-user-agent': 'cursor-cloud-agent/1.2'},
-            {label: 'gateway', writes: true},
-          ),
-          transport: 'http' as const,
-        };
+        const gateway = gatewayRequestContext(
+          {
+            bearerTokenFile: 'token',
+            limits: DEFAULT_TEAM_MEMORY_LIMITS,
+            shares: [{id: SHARE, remoteWrites: true}],
+          },
+          {'x-forwarded-user-agent': 'cursor-cloud-agent/1.2'},
+        );
         const authors = Effect.map(git(fixture.bare, 'log', '--format=%an <%ae>', 'main'), EffectString.split('\n'));
 
         yield* tool('remember_context', remember('cache', 'The cache evicts entries after ten minutes.'), gateway);
@@ -1057,6 +1047,33 @@ describe('team memory writer over a local bare Git remote', () => {
         yield* tool('remember_context', remember('runbook', 'Page the on-call engineer first.'), gateway);
         yield* eventually(remoteCommits(fixture.bare), count => count === remoteBefore + 3, 'the second server push');
         expect(EffectArray.take(yield* authors, 3)).toEqual([bot, 'Writer <writer@example.test>', bot]);
+      }).pipe(provideTestLayer(ApplicationLayer)),
+    180_000,
+  );
+
+  effectIt.live(
+    'refuses a writer remember_context without an identity and does not journal it',
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const errors: string[] = [];
+        const console = yield* Console.Console;
+        const fixture = yield* makeWriterHome();
+        const {tool} = yield* startWriter(fixture);
+        const journal = `${fixture.home}/threadnote/team-memory/write-journal.jsonl`;
+        const before = yield* fs.readFileString(journal).pipe(Effect.orElseSucceed(() => ''));
+        const result = yield* tool('remember_context', remember('blocked', 'Do not store this note.'), {
+          transport: 'stdio',
+        }).pipe(
+          Effect.provideService(Console.Console, {
+            ...console,
+            error: (...args) => errors.push(EffectArray.join(args, ' ')),
+          }),
+        );
+        expect(structured(result)).toMatchObject({failureCode: 'token-read-only', retrySafe: false});
+        expect(yield* fs.readFileString(journal).pipe(Effect.orElseSucceed(() => ''))).toBe(before);
+        expect(EffectArray.join(errors, '\n')).toContain('no request identity');
+        expect(EffectArray.join(errors, '\n')).not.toContain('Do not store this note.');
       }).pipe(provideTestLayer(ApplicationLayer)),
     180_000,
   );

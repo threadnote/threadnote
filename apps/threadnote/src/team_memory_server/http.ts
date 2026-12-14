@@ -140,14 +140,18 @@ export function bearerTokenMatches(authorization: string | undefined, expectedDi
 export function selectBearerToken(
   authorization: string | undefined,
   tokens: readonly TeamMemoryResolvedBearerToken[],
-): {readonly label: string; readonly writes: boolean} | undefined {
+): {readonly label: string; readonly readOnlyLabel?: string; readonly writes: boolean} | undefined {
   let selected: {readonly label: string; readonly writes: boolean} | undefined;
+  let readOnlyLabel: string | undefined;
   for (const token of tokens) {
     if (!bearerTokenMatches(authorization, token.digest)) continue;
     if (selected === undefined) selected = {label: token.label, writes: token.writes};
-    else if (!token.writes) selected = {label: selected.label, writes: false};
+    else if (!token.writes && selected.writes) {
+      readOnlyLabel = token.label;
+      selected = {label: selected.label, writes: false};
+    }
   }
-  return selected;
+  return selected === undefined ? undefined : {...selected, ...(readOnlyLabel === undefined ? {} : {readOnlyLabel})};
 }
 
 /**
@@ -245,6 +249,10 @@ export const makeTeamMemoryHttpApp = Effect.fnUntraced(function* (options: TeamM
     Effect.gen(function* () {
       const matched = selectBearerToken(request.headers.authorization, yield* options.configSource.bearerTokens);
       if (matched === undefined) return undefined;
+      if (matched.readOnlyLabel !== undefined)
+        yield* Console.error(
+          `Team memory bearer token ${matched.readOnlyLabel} is read-only, so this request cannot write.`,
+        );
       const entry = yield* CurrentTeamMemoryRequestLogEntry;
       if (entry !== undefined) entry.matchedToken = matched;
       return matched;

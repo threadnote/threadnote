@@ -50,7 +50,13 @@ import {
   teamMemoryContentDigest,
   type UnresolvedRemoteReason,
 } from './lane.js';
-import type {TeamMemoryMetrics, TeamMemoryPushResult, TeamMemoryShareGauge, TeamMemoryWriteRefusal} from './metrics.js';
+import {
+  TEAM_MEMORY_REFUSAL_SHARE_NONE,
+  type TeamMemoryMetrics,
+  type TeamMemoryPushResult,
+  type TeamMemoryShareGauge,
+  type TeamMemoryWriteRefusal,
+} from './metrics.js';
 import {
   DEFAULT_PUSH_BACKOFF,
   DEFAULT_PUSH_BATCH_WINDOW_MILLISECONDS,
@@ -709,6 +715,9 @@ export const makeTeamMemoryWriter = Effect.fnUntraced(function* (options: TeamMe
       ),
     );
 
+  const recordWriteRefusal = (share: string, reason: TeamMemoryWriteRefusal) =>
+    options.metrics.writeRefusal(share, reason);
+
   /** Routes a durable write to one share. `remoteWrites` is the live map from the request identity. */
   const route = (
     input: Omit<DurableWriteRouteInput, 'allowed'> & {
@@ -730,15 +739,16 @@ export const makeTeamMemoryWriter = Effect.fnUntraced(function* (options: TeamMe
         ),
       );
       const routed = routeDurableWrite({...input, allowed});
-      return routed._tag === 'routed'
-        ? routed
-        : {
-            _tag: 'rejected' as const,
-            result: teamMemoryWriteFailure(routed.failureCode, routed.message, {
-              allowedShares: routed.allowedShares,
-              ...(routed.retrySafe === undefined ? {} : {retrySafe: routed.retrySafe}),
-            }),
-          };
+      if (routed._tag === 'routed') return routed;
+      if (routed.failureCode === 'share-read-only')
+        yield* recordWriteRefusal(TEAM_MEMORY_REFUSAL_SHARE_NONE, 'share-read-only');
+      return {
+        _tag: 'rejected' as const,
+        result: teamMemoryWriteFailure(routed.failureCode, routed.message, {
+          allowedShares: routed.allowedShares,
+          ...(routed.retrySafe === undefined ? {} : {retrySafe: routed.retrySafe}),
+        }),
+      };
     }).pipe(Effect.provideContext(services));
 
   const statusText: Readonly<Record<TeamMemoryOperationState, string>> = {
@@ -1193,7 +1203,7 @@ export const makeTeamMemoryWriter = Effect.fnUntraced(function* (options: TeamMe
     markHandoffsPending: handoffJournal.markPending,
     readConsistency,
     /** Counts a policy refusal by share. The share is a configured share id, or `_none` when the call has no share. */
-    recordWriteRefusal: (share: string, reason: TeamMemoryWriteRefusal) => options.metrics.writeRefusal(share, reason),
+    recordWriteRefusal,
     /**
      * The write lock of a share, for other share work such as the P4 refresh queue. It is the lock that durable
      * writes, the rebase and the push snapshot take; `undefined` when the writer does not serve the share. It is not

@@ -19,6 +19,7 @@ import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import {bearerTokenMatches} from '@threadnote/threadnote/team_memory_server/http';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 import {
+  callIdentity,
   makeTeamMemoryFixture,
   TEAM_MEMORY_FIXTURE_TOKEN,
   TEAM_MEMORY_IDENTITY_TOOL,
@@ -75,35 +76,13 @@ describe('team memory server HTTP surface', () => {
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const fixture = yield* makeTeamMemoryFixture();
-      const callIdentity = (token?: string) =>
-        Effect.gen(function* () {
-          const response = yield* fixture.request({
-            body: {
-              id: 2,
-              jsonrpc: '2.0',
-              method: 'tools/call',
-              params: {
-                _meta: {
-                  'io.modelcontextprotocol/clientCapabilities': {},
-                  'io.modelcontextprotocol/clientInfo': {name: 'identity-fixture', version: '1.0.0'},
-                  'io.modelcontextprotocol/protocolVersion': '2026-07-28',
-                },
-                arguments: {},
-                name: TEAM_MEMORY_IDENTITY_TOOL,
-              },
-            },
-            headers: {
-              'mcp-method': 'tools/call',
-              'mcp-name': TEAM_MEMORY_IDENTITY_TOOL,
-              'mcp-protocol-version': '2026-07-28',
-              'x-forwarded-user-agent': 'cursor-agent/2.1',
-            },
-            ...(token === undefined ? {} : {token}),
-          });
-          return response;
+      const readIdentity = (token?: string) =>
+        callIdentity(fixture, {
+          headers: {'x-forwarded-user-agent': 'cursor-agent/2.1'},
+          ...(token === undefined ? {} : {token}),
         });
 
-      const first = yield* callIdentity();
+      const first = yield* readIdentity();
       expect(first.status).toBe(200);
       expect(identityOf(first.body)).toEqual({
         allowedShares: ['docs', 'mobile'],
@@ -114,16 +93,21 @@ describe('team memory server HTTP surface', () => {
         writes: true,
       });
 
-      yield* writeTeamMemoryFixtureConfig(fixture.configPath, ['docs', 'mobile', 'web-platform']);
+      yield* writeTeamMemoryFixtureConfig(
+        fixture.configPath,
+        ['docs', 'mobile', 'web-platform'],
+        {},
+        {reloadMarker: 'shares-include-web-platform'},
+      );
       yield* TestClock.adjust(TEAM_MEMORY_FILE_CHECK_INTERVAL_MILLISECONDS);
-      expect(identityOf((yield* callIdentity()).body)).toMatchObject({
+      expect(identityOf((yield* readIdentity()).body)).toMatchObject({
         allowedShares: ['docs', 'mobile', 'web-platform'],
       });
 
       // An invalid change keeps the last valid config instead of dropping shares.
       yield* fs.writeFileString(fixture.configPath, '{"version": 1, "shares": []');
       yield* TestClock.adjust(TEAM_MEMORY_FILE_CHECK_INTERVAL_MILLISECONDS);
-      expect(identityOf((yield* callIdentity()).body)).toMatchObject({
+      expect(identityOf((yield* readIdentity()).body)).toMatchObject({
         allowedShares: ['docs', 'mobile', 'web-platform'],
       });
     }).pipe(provideTestLayer(ApplicationLayer)),
@@ -295,43 +279,24 @@ describe('team memory server HTTP surface', () => {
               {label: 'user-portal', tokenFile: 'user-portal'},
               {label: 'common-portal', tokenFile: 'common-portal', writes: false},
             ],
+            reloadMarker: 'bearer-token-labels',
           },
         );
         yield* TestClock.adjust(TEAM_MEMORY_FILE_CHECK_INTERVAL_MILLISECONDS);
-        const callIdentity = (token: string, requestId: string) =>
-          fixture.request({
-            body: {
-              id: 2,
-              jsonrpc: '2.0',
-              method: 'tools/call',
-              params: {
-                _meta: {
-                  'io.modelcontextprotocol/clientCapabilities': {},
-                  'io.modelcontextprotocol/clientInfo': {name: 'identity-fixture', version: '1.0.0'},
-                  'io.modelcontextprotocol/protocolVersion': '2026-07-28',
-                },
-                arguments: {},
-                name: TEAM_MEMORY_IDENTITY_TOOL,
-              },
-            },
-            headers: {
-              'mcp-method': 'tools/call',
-              'mcp-name': TEAM_MEMORY_IDENTITY_TOOL,
-              'mcp-protocol-version': '2026-07-28',
-              'x-forwarded-user-agent': 'cursor-agent/2.1',
-              'x-request-id': requestId,
-            },
+        const readIdentity = (token: string, requestId: string) =>
+          callIdentity(fixture, {
+            headers: {'x-forwarded-user-agent': 'cursor-agent/2.1', 'x-request-id': requestId},
             token,
           });
 
-        const writer = yield* callIdentity('user-portal-secret', 'writer-request');
+        const writer = yield* readIdentity('user-portal-secret', 'writer-request');
         expect(writer.status).toBe(200);
         expect(identityOf(writer.body)).toMatchObject({
           principal: 'gateway',
           token: 'user-portal',
           writes: true,
         });
-        const reader = yield* callIdentity('common-portal-secret', 'reader-request');
+        const reader = yield* readIdentity('common-portal-secret', 'reader-request');
         expect(reader.status).toBe(200);
         expect(identityOf(reader.body)).toMatchObject({
           principal: 'gateway',
@@ -388,34 +353,22 @@ describe('team memory server HTTP surface', () => {
             {label: 'user-portal', tokenFile: 'user-portal'},
             {label: 'common-portal', tokenFile: 'common-portal', writes: false},
           ],
+          reloadMarker: 'shared-secret-tokens',
         },
       );
       yield* TestClock.adjust(TEAM_MEMORY_FILE_CHECK_INTERVAL_MILLISECONDS);
-      const response = yield* fixture.request({
-        body: {
-          id: 2,
-          jsonrpc: '2.0',
-          method: 'tools/call',
-          params: {
-            _meta: {
-              'io.modelcontextprotocol/clientCapabilities': {},
-              'io.modelcontextprotocol/clientInfo': {name: 'identity-fixture', version: '1.0.0'},
-              'io.modelcontextprotocol/protocolVersion': '2026-07-28',
-            },
-            arguments: {},
-            name: TEAM_MEMORY_IDENTITY_TOOL,
-          },
-        },
-        headers: {
-          'mcp-method': 'tools/call',
-          'mcp-name': TEAM_MEMORY_IDENTITY_TOOL,
-          'mcp-protocol-version': '2026-07-28',
-        },
-        token: secret,
-      });
+      const readIdentity = () => callIdentity(fixture, {token: secret});
+      const response = yield* readIdentity();
       expect(response.status).toBe(200);
       expect(identityOf(response.body)).toMatchObject({principal: 'gateway', token: 'user-portal', writes: false});
-      expect(EffectArray.join(errors, '\n')).toContain('user-portal and common-portal');
+      yield* TestClock.adjust(TEAM_MEMORY_FILE_CHECK_INTERVAL_MILLISECONDS);
+      expect(identityOf((yield* readIdentity()).body)).toMatchObject({writes: false});
+      const sharedSecretWarnings = EffectArray.filter(errors, line => EffectString.includes('share one secret')(line));
+      expect(sharedSecretWarnings).toHaveLength(1);
+      expect(sharedSecretWarnings[0]).toContain('user-portal and common-portal');
+      expect(EffectArray.join(errors, '\n')).toContain(
+        'Team memory bearer token common-portal is read-only, so this request cannot write.',
+      );
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
@@ -429,38 +382,24 @@ describe('team memory server HTTP surface', () => {
           error: (...args) => errors.push(EffectArray.join(args, ' ')),
         }),
       );
-      const callIdentity = () =>
-        fixture.request({
-          body: {
-            id: 2,
-            jsonrpc: '2.0',
-            method: 'tools/call',
-            params: {
-              _meta: {
-                'io.modelcontextprotocol/clientCapabilities': {},
-                'io.modelcontextprotocol/clientInfo': {name: 'identity-fixture', version: '1.0.0'},
-                'io.modelcontextprotocol/protocolVersion': '2026-07-28',
-              },
-              arguments: {},
-              name: TEAM_MEMORY_IDENTITY_TOOL,
-            },
-          },
-          headers: {
-            'mcp-method': 'tools/call',
-            'mcp-name': TEAM_MEMORY_IDENTITY_TOOL,
-            'mcp-protocol-version': '2026-07-28',
-          },
-        });
-      expect(identityOf((yield* callIdentity()).body)).toMatchObject({
+      const readIdentity = () => callIdentity(fixture);
+      expect(identityOf((yield* readIdentity()).body)).toMatchObject({
         remoteWrites: {docs: true, mobile: true},
         writes: true,
       });
-      yield* writeTeamMemoryFixtureConfig(fixture.configPath, [{id: 'docs', remoteWrites: false}, 'mobile']);
+      yield* writeTeamMemoryFixtureConfig(
+        fixture.configPath,
+        [{id: 'docs', remoteWrites: false}, 'mobile'],
+        {},
+        {reloadMarker: 'docs-remote-writes-false'},
+      );
       yield* TestClock.adjust(TEAM_MEMORY_FILE_CHECK_INTERVAL_MILLISECONDS);
-      expect(identityOf((yield* callIdentity()).body)).toMatchObject({
+      expect(identityOf((yield* readIdentity()).body)).toMatchObject({
         remoteWrites: {docs: false, mobile: true},
       });
-      expect(EffectArray.join(errors, '\n')).toContain('Team memory shares without remote writes: docs.');
+      expect(EffectArray.join(errors, '\n')).toContain(
+        'Team memory shares without remote writes: docs. Set remoteWrites: true on a share to allow durable writes from remote agents.',
+      );
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 });

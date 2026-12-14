@@ -91,6 +91,7 @@ describe('team memory server config', () => {
       const console = yield* Console.Console;
       const parsed = yield* parse({
         bearerTokens: [{label: 'portal', tokenFile: 'token', write: false}],
+        remoteWrite: true,
         shares: [{id: 'docs', remoteWrite: true}],
       }).pipe(
         Effect.provideService(Console.Console, {
@@ -103,6 +104,7 @@ describe('team memory server config', () => {
       const text = EffectArray.join(lines, '\n');
       expect(text).toContain('share docs has unknown key remoteWrite');
       expect(text).toContain('bearer token portal has unknown key write');
+      expect(text).toContain('config has unknown key remoteWrite');
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 });

@@ -25,7 +25,6 @@ import {
 import {
   DEFAULT_TEAM_MEMORY_LIMITS,
   makeTeamMemoryOnboarding,
-  teamMemoryRequestIdentity,
   teamMemoryScope,
 } from '@threadnote/threadnote/team_memory_server/config';
 import {runTeamMemoryHandoffCleanup} from '@threadnote/threadnote/team_memory_server/handoff_cleanup';
@@ -56,6 +55,7 @@ import {makeDefaultShareGitRunner, type ShareGitRunner} from '@threadnote/thread
 import {runCommand} from '@threadnote/threadnote/utils';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 import {
+  gatewayRequestContext,
   gitIdentity,
   gitIn,
   gitResult,
@@ -157,10 +157,7 @@ const startWriter = Effect.fnUntraced(function* (
     resolve: () => Effect.succeed(teamMemoryScope(config, USER)),
     writer: role.writer,
   });
-  const gateway = {
-    identity: teamMemoryRequestIdentity(config, {}, {label: 'gateway', writes: true}),
-    transport: 'http' as const,
-  };
+  const gateway = gatewayRequestContext(config);
   const remember = (kind: 'durable' | 'handoff', topic: string, text: string) =>
     Effect.map(
       registry.invokeTool(

@@ -11,8 +11,14 @@ import {
   TEAM_MEMORY_METRIC_LABELS,
   TEAM_MEMORY_REFUSAL_SHARE_NONE,
 } from '@threadnote/threadnote/team_memory_server/metrics';
+import {makeTeamMemoryWriter} from '@threadnote/threadnote/team_memory_server/write_pipeline';
 import {provideTestLayer} from '../helpers/effect-layer.js';
-import {makeTeamMemoryFixture, TEAM_MEMORY_IDENTITY_TOOL} from '../helpers/team-memory-server.js';
+import {
+  gitResult,
+  makeScriptedShareGit,
+  makeTeamMemoryFixture,
+  TEAM_MEMORY_IDENTITY_TOOL,
+} from '../helpers/team-memory-server.js';
 
 const PRIVATE_MARKER = 'private-project-marker';
 
@@ -208,6 +214,40 @@ describe('team memory server metrics', () => {
       expect(scraped).toContain('reason="share-read-only"');
       expect(scraped).toContain('reason="token-read-only"');
       expect(scraped).toContain('share="docs"');
+      expect(scraped).toContain(`share="${TEAM_MEMORY_REFUSAL_SHARE_NONE}"`);
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('counts a no-writable-share route as share-read-only on _none', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fs.makeTempDirectoryScoped({prefix: 'team-memory-refusal-'});
+      const worktree = path.join(home, 'docs');
+      yield* fs.makeDirectory(worktree, {recursive: true});
+      const metrics = makeTeamMemoryMetrics();
+      const writer = yield* makeTeamMemoryWriter({
+        batchWindowMilliseconds: 0,
+        git: makeScriptedShareGit(() => Effect.succeed(gitResult())).runner,
+        indexUpdate: () => Effect.succeed({state: 'current'}),
+        metrics,
+        runtime: {
+          account: 'local',
+          agentContextHome: home,
+          agentId: 'threadnote',
+          user: 'metrics-user',
+        },
+        shares: [{id: 'docs', worktree}],
+      });
+      const routed = yield* writer.route({
+        allowedShares: ['docs'],
+        project: 'new-app',
+        remoteWrites: {docs: false},
+        requestedShare: undefined,
+      });
+      expect(routed._tag).toBe('rejected');
+      const scraped = yield* metrics.scrape({recallQueued: 0, recallRunning: 0, sessions: 0});
+      expect(scraped).toContain('reason="share-read-only"');
       expect(scraped).toContain(`share="${TEAM_MEMORY_REFUSAL_SHARE_NONE}"`);
     }).pipe(provideTestLayer(ApplicationLayer)),
   );

@@ -95,6 +95,12 @@ const TeamMemoryServerConfigFile = Schema.Struct({
 
 const decodeConfigFile = Schema.decodeUnknownEffect(Schema.fromJsonString(TeamMemoryServerConfigFile));
 
+const knownKeys = (fields: Readonly<Record<string, unknown>>) => new Set(EffectRecord.keys(fields));
+
+const KNOWN_ROOT_KEYS = knownKeys(TeamMemoryServerConfigFile.fields);
+const KNOWN_SHARE_KEYS = knownKeys(TeamMemoryShareConfig.fields);
+const KNOWN_TOKEN_KEYS = knownKeys(TeamMemoryBearerTokenConfig.fields);
+
 export interface TeamMemoryLimits {
   /** The largest `/mcp` POST body; a larger one gets `413` before it is parsed. */
   readonly maxRequestBodyBytes: number;
@@ -237,13 +243,17 @@ const makeReloadingFile = Effect.fnUntraced(function* <A>(
 
 const invalidConfig = (message: string) => Effect.fail(TeamMemoryConfigError.make({message}));
 
-const KNOWN_SHARE_KEYS = new Set(['id', 'remote', 'remoteWrites']);
-const KNOWN_TOKEN_KEYS = new Set(['label', 'tokenFile', 'writes']);
-
 const configRecord = (value: unknown): Readonly<Record<string, unknown>> | undefined =>
   Predicate.isObject(value) && !EffectArray.isArray(value) ? value : undefined;
 
 /** Names a typo such as `remoteWrite` without failing the config. The schema ignores unknown keys. */
+const warnUnknownKeys = (record: Readonly<Record<string, unknown>>, known: ReadonlySet<string>, subject: string) =>
+  Effect.gen(function* () {
+    for (const key of EffectRecord.keys(record)) {
+      if (!known.has(key)) yield* Console.error(`Team memory config: ${subject} has unknown key ${key}.`);
+    }
+  });
+
 const warnUnknownConfigKeys = (text: string) =>
   Effect.gen(function* () {
     const parsed = Option.getOrUndefined(
@@ -251,6 +261,7 @@ const warnUnknownConfigKeys = (text: string) =>
     );
     const root = configRecord(parsed);
     if (root === undefined) return;
+    yield* warnUnknownKeys(root, KNOWN_ROOT_KEYS, 'config');
     const shares = EffectArray.isArray(root.shares) ? root.shares : [];
     let shareIndex = 0;
     for (const share of shares) {
@@ -258,9 +269,7 @@ const warnUnknownConfigKeys = (text: string) =>
       const record = configRecord(share);
       if (record === undefined) continue;
       const id = typeof record.id === 'string' ? record.id : String(shareIndex);
-      for (const key of EffectRecord.keys(record)) {
-        if (!KNOWN_SHARE_KEYS.has(key)) yield* Console.error(`Team memory config: share ${id} has unknown key ${key}.`);
-      }
+      yield* warnUnknownKeys(record, KNOWN_SHARE_KEYS, `share ${id}`);
     }
     const tokens = EffectArray.isArray(root.bearerTokens) ? root.bearerTokens : [];
     let tokenIndex = 0;
@@ -269,10 +278,7 @@ const warnUnknownConfigKeys = (text: string) =>
       const record = configRecord(token);
       if (record === undefined) continue;
       const label = typeof record.label === 'string' ? record.label : String(tokenIndex);
-      for (const key of EffectRecord.keys(record)) {
-        if (!KNOWN_TOKEN_KEYS.has(key))
-          yield* Console.error(`Team memory config: bearer token ${label} has unknown key ${key}.`);
-      }
+      yield* warnUnknownKeys(record, KNOWN_TOKEN_KEYS, `bearer token ${label}`);
     }
   });
 
@@ -396,10 +402,9 @@ export const makeTeamMemoryConfigSource = Effect.fnUntraced(function* (configPat
       );
       if (ids === loggedReadOnlyShares) return;
       loggedReadOnlyShares = ids;
+      const shares = ids.length === 0 ? 'none' : ids;
       yield* Console.error(
-        ids.length === 0
-          ? 'Team memory shares without remote writes: none.'
-          : `Team memory shares without remote writes: ${ids}.`,
+        `Team memory shares without remote writes: ${shares}. Set remoteWrites: true on a share to allow durable writes from remote agents.`,
       );
     });
   const {read: current} = yield* makeReloadingFile(
@@ -423,6 +428,22 @@ export const makeTeamMemoryConfigSource = Effect.fnUntraced(function* (configPat
   // again (rate limited) until a valid token appears. A stat can miss a same-size rewrite that keeps the mtime, so
   // every check reads the file content. Only the digest of a token is kept.
   let tokenSnapshot: TokenSnapshot | undefined;
+  let loggedSharedSecrets: string | undefined;
+  const sharedSecretGroups = (tokens: readonly TeamMemoryResolvedBearerToken[]) => {
+    const secrets = new Map<string, string[]>();
+    for (const token of tokens) {
+      if (token.digest === undefined) continue;
+      const labels = secrets.get(token.digest) ?? [];
+      labels.push(token.label);
+      secrets.set(token.digest, labels);
+    }
+    const groups: string[] = [];
+    for (const labels of secrets.values()) {
+      if (labels.length < 2) continue;
+      groups.push(EffectArray.join(labels, ' and '));
+    }
+    return EffectArray.join(groups, '\n');
+  };
   const tokenKey = (tokens: readonly TeamMemoryBearerToken[]) =>
     EffectArray.join(
       EffectArray.map(tokens, token => `${token.label}\n${token.tokenFile}\n${token.writes}`),
@@ -463,18 +484,14 @@ export const makeTeamMemoryConfigSource = Effect.fnUntraced(function* (configPat
           `Team memory bearer token ${token.label} is missing, empty or unreadable; requests with that token get 401 until a valid token appears.`,
         );
     }
-    const secrets = new Map<string, string[]>();
-    for (const token of tokenSnapshot.tokens) {
-      if (token.digest === undefined) continue;
-      const labels = secrets.get(token.digest) ?? [];
-      labels.push(token.label);
-      secrets.set(token.digest, labels);
-    }
-    for (const labels of secrets.values()) {
-      if (labels.length < 2) continue;
-      yield* Console.error(
-        `Team memory bearer tokens ${EffectArray.join(labels, ' and ')} share one secret. Requests that present it use the least privilege.`,
-      );
+    const groups = sharedSecretGroups(tokenSnapshot.tokens);
+    if (groups !== loggedSharedSecrets) {
+      loggedSharedSecrets = groups;
+      if (groups.length > 0)
+        for (const group of EffectString.split('\n')(groups))
+          yield* Console.error(
+            `Team memory bearer tokens ${group} share one secret. Requests that present it use the least privilege.`,
+          );
     }
     return tokenSnapshot.tokens;
   });
