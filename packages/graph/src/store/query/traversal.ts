@@ -2,6 +2,7 @@ import {Array as EffectArray} from 'effect';
 import {type CodeGraphProvenance, type CodeGraphRelation} from '../../types.js';
 import {type CodeGraphSqlQueryStatement} from '../visualization_sql.js';
 import {edgePriorityOrder, effectiveAdjacentEdgesCte} from './core.js';
+import {CODE_GRAPH_EDGE_TARGET_SIMPLE_NAME_SQL} from './indexes.js';
 
 export function codeGraphTraversalQueryStatement(
   snapshotId: string,
@@ -64,65 +65,48 @@ export function codeGraphEdgesByIdsQueryStatement(
 
 /**
  * Whether an unresolved edge of one relation names one of the simple names: the last segment of its target name after
- * `.`, `:` or `#`, so that `obj.restore`, `Type::restore` and `this.#restore` match `restore`. Each snapshot reads at
- * most `rowLimit` rows and stops at the first match; `bounded` is 1 when there was no match and a snapshot has more
- * rows than that.
+ * `.`, `:` or `#`, so that `obj.restore`, `Type::restore` and `this.#restore` match `restore`. Each snapshot is read
+ * through the `edges_unresolved_simple_name` index, so the answer is complete for any snapshot size. A base edge counts
+ * unless the snapshot overrides or deletes it.
  */
 export function codeGraphUnresolvedEdgesToNamesQueryStatement(
   snapshotId: string,
   baseSnapshotId: string | undefined,
   names: readonly string[],
   relations: readonly CodeGraphRelation[],
-  rowLimit: number,
 ): CodeGraphSqlQueryStatement {
   const placeholders = (values: readonly string[]) =>
     EffectArray.join(
       EffectArray.map(values, () => '?'),
       ', ',
     );
-  const segments = "replace(replace(scanned.target_name, ':', '.'), '#', '.')";
-  const predicate = `scanned.target_id IS NULL
-          AND scanned.relation IN (${placeholders(relations)})
-          AND substr(${segments}, length(rtrim(${segments}, replace(${segments}, '.', ''))) + 1) IN (${placeholders(names)})`;
-  const scan = (snapshotAlias: string) => `SELECT id, target_id, relation, target_name
-          FROM edges AS ${snapshotAlias} WHERE ${snapshotAlias}.snapshot_id = ? LIMIT ?`;
-  const base = baseSnapshotId ?? '';
+  // Keep `target_name` unqualified: the predicate must match the index expression.
+  const lookup = (alias: string) => `SELECT 1 FROM edges AS ${alias} INDEXED BY edges_unresolved_simple_name
+          WHERE snapshot_id = ? AND target_id IS NULL
+            AND ${CODE_GRAPH_EDGE_TARGET_SIMPLE_NAME_SQL} IN (${placeholders(names)})
+            AND relation IN (${placeholders(relations)})`;
   return {
     parameters: [
       snapshotId,
-      rowLimit,
-      base,
-      rowLimit,
-      snapshotId,
-      rowLimit,
-      ...relations,
       ...names,
-      base,
-      rowLimit,
       ...relations,
+      baseSnapshotId ?? '',
       ...names,
+      ...relations,
       snapshotId,
       snapshotId,
     ],
-    text: `SELECT found, CASE WHEN found THEN 0 ELSE (
-        EXISTS (SELECT 1 FROM edges WHERE snapshot_id = ? LIMIT 1 OFFSET ?)
-        OR EXISTS (SELECT 1 FROM edges WHERE snapshot_id = ? LIMIT 1 OFFSET ?)
-      ) END AS bounded
-      FROM (
-        SELECT EXISTS (
-          SELECT 1 FROM (${scan('current_edges')}) AS scanned
-          WHERE ${predicate}
-        ) OR EXISTS (
-          SELECT 1 FROM (${scan('base_edges')}) AS scanned
-          WHERE ${predicate}
+    text: `SELECT EXISTS (
+        ${lookup('current_edges')}
+      ) OR EXISTS (
+        ${lookup('base_edges')}
             AND NOT EXISTS (
-              SELECT 1 FROM edges AS overrides WHERE overrides.snapshot_id = ? AND overrides.id = scanned.id
+              SELECT 1 FROM edges AS overrides WHERE overrides.snapshot_id = ? AND overrides.id = base_edges.id
             )
             AND NOT EXISTS (
               SELECT 1 FROM snapshot_edge_deletions AS deletions
-              WHERE deletions.snapshot_id = ? AND deletions.edge_id = scanned.id
+              WHERE deletions.snapshot_id = ? AND deletions.edge_id = base_edges.id
             )
-        ) AS found
-      )`,
+      ) AS found`,
   };
 }

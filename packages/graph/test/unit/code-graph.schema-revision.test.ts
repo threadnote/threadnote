@@ -69,7 +69,8 @@ describe('code graph schema revision entity', () => {
       foldForwardPredecessor: 3,
       endpointIndexPredecessor: 4,
       resolutionCandidateIndexPredecessor: 8,
-      current: 9,
+      unresolvedSimpleNameIndexPredecessor: 9,
+      current: 10,
     });
     expect(CODE_GRAPH_PROTOCOL_VERSIONS).toEqual({
       checkpointArtifact: 1,
