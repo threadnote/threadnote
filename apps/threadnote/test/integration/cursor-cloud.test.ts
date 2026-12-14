@@ -1187,9 +1187,7 @@ describe('Cursor Cloud integration', () => {
         const graphTool = Option.getOrUndefined(
           EffectArray.findFirst(tools.tools, tool => tool.name === 'inspect_code_graph'),
         );
-        expect(graphTool?.inputSchema.properties?.output).toMatchObject({
-          anyOf: [{enum: ['mermaid'], type: 'string'}],
-        });
+        expect(graphTool?.inputSchema.properties?.output).toMatchObject({enum: ['mermaid'], type: 'string'});
         expect((await client.listResourceTemplates()).resourceTemplates).toEqual([
           expect.objectContaining({uriTemplate: 'threadnote://graph-diagram/{id}/{part}'}),
         ]);

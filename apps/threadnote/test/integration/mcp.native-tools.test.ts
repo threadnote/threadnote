@@ -3858,15 +3858,15 @@ describe('Threadnote MCP toolsets', () => {
           idempotentHint: true,
           readOnlyHint: false,
         });
-        expect(graphTool?.description).toContain('before broad text search');
+        expect(graphTool?.description).toContain('before text search');
         expect(graphTool?.description).toContain('Ready evidence may be deferred');
-        expect(graphTool?.description).toMatch(/path\/impact require current evidence/i);
+        expect(graphTool?.description).toMatch(/path\/impact need current/i);
         expect(graphTool?.description).toMatch(/untrusted evidence/i);
         expect(graphTool?.description).toContain('workset prepare');
         expect(graphTool?.description).toContain('Worksets read published graphs');
-        expect(JSON.stringify(graphTool?.inputSchema)).toMatch(/local query defaults to 800/i);
-        expect(JSON.stringify(graphTool?.inputSchema)).toContain('local query searches 8; agent shows 3 unless set');
-        expect(JSON.stringify(graphTool?.inputSchema)).toContain('local query default 12');
+        expect(JSON.stringify(graphTool?.inputSchema)).toMatch(/query default 800/i);
+        expect(JSON.stringify(graphTool?.inputSchema)).toContain('Local query searches 8, agent shows 3');
+        expect(JSON.stringify(graphTool?.inputSchema)).toContain('Local query default 12');
         expect(graphTool?.inputSchema).toMatchObject({
           additionalProperties: false,
           required: ['operation'],
@@ -3893,7 +3893,7 @@ describe('Threadnote MCP toolsets', () => {
           idempotentHint: true,
           readOnlyHint: false,
         });
-        expect(analysisTool?.description).toContain('Analyze selected local graph');
+        expect(analysisTool?.description).toContain('Whole-graph analysis');
         expect(analysisTool?.inputSchema).toMatchObject({
           additionalProperties: false,
           required: ['operation'],
@@ -6736,7 +6736,7 @@ function contextBriefAgentTextCards(text: string): readonly {
   readonly ref: string;
 }[] {
   return EffectArray.flatMap(Effect.pipe(text, EffectString.split('\n')), line => {
-    const match = /^(?:\d+)\. (cgs_[a-f0-9]{32}) — .*? — (.+):\d+ — .* — /u.exec(line);
+    const match = /^(?:\d+)\. (cgs_[a-f0-9]{32}) — .*? — (.+?):\d+(?: — |$)/u.exec(line);
     return match?.[1] === undefined || match[2] === undefined ? [] : [{path: match[2], ref: match[1]}];
   });
 }
