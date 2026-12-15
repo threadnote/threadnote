@@ -1,6 +1,7 @@
 import {Array as EffectArray} from 'effect';
 import type {ExternalResourceMetadata} from '@threadnote/store/external-resource';
 import type {MemoryAuthority, MemoryRelation, MemoryTrust} from '@threadnote/memory/document';
+import {memoryOutcomeRank, type MemoryOutcomeStatus} from '@threadnote/memory/outcome';
 import {stripGeneratedMemoryHygieneSources} from '@threadnote/memory/hygiene/provenance';
 import {memoryIdFromIdentityAlias} from '@threadnote/memory/identity-alias';
 import {sha256HexSync} from '@threadnote/platform/sha256';
@@ -46,6 +47,8 @@ export interface RecallCandidate {
   readonly identityConflict?: boolean;
   readonly kind?: MemoryKind;
   readonly memoryId?: string;
+  /** Status of the outcome that the memory records; absent for a memory without an outcome. */
+  readonly outcome?: MemoryOutcomeStatus;
   readonly relations?: readonly MemoryRelation[];
   readonly reranker?: number;
   readonly semantic?: number;
@@ -62,6 +65,8 @@ export interface RecallRankContext {
   readonly allowExactRescue?: boolean;
   readonly allowSemanticRescue?: boolean;
   readonly corpusStatistics?: RecallCorpusStatistics;
+  /** Memories cited to the requested code references. They follow the protected prefix, ordered by outcome. */
+  readonly codeLinkedUris?: readonly string[];
   /** Raw local vector scores available after the final candidate window is fixed. */
   readonly closingDenseScores?: ReadonlyMap<string, number>;
   readonly eligibility?: RecallEligibilityPolicy;
@@ -356,6 +361,11 @@ export function rankRecallCandidates(
   const protectedOrdinalByUri = new Map(
     EffectArray.map([...new Set(context.protectedUris ?? [])], (uri, ordinal) => [uri, ordinal] as const),
   );
+  const codeLinkedUris = new Set(context.codeLinkedUris ?? []);
+  const codeLinkRank = ({equivalentUris, outcome, uri}: RecallCandidate) =>
+    codeLinkedUris.size > 0 && EffectArray.some([uri, ...(equivalentUris ?? [])], linked => codeLinkedUris.has(linked))
+      ? memoryOutcomeRank(outcome)
+      : undefined;
   const recencyIntent = originalQueryRequestsRecency(query);
   const scoredCandidates = EffectArray.map(logicalCandidates, candidate =>
     scoreCandidate(candidate, queryTermVariants, corpusStatistics, graphDistances, {
@@ -373,6 +383,7 @@ export function rankRecallCandidates(
       result.relevanceScore >= SEMANTIC_ONLY_ANSWER_MINIMUM;
     return (
       (protectedResult ||
+        codeLinkRank(result.candidate) !== undefined ||
         (result.passedRelevanceGate &&
           (context.minimumScore === undefined ||
             result.relevanceScore >= context.minimumScore ||
@@ -391,6 +402,7 @@ export function rankRecallCandidates(
     return (
       (leftProtected === undefined ? 1 : 0) - (rightProtected === undefined ? 1 : 0) ||
       (leftProtected ?? 0) - (rightProtected ?? 0) ||
+      (codeLinkRank(left.candidate) ?? UNLINKED_RANK) - (codeLinkRank(right.candidate) ?? UNLINKED_RANK) ||
       right.finalScore - left.finalScore ||
       right.signals.reranker - left.signals.reranker ||
       right.signals.semantic - left.signals.semantic ||
@@ -398,9 +410,44 @@ export function rankRecallCandidates(
     );
   });
   const originalQueryTerms = queryTermVariants[0] ?? [];
+  if (EffectArray.some(ranked, result => codeLinkRank(result.candidate) !== undefined)) {
+    const explicit = (result: RankedRecallCandidate) =>
+      codeLinkRank(result.candidate) !== undefined ||
+      protectedRecallOrdinal(result.candidate, protectedOrdinalByUri) !== undefined;
+    return {
+      ...codeLinkedRecallResults(ranked, explicit, query, originalQueryTerms),
+      rankerVersion: recallOrderingVersion(undefined),
+    };
+  }
   const confidence = assessConfidence(ranked, query, originalQueryTerms);
   const ordered = blendClosingRecallOrder(query, originalQueryTerms, ranked, confidence, context, recencyIntent);
   return {...ordered, rankerVersion: recallOrderingVersion(ordered.results[0])};
+}
+
+/** The sort key of a memory that is not cited to a requested code reference: after every cited one. */
+const UNLINKED_RANK = 3;
+
+/**
+ * A citation is evidence of its own, so weak query evidence does not hide a cited memory. It still hides the other
+ * results, as it does without code references. The closing blend never reorders the cited prefix.
+ */
+function codeLinkedRecallResults(
+  ranked: readonly RankedRecallCandidate[],
+  explicit: (result: RankedRecallCandidate) => boolean,
+  query: string,
+  queryTerms: readonly string[],
+): Pick<RankedRecallSet, 'confidence' | 'results'> {
+  const others = EffectArray.filter(ranked, result => !explicit(result));
+  const answered = assessConfidence(others, query, queryTerms).level !== 'no_answer';
+  const results = answered ? ranked : EffectArray.filter(ranked, explicit);
+  const confidence = assessConfidence(results, query, queryTerms);
+  return {
+    results,
+    confidence:
+      confidence.level === 'no_answer'
+        ? {...confidence, level: 'low', reason: 'Cited to a requested code reference; query evidence is weak.'}
+        : confidence,
+  };
 }
 
 const CLOSING_RECALL_DENSE_WEIGHT = 0.5;

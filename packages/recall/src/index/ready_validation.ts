@@ -19,6 +19,7 @@ const projectionKeys = [
   'fields',
   'kind',
   'memoryId',
+  'outcome',
   'relations',
   'status',
   'text',

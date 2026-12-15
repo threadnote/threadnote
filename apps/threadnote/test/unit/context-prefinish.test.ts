@@ -490,6 +490,48 @@ describe('pre-finish cited memories and bounds', () => {
     expect(EffectArray.map(memories.entries, entry => entry.uri)).toEqual(['threadnote://a', 'threadnote://b']);
   });
 
+  it('lists verified outcomes before reported ones and notes, and keeps them inside the cap', () => {
+    const withOutcome = (uri: string, status: 'reported' | 'verified'): MemoryRecord => {
+      const record = memory(uri, 'src/session.ts');
+      const verification = {
+        command: 'bunx vitest run src/session.test.ts',
+        status,
+        run: {runner: 'vitest', exitStatus: status === 'verified' ? 0 : 1, observedAt: '2026-12-15T10:00:00.000Z'},
+      };
+      return {
+        ...record,
+        metadata: {...record.metadata, outcome: {attempted: 'Retry', result: 'succeeded', verification}},
+      };
+    };
+    const memories = prefinishCitedMemories(
+      [
+        ...EffectArray.makeBy(6, index => memory(`threadnote://note-${index}`, 'src/session.ts')),
+        withOutcome('threadnote://y-reported', 'reported'),
+        withOutcome('threadnote://z-verified', 'verified'),
+      ],
+      'repo-1',
+      ['src/session.ts'],
+      'sensitive',
+    );
+    const report = boundPrefinishReport({...emptyReport(), memories}, 2_000, 'text-and-json');
+    expect(EffectArray.map(report.memories.entries, entry => entry.uri)).toEqual([
+      'threadnote://z-verified',
+      'threadnote://y-reported',
+      'threadnote://note-0',
+      'threadnote://note-1',
+      'threadnote://note-2',
+    ]);
+    expect(EffectArray.map(report.memories.entries, entry => entry.outcome)).toEqual([
+      'verified',
+      'reported',
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    expect(report.memories.entries[2]).not.toHaveProperty('outcome');
+    expect(renderPrefinishReport(report)).toContain('z-verified; verified outcome)');
+  });
+
   it('keeps totals, counts omitted entries and fits the token budget; states absent vectors', () => {
     const many = <T>(count: number, make: (index: number) => T) => EffectArray.makeBy(count, make);
     const report: PrefinishReport = {

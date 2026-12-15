@@ -79,6 +79,7 @@ export const CONTEXT_BRIEF_AGENT_VIEW_MEMORY_FIELD_POLICY = {
   freshnessBasis: 'agent-view',
   kind: 'represented',
   memoryId: 'represented',
+  outcome: 'audit-only',
   preciseStatus: 'agent-view',
   project: 'audit-only',
   rank: 'represented',

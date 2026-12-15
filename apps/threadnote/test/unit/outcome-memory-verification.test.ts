@@ -269,7 +269,9 @@ describe('outcome memory verification', () => {
 
       const handoff = yield* remember({kind: 'handoff', topic: 'session-lease', outcome});
       expect(handoff.isError).toBe(true);
-      const oversized = yield* remember({outcome: {...outcome, verification: `${COMMAND} ${EffectString.repeat(1_000)('a')}`}});
+      const oversized = yield* remember({
+        outcome: {...outcome, verification: `${COMMAND} ${EffectString.repeat(1_000)('a')}`},
+      });
       expect(oversized.isError).toBe(true);
     }).pipe(provideTestLayer(ApplicationLayer)),
   );

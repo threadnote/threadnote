@@ -29,18 +29,18 @@ export interface RecallCliProjection {
 }
 
 export function parseRecallCliInput(
-  options: Pick<RecallOptions, 'memoryRefs' | 'query' | 'relationTypes'>,
+  options: Pick<RecallOptions, 'codeRefs' | 'memoryRefs' | 'query' | 'relationTypes'>,
 ): ParsedRecallCliInput {
   const memoryConnections = parseRecallCliMemoryConnectionInput(options);
   const query =
     Effect.pipe(options.query, effectOptionalString =>
       effectOptionalString == null ? undefined : Effect.pipe(effectOptionalString, EffectString.trim),
     ) ?? '';
-  if (query.length === 0 && memoryConnections === undefined) {
+  if (query.length === 0 && memoryConnections === undefined && (options.codeRefs?.length ?? 0) === 0) {
     throw new Error(
       EffectArray.join(
         [
-          'Threadnote recall needs either a non-empty --query or at least one --memory-ref seed.',
+          'Threadnote recall needs a non-empty --query, a --memory-ref seed or a --code-ref path.',
           'Examples: threadnote recall --query "latest handoff" or threadnote recall --memory-ref tn_example.',
         ],
         '\n',
@@ -120,7 +120,9 @@ export function projectRecallCliResponse(
   const sections = navigationOnly
     ? input.memoryConnections
       ? [renderSeedOnlyRecallNavigation(input.memoryConnections)]
-      : []
+      : input.semanticSection
+        ? [input.semanticSection]
+        : []
     : EffectArray.filter(
         [
           input.semanticSection,

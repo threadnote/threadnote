@@ -222,7 +222,7 @@ describe('runRecall native index', () => {
     Effect.gen(function* () {
       const failure = yield* Effect.flip(captureRecall(runtime, {dryRun: true, query: '   '}));
       expect(String(failure)).toContain(
-        'Threadnote recall needs either a non-empty --query or at least one --memory-ref seed.',
+        'Threadnote recall needs a non-empty --query, a --memory-ref seed or a --code-ref path.',
       );
       expect(String(failure)).toContain('threadnote recall --memory-ref tn_example');
     }),

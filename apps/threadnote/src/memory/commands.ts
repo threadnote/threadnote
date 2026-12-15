@@ -142,6 +142,7 @@ import {
 } from '@threadnote/recall/warning';
 import {recallOrderingVersion, type RecallConfidence, type RecallRankerVersion} from '@threadnote/recall/rank';
 import {parseRecallCliInput, projectRecallCliResponse} from '../recall/cli_response.js';
+import {parseRecallCodeRefs, readCliRecallCodeRefs} from '../recall/code_refs.js';
 import type {RecallMemoryConnectionsResult} from '@threadnote/recall/memory/connections';
 import type {
   CompactOptions,
@@ -414,6 +415,7 @@ function resolveCliCodeCitationDeferPolicy(
 
 const runRecallProgram = Effect.fn('runRecall')(function* (config: RuntimeConfig, options: RecallOptions) {
   const {memoryConnections, query} = yield* attemptSync(() => parseRecallCliInput(options));
+  const codeRefs = yield* attemptSync(() => parseRecallCodeRefs(options.codeRefs ?? []));
   const navigationOnly = query.length === 0;
   const includeWorkspaceComponent = !navigationOnly && options.inferScope !== false && !options.uri && !options.workset;
   const workspaceOptions = options.callerCwd
@@ -566,6 +568,7 @@ const runRecallProgram = Effect.fn('runRecall')(function* (config: RuntimeConfig
           : Effect.sync(() => surfacedSemanticWarnings.add(warning)).pipe(Effect.andThen(Console.warn(warning))),
     });
   if (Option.isSome(semanticResult)) yield* surfaceSemanticWarning(semanticResult.value);
+  const codeLinkedUris = yield* readCliRecallCodeRefs(config, {...options, codeRefs, uri: explicitUri}, eligibility);
   const rerankerCache = createRecallRerankerCache();
   const semanticPreflightModel = dryRun || navigationOnly ? undefined : yield* prepareRecallSemanticPreflight(config);
   // Rejected admission performs no optional work, so its completed lexical proof can stand.
@@ -585,6 +588,7 @@ const runRecallProgram = Effect.fn('runRecall')(function* (config: RuntimeConfig
             allowedUriScopes: explicitUri ? [explicitUri] : undefined,
             candidateUris,
             closingCandidateUris: closingRead ? candidateUris : undefined,
+            codeLinkedUris,
             exact: closingRead ? undefined : exactRead,
             eligibility,
             feedbackProjects: scope.feedbackProjects,
