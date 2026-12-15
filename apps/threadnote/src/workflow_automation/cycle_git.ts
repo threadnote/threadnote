@@ -800,7 +800,7 @@ const pinNativeCycleReference = Effect.fn('workflowAutomation.cycle.pinReference
   const existing = yield* runCommandEffect(
     'git',
     ['--no-optional-locks', '-C', repo, 'show-ref', '--verify', '--hash', reference],
-    {allowFailure: true, timeoutMs: 10000, maxOutputBytes: 4096},
+    {allowFailure: true, timeoutMs: 30_000, maxOutputBytes: 4096},
   );
   if (existing.exitCode === 0) {
     if (Effect2.pipe(existing.stdout, EffectString.trim) !== object)
@@ -808,7 +808,13 @@ const pinNativeCycleReference = Effect.fn('workflowAutomation.cycle.pinReference
     return reference;
   }
   if (existing.exitCode !== 1 && existing.exitCode !== 128)
-    return yield* fail('invalid-snapshot', 'The snapshot reference could not be inspected.');
+    return yield* WorkflowAutomationError.make({
+      code: 'git-unavailable',
+      message: `Git ${
+        existing.exitCode === 124 ? 'timed out' : existing.exitCode === 127 ? 'could not run' : 'failed'
+      } while checking the snapshot reference (exit ${existing.exitCode}). Nothing was recorded; repeat the same call.`,
+      retryable: true,
+    });
   yield* git(repo, ['update-ref', reference, object, EffectString.repeat(object.length)('0')]);
   return reference;
 });
