@@ -85,6 +85,7 @@ import {
   type AuthoringRoot,
   type NativeAuthoringCall,
 } from './authoring_artifacts.js';
+import {nativeSourceDrift, sourcePathLabel} from './committed_source.js';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
@@ -160,22 +161,6 @@ const hasControl = (value: string) =>
         Effect2.Option.getOrElse(() => NaN),
       ) === 127,
   );
-const sourcePathLabel = (origin: string | undefined, relative: string) =>
-  `${origin ?? 'source path'} (${EffectArray.join([...relative].slice(0, 128), '') + (relative.length > 128 ? '…' : '')})`;
-
-type SourceFiles = {readonly files: readonly {readonly path: string; readonly sha256: string}[]};
-/** The first cited file whose content differs, by its origin label. HEAD is provenance only, so it is not drift. */
-export const nativeSourceDrift = (pinned: SourceFiles, observed: SourceFiles, origins?: readonly string[]) => {
-  const differs = (a: SourceFiles, b: SourceFiles) =>
-    EffectArray.findFirstIndex(
-      a.files,
-      file => !EffectArray.some(b.files, item => stableJson(item) === stableJson(file)),
-    );
-  const index = differs(pinned, observed);
-  if (index._tag === 'Some') return sourcePathLabel(origins?.[index.value], pinned.files[index.value]?.path ?? '');
-  const extra = differs(observed, pinned);
-  return extra._tag === 'Some' ? sourcePathLabel(undefined, observed.files[extra.value]?.path ?? '') : undefined;
-};
 
 const inspectSource = Effect.fn('workflowAutomation.authoring.inspectSource')(function* (
   repo: string,
@@ -558,7 +543,10 @@ export const runNativeAuthoring = <R>(
               evidenceRefs: ownUris.has(reference.uri) ? [] : [reference],
             }).pipe(Effect.flatMap(value => Effect.try({try: () => asArtifact(value), catch: nativeWorkflowError})));
             if (stableJson(artifactReference(artifact)) !== stableJson(reference) || artifact.state !== 'active')
-              return yield* fail('revision-conflict', 'The linked native specification artifact changed.');
+              return yield* fail(
+                'revision-conflict',
+                'The linked native specification artifact changed. Save the plan with specRef set to the current ready spec ref.',
+              );
             return artifact;
           });
         const artifact = yield* readExact(pin.root);

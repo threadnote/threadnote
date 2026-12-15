@@ -359,6 +359,90 @@ effectIt.effect(
     }).pipe(TestClock.withLive, provideNative),
 );
 
+effectIt.effect(
+  're-pins a plan to the current ready spec with save and specRef',
+  () =>
+    Effect.gen(function* () {
+      const f = yield* setup;
+      const specFile = f.path.join(f.root, 'repin-spec.json');
+      const planFile = f.path.join(f.root, 'repin-plan.json');
+      const approve = (authoringRef: unknown) =>
+        f.author({
+          command: 'decide',
+          authoringRef,
+          userDecision: 'approve',
+          userResponse: 'I approve this exact displayed document.',
+          review: {outcome: 'accepted', blockingIssueCount: 0},
+        });
+      const refusal = (input: object) =>
+        runNativeTaskAuthoring(f.config, {callerCwd: f.repo, ...input}).pipe(
+          Effect.provideService(SystemInfo, f.scoped),
+          Effect.flip,
+        );
+      yield* f.fs.writeFileString(specFile, JSON.stringify(specBusiness));
+      yield* f.fs.writeFileString(planFile, JSON.stringify(planBusiness));
+      const start = {
+        command: 'start',
+        featureName: 'Repin fixture',
+        contentFile: specFile,
+        installationTarget: 'codex',
+      };
+      const firstSpec = yield* approve((yield* f.author({...start, kind: 'spec'})).authoringRef);
+      const planStart = {...start, kind: 'plan', contentFile: planFile};
+      const firstPlan = yield* approve((yield* f.author({...planStart, specRef: firstSpec.authoringRef})).authoringRef);
+      expect(firstPlan.status).toBe('ready');
+
+      const behavior = 'The complete saved value is returned without a partial read.';
+      yield* f.fs.writeFileString(specFile, JSON.stringify({...specBusiness, requirements: [{id: 'read', behavior}]}));
+      const specDraft = yield* f.author({
+        command: 'save',
+        authoringRef: (yield* f.author({command: 'read', authoringRef: firstSpec.authoringRef})).authoringRef,
+        contentFile: specFile,
+      });
+      const plan = {authoringRef: firstPlan.authoringRef, contentFile: planFile, command: 'save'};
+      expect(yield* refusal({...plan, specRef: specDraft.authoringRef})).toMatchObject({code: 'stale-spec-ref'});
+      const secondSpec = yield* approve(specDraft.authoringRef);
+      expect(secondSpec.status).toBe('ready');
+
+      const current = yield* f.author({command: 'read', authoringRef: firstPlan.authoringRef});
+      yield* f.fs.writeFileString(planFile, JSON.stringify({...planBusiness, title: 'Implement the revised readback'}));
+      const oldPin = yield* refusal({...plan, authoringRef: current.authoringRef});
+      expect(oldPin.code).toBe('revision-conflict');
+      expect(oldPin.message).toContain('specRef');
+      const restarted = yield* refusal({...planStart, specRef: secondSpec.authoringRef});
+      expect(restarted.code).toBe('task-intent-conflict');
+      expect(restarted.message).toContain('specRef');
+      expect(
+        yield* refusal({
+          command: 'save',
+          authoringRef: secondSpec.authoringRef,
+          contentFile: specFile,
+          specRef: secondSpec.authoringRef,
+        }),
+      ).toMatchObject({code: 'invalid-spec-ref'});
+
+      // The plan business content is the approved one: only the pin moves, and that alone needs a fresh approval.
+      yield* f.fs.writeFileString(planFile, JSON.stringify(planBusiness));
+      const repin = {...plan, authoringRef: current.authoringRef, specRef: secondSpec.authoringRef};
+      const stale = yield* refusal({...repin, specRef: firstSpec.authoringRef});
+      expect(stale.code).toBe('stale-spec-ref');
+      const repinned = yield* f.author(repin);
+      expect(repinned).toMatchObject({status: 'draft', replayed: false});
+      expect(yield* f.author(repin)).toMatchObject({
+        status: 'draft',
+        replayed: true,
+        authoringRef: repinned.authoringRef,
+      });
+      const read = yield* f.author({command: 'read', authoringRef: repinned.authoringRef, detail: 'document'});
+      expect(read.document).toMatchObject({
+        requirements: [{id: 'read', behavior}],
+        spec: {root: secondSpec.root, documentHash: secondSpec.documentHash},
+      });
+      expect((yield* approve(repinned.authoringRef)).status).toBe('ready');
+    }).pipe(TestClock.withLive, provideNative),
+  {timeout: 120_000},
+);
+
 effectIt.effect('selects a configured graph project on task-author start in an ambiguous checkout', () =>
   Effect.gen(function* () {
     const f = yield* setup;

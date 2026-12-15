@@ -48,7 +48,7 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
         team: McpInput.string('Writable team'),
         jobRef: McpInput.string('Opaque accepted authoring ref'),
         operation: Schema.optionalKey(Schema.Literals(['status', 'result', 'cancel', 'resume'])),
-        specRef: McpInput.string('Approved spec ref for new plan'),
+        specRef: McpInput.string('Ready spec ref: plan start, or save to re-pin'),
         detail: Schema.optionalKey(Schema.Literals(['summary', 'document'])),
         userDecision: Schema.optionalKey(Schema.Literals(['approve', 'reject', 'defer'])),
         userResponse: McpInput.string('Actual full-document response'),

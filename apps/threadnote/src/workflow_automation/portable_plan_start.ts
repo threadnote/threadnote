@@ -12,7 +12,8 @@ import {decodeNativeAuthoringDocument, type NativeAuthoringDocument} from '@thre
 import {gitValue, resolveRepoName} from '../utils.js';
 import {sha256HexSync} from '../workflow_memory/native_digest.js';
 import {stableJson} from '../workflow_memory/protocol.js';
-import {inspectNativeSourcePaths, nativeAuthoringSourceOrigins, nativeSourceDrift} from './authoring.js';
+import {inspectNativeSourcePaths, nativeAuthoringSourceOrigins} from './authoring.js';
+import {nativeSourceDrift} from './committed_source.js';
 import {runNativeTaskAuthoring, encodeNativeAuthoringTaskRef} from './task_authoring.js';
 import {readNativeTaskView} from './task.js';
 import {portableEvidenceRefs, readPortablePlanPayload} from './portable_plan.js';
