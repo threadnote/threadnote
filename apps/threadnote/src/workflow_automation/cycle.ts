@@ -28,6 +28,7 @@ import {
 } from '@threadnote/workflow-automations/cycle-packet';
 import {
   checkNativeCycleReviewInput,
+  nativeCycleReviewerViolation,
   validateNativeCycleReview,
   NativeCycleRebaseInputSchema,
   nativeCycleRebaseReceiptDigest,
@@ -1429,7 +1430,7 @@ const runNativeCycleRequest = <R>(
             );
           // A malformed report, or one that drops an earlier blocking finding, is refused before it becomes an attempt.
           const ledger = snapshot.version === 4 ? nativeCycleReviewContext(runtime, snapshot) : {};
-          yield* from(() =>
+          const checkedReview = yield* from(() =>
             checkNativeCycleReviewInput(snapshot, request.report, (ledger.findingBasis ?? ledger.previous)?.review),
           ).pipe(Effect.mapError(error => fail('review-input-invalid', error.message)));
           const hash = sha256HexSync(raw);
@@ -1476,6 +1477,10 @@ const runNativeCycleRequest = <R>(
               return {accepted: false as const, message: nativeWorkflowError(error).message};
             }
           });
+          // Only an orchestrator or same-label self review stays on record as an invalid attempt. Any other
+          // semantic failure, such as an unselected or duplicate lane, is refused and stores nothing.
+          if (!verdict.accepted && !nativeCycleReviewerViolation(snapshot, checkedReview))
+            return yield* fail('review-input-invalid', verdict.message);
           const attempt = {
             id: attemptId,
             snapshotId: snapshot.snapshotId,
