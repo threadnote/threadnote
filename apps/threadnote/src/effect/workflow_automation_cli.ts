@@ -454,7 +454,10 @@ export function makeWorkflowAutomationCommand(withRuntime: CliRuntimeRunner) {
             }).pipe(printTaskResult),
           ),
         deliverPr,
-        payload => Console.log(JSON.stringify(Schema.toJsonSchemaDocument(nativeTaskPayloadSchemas[payload]))),
+        payload =>
+          Console.log(
+            JSON.stringify(Schema.toJsonSchemaDocument(nativeTaskPayloadSchemas[payload], {onExcessProperty: 'error'})),
+          ),
       ),
     ]),
   );

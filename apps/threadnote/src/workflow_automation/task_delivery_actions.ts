@@ -26,6 +26,7 @@ import {
   bindNativeCycleDeliveryBase,
   CurrentNativeMaintenanceProof,
   CurrentNativeTerminalDeliveryWatch,
+  nativeFinishAfterMergeRoute,
   nativeMaintenanceProofError,
   readNativeCycleGitProof,
   verifyNativeCycleDeliveryRepository,
@@ -211,8 +212,7 @@ export const runNativeTaskCommitDelivery = (
     return {status: 'delivered', replayed: false, deliveryRef, receipt: persisted, next: cycle.next};
   });
 
-const unwatchedDeliveryNotice =
-  'No Threadnote watch exists for this delivery, so Threadnote reports no checks, reviews or merge of this PR. After the merge, call workflow_task_finish; it verifies the merge with the provider.';
+const unwatchedDeliveryNotice = `No Threadnote watch exists for this delivery, so Threadnote reports no checks, reviews or merge of this PR. ${nativeFinishAfterMergeRoute}`;
 
 export const runNativeTaskPrDelivery = (
   config: RuntimeConfig,
@@ -371,7 +371,7 @@ export const runNativeTaskPrDelivery = (
       )
         return yield* nativeRefusal(
           'delivery-conflict',
-          'This PR delivery is already recorded as open. After the merge, call workflow_task_finish; it verifies the merge with the provider.',
+          `This PR delivery is already recorded as open. ${nativeFinishAfterMergeRoute}`,
           {next: nativeNext.finish({runId: request.runId, callerCwd: checkout})},
         );
       if (
@@ -435,14 +435,7 @@ export const runNativeTaskPrDelivery = (
     const latestBeforeDelivery = yield* readNativeWorkflowState(config, request.runId);
     if (latestBeforeDelivery?.revision !== stored.revision)
       return yield* fail('source-drift', 'Source or canonical task changed during remote PR verification.');
-    if (unwatched) {
-      const {watch} = yield* resolveNativeTaskPrWatch(config, request.runId, phase.id, request.pr.url);
-      if (yield* nativeWatchMonitorsPr(watch, request.pr.url))
-        return yield* fail(
-          'watch-active',
-          'A workflow watch already monitors this PR. Record the delivery with workflow_task_watch_pr operation "complete", or stop that watch before an unwatched delivery.',
-        );
-    } else if (request.pr.state === 'open') {
+    if (!unwatched && request.pr.state === 'open') {
       return {
         status: 'watch-required',
         replayed: false,
@@ -463,21 +456,36 @@ export const runNativeTaskPrDelivery = (
       };
     }
     const finalReceipt = receipt;
-    const result = unwrapCycle(
-      yield* inCheckout(
-        runWorkflowAutomation(
-          config,
-          cycleRequest(stored, {
-            command: 'record-delivery',
-            phaseId: ref.phaseId,
-            delivery: finalReceipt,
-            ...nativeCyclePublicationField(publication),
-            expectedRevision: stored.revision,
-          }),
-        ).pipe(Effect.provideService(CurrentNativeFirstMergedDelivery, firstMerge)),
-        checkout,
-      ),
+    const record = inCheckout(
+      runWorkflowAutomation(
+        config,
+        cycleRequest(stored, {
+          command: 'record-delivery',
+          phaseId: ref.phaseId,
+          delivery: finalReceipt,
+          ...nativeCyclePublicationField(publication),
+          expectedRevision: stored.revision,
+        }),
+      ).pipe(Effect.provideService(CurrentNativeFirstMergedDelivery, firstMerge)),
+      checkout,
     );
+    // As for a watched receipt, the watch control lock precedes the run lock that record-delivery takes.
+    const recordUnwatched = Effect.gen(function* () {
+      const {watchId} = yield* resolveNativeTaskPrWatch(config, request.runId, phase.id, request.pr.url);
+      return yield* withNativeWatchControlLock(
+        config,
+        watchId,
+        Effect.gen(function* () {
+          if (yield* nativeWatchMonitorsPr(yield* readNativeWatch(config, watchId), request.pr.url))
+            return yield* fail(
+              'watch-active',
+              'A workflow watch already monitors this PR. Record the delivery with workflow_task_watch_pr operation "complete", or stop that watch before an unwatched delivery.',
+            );
+          return yield* record;
+        }),
+      );
+    });
+    const result = unwrapCycle(yield* unwatched ? recordUnwatched : record);
     const latest = yield* readNativeWorkflowState(config, request.runId);
     const persisted = latest?.state.cycle?.state.phases[ref.phaseId]?.delivery;
     if (
@@ -935,12 +943,6 @@ export const runNativeTaskPrWatch = (
       !deliveryMatches(phase.delivery)
     )
       return yield* fail('stale-delivery-ref', 'The validated PR source changed; reload the current task card.');
-    // The receipt says that this delivery has no Threadnote watch, so this route must neither start nor claim one.
-    if (phase.delivery?.unwatched)
-      return yield* fail(
-        'delivery-unwatched',
-        `This PR delivery is recorded without a Threadnote watch, so it has no workflow watch. ${standaloneWatchRoute}`,
-      );
     if (
       embeddedDelivery.watch !== undefined &&
       (!phase.delivery?.watch || embeddedDelivery.watch.consumerId !== phase.delivery.watch.consumerId)
@@ -949,13 +951,26 @@ export const runNativeTaskPrWatch = (
         'watch-identity-conflict',
         'The supplied watch consumer does not match canonical delivery proof.',
       );
-    const {watchId, consumerId, wakeupId} = yield* resolveNativeTaskPrWatch(
+    const {
+      watchId,
+      consumerId,
+      wakeupId,
+      watch: existingWatch,
+    } = yield* resolveNativeTaskPrWatch(
       config,
       request.runId,
       validation.phaseId,
       embeddedDelivery.pr.url,
       phase.delivery?.watch?.consumerId,
     );
+    // An unwatched receipt admits no workflow watch. One that a concurrent start left beside it can still be stopped.
+    const stopsStrayWatch =
+      existingWatch !== undefined && (request.operation === 'stop' || request.operation === 'inspect');
+    if (phase.delivery?.unwatched && !stopsStrayWatch)
+      return yield* fail(
+        'delivery-unwatched',
+        `This PR delivery is recorded without a Threadnote watch. ${standaloneWatchRoute}`,
+      );
     const admitProvisionalWatch = () =>
       Effect.gen(function* () {
         if (phase.delivery !== undefined) {

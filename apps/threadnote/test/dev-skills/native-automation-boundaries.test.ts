@@ -1,8 +1,9 @@
 import {it as effectIt} from '@effect/vitest';
-import {Effect, FileSystem, Result, Schema, Stdio, Stream} from 'effect';
+import {Console, Effect, FileSystem, Result, Schema, Stdio, Stream} from 'effect';
+import {Command} from 'effect/cli';
 import {describe, expect} from 'vitest';
 import {nativeWorkflowIntentDigest} from '@threadnote/workflow-automations/native';
-import {readNativeWorkflowInput} from '../../src/effect/workflow_automation_cli.js';
+import {makeWorkflowAutomationCommand, readNativeWorkflowInput} from '../../src/effect/workflow_automation_cli.js';
 import {
   readNativeWorkflowState,
   withNativeWorkflowLock,
@@ -29,6 +30,24 @@ describe('native workflow automation boundaries', () => {
         if (Result.isFailure(result)) expect(result.failure).toMatchObject({code: 'invalid-request'});
       }
     }),
+  );
+
+  effectIt.effect('prints payload schemas that refuse unknown keys, as the decoder does', () =>
+    Effect.gen(function* () {
+      const printed: string[] = [];
+      const captureConsole: Console.Console = {...console, log: (line: unknown) => void printed.push(String(line))};
+      const automation = makeWorkflowAutomationCommand(() => Effect.die('A payload schema needs no runtime.'));
+      const cli = Command.make('threadnote').pipe(Command.withSubcommands([automation]));
+      yield* Command.runWith(cli, {version: 'fixture'})([
+        'workflow-automation',
+        'task-action',
+        'schema',
+        '--payload',
+        'pr',
+      ]).pipe(Effect.provideService(Console.Console, captureConsole));
+      expect(printed).toHaveLength(1);
+      expect(JSON.parse(printed[0])).toMatchObject({schema: {type: 'object', additionalProperties: false}});
+    }).pipe(provideNative),
   );
 
   effectIt.effect('stops reading stdin as soon as the byte limit is crossed', () =>

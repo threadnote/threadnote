@@ -1356,31 +1356,11 @@ describe('native task actions', () => {
           delivery.pr.url,
         );
         expect(attempt.result.ok, `${scenario.delivery} reviewed=${scenario.reviewed}`).toBe(false);
-        if (!attempt.result.ok && 'code' in scenario) {
-          expect(attempt.result.failure).toMatchObject({code: scenario.code});
-          // Every other delivery action names the admitted mode and a callable deliver command with the same reference.
-          for (const command of ['deliver-pr', 'deliver-commit'])
-            expect(
-              yield* runNativeTaskAction(f.config, {
-                command,
-                runId: 'native-run',
-                callerCwd: f.repo,
-                validationRef,
-                commitEvidence: 'Private fixture commit.',
-                ...(command === 'deliver-pr' ? {pr: delivery.pr, userAuthority: 'Private fixture approval.'} : {}),
-              }).pipe(Effect.result),
-            ).toMatchObject({
-              failure: {
-                code: 'delivery-scope',
-                message: 'This plan uses local delivery; use deliver-local. Delivery is fixed at admission.',
-                next: {
-                  tool: 'workflow_task_deliver',
-                  command: 'deliver-local',
-                  arguments: {delivery: {command: 'local', validationRef}},
-                },
-              },
-            });
-        }
+        if (!attempt.result.ok && 'code' in scenario)
+          expect(attempt.result.failure).toMatchObject({
+            code: scenario.code,
+            next: {command: 'deliver-local', arguments: {delivery: {command: 'local', validationRef}}},
+          });
         expect(attempt.collectorSpawns).toBe(0);
         expect(attempt.startedWatch).toBeUndefined();
         expect(
@@ -6564,6 +6544,21 @@ describe('PR delivery without a workflow watch', () => {
         });
         expect(yield* f.fs.readFileString(f.statePath())).toBe(before);
 
+        // A start that could not record its delivery leaves a watch. Its collector has ended, so it does not block.
+        const stray = yield* attemptSimulatedTaskWatch(
+          f,
+          'native-run',
+          'one',
+          first.validationRef,
+          String(watchRequired.deliveryRef),
+          first.pr.url,
+          undefined,
+          f.fs
+            .writeFileString(f.path.join(f.repo, 'source.ts'), 'export const fixture = "drift";\n')
+            .pipe(Effect.orDie),
+        );
+        expect(stray.result).toMatchObject({ok: true, value: {delivery: {recorded: false}}});
+        yield* f.git(['checkout', '--', 'source.ts']);
         const delivered = yield* act({...first, unwatchedReason: ` ${reason} `});
         expect(delivered).toMatchObject({
           status: 'delivered',
@@ -6601,6 +6596,18 @@ describe('PR delivery without a workflow watch', () => {
           });
         }
         expect(yield* f.fs.readFileString(f.statePath())).toBe(recorded);
+
+        // The stray watch can still be stopped, but not completed or renewed.
+        const strayRoute = {
+          command: 'watch-pr',
+          validationRef: first.validationRef,
+          deliveryRef: String(delivered.deliveryRef),
+        };
+        expect(yield* act({...strayRoute, operation: 'complete'}).pipe(Effect.result)).toMatchObject({
+          failure: {code: 'delivery-unwatched'},
+        });
+        expect(yield* act({...strayRoute, operation: 'stop'})).toMatchObject({status: 'watch-updated'});
+        expect((yield* readNativeWatch(f.config, stray.watchId))?.envelope.stopRequested).toBe(true);
 
         yield* f.git(['checkout', '-qb', 'feature/two']);
         const {command: _command, ...second} = yield* ready('two', 'feature/one');

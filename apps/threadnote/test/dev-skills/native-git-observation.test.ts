@@ -4,7 +4,13 @@ import {it as effectIt} from '@effect/vitest';
 import {Effect, pipe, Result} from 'effect';
 import {TestClock} from 'effect/testing';
 import {describe, expect} from 'vitest';
-import {CommandExecutor, CommandTimedOut, runCommandEffect} from '@threadnote/platform/command';
+import {
+  CommandExecutor,
+  CommandFailed,
+  CommandSpawnFailed,
+  CommandTimedOut,
+  runCommandEffect,
+} from '@threadnote/platform/command';
 import {captureNativeCycleSource, pinNativeCycleTree} from '../../src/workflow_automation/cycle_git.js';
 import {verifyNativeCloseoutSource} from '../../src/workflow_automation/closeout.js';
 import {captureNativeCloseoutSource} from '../../src/workflow_automation/closeout_source.js';
@@ -274,7 +280,7 @@ describe('native Git observations', () => {
         }),
         Effect.result,
       );
-      expect(Result.isFailure(result) && result.failure).toBe(timeout);
+      expect(Result.isFailure(result) && result.failure).toMatchObject({code: 'git-unavailable', retryable: true});
       const closed = yield* verifyNativeCloseoutSource(f.repo, EffectString.repeat(40)('a')).pipe(
         Effect.provideService(CommandExecutor, {...commands, execute: () => Effect.fail(timeout)}),
         Effect.result,
@@ -296,6 +302,23 @@ describe('native Git observations', () => {
           Effect.result,
         );
         expect(Result.isFailure(result) && result.failure).toMatchObject({code: 'git-unavailable', retryable: true});
+      }
+      // The probe finds no reference; the update-ref that follows it fails.
+      const fields = {executable: 'git', args: [], message: 'fixture'};
+      for (const [failure, expected] of [
+        [CommandTimedOut.make({...fields, timeoutMs: 30_000}), {code: 'git-unavailable', retryable: true}],
+        [CommandSpawnFailed.make({...fields, cause: 'fixture'}), {code: 'git-unavailable', retryable: true}],
+        [CommandFailed.make({...fields, exitCode: 128, stderr: '', stdout: ''}), {_tag: 'CommandFailed'}],
+      ] as const) {
+        const result = yield* pinNativeCycleTree(f.repo, EffectString.repeat(64)('b'), 'snapshot-1', tree).pipe(
+          Effect.provideService(CommandExecutor, {
+            ...commands,
+            execute: () => Effect.succeed({exitCode: 1, stdout: '', stderr: ''}),
+            executeBytes: () => Effect.fail(failure),
+          }),
+          Effect.result,
+        );
+        expect(Result.isFailure(result) && result.failure).toMatchObject(expected);
       }
     }).pipe(run),
   );
