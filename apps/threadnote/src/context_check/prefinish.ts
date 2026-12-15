@@ -20,10 +20,11 @@ import {resolveWorktreeRoot} from '../semantic/worktree_root.js';
 import {listTestRuns, testRunCaptureVerifies, testRunSessionActive, type TestRunCapture} from '../test_runs/store.js';
 import type {TestRunner} from '../test_runs/recognizer.js';
 import {
-  globMatches,
+  directoryOf,
   readRunnerPatterns,
   runnerCollects,
   runnerPatterns,
+  targetIncludes,
   type RunnerScope,
 } from '../test_runs/runner_patterns.js';
 import {resolveWorkspaceRepoName} from '../utils.js';
@@ -43,7 +44,6 @@ const MEMORY_LIMIT = 5;
 /** Changed files whose graph declarations and indexed hashes are read. */
 const GRAPH_PATH_LIMIT = 256;
 const FILE_DECLARATION_LIMIT = 500;
-const MAXIMUM_TARGET_LENGTH = 1_024;
 const GIT_OUTPUT_BYTES = 8 * 1_048_576;
 const GIT_TIMEOUT_MILLISECONDS = 30_000;
 
@@ -292,32 +292,6 @@ export function selectChangedSymbols(
       (symbol: CodeGraphQueryNode) => [symbol.path, symbol.span.line] as const,
     ),
   );
-}
-
-const directoryOf = (file: string) =>
-  Option.match(EffectString.lastIndexOf('/')(file), {
-    onNone: () => '.',
-    onSome: index => EffectString.slice(0, index)(file),
-  });
-
-/**
- * Whether a recorded target runs the whole file. An exact path matches. A directory at a path-segment boundary and a
- * glob match only when `collects`, that is when the runner collects the file as a test. Go package targets match their
- * `_test.go` files. A pytest node id runs part of a file and a Bazel label names no file, so neither matches.
- */
-export function targetIncludes(runner: TestRunner, target: string, file: string, collects: boolean): boolean {
-  if (target.length === 0 || target.length > MAXIMUM_TARGET_LENGTH || runner === 'bazel-test') return false;
-  if (EffectString.includes('::')(target)) return false;
-  if (target === file) return true;
-  if (!collects) return false;
-  if (runner === 'go-test') {
-    const directory = directoryOf(file);
-    if (!EffectString.endsWith('/...')(target)) return directory === target;
-    const root = EffectString.slice(0, -4)(target);
-    return directory === root || EffectString.startsWith(`${root}/`)(directory);
-  }
-  if (hasGlob(target)) return globMatches(target, file);
-  return EffectString.startsWith(`${target}/`)(file);
 }
 
 const JEST_PATTERN_SYNTAX = /[[\]()+?*{}|^$\\]/u;

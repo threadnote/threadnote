@@ -157,7 +157,7 @@ function claudeExitStatus(payload: JsonRecord): TestRunExitStatus | undefined {
 export const captureTestRunFromPayload = Effect.fn('testRuns.capture')(function* (home: string, payload: unknown) {
   const observation = interpretTestRunHookPayload(payload);
   if (observation === undefined) return false;
-  const location = yield* resolveLocation(observation.cwd);
+  const location = yield* resolveTestRunLocation(observation.cwd);
   if (location === undefined) return false;
   const run = recognizeTestRun(observation.command, location.cwd, location.worktreeRoot);
   if (run === undefined) return false;
@@ -185,7 +185,7 @@ const writeSessionBoundaryForInput = Effect.fn('testRuns.markSessionBoundary')(f
 ) {
   const sessionId = boundedText(input.sessionId, MAXIMUM_SESSION_ID_LENGTH);
   if (sessionId === undefined) return;
-  const location = yield* resolveLocation(input.cwd);
+  const location = yield* resolveTestRunLocation(input.cwd);
   if (location === undefined) return;
   yield* writeTestRunSessionBoundary(home, location.worktreeRoot, sessionId);
 });
@@ -199,7 +199,7 @@ export function runTestRunHook<E, R>(config: RuntimeConfig, readPayload: Effect.
 }
 
 /** The canonical cwd and its Git worktree root; `undefined` outside a Git worktree. */
-const resolveLocation = Effect.fn('testRuns.resolveLocation')(function* (cwd: unknown) {
+export const resolveTestRunLocation = Effect.fn('testRuns.resolveLocation')(function* (cwd: unknown) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const bounded = boundedText(cwd, MAXIMUM_PATH_LENGTH);

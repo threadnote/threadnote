@@ -1,0 +1,282 @@
+import {it as effectIt} from '@effect/vitest';
+import {Array as EffectArray, Effect, FileSystem, Option, Path} from 'effect';
+import * as EffectString from 'effect/String';
+import {TestClock} from 'effect/testing';
+import {describe, expect} from 'vitest';
+import {parseMemoryDocument} from '@threadnote/memory/document';
+import type {MemoryOutcome} from '@threadnote/memory/outcome';
+import {redactCommandText} from '@threadnote/platform/scrubber';
+import {isJsonObject} from '@threadnote/platform/json';
+import {ResourceStore} from '@threadnote/store/resource-store';
+import {EffectMcpServerRegistry} from '../../src/effect/ai/mcp.js';
+import {ApplicationLayer} from '../../src/effect/runtime.js';
+import {registerStoreTool} from '../../src/mcp/server/store.js';
+import {recognizeTestRun} from '../../src/test_runs/recognizer.js';
+import {
+  listStoringSessionTestRuns,
+  recordTestRun,
+  writeTestRunSessionBoundary,
+  type TestRunExitStatus,
+} from '../../src/test_runs/store.js';
+import {resolveMemoryOutcome, testRunCoversOutcome} from '../../src/test_runs/outcome_match.js';
+import {provideTestLayer} from '../helpers/effect-layer.js';
+
+const COMMAND = 'bunx vitest run src/session.test.ts';
+/** An obviously fake value: no real key format. */
+const FAKE = 'not-a-real-value';
+
+const fixture = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const base = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-outcome-'}));
+  const home = path.join(base, 'home');
+  const repo = path.join(base, 'repository');
+  yield* fs.makeDirectory(path.join(repo, '.git'), {recursive: true});
+  yield* fs.makeDirectory(home);
+  const config = {
+    account: 'local',
+    agentContextHome: home,
+    agentId: 'test',
+    manifestPath: path.join(home, 'manifest.yaml'),
+    user: 'tester',
+  };
+  yield* fs.writeFileString(config.manifestPath, 'version: 1\nprojects: []\n');
+  yield* TestClock.setTime(Date.parse('2026-12-15T10:00:00.000Z'));
+  const tick = TestClock.adjust('1 minute');
+  const start = (session: string) => Effect.andThen(writeTestRunSessionBoundary(home, repo, session), tick);
+  const run = (session: string, exitStatus: TestRunExitStatus, command = COMMAND) =>
+    Effect.andThen(recordTestRun(home, repo, session, {...recognizeTestRun(command, repo, repo)!, exitStatus}), tick);
+  const resolve = (result: MemoryOutcome['result'], verification: string | undefined = COMMAND) =>
+    resolveMemoryOutcome(home, {attempted: 'Retry the session lease', result, verification}, repo);
+  const server = new EffectMcpServerRegistry();
+  registerStoreTool(server, config, 'remember_context', 'Store memory.');
+  const remember = (input: Readonly<Record<string, unknown>>) =>
+    server.invokeTool('remember_context', {
+      callerCwd: repo,
+      kind: 'durable',
+      project: 'threadnote',
+      text: 'The session lease retry needs a fence.',
+      ...input,
+    });
+  const stored = (structured: unknown) =>
+    Effect.gen(function* () {
+      const uri = isJsonObject(structured) ? structured.memoryUri : undefined;
+      if (typeof uri !== 'string') return yield* Effect.die('missing memory URI');
+      const content = yield* (yield* ResourceStore).read({home, account: 'local', user: 'tester'}, uri);
+      return {content, outcome: parseMemoryDocument(uri, content)?.metadata.outcome, uri};
+    });
+  return {config, fs, home, path, remember, repo, resolve, run, start, stored};
+});
+
+const statusOf = (resolved: {readonly outcome: MemoryOutcome}) => resolved.outcome.verification?.status;
+
+describe('outcome memory verification', () => {
+  effectIt.effect('verifies a claim that the newest matching run of the storing session proves', () =>
+    Effect.gen(function* () {
+      const {resolve, run, start} = yield* fixture;
+      yield* start('session-a');
+      yield* run('session-a', 1);
+      yield* run('session-a', 0);
+      yield* run('session-a', 1, 'bunx vitest run src/other.test.ts');
+
+      expect(yield* resolve('succeeded')).toEqual({
+        outcome: {
+          attempted: 'Retry the session lease',
+          result: 'succeeded',
+          verification: {
+            command: COMMAND,
+            status: 'verified',
+            run: {runner: 'vitest', exitStatus: 0, observedAt: '2026-12-15T10:02:00.000Z'},
+          },
+        },
+      });
+      expect(statusOf(yield* resolve('partial'))).toBe('verified');
+      expect(statusOf(yield* resolve('failed'))).toBe('reported');
+      expect(statusOf(yield* resolve('failed', 'bunx vitest run src/other.test.ts'))).toBe('verified');
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('keeps the observed exit status when the newest run contradicts the claim', () =>
+    Effect.gen(function* () {
+      const {resolve, run, start} = yield* fixture;
+      yield* start('session-a');
+      yield* run('session-a', 0);
+      yield* run('session-a', 'nonzero');
+
+      const resolved = yield* resolve('succeeded');
+      expect(resolved.outcome.verification).toMatchObject({status: 'reported', run: {exitStatus: 'nonzero'}});
+      expect(resolved.reason).toContain('nonzero');
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('reports an outcome without a matching run, a test command or a local checkout', () =>
+    Effect.gen(function* () {
+      const {home, resolve, run, start} = yield* fixture;
+      const input = {attempted: 'Retry', result: 'succeeded', verification: COMMAND} as const;
+      expect(statusOf(yield* resolve('succeeded'))).toBe('reported');
+      yield* start('session-a');
+      yield* run('session-a', 0);
+
+      for (const command of ['bunx vitest run src/other.test.ts', 'bunx vitest run', 'echo src/session.test.ts']) {
+        const resolved = yield* resolve('succeeded', command);
+        expect(resolved.outcome.verification, command).toEqual({command, status: 'reported'});
+        expect(resolved.reason, command).toBeDefined();
+      }
+      expect((yield* resolve('succeeded', '')).outcome.verification).toBeUndefined();
+      expect(statusOf(yield* resolveMemoryOutcome(home, input, undefined))).toBe('reported');
+      expect(statusOf(yield* resolveMemoryOutcome(home, input, '/missing/checkout'))).toBe('reported');
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('does not verify with a run of an earlier session in the same worktree', () =>
+    Effect.gen(function* () {
+      const {home, repo, resolve, run, start} = yield* fixture;
+      yield* start('session-a');
+      yield* run('session-a', 0);
+      expect(statusOf(yield* resolve('succeeded'))).toBe('verified');
+
+      yield* start('session-b');
+      expect(yield* listStoringSessionTestRuns(home, repo)).toEqual([]);
+      expect(statusOf(yield* resolve('succeeded'))).toBe('reported');
+      yield* run('session-b', 0);
+      expect(statusOf(yield* resolve('succeeded'))).toBe('verified');
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('reports when a second session was seen since the latest session started', () =>
+    Effect.gen(function* () {
+      const {home, repo, resolve, run, start} = yield* fixture;
+      yield* start('session-a');
+      yield* start('session-b');
+      yield* run('session-a', 0);
+      yield* run('session-b', 0);
+
+      expect(yield* listStoringSessionTestRuns(home, repo)).toBeUndefined();
+      expect(statusOf(yield* resolve('succeeded'))).toBe('reported');
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('does not identify a session by a marker without a start next to another session', () =>
+    Effect.gen(function* () {
+      const {fs, home, path, repo, run, start} = yield* fixture;
+      yield* start('session-a');
+      const worktree = path.join(home, 'test-runs', yield* onlyPartition(path.join(home, 'test-runs')));
+      const marker = path.join(worktree, yield* onlyPartition(worktree), 'boundary.json');
+      yield* fs.writeFileString(marker, `${JSON.stringify({lastSeenAt: '2026-12-15T10:00:30.000Z'})}\n`);
+      yield* run('session-a', 0);
+      expect(yield* listStoringSessionTestRuns(home, repo)).toHaveLength(1);
+
+      yield* start('session-b');
+      yield* run('session-a', 0);
+      expect(yield* listStoringSessionTestRuns(home, repo)).toBeUndefined();
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('never verifies with a run of an unknown session', () =>
+    Effect.gen(function* () {
+      const {home, repo, resolve, run} = yield* fixture;
+      yield* run('session-without-marker', 0);
+      expect(yield* listStoringSessionTestRuns(home, repo)).toBeUndefined();
+      expect(statusOf(yield* resolve('succeeded'))).toBe('reported');
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt('covers targets by equality, by inclusion and by a whole-suite run only', () => {
+    const covers = (captured: string, command: string, scope = {}) =>
+      testRunCoversOutcome(
+        recognizeTestRun(captured, '/repo', '/repo')!,
+        recognizeTestRun(command, '/repo', '/repo')!,
+        scope,
+      );
+    for (const [captured, command] of [
+      ['bunx vitest run src', COMMAND],
+      ['bunx vitest run', COMMAND],
+      ['bunx vitest run', 'bunx vitest run'],
+      ['bunx vitest run src/a.test.ts src/session.test.ts', COMMAND],
+      ['bazel test //packages/memory:test', 'bazel test //packages/memory:test'],
+      ['pytest tests/test_a.py::test_one', 'pytest tests/test_a.py::test_one'],
+    ])
+      expect(covers(captured, command), `${captured} -> ${command}`).toBe(true);
+    for (const [captured, command] of [
+      [COMMAND, 'bunx vitest run'],
+      [COMMAND, 'bunx vitest run src/a.test.ts src/session.test.ts'],
+      [COMMAND, 'bunx jest src/session.test.ts'],
+      ['bunx vitest run', 'bunx vitest run src/session.ts'],
+      ['pytest tests/test_a.py::test_one', 'pytest tests/test_a.py'],
+    ])
+      expect(covers(captured, command), `${captured} -> ${command}`).toBe(false);
+    expect(covers('bunx vitest run', COMMAND, {vitest: {source: 'inferred'}})).toBe(false);
+  });
+
+  effectIt('redacts environment values and credential flags in a stored command', () => {
+    for (const command of [
+      `NPM_AUTH=${FAKE} bun test`,
+      `export NPM_AUTH='${FAKE} with spaces'; bun test`,
+      `env NPM_AUTH="a"'${FAKE} b'\\ ${FAKE} bun test`,
+      `NPM_AUTH="${FAKE} never closed`,
+      `NPM_AUTH=$(printf "%s" "${FAKE} x") bun test`,
+      `echo "$(NPM_AUTH="a ${FAKE}" x)" && bun test`,
+      `bash -c "NPM_AUTH='a ${FAKE}' bun test"`,
+      `bash -c $'NPM_AUTH=\\'a ${FAKE}\\' bun test'`,
+      `bun test --token ${FAKE}`,
+      `bun test --password 'a ${FAKE}'`,
+      `bun test --api-key="a ${FAKE}"`,
+    ])
+      expect(redactCommandText(command), command).not.toContain(FAKE);
+    const plain = `bunx vitest run --reporter=dot 'src/a b.test.ts' src/auth.test.ts && go test -run=TestX ./...`;
+    expect(redactCommandText(plain)).toBe(plain);
+  });
+
+  effectIt.effect('remember_context stores a verified outcome without the environment values', () =>
+    Effect.gen(function* () {
+      const {remember, run, start, stored} = yield* fixture;
+      const command = `NPM_AUTH='${FAKE} with spaces' API_TOKEN=${FAKE} ${COMMAND}`;
+      yield* start('session-a');
+      yield* run('session-a', 0, command);
+
+      const result = yield* remember({
+        topic: 'session-lease',
+        outcome: {attempted: `Retry\nstatus: archived password=${FAKE}`, result: 'succeeded', verification: command},
+      });
+      expect(result.isError).not.toBe(true);
+      expect(result.structuredContent).toMatchObject({outcome: {status: 'verified'}});
+      const first = yield* stored(result.structuredContent);
+      expect(first.content).not.toContain(FAKE);
+      expect(first.outcome).toMatchObject({
+        attempted: 'Retry status: archived password=[REDACTED]',
+        verification: {
+          command: `NPM_AUTH=[REDACTED] API_TOKEN=[REDACTED] ${COMMAND}`,
+          status: 'verified',
+          run: {runner: 'vitest', exitStatus: 0},
+        },
+      });
+
+      const replaced = yield* remember({topic: 'session-lease', replaceUri: first.uri});
+      expect(replaced.structuredContent).toMatchObject({clearedOutcome: true});
+      expect((yield* stored(replaced.structuredContent)).outcome).toBeUndefined();
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('remember_context saves an unmatched outcome as reported and refuses it for other kinds', () =>
+    Effect.gen(function* () {
+      const {remember, start, stored} = yield* fixture;
+      yield* start('session-a');
+      const outcome = {attempted: 'Retry', result: 'succeeded', verification: COMMAND};
+
+      const result = yield* remember({topic: 'session-lease', outcome});
+      expect(result.structuredContent).toMatchObject({outcome: {status: 'reported', reason: expect.any(String)}});
+      expect((yield* stored(result.structuredContent)).outcome?.verification?.status).toBe('reported');
+
+      const handoff = yield* remember({kind: 'handoff', topic: 'session-lease', outcome});
+      expect(handoff.isError).toBe(true);
+      const oversized = yield* remember({outcome: {...outcome, verification: `${COMMAND} ${EffectString.repeat(1_000)('a')}`}});
+      expect(oversized.isError).toBe(true);
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+});
+
+const onlyPartition = (directory: string) =>
+  Effect.gen(function* () {
+    const names = yield* (yield* FileSystem.FileSystem).readDirectory(directory);
+    return Option.getOrThrow(EffectArray.findFirst(names, name => /^[0-9a-f]{32}$/u.test(name)));
+  });

@@ -54,7 +54,10 @@ class TestRunStoreUnavailable extends Schema.TaggedError<TestRunStoreUnavailable
   {message: Schema.String},
 ) {}
 
-/** A capture may verify an outcome only when it is session-matched and its exit status is the integer `0`. */
+/**
+ * Whether a capture proves a pass: it is session-matched and its exit status is the integer `0`. An outcome that claims
+ * a failure is verified by a nonzero status instead; `outcome_match.ts` holds that rule.
+ */
 export function testRunCaptureVerifies(capture: TestRunCapture): boolean {
   return capture.session === 'matched' && capture.record.exitStatus === 0;
 }
@@ -118,9 +121,17 @@ export const recordTestRun = Effect.fn('testRuns.record')(function* (
   return record;
 });
 
+/** A refresh keeps the first `startedAt`. A marker from an older version has none, and its start stays unknown. */
 const writeBoundary = Effect.fn('testRuns.writeBoundary')(function* (directory: string, now: number) {
   const path = yield* Path.Path;
-  yield* writeAtomically(path.join(directory, BOUNDARY_FILE), `${JSON.stringify({lastSeenAt: isoTime(now)})}\n`);
+  const file = path.join(directory, BOUNDARY_FILE);
+  const existing = yield* readBoundary(file);
+  const startedAt = existing === undefined ? now : existing.startedAt;
+  const marker = {
+    ...(startedAt === undefined ? {} : {startedAt: isoTime(startedAt)}),
+    lastSeenAt: isoTime(now),
+  };
+  yield* writeAtomically(file, `${JSON.stringify(marker)}\n`);
 });
 
 /**
@@ -178,6 +189,49 @@ export const testRunSessionActive = Effect.fn('testRuns.sessionActive')(function
   if (!(yield* fs.exists(marker)) || (yield* isSymbolicLink(marker))) return false;
   const seen = yield* boundaryTime(marker);
   return seen !== undefined && seen >= now - TEST_RUN_RETENTION_MILLISECONDS;
+});
+
+/**
+ * The unexpired runs, oldest first, of the one session that can be storing a memory now: the session of the worktree
+ * that was seen last, when no other session was seen since it started. `undefined` means not identified: no marker, a
+ * tie, a second active session, or an unknown start next to another session. The MCP server receives no host session
+ * id, and partition names are digests, so the runs are returned instead of a session. Runs of the `unknown` partition
+ * are never included. Reads never create anything.
+ */
+export const listStoringSessionTestRuns = Effect.fn('testRuns.listStoringSession')(function* (
+  home: string,
+  worktreeRoot: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const now = yield* Clock.currentTimeMillis;
+  const opened = yield* openStore(home, 'read').pipe(Effect.option);
+  if (Option.isNone(opened)) return undefined;
+  const store = opened.value;
+  yield* pruneStore(store.root, now);
+  const worktree = path.join(store.root, partitionName(store.salt, 'worktree', worktreeRoot));
+  if ((yield* isSymbolicLink(worktree)) || !(yield* fs.exists(worktree))) return undefined;
+  const sessions: {readonly boundary: SessionBoundary; readonly directory: string}[] = [];
+  for (const name of yield* fs.readDirectory(worktree)) {
+    const directory = path.join(worktree, name);
+    const marker = path.join(directory, BOUNDARY_FILE);
+    if (!PARTITION_NAME.test(name) || (yield* isSymbolicLink(directory)) || (yield* isSymbolicLink(marker))) continue;
+    const boundary = yield* readBoundary(marker);
+    if (boundary === undefined || boundary.lastSeenAt < now - TEST_RUN_RETENTION_MILLISECONDS) continue;
+    sessions.push({boundary, directory});
+  }
+  const [latest, ...others] = EffectArray.sort(
+    sessions,
+    Order.mapInput(Order.flip(Order.Number), (session: (typeof sessions)[number]) => session.boundary.lastSeenAt),
+  );
+  if (latest === undefined) return undefined;
+  const {startedAt} = latest.boundary;
+  if (EffectArray.some(others, other => startedAt === undefined || other.boundary.lastSeenAt >= startedAt))
+    return undefined;
+  return EffectArray.sort(
+    yield* readPartition(latest.directory),
+    Order.mapInput(Order.String, (record: TestRunRecord) => record.observedAt),
+  );
 });
 
 /**
@@ -324,15 +378,28 @@ const modifiedTime = Effect.fn('testRuns.modifiedTime')(function* (file: string)
   return info.value.mtime.value.getTime();
 });
 
-const boundaryTime = Effect.fn('testRuns.boundaryTime')(function* (file: string) {
+interface SessionBoundary {
+  readonly lastSeenAt: number;
+  readonly startedAt?: number;
+}
+
+const readBoundary = Effect.fn('testRuns.readBoundary')(function* (file: string) {
   const fs = yield* FileSystem.FileSystem;
   const raw = yield* fs.readFileString(file).pipe(Effect.option);
   if (Option.isNone(raw)) return undefined;
-  const lastSeenAt = parseJsonConfigObject(raw.value)?.lastSeenAt;
-  if (typeof lastSeenAt !== 'string') return undefined;
-  const time = DateTime.make(lastSeenAt);
-  return Option.isSome(time) ? DateTime.toEpochMillis(time.value) : undefined;
+  const marker = parseJsonConfigObject(raw.value);
+  const lastSeenAt = epochMilliseconds(marker?.lastSeenAt);
+  if (lastSeenAt === undefined) return undefined;
+  const startedAt = epochMilliseconds(marker?.startedAt);
+  return {lastSeenAt, ...(startedAt === undefined ? {} : {startedAt})} satisfies SessionBoundary;
 });
+
+const boundaryTime = (file: string) => Effect.map(readBoundary(file), boundary => boundary?.lastSeenAt);
+
+function epochMilliseconds(value: unknown): number | undefined {
+  if (typeof value !== 'string') return undefined;
+  return Option.getOrUndefined(Option.map(DateTime.make(value), DateTime.toEpochMillis));
+}
 
 const readPartition = Effect.fn('testRuns.readPartition')(function* (directory: string) {
   const fs = yield* FileSystem.FileSystem;

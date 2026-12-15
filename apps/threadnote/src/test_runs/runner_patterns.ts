@@ -10,6 +10,7 @@ import {
   Record as EffectRecord,
 } from 'effect';
 import * as EffectString from 'effect/String';
+import {hasGlob} from '@threadnote/platform/glob';
 import {isTestSourcePath} from '@threadnote/graph/test_source_path';
 import type {TestRunner} from './recognizer.js';
 
@@ -133,6 +134,34 @@ export function runnerCollects(runner: TestRunner, file: string, scope: RunnerSc
     default:
       return isTestSourcePath(file);
   }
+}
+
+const MAXIMUM_TARGET_LENGTH = 1_024;
+
+export const directoryOf = (file: string) =>
+  Option.match(EffectString.lastIndexOf('/')(file), {
+    onNone: () => '.',
+    onSome: index => EffectString.slice(0, index)(file),
+  });
+
+/**
+ * Whether a recorded target runs the whole file. An exact path matches. A directory at a path-segment boundary and a
+ * glob match only when `collects`, that is when the runner collects the file as a test. Go package targets match their
+ * `_test.go` files. A pytest node id runs part of a file and a Bazel label names no file, so neither matches.
+ */
+export function targetIncludes(runner: TestRunner, target: string, file: string, collects: boolean): boolean {
+  if (target.length === 0 || target.length > MAXIMUM_TARGET_LENGTH || runner === 'bazel-test') return false;
+  if (EffectString.includes('::')(target)) return false;
+  if (target === file) return true;
+  if (!collects) return false;
+  if (runner === 'go-test') {
+    const directory = directoryOf(file);
+    if (!EffectString.endsWith('/...')(target)) return directory === target;
+    const root = EffectString.slice(0, -4)(target);
+    return directory === root || EffectString.startsWith(`${root}/`)(directory);
+  }
+  if (hasGlob(target)) return globMatches(target, file);
+  return EffectString.startsWith(`${target}/`)(file);
 }
 
 type ConfigToken =

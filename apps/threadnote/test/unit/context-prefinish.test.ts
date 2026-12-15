@@ -13,11 +13,15 @@ import {
   prefinishTestFiles,
   renderPrefinishReport,
   selectChangedSymbols,
-  targetIncludes,
   type PrefinishReport,
   type PrefinishTestFile,
 } from '../../src/context_check/prefinish.js';
-import {parseRunnerConfig, runnerCollects, type RunnerScope} from '../../src/test_runs/runner_patterns.js';
+import {
+  parseRunnerConfig,
+  runnerCollects,
+  targetIncludes,
+  type RunnerScope,
+} from '../../src/test_runs/runner_patterns.js';
 import type {TestRunner} from '../../src/test_runs/recognizer.js';
 import type {TestRunCapture, TestRunRecord} from '../../src/test_runs/store.js';
 

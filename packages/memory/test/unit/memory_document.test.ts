@@ -25,6 +25,8 @@ import {
   UnsupportedMemorySchemaVersionError,
   type MemoryCodeCitationInputV1,
 } from '@threadnote/memory/code/citation';
+import {memoryArchiveBody, memoryArchiveMetadata} from '@threadnote/memory/document';
+import {memoryOutcomeRank, memoryOutcomeStatus, type MemoryOutcome} from '@threadnote/memory/outcome';
 import {migrateMemoryDocumentV4ToV5} from '@threadnote/memory/migrations';
 import {isJsonObject} from '@threadnote/platform/json';
 import * as EffectRecord from 'effect/Record';
@@ -944,6 +946,112 @@ describe('memory document contract', () => {
     );
 
     expect(parsed?.metadata.relations).toBeUndefined();
+  });
+
+  describe('outcome header', () => {
+    const uri = 'threadnote://user/tester/memories/durable/projects/threadnote/outcome.md';
+    const outcome: MemoryOutcome = {
+      attempted: 'Retry the "session" lease\twith a \\ path',
+      result: 'succeeded',
+      verification: {
+        command: 'bun run test src/session.test.ts',
+        status: 'verified',
+        run: {runner: 'vitest', exitStatus: 0, observedAt: '2026-12-15T10:00:00.000Z'},
+      },
+    };
+    const metadata: MemoryMetadata = {
+      kind: 'durable',
+      schemaVersion: MEMORY_SCHEMA_VERSION,
+      sourceAgentClient: 'codex',
+      status: 'active',
+      timestamp: '2026-12-15T10:00:01.000Z',
+    };
+    const plain = formatMemoryDocument('MEMORY', metadata, 'Body');
+    const withLines = (...lines: readonly string[]) =>
+      EffectString.replace('\n\n', `\n${EffectArray.join(lines, '\n')}\n\n`)(plain);
+    const statusOf = (content: string) => memoryOutcomeStatus(parseMemoryDocument(uri, content)?.metadata.outcome);
+
+    it('round-trips on one line and leaves every other field as it was', () => {
+      const tabless = {...outcome, attempted: 'Retry the "session" lease with a \\ path'};
+      const content = formatMemoryDocument('MEMORY', {...metadata, outcome: tabless}, 'Body');
+      const parsed = parseMemoryDocument(uri, content);
+
+      expect(parsed?.metadata.outcome).toEqual(tabless);
+      expect(inferMemoryMetadata(content).outcome).toEqual(tabless);
+      expect(formatMemoryDocument('MEMORY', parsed!.metadata, parsed!.body)).toBe(content);
+      expect(EffectString.split('\n')(content)).toHaveLength(EffectString.split('\n')(plain).length + 1);
+      expect({...parsed!.metadata, outcome: undefined}).toEqual(parseMemoryDocument(uri, plain)!.metadata);
+      const archived = formatMemoryDocument(
+        'MEMORY',
+        memoryArchiveMetadata(parsed!.metadata, {
+          archivedFrom: uri,
+          sourceAgentClient: 'threadnote',
+          timestamp: '2026-12-16T10:00:00.000Z',
+        }),
+        memoryArchiveBody('Body'),
+      );
+      expect(statusOf(archived)).toBe('verified');
+    });
+
+    it('treats malformed, duplicate, oversized, inconsistent and non-durable headers as no outcome', () => {
+      const line = (value: unknown) => `outcome: ${JSON.stringify(value)}`;
+      const valid = {...outcome, attempted: 'Retry'};
+      const verification = valid.verification!;
+      expect(statusOf(withLines(line(valid)))).toBe('verified');
+      for (const lines of [
+        ['outcome: succeeded'],
+        ['outcome: {"attempted":"Retry"'],
+        [line(valid), line(valid)],
+        [line(valid), ' Outcome : none'],
+        [line({...valid, extra: true})],
+        [line({result: valid.result, attempted: valid.attempted})],
+        [line({...valid, result: 'done'})],
+        [line({...valid, attempted: outcome.attempted})],
+        [line({...valid, attempted: EffectString.repeat(501)('a')})],
+        [
+          line({
+            ...valid,
+            verification: {...verification, command: EffectString.repeat(1_001)('a')},
+          }),
+        ],
+        [line({...valid, verification: {command: 'bun test', status: 'verified'}})],
+        [line({...valid, result: 'failed'})],
+        [
+          line({
+            ...valid,
+            verification: {...verification, run: {...verification.run, exitStatus: 1}},
+          }),
+        ],
+        [
+          line({
+            ...valid,
+            verification: {
+              ...verification,
+              run: {...verification.run, observedAt: 'yesterday'},
+            },
+          }),
+        ],
+      ]) {
+        const record = parseMemoryDocument(uri, withLines(...lines));
+        expect(record?.body, EffectArray.join(lines, ' | ')).toBe('Body');
+        expect(record?.metadata.outcome, EffectArray.join(lines, ' | ')).toBeUndefined();
+      }
+      const handoff = EffectString.replace('kind: durable', 'kind: handoff')(withLines(line(valid)));
+      expect(parseMemoryDocument(uri, handoff)?.metadata).toMatchObject({
+        kind: 'handoff',
+        outcome: undefined,
+      });
+      expect(formatMemoryDocument('MEMORY', {...metadata, kind: 'handoff', outcome: valid}, 'Body')).not.toContain(
+        'outcome:',
+      );
+    });
+
+    it('ranks verified before reported before no outcome', () => {
+      const reported = memoryOutcomeStatus({attempted: 'Retry', result: 'succeeded'});
+      expect(EffectArray.map([memoryOutcomeStatus(outcome), reported, undefined], memoryOutcomeRank)).toEqual([
+        0, 1, 2,
+      ]);
+    });
   });
 
   it('infers legacy repo and task aliases', () => {

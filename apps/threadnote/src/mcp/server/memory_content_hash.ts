@@ -63,7 +63,7 @@ const inactiveMemoryForTopic = Effect.fn('mcpServer.inactiveMemoryForTopic')(fun
 /**
  * Decide an `expectedContentHash` write inside the URI lock. A returned result is final: a memory-conflict
  * failure, or an unchanged-content success when the write would change nothing at all (same URI, same
- * references, and the same keywords when the call passes keyword arguments). `undefined` lets the write go on.
+ * references, same outcome, and the same keywords when the call passes keyword arguments). `undefined` lets the write go on.
  * `target` is the memory the hash belongs to (the replaceUri target, else the destination).
  */
 export const expectedContentHashOutcome = Effect.fn('mcpServer.expectedContentHashOutcome')(function* (
@@ -98,7 +98,8 @@ export const expectedContentHashOutcome = Effect.fn('mcpServer.expectedContentHa
       JSON.stringify(target.metadata.keywords ?? []) === JSON.stringify(incomingRecord.metadata.keywords ?? [])) &&
     target.uri === incoming.uri &&
     currentHash === incomingHash &&
-    JSON.stringify(target.metadata.references ?? []) === JSON.stringify(incomingRecord.metadata.references ?? [])
+    JSON.stringify(target.metadata.references ?? []) === JSON.stringify(incomingRecord.metadata.references ?? []) &&
+    JSON.stringify(target.metadata.outcome) === JSON.stringify(incomingRecord.metadata.outcome)
   )
     return unchangedMemoryResult(target.uri, currentHash!);
   if (expected === 'absent') {
