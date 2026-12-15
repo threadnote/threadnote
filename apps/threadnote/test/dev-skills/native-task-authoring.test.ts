@@ -478,7 +478,37 @@ effectIt.effect(
         requirements: [{id: 'read', behavior}],
         spec: {root: secondSpec.root, documentHash: secondSpec.documentHash},
       });
-      expect((yield* approve(repinned.authoringRef)).status).toBe('ready');
+      const approvedRepin = yield* approve(repinned.authoringRef);
+      expect(approvedRepin.status).toBe('ready');
+
+      // An admitted plan keeps its approved spec: no public reconcile accepts a re-pinned spec.
+      yield* f.author({
+        command: 'admit',
+        authoringRef: approvedRepin.authoringRef,
+        bindings: {readback: {branch: 'main', baseBranch: 'main'}},
+      });
+      yield* f.fs.writeFileString(specFile, JSON.stringify({...specBusiness, title: 'Third readback specification'}));
+      const thirdSpec = yield* approve(
+        (yield* f.author({
+          command: 'save',
+          authoringRef: (yield* viewAuthoring).authoring.specRef,
+          contentFile: specFile,
+        })).authoringRef,
+      );
+      const admitted = yield* viewAuthoring;
+      const statePath = f.statePath(String(firstSpec.runId));
+      const beforeRefusal = yield* f.fs.readFileString(statePath);
+      const admittedSave = {...plan, authoringRef: admitted.authoring.authoringRef};
+      expect(yield* refusal({...admittedSave, specRef: thirdSpec.authoringRef})).toMatchObject({
+        code: 'cycle-conflict',
+      });
+      expect(yield* f.fs.readFileString(statePath)).toBe(beforeRefusal);
+      expect((yield* viewAuthoring).view).toMatchObject({next: {action: 'implement', phaseId: 'readback'}});
+      // The other refusals of an admitted run must not send the caller to the refused re-pin.
+      yield* f.fs.writeFileString(planFile, JSON.stringify({...planBusiness, title: 'Implement the third readback'}));
+      const refusals = [yield* refusal(admittedSave), yield* refusal({...planStart, specRef: thirdSpec.authoringRef})];
+      expect(A.map(refusals, error => error.code)).toEqual(['revision-conflict', 'task-intent-conflict']);
+      for (const error of refusals) expect(error.message).not.toContain('specRef');
     }).pipe(TestClock.withLive, provideNative),
   {timeout: 120_000},
 );
@@ -766,7 +796,7 @@ effectIt.effect('names every drifted file and the bound branch when admission ru
     expect(otherBranch.message).toContain('part-4.ts');
     expect(otherBranch.message).not.toContain('part-5.ts');
     expect(otherBranch.message).toContain('and 2 more');
-    expect(otherBranch.message).toContain('feature/readback');
+    expect(otherBranch.message).toContain('git switch -c feature/readback main');
     const boundBranch = yield* admit('main');
     expect(boundBranch.code).toBe('source-drift');
     expect(boundBranch.message).not.toContain('branch');

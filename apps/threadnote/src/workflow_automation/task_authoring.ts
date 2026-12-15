@@ -42,7 +42,7 @@ import {
 } from '@threadnote/workflow-automations/authoring';
 import {readNativeWorkflowState} from './store.js';
 import {runWorkflowAutomation} from './index.js';
-import {inspectNativeSourcePaths, nativeAuthoringSourceOrigins} from './authoring.js';
+import {admittedSpecMessage, inspectNativeSourcePaths, nativeAuthoringSourceOrigins} from './authoring.js';
 import {committedSourceDigests, nativeSourceDrift} from './committed_source.js';
 import {readNativeTaskInstalledTarget} from './task_admission.js';
 import {encodeNativeAuthoringTaskRef} from './task.js';
@@ -870,12 +870,16 @@ export const runNativeTaskAuthoring = (config: RuntimeConfig, input: unknown) =>
       }).pipe(
         Effect.catch(error =>
           Effect.gen(function* () {
-            const branch = firstPhase && request.bindings[firstPhase.id]?.branch;
-            if (!branch || !A.contains(['source-drift', 'source-path-unavailable'], error.code)) return yield* error;
-            if ((yield* gitValue(['branch', '--show-current'], checkout)) === branch) return yield* error;
+            const binding = firstPhase && request.bindings[firstPhase.id];
+            if (!binding || !A.contains(['source-drift', 'source-path-unavailable'], error.code)) return yield* error;
+            if ((yield* gitValue(['branch', '--show-current'], checkout)) === binding.branch) return yield* error;
+            const create =
+              binding.baseBranch === binding.branch
+                ? ''
+                : `, or git switch -c ${binding.branch} ${binding.baseBranch} when it does not exist yet`;
             return yield* fail(
               error.code,
-              `${error.message} This checkout is not on branch ${branch}, which phase ${firstPhase.id} binds; switch to it first, because the drift can come from the wrong branch.`,
+              `${error.message} The drift can come from the wrong branch: phase ${firstPhase.id} binds ${binding.branch}. Run git switch ${binding.branch}${create}, then retry.`,
             );
           }),
         ),
@@ -951,6 +955,9 @@ export const runNativeTaskAuthoring = (config: RuntimeConfig, input: unknown) =>
         return {...result(draft), status: 'needs-planning', issues: approved.readinessBlockers};
       }
     } else {
+      // A re-pinned plan needs a reconcile with user authority, which no public task action accepts.
+      if (request.command === 'save' && documentKind === 'plan' && request.specRef && stored?.state.cycle)
+        return yield* fail('cycle-conflict', admittedSpecMessage);
       if (
         request.command === 'start' &&
         documentKind === 'plan' &&
@@ -1020,7 +1027,11 @@ export const runNativeTaskAuthoring = (config: RuntimeConfig, input: unknown) =>
       if (request.command === 'start' && existing && !stored?.state.authoringSave)
         return yield* fail(
           'task-intent-conflict',
-          'Read this task and save an explicit revision; start cannot replace existing content. To move a plan to a revised spec, save the plan with specRef set to the current ready spec ref.',
+          `Read this task and save an explicit revision; start cannot replace existing content. ${
+            stored?.state.cycle
+              ? admittedSpecMessage
+              : 'To move a plan to a revised spec, save the plan with specRef set to the current ready spec ref.'
+          }`,
         );
       if (request.command === 'save' && !exactCurrent() && !stored?.state.authoringSave)
         return yield* fail('stale-authoring-ref', 'Read the current draft before changing business content.');
