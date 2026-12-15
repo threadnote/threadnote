@@ -2,6 +2,7 @@
 import {Array as EffectArray, Option as EffectOption, Predicate} from 'effect';
 
 import * as BunRuntime from '@effect/platform-bun/BunRuntime';
+import * as BunServices from '@effect/platform-bun/BunServices';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
 import {createHash} from 'node:crypto';
@@ -9,6 +10,7 @@ import {cp, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat
 import {tmpdir} from 'node:os';
 import {dirname, extname, isAbsolute, join, relative, resolve, sep} from 'node:path';
 import {Effect} from 'effect';
+import {gatherStandingCostPieces, measureStandingCost} from '@threadnote/threadnote/agent_integration/standing_cost';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import {
   matchedEvaluationReferenceEnvironmentPolicyV1,
@@ -53,6 +55,7 @@ import {
   renderMatchedTokenEfficiencyArticleEvidenceV1,
   type MatchedTokenEfficiencyStudyV1,
 } from '@threadnote/threadnote/evaluation/matched-token-efficiency';
+import {newestPriceTable, resolveModelPrices} from '@threadnote/threadnote/evaluation/price-tables';
 import {captureCodeMemoryLinkProcessGroup} from './code-memory-link-process-boundary.js';
 import {tokenizeCodeMemoryLinkCommandV1} from './code-memory-link-app-server-policy.js';
 import {
@@ -2429,6 +2432,8 @@ export async function runMatchedEvaluationFromFilesV1(options: {
   if (runtime.verificationPlanHash !== (study?.verificationPlanHash ?? null)) {
     throw new Error('Runtime and study disagree on the sealed verification plan.');
   }
+  // Resolve the report's value inputs first, so an unpriced model stops the run before any paid trial.
+  const valueInputs = study === null ? null : await matchedEvaluationValueInputs(manifest.model);
   const repositories = await resolveMatchedEvaluationRuntimeRepositoriesV1(runtime, study, manifest.repository);
   await assertLocalArtifactDirectory(runtime.artifactDirectory);
   await withMatchedEvaluationArtifactLockV1(runtime.artifactDirectory, async () => {
@@ -2486,7 +2491,9 @@ export async function runMatchedEvaluationFromFilesV1(options: {
     const summary = summarizeMatchedEvaluationV1(manifest, outcomes);
     await atomicWrite(summaryPath, `${JSON.stringify(summary, undefined, 2)}\n`);
     const tokenEfficiencyReport =
-      study === null ? null : evaluateMatchedTokenEfficiencyV1({corpus, manifest, outcomes, study});
+      study === null || valueInputs === null
+        ? null
+        : evaluateMatchedTokenEfficiencyV1({corpus, manifest, outcomes, study, ...valueInputs});
     if (tokenEfficiencyReport !== null) {
       await Promise.all([
         atomicWrite(
@@ -2511,6 +2518,15 @@ export async function runMatchedEvaluationFromFilesV1(options: {
       })}\n`,
     );
   });
+}
+
+async function matchedEvaluationValueInputs(model: MatchedEvaluationManifestV1['model']) {
+  const priceTable = newestPriceTable(model.provider);
+  resolveModelPrices(priceTable, model);
+  const pieces = await Effect.runPromise(
+    provideScriptLayer(gatherStandingCostPieces(resolve(import.meta.dirname, '..')), BunServices.layer),
+  );
+  return {priceTable, standingCost: measureStandingCost(pieces)};
 }
 
 /** Execute exactly one frozen first-repetition row for each of the three pilot arms. */
