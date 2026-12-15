@@ -5,10 +5,12 @@
  *
  * Recognition fails closed:
  * - Segments may be joined only by `&&`, `;` or a newline. Exactly one segment may run a test runner and it must be the
- *   last one, so the shell exit status belongs to it. Earlier segments may only be `export NAME=VALUE`; a directory
- *   change is refused because the host reports the directory after a successful command but before a failed one.
- *   Pipes, `||`, background jobs, subshells, command substitution, heredocs and unresolved variables yield no
+ *   last one, so the shell exit status belongs to it. Earlier segments may only be `export NAME=VALUE`. Pipes, `||`, background jobs, subshells, command substitution, heredocs and unresolved variables yield no
  *   recognition.
+ * - A directory change is refused, because the host reports the directory after a successful command but before a failed
+ *   one. The exception is exactly `cd <literal absolute path> && <one runner call>`: `splitLeadingDirectory` returns
+ *   that path, and the caller must use it instead of the reported directory.
+ * - An unknown wrapper option yields no recognition, because it may change the directory (`env --chdir=/other`).
  * - A name or selection filter yields no recognition, because a record cannot say that only part of a target ran.
  * - Flags match by normalized name, so `--name=value`, kebab-case aliases and Go's `--name` and `-test.name` spellings
  *   are filters too. Outside Go, a single-dash group such as `-vk` is read letter by letter, getopt-style.
@@ -53,7 +55,10 @@ interface Word {
   readonly dynamic: boolean;
 }
 
-type Piece = {readonly kind: 'word'; readonly word: Word} | {readonly kind: 'separator'};
+type Piece =
+  | {readonly kind: 'word'; readonly word: Word}
+  /** `end` is the command offset after the separator. */
+  | {readonly kind: 'separator'; readonly operator: '&&' | ';' | '\n'; readonly end: number};
 
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 const MAXIMUM_COMMAND_LENGTH = 16_384;
@@ -61,6 +66,28 @@ const MAXIMUM_COMMAND_LENGTH = 16_384;
 const PATH_TARGET = /^[A-Za-z0-9._\-+/*?[\]{},]+$/;
 const PYTEST_NODE = /^(?:::[A-Za-z0-9_\-.[\]]+)+$/;
 const BAZEL_LABEL = /^(?:\/\/)?[A-Za-z0-9._\-+/]*(?::[A-Za-z0-9._\-+/*]+)?$/;
+
+/** The tokenizer does not keep quoting, so a path with one of these characters may expand to another directory. */
+const GLOB_OR_BRACE = /[*?[\]{}]/;
+
+/**
+ * Split exactly `cd <literal absolute path> && <one segment>` into the directory and the remaining command. Any other
+ * form returns `undefined`, and `recognizeTestRun` then refuses its `cd` segment. `..` is refused because the shell
+ * resolves it before symbolic links.
+ */
+export function splitLeadingDirectory(
+  command: string,
+): {readonly directory: string; readonly command: string} | undefined {
+  if (command.length > MAXIMUM_COMMAND_LENGTH) return undefined;
+  const [change, target, separator, ...rest] = tokenize(command) ?? [];
+  if (change?.kind !== 'word' || change.word.value !== 'cd' || target?.kind !== 'word') return undefined;
+  if (separator?.kind !== 'separator' || separator.operator !== '&&') return undefined;
+  if (EffectArray.some(rest, piece => piece.kind === 'separator')) return undefined;
+  const {value: directory, dynamic} = target.word;
+  if (dynamic || !startsWith(directory, '/') || GLOB_OR_BRACE.test(directory)) return undefined;
+  if (EffectArray.contains(EffectString.split('/')(directory), '..')) return undefined;
+  return {directory, command: sliceText(command, separator.end)};
+}
 
 /** Recognize a test run; `cwd` and `worktreeRoot` are absolute, canonical POSIX paths. */
 export function recognizeTestRun(command: string, cwd: string, worktreeRoot: string): RecognizedTestRun | undefined {
@@ -232,6 +259,59 @@ function stripPrefix(segment: readonly Word[]): readonly Word[] {
   return words;
 }
 
+interface WrapperOptions {
+  /** Options whose value follows as a separate word, attached to a single-letter option or after `=`. */
+  readonly valued: readonly string[];
+  readonly booleans: readonly string[];
+}
+
+/** Only options that keep the working directory and still run the command once belong here. */
+const ENV_OPTIONS: WrapperOptions = {valued: ['-u', '--unset'], booleans: ['-i', '--ignore-environment']};
+const EXEC_OPTIONS: WrapperOptions = {valued: ['-a'], booleans: ['-c', '-l']};
+const PLAIN_OPTIONS: WrapperOptions = {valued: [], booleans: ['-p']};
+const NICE_OPTIONS: WrapperOptions = {valued: ['-n', '--adjustment'], booleans: []};
+const TIMEOUT_OPTIONS: WrapperOptions = {
+  valued: ['-s', '--signal', '-k', '--kill-after'],
+  booleans: ['--foreground', '-v', '--verbose'],
+};
+const PACKAGE_OPTIONS: WrapperOptions = {
+  valued: ['-p', '--package'],
+  booleans: [
+    '-y',
+    '--yes',
+    '--no',
+    '--no-install',
+    '--bun',
+    '-q',
+    '--quiet',
+    '-s',
+    '--silent',
+    '--offline',
+    '--prefer-offline',
+  ],
+};
+const PYTHON_RUN_OPTIONS: WrapperOptions = {
+  valued: ['--with', '--extra', '--group', '--package', '-p', '--python'],
+  booleans: [
+    '-m',
+    '--module',
+    '--frozen',
+    '--locked',
+    '--no-sync',
+    '--offline',
+    '--isolated',
+    '--active',
+    '--all-extras',
+    '--all-groups',
+    '--dev',
+    '--no-dev',
+    '-q',
+    '--quiet',
+    '-v',
+    '--verbose',
+  ],
+};
+
 const RUNNER_BINARIES = new Set(['bazel', 'bazelisk', 'jest', 'py.test', 'pytest', 'vitest']);
 
 function stripWrapper(words: readonly Word[]): readonly Word[] {
@@ -239,41 +319,42 @@ function stripWrapper(words: readonly Word[]): readonly Word[] {
   if (head === undefined) return words;
   switch (head) {
     case 'env':
-      return skipOptions(words.slice(1), ['-u', '--unset']);
+      return skipOptions(words.slice(1), ENV_OPTIONS);
     case 'time':
     case 'command':
     case 'nohup':
+      return skipOptions(words.slice(1), PLAIN_OPTIONS);
     case 'exec':
-      return skipOptions(words.slice(1), []);
+      return skipOptions(words.slice(1), EXEC_OPTIONS);
     case 'nice':
-      return skipOptions(words.slice(1), ['-n', '--adjustment']);
+      return skipOptions(words.slice(1), NICE_OPTIONS);
     case 'timeout': {
-      const rest = skipOptions(words.slice(1), ['-s', '--signal', '-k', '--kill-after']);
+      const rest = skipOptions(words.slice(1), TIMEOUT_OPTIONS);
       return rest.slice(1);
     }
     case 'npx':
     case 'bunx':
     case 'pnpx':
-      return skipOptions(words.slice(1), ['-p', '--package']);
+      return skipOptions(words.slice(1), PACKAGE_OPTIONS);
     case 'uv':
     case 'poetry':
     case 'pipenv':
-      return words[1]?.value === 'run' ? skipOptions(words.slice(2), []) : words;
+      return words[1]?.value === 'run' ? skipOptions(words.slice(2), PYTHON_RUN_OPTIONS) : words;
     case 'python':
     case 'python3':
       return words[1]?.value === '-m' && words[2]?.value === 'pytest' ? words.slice(2) : words;
     case 'bun':
-      if (words[1]?.value === 'x') return skipOptions(words.slice(2), ['-p', '--package']);
+      if (words[1]?.value === 'x') return skipOptions(words.slice(2), PACKAGE_OPTIONS);
       return words[1]?.value === '--bun' && words[2] !== undefined && RUNNER_BINARIES.has(words[2].value)
         ? words.slice(2)
         : words;
     case 'npm':
       return words[1]?.value === 'exec' || words[1]?.value === 'x'
-        ? skipOptions(words.slice(2), ['-p', '--package'])
+        ? skipOptions(words.slice(2), PACKAGE_OPTIONS)
         : words;
     case 'pnpm':
     case 'yarn':
-      if (words[1]?.value === 'exec' || words[1]?.value === 'dlx') return skipOptions(words.slice(2), []);
+      if (words[1]?.value === 'exec' || words[1]?.value === 'dlx') return skipOptions(words.slice(2), PACKAGE_OPTIONS);
       return words[1] !== undefined && RUNNER_BINARIES.has(words[1].value) ? words.slice(1) : words;
     default: {
       const slash = lastIndexOfText(head, '/');
@@ -285,7 +366,8 @@ function stripWrapper(words: readonly Word[]): readonly Word[] {
   }
 }
 
-function skipOptions(words: readonly Word[], valued: readonly string[]): readonly Word[] {
+/** The words after the wrapper options, or no words when an option is unknown. */
+function skipOptions(words: readonly Word[], options: WrapperOptions): readonly Word[] {
   let index = 0;
   while (index < words.length) {
     const value = words[index].value;
@@ -295,7 +377,10 @@ function skipOptions(words: readonly Word[], valued: readonly string[]): readonl
       continue;
     }
     if (!startsWith(value, '-') || value === '-') break;
-    index += EffectArray.contains(valued, value) ? 2 : 1;
+    const name = startsWith(value, '--') ? EffectString.split('=')(value)[0] : sliceText(value, 0, 2);
+    if (EffectArray.contains(options.valued, name)) index += value === name ? 2 : 1;
+    else if (EffectArray.contains(options.booleans, value)) index += 1;
+    else return [];
   }
   return words.slice(index);
 }
@@ -800,15 +885,15 @@ function tokenize(command: string): readonly Piece[] | undefined {
     if (character === '\n' || character === ';') {
       if (character === ';' && next === ';') return undefined;
       flush();
-      pieces.push({kind: 'separator'});
       index += 1;
+      pieces.push({kind: 'separator', operator: character, end: index});
       continue;
     }
     if (character === '&') {
       if (next === '&') {
         flush();
-        pieces.push({kind: 'separator'});
         index += 2;
+        pieces.push({kind: 'separator', operator: '&&', end: index});
         continue;
       }
       if (next === '>') {

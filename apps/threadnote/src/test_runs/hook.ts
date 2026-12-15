@@ -1,8 +1,8 @@
-import {Array as EffectArray, Effect, FileSystem, Option, Path, Result} from 'effect';
+import {Effect, FileSystem, Option, Path, Result} from 'effect';
 import * as EffectString from 'effect/String';
 import {isJsonObject} from '../utils.js';
 import {resolveWorktreeRoot} from '../semantic/worktree_root.js';
-import {recognizeTestRun} from './recognizer.js';
+import {recognizeTestRun, splitLeadingDirectory} from './recognizer.js';
 import {recordTestRun, writeTestRunSessionBoundary, type TestRunExitStatus} from './store.js';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 
@@ -22,7 +22,8 @@ type JsonRecord = Readonly<Record<string, unknown>>;
 
 interface TestRunHookObservation {
   readonly command: string;
-  readonly cwd: string;
+  /** The directory the host reports for the call; resolved only after the command is known. */
+  readonly cwd: unknown;
   readonly exitStatus: TestRunExitStatus;
   readonly sessionId?: string;
   /** Hosts without a reliable session start write the boundary on capture. */
@@ -42,51 +43,37 @@ function interpretClaudePayload(payload: JsonRecord): TestRunHookObservation | u
   const toolInput = payload.tool_input;
   if (!isJsonObject(toolInput) || typeof toolInput.command !== 'string') return undefined;
   if (toolInput.run_in_background === true) return undefined;
-  const cwd = boundedText(payload.cwd, MAXIMUM_PATH_LENGTH);
-  if (cwd === undefined) return undefined;
   const exitStatus = claudeExitStatus(payload);
   if (exitStatus === undefined) return undefined;
-  return observation(toolInput.command, cwd, exitStatus, payload.session_id, false);
+  return observation(toolInput.command, payload.cwd, exitStatus, payload.session_id, false);
 }
 
 function interpretCursorPayload(payload: JsonRecord): TestRunHookObservation | undefined {
   const toolInput = payload.tool_input;
   if (!isJsonObject(toolInput) || typeof toolInput.command !== 'string') return undefined;
-  const cwd = workingDirectory(toolInput.cwd, payload.workspace_roots);
-  if (cwd === undefined) return undefined;
   const exitStatus = cursorExitStatus(payload);
   if (exitStatus === undefined) return undefined;
   const sessionId = boundedText(payload.conversation_id, MAXIMUM_SESSION_ID_LENGTH) ?? payload.session_id;
-  return observation(toolInput.command, cwd, exitStatus, sessionId, true);
+  return observation(toolInput.command, toolInput.cwd, exitStatus, sessionId, true);
 }
 
 function interpretTerminalUiPayload(payload: JsonRecord): TestRunHookObservation | undefined {
   const toolInput = payload.toolInput;
   if (!isJsonObject(toolInput) || typeof toolInput.command !== 'string') return undefined;
-  const cwd = workingDirectory(payload.cwd, [payload.workspaceRoot]);
-  if (cwd === undefined) return undefined;
   const exitStatus = terminalUiExitStatus(payload);
   if (exitStatus === undefined) return undefined;
-  return observation(toolInput.command, cwd, exitStatus, payload.sessionId, true);
+  return observation(toolInput.command, payload.cwd, exitStatus, payload.sessionId, true);
 }
 
 function observation(
   command: string,
-  cwd: string,
+  cwd: unknown,
   exitStatus: TestRunExitStatus,
   hostSessionId: unknown,
   marksSessionBoundary: boolean,
 ): TestRunHookObservation {
   const sessionId = boundedText(hostSessionId, MAXIMUM_SESSION_ID_LENGTH);
   return {command, cwd, exitStatus, marksSessionBoundary, ...(sessionId === undefined ? {} : {sessionId})};
-}
-
-/** A non-empty explicit directory, else the only workspace root; several or no roots leave the directory unknown. */
-function workingDirectory(explicit: unknown, workspaceRoots: unknown): string | undefined {
-  const cwd = boundedText(explicit, MAXIMUM_PATH_LENGTH);
-  if (cwd !== undefined) return cwd;
-  if (!EffectArray.isArray(workspaceRoots) || workspaceRoots.length !== 1) return undefined;
-  return boundedText(workspaceRoots[0], MAXIMUM_PATH_LENGTH);
 }
 
 function cursorExitStatus(payload: JsonRecord): TestRunExitStatus | undefined {
@@ -157,9 +144,11 @@ function claudeExitStatus(payload: JsonRecord): TestRunExitStatus | undefined {
 export const captureTestRunFromPayload = Effect.fn('testRuns.capture')(function* (home: string, payload: unknown) {
   const observation = interpretTestRunHookPayload(payload);
   if (observation === undefined) return false;
-  const location = yield* resolveLocation(observation.cwd);
+  // A leading `cd` names where the runner starts; the host may report the directory before or after the command.
+  const leading = splitLeadingDirectory(observation.command);
+  const location = yield* resolveLocation(leading === undefined ? observation.cwd : leading.directory);
   if (location === undefined) return false;
-  const run = recognizeTestRun(observation.command, location.cwd, location.worktreeRoot);
+  const run = recognizeTestRun(leading?.command ?? observation.command, location.cwd, location.worktreeRoot);
   if (run === undefined) return false;
   if (observation.marksSessionBoundary && observation.sessionId !== undefined) {
     yield* writeTestRunSessionBoundary(home, location.worktreeRoot, observation.sessionId);
@@ -198,7 +187,7 @@ export function runTestRunHook<E, R>(config: RuntimeConfig, readPayload: Effect.
   }).pipe(Effect.timeoutOrElse({duration: TEST_RUN_HOOK_TIMEOUT, orElse: () => Effect.void}), Effect.ignoreCause);
 }
 
-/** The canonical cwd and its Git worktree root; `undefined` outside a Git worktree. */
+/** The canonical cwd and its Git worktree root; `undefined` for a non-directory or outside a Git worktree. */
 const resolveLocation = Effect.fn('testRuns.resolveLocation')(function* (cwd: unknown) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -207,6 +196,8 @@ const resolveLocation = Effect.fn('testRuns.resolveLocation')(function* (cwd: un
   const resolved = yield* fs.realPath(bounded).pipe(Effect.option);
   if (Option.isNone(resolved)) return undefined;
   const canonical = resolved.value;
+  const info = yield* fs.stat(canonical).pipe(Effect.option);
+  if (Option.isNone(info) || info.value.type !== 'Directory') return undefined;
   const worktreeRoot = yield* resolveWorktreeRoot(canonical);
   if (!(yield* fs.exists(path.join(worktreeRoot, '.git')))) return undefined;
   return {cwd: canonical, worktreeRoot};

@@ -102,12 +102,15 @@ The hook uses only an integer `exitCode` of 0 or more. It never reads the `outpu
 The desktop `tool_input.cwd` is an empty string unless the agent sets an explicit working directory for the call
 (`cursor-post-tool-use-shell-no-cwd.json`). The hook resolves the directory in this order:
 
-1. A non-empty `tool_input.cwd`, or the Terminal UI `cwd`.
-2. The only entry of `workspace_roots`, or the Terminal UI `workspaceRoot`.
-3. Otherwise, no record. This includes several workspace roots.
+1. The path of an accepted leading `cd` (see [Recognized commands](#recognized-commands)). This applies to every host.
+2. A non-empty `tool_input.cwd`, or the `cwd` of Claude and the Terminal UI.
+3. Otherwise, no record.
 
-The hook then maps the directory to its Git worktree root. The fallback can be wrong when the persistent agent shell
-changed directory in an earlier call. We accept this risk because most desktop calls carry an empty `cwd`.
+The path must be absolute, must exist and must be a directory. The hook then maps the directory to its Git worktree
+root. It never uses `workspace_roots` or `workspaceRoot`, because the persistent agent shell can be in another checkout.
+
+As a result, the hook does not record a plain Cursor call with an empty `cwd`. To get a record, the agent can set the
+working directory of the Shell call, or it can use the `cd` form.
 
 ### Session
 
@@ -145,9 +148,25 @@ The recognizer discards leading environment assignments and these wrappers: `env
 
 Compound commands are conservative. Segments may be joined only by `&&`, `;` or a newline. Exactly one segment may run
 a test runner, and it must be the last segment so that the shell exit status belongs to it. Earlier segments may only
-be `export NAME=VALUE`. A command with a `cd` or `pushd` segment produces no record. Claude reports the shell directory
-after a successful command but before a failed one, so the recognizer cannot know where the runner started. A pipe,
-`||`, a background job, a subshell, command substitution, a heredoc or an unresolved variable also produces no record.
+be `export NAME=VALUE`. A pipe, `||`, a background job, a subshell, command substitution, a heredoc or an unresolved
+variable produces no record.
+
+The recognizer accepts one form of directory change: `cd <absolute path> && <one runner call>`. The hook credits the run
+to the worktree that the `cd` names. It ignores the directory that the host reports, because Claude reports the shell
+directory after a successful command but before a failed one. These rules apply:
+
+- The `cd` is the first segment and has one argument. `&&` joins it to the runner call. With `;` or a newline, the
+  runner would start in another directory after a failed `cd`.
+- The command has no other segment. An `export`, a second `cd` or a trailing `; echo` produces no record.
+- The path is literal and absolute. A relative path, `~`, a variable, a `..` component, or a glob or brace character
+  produces no record.
+- A path that does not exist or is not a directory produces no record.
+
+If the `cd` fails but the directory exists, the hook stores the nonzero exit status. Such a record can never show a
+pass. All other commands with a `cd` or `pushd` segment produce no record.
+
+An unknown wrapper option produces no record, because it can change the directory. Examples are `env --chdir`, `env -C`,
+`uv run --directory` and `npm exec --workspace`.
 
 A name or selection filter produces no record, even when the command names targets. A record cannot say that only part
 of a target ran. Examples are `go test -run`, `pytest -k`, `pytest --lf`, `vitest -t`, `vitest --related`,

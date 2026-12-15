@@ -1,5 +1,5 @@
 import {describe, expect, it} from 'vitest';
-import {recognizeTestRun, type RecognizedTestRun} from '../../src/test_runs/recognizer.js';
+import {recognizeTestRun, splitLeadingDirectory, type RecognizedTestRun} from '../../src/test_runs/recognizer.js';
 
 const ROOT = '/repo';
 const recognize = (command: string, cwd = ROOT) => recognizeTestRun(command, cwd, ROOT);
@@ -45,6 +45,8 @@ describe('test-run recognizer', () => {
     ['bun run test', run('bun-test-script')],
     ['npm test -- --watch=false', run('npm-test-script', [], false)],
     ['time env -u HOME NODE_ENV=test timeout 60 bunx vitest run test/a.test.ts', run('vitest', ['test/a.test.ts'])],
+    ['env -i -uHOME nice -n5 npx --package=vitest vitest run', run('vitest')],
+    ['uv run --frozen --with=pytest-cov pytest', run('pytest')],
     ['bunx vitest run test/a.test.ts 2>&1 > /dev/null', run('vitest', ['test/a.test.ts'])],
   ])('recognizes %s', (command, expected) => {
     expect(recognize(command)).toEqual(expected);
@@ -87,9 +89,63 @@ describe('test-run recognizer', () => {
     "cd 'TOKEN=abc123' ; vitest run",
     "cd 'https://user:pw@example.com' && vitest run",
     'cd x && vitest run a.test.ts',
-    'pushd x && jest',
-    'export CI=1 && cd x && vitest run',
+    'pushd /repo && jest',
+    'export CI=1 && cd /repo && vitest run',
+    'cd /repo; vitest run',
+    'cd /repo\nvitest run',
+    'cd /repo || vitest run',
+    'cd /repo | vitest run',
+    'cd /repo && vitest run | tail',
+    'cd /repo && vitest run; echo done',
+    'cd /repo && export CI=1 && vitest run',
+    'cd /repo && cd /repo/a && vitest run',
+    'cd /repo && cd /repo/a',
+    'cd $(pwd) && vitest run',
+    'cd "$ROOT" && vitest run',
+    'cd /repo/$NAME && vitest run',
+    'cd ~/repo && vitest run',
+    'cd ./repo && vitest run',
+    'cd /repo/../other && vitest run',
+    'cd /repo/.. && vitest run',
+    'cd /rep* && vitest run',
+    'cd /rep? && vitest run',
+    'cd /rep[o] && vitest run',
+    'cd /{repo,other} && vitest run',
+    'cd -P /repo && vitest run',
+    'cd /repo /other && vitest run',
+    'cd && vitest run',
   ])('refuses a directory change: %s', command => {
+    // The hook recognizes the whole command when there is no accepted leading directory.
+    const leading = splitLeadingDirectory(command);
+    expect(recognize(leading?.command ?? command)).toBeUndefined();
+  });
+
+  it.each([
+    ['cd /repo && vitest run', '/repo', run('vitest')],
+    ["cd '/repo/my ..app' && CI=1 npx pytest", '/repo/my ..app', undefined],
+    ['cd "/repo/py" && CI=1 uv run pytest tests/a.py 2>&1', '/repo/py', run('pytest', ['py/tests/a.py'])],
+  ])('splits one leading absolute directory: %s', (command, directory, expected) => {
+    const leading = splitLeadingDirectory(command);
+    expect(leading?.directory).toBe(directory);
+    expect(recognize(leading?.command ?? '', directory)).toEqual(expected);
+    // Without the split, the caller would use another directory.
+    expect(recognize(command)).toBeUndefined();
+  });
+
+  it.each([
+    'env --chdir=/other vitest run a.test.ts',
+    'env --chd=/other vitest run a.test.ts',
+    'env -C/other vitest run a.test.ts',
+    'env -iC/other vitest run a.test.ts',
+    'env -C /other/vitest run a.test.ts',
+    'uv run --directory=/other pytest tests/a.py',
+    'pnpm exec --dir=/other vitest run a.test.ts',
+    'yarn exec --cwd=/other vitest run a.test.ts',
+    'npx --prefix=/other vitest run a.test.ts',
+    'npm exec --workspace=web vitest run a.test.ts',
+    'timeout --unknown=1 60 vitest run a.test.ts',
+    'command -v vitest',
+  ])('refuses an unknown or directory-changing wrapper option: %s', command => {
     expect(recognize(command)).toBeUndefined();
   });
 
@@ -184,7 +240,6 @@ describe('test-run recognizer', () => {
     'go test -count=1 github.com/acme/tool/...',
     'echo hi && bunx vitest run',
     'npm ci; npm test',
-    'cd /elsewhere && bunx vitest run',
     'ls -la',
     'git status',
     'bun run build',
@@ -199,7 +254,6 @@ describe('test-run recognizer', () => {
     '(bunx vitest run)',
     'bunx vitest run $(git diff --name-only)',
     'bunx vitest run $FILES',
-    'cd ~/repo && bunx vitest run',
     'go build ./...',
     'cargo build',
     'bazel build //...',
