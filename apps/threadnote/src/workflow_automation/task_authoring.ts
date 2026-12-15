@@ -415,7 +415,12 @@ export const runNativeTaskAuthoring = (config: RuntimeConfig, input: unknown) =>
         'graph-scope-conflict',
         'This run already has an immutable graph scope. Start a new task with a new feature name and graphProject or --graph-project, or make the manifest unambiguous.',
       );
-    if (stored && (stored.state.project !== project || (featureId && stored.state.featureId !== featureId)))
+    if (stored && stored.state.project === project && featureId && stored.state.featureId !== featureId)
+      return yield* fail(
+        'binding-drift',
+        `The specRef belongs to feature ${stored.state.featureId}. Start the plan with featureName ${stored.state.featureId}.`,
+      );
+    if (stored && stored.state.project !== project)
       return yield* fail('binding-drift', 'The authoring task belongs to another feature or checkout namespace.');
     if (!stored && request.command !== 'start')
       return yield* fail('run-not-found', 'The original authoring task is unavailable.');
@@ -857,11 +862,24 @@ export const runNativeTaskAuthoring = (config: RuntimeConfig, input: unknown) =>
       }
       if (!exactCurrent())
         return yield* fail('stale-authoring-ref', 'Read the current approved plan before admission.');
+      const firstPhase = O.getOrUndefined(A.findFirst(existing.document.phases, phase => phase.dependsOn.length === 0));
       const exported = yield* call('export-dev-cycle', {
         uri: existing.operation.artifact?.uri,
         delivery: request.delivery ?? 'local',
         bindings: request.bindings,
-      });
+      }).pipe(
+        Effect.catch(error =>
+          Effect.gen(function* () {
+            const branch = firstPhase && request.bindings[firstPhase.id]?.branch;
+            if (!branch || !A.contains(['source-drift', 'source-path-unavailable'], error.code)) return yield* error;
+            if ((yield* gitValue(['branch', '--show-current'], checkout)) === branch) return yield* error;
+            return yield* fail(
+              error.code,
+              `${error.message} This checkout is not on branch ${branch}, which phase ${firstPhase.id} binds; switch to it first, because the drift can come from the wrong branch.`,
+            );
+          }),
+        ),
+      );
       const latest = yield* readNativeWorkflowState(config, runId);
       if (!latest) return yield* fail('run-not-found', 'The native authoring task disappeared.');
       const cycle = yield* inCheckout(
@@ -933,6 +951,21 @@ export const runNativeTaskAuthoring = (config: RuntimeConfig, input: unknown) =>
         return {...result(draft), status: 'needs-planning', issues: approved.readinessBlockers};
       }
     } else {
+      if (
+        request.command === 'start' &&
+        documentKind === 'plan' &&
+        !request.specRef &&
+        !existing &&
+        !stored?.state.authoringSave &&
+        A.some(
+          stored?.state.operations ?? [],
+          item => item.status === 'verified' && item.intent.artifactKey === 'author-root-spec',
+        )
+      )
+        return yield* fail(
+          'spec-ref-required',
+          'This run already has a specification. Start its plan with specRef set to the current ready spec ref; workflow_task_view returns that ref.',
+        );
       const contentPath = path.isAbsolute(request.contentFile)
         ? request.contentFile
         : path.join(checkout, request.contentFile);

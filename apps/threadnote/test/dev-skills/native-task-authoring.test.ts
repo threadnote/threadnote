@@ -415,6 +415,13 @@ effectIt.effect(
         kind: 'spec',
       });
       const planStart = {...start, kind: 'plan', contentFile: planFile};
+      const unlinked = yield* refusal(planStart);
+      expect(unlinked).toMatchObject({code: 'spec-ref-required'});
+      expect(unlinked.message).toContain('specRef');
+      const renamed = yield* refusal({...planStart, featureName: 'Other name', specRef: firstSpec.authoringRef});
+      expect(renamed.code).toBe('binding-drift');
+      expect(renamed.message).toContain('repin-fixture');
+      expect((yield* viewAuthoring).authoring).toEqual(specOnly.authoring);
       const firstPlan = yield* approve((yield* f.author({...planStart, specRef: firstSpec.authoringRef})).authoringRef);
       expect(firstPlan.status).toBe('ready');
 
@@ -708,6 +715,62 @@ effectIt.effect(
       ).toMatchObject({failureCode: 'outside-project-graph'});
     }).pipe(TestClock.withLive, provideNative),
   {timeout: 60_000},
+);
+
+effectIt.effect('names every drifted file and the bound branch when admission runs from another branch', () =>
+  Effect.gen(function* () {
+    const f = yield* setupWithCleanup(undefined, false);
+    const paths = A.makeBy(7, index => `part-${index}.ts`);
+    const writeParts = (value: string) =>
+      Effect.forEach(paths, file => f.fs.writeFileString(f.path.join(f.repo, file), `export const part = ${value};\n`));
+    yield* writeParts('true');
+    const contentFile = f.path.join(f.root, 'drifted-plan.json');
+    yield* f.fs.writeFileString(
+      contentFile,
+      JSON.stringify({
+        ...unlinkedPlanBusiness,
+        context: {...unlinkedPlanBusiness.context, codeRefs: paths},
+        phases: A.map(unlinkedPlanBusiness.phases, phase => ({...phase, affectedPaths: paths})),
+      }),
+    );
+    const author = (input: object) =>
+      runNativeTaskAuthoring(f.config, {callerCwd: f.repo, ...input}).pipe(Effect.provideService(SystemInfo, f.scoped));
+    const draft = object(
+      yield* author({
+        command: 'start',
+        featureName: 'Wrong branch',
+        kind: 'plan',
+        contentFile,
+        installationTarget: 'codex',
+        workflowProfile: 'standard',
+      }),
+    );
+    const approved = object(
+      yield* author({
+        command: 'decide',
+        authoringRef: draft.authoringRef,
+        userDecision: 'approve',
+        userResponse: 'I approve this exact plan.',
+        review: {outcome: 'accepted', blockingIssueCount: 0},
+      }),
+    );
+    yield* writeParts('false');
+    const admit = (branch: string) =>
+      author({
+        command: 'admit',
+        authoringRef: approved.authoringRef,
+        bindings: {readback: {branch, baseBranch: 'main'}},
+      }).pipe(Effect.flip);
+    const otherBranch = yield* admit('feature/readback');
+    expect(otherBranch.code).toBe('source-drift');
+    expect(otherBranch.message).toContain('part-4.ts');
+    expect(otherBranch.message).not.toContain('part-5.ts');
+    expect(otherBranch.message).toContain('and 2 more');
+    expect(otherBranch.message).toContain('feature/readback');
+    const boundBranch = yield* admit('main');
+    expect(boundBranch.code).toBe('source-drift');
+    expect(boundBranch.message).not.toContain('branch');
+  }).pipe(TestClock.withLive, provideNative),
 );
 
 effectIt.effect('reports field-specific schema failures on task-author start and save without changing state', () =>
