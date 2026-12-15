@@ -954,7 +954,7 @@ function tokenize(command: string): readonly Piece[] | undefined {
         }
         if (inner === '`') return undefined;
         if (inner === '$') {
-          if (command[cursor + 1] === '(') return undefined;
+          if (command[cursor + 1] === '(' || command[cursor + 1] === '{') return undefined;
           dynamic = true;
         }
         if (inner === '\\' && cursor + 1 < command.length && includesText('"\\$`\n', command[cursor + 1])) {
@@ -971,7 +971,8 @@ function tokenize(command: string): readonly Piece[] | undefined {
       continue;
     }
     if (character === '$') {
-      if (next === '(') return undefined;
+      // `$'...'`, `$"..."` and `${...}` have their own quoting rules, so a word or segment could end elsewhere.
+      if (next !== undefined && includesText('(\'"{', next)) return undefined;
       dynamic = true;
     }
     if ((character === '{' || character === '}') && !started && (next === undefined || next === ' ')) return undefined;

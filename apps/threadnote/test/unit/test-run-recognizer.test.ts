@@ -121,6 +121,8 @@ describe('test-run recognizer', () => {
     'cd /repo^x && vitest run',
     'cd /repo/my\\ app && vitest run',
     "cd '/repo'/a && vitest run",
+    "cd /repo && A=$'\\'' cd /w1 && vitest run #' vitest run",
+    "cd /repo && A=$'\\' vitest run #'",
   ])('refuses a directory change: %s', command => {
     // The hook recognizes the whole command when there is no accepted leading directory.
     const leading = splitLeadingDirectory(command);
@@ -249,6 +251,10 @@ describe('test-run recognizer', () => {
     'go test -count=1 github.com/acme/tool/...',
     'echo hi && bunx vitest run',
     'export A=1 >/tmp/x\\;vitest run',
+    "export A=$'\\';vitest run #'",
+    'export A=$"x";vitest run',
+    'export A=${x:- ;vitest run #}',
+    'export A="${x:-"};vitest run #"}"',
     'npm ci; npm test',
     'ls -la',
     'git status',

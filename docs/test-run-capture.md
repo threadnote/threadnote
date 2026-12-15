@@ -149,7 +149,7 @@ The recognizer discards leading environment assignments and these wrappers: `env
 Compound commands are conservative. Segments may be joined only by `&&`, `;` or a newline. Exactly one segment may run
 a test runner, and it must be the last segment so that the shell exit status belongs to it. Earlier segments may only
 be `export NAME=VALUE`. A pipe, `||`, a background job, a subshell, command substitution, a heredoc or an unresolved
-variable produces no record.
+variable produces no record. `${NAME}`, `$'...'` and `$"..."` also produce no record, even in an environment assignment.
 
 The recognizer accepts one form of directory change: `cd <absolute path> && <one runner call>`. The hook credits the run
 to the worktree that the `cd` names. It ignores the directory that the host reports, because Claude reports the shell
@@ -168,8 +168,9 @@ directory after a successful command but before a failed one. These rules apply:
 If the `cd` fails but the directory exists, the hook stores the nonzero exit status. Such a record can never show a
 pass. All other commands with a `cd` or `pushd` segment produce no record.
 
-A Claude session has a boundary marker only in the worktree where it started. If a `cd` credits a Claude run to another
-worktree, the record goes to the `unknown` partition. `threadnote context prefinish` then shows `unknown` for that run.
+A Claude session has a boundary marker only in the worktrees where a SessionStart event ran. If a `cd` credits a Claude
+run to a worktree without that marker, the record goes to the `unknown` partition. `threadnote context prefinish` then
+shows `unknown` for that run.
 
 An unknown wrapper option produces no record, because it can change the directory. Examples are `env --chdir`, `env -C`,
 `uv run --directory` and `npm exec --workspace`.
