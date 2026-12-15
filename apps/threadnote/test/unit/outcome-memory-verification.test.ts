@@ -31,6 +31,10 @@ import {provideTestLayer} from '../helpers/effect-layer.js';
 const COMMAND = 'bunx vitest run src/session.test.ts';
 /** An obviously fake value: no real key format. */
 const FAKE = 'not-a-real-value';
+const UNREADABLE_COMMANDS = [
+  `cd "$(git rev-parse --show-toplevel)" && AUTH_HEADER="Bearer ${FAKE}" bunx vitest run a.test.ts`,
+  `bun test --token \\\n  ${FAKE}`,
+];
 
 const fixture = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
@@ -218,23 +222,53 @@ describe('outcome memory verification', () => {
   });
 
   effectIt('redacts environment values and credential flags in a stored command', () => {
-    for (const command of [
-      `NPM_AUTH=${FAKE} bun test`,
-      `export NPM_AUTH='${FAKE} with spaces'; bun test`,
-      `env NPM_AUTH="a"'${FAKE} b'\\ ${FAKE} bun test`,
-      `NPM_AUTH="${FAKE} never closed`,
-      `NPM_AUTH=$(printf "%s" "${FAKE} x") bun test`,
-      `echo "$(NPM_AUTH="a ${FAKE}" x)" && bun test`,
-      `bash -c "NPM_AUTH='a ${FAKE}' bun test"`,
-      `bash -c $'NPM_AUTH=\\'a ${FAKE}\\' bun test'`,
-      `bun test --token ${FAKE}`,
-      `bun test --password 'a ${FAKE}'`,
-      `bun test --api-key="a ${FAKE}"`,
+    for (const [command, stored] of [
+      [`NPM_AUTH=${FAKE} bun test`, 'NPM_AUTH=[REDACTED] bun test'],
+      [`export NPM_AUTH='${FAKE} with spaces'; bun test`, 'export NPM_AUTH=[REDACTED]; bun test'],
+      [`A[0]=${FAKE} B+="a"'${FAKE}' bun test`, 'A[0]=[REDACTED] B+=[REDACTED] bun test'],
+      [`bazel test --test_env=NPM_AUTH=${FAKE} //a:b`, 'bazel test --test_env=NPM_AUTH=[REDACTED] //a:b'],
+      [`docker run -eNAME=${FAKE} -e OTHER=${FAKE} image`, 'docker run -eNAME=[REDACTED] -e OTHER=[REDACTED] image'],
+      [`bun test --token ${FAKE} a.test.ts`, 'bun test --token [REDACTED] a.test.ts'],
+      [`bun test --token --password ${FAKE}`, 'bun test --token [REDACTED] [REDACTED]'],
+      [`bun test --api-key="a ${FAKE}"`, 'bun test --api-key=[REDACTED]'],
+      [`curl -H "Authorization: Basic ${FAKE}" x | jq`, 'curl -H [REDACTED] x | jq'],
+      [`curl -H 'Cookie: ${FAKE}' x`, 'curl -H [REDACTED] x'],
+      [`bash -c "NPM_AUTH='a ${FAKE}' bun test"`, 'bash -c NPM_AUTH=[REDACTED]'],
+      [`bash -c "bun test --token ${FAKE} A=b"`, 'bash -c [REDACTED]'],
+      [`bun test '--url=token:${FAKE}=b'`, 'bun test [REDACTED]'],
     ])
-      expect(redactCommandText(command), command).not.toContain(FAKE);
-    const plain = `bunx vitest run --reporter=dot 'src/a b.test.ts' src/auth.test.ts && go test -run=TestX ./...`;
-    expect(redactCommandText(plain)).toBe(plain);
+      expect(redactCommandText(command), command).toBe(stored);
+    for (const command of [
+      ...UNREADABLE_COMMANDS,
+      `NPM_AUTH="${FAKE} never closed`,
+      `$env:A = '${FAKE}'`,
+      `A=<(echo ${FAKE}) bun test`,
+      `A=(x ${FAKE}) bun test`,
+      `: ${'$'}{A:=${FAKE}}; bun test`,
+      `NPM_AUTH=a\\ ${FAKE} bun test`,
+      `NPM_AUTH=$(printf "%s" "${FAKE} x") bun test`,
+      `NPM_AUTH=\`echo ${FAKE}\` bun test`,
+      `bash -c $'NPM_AUTH=\\'a ${FAKE}\\' bun test'`,
+      `cat <<< ${FAKE}`,
+      `bun test --token ${FAKE}`,
+    ])
+      expect(redactCommandText(command), command).toBe('[REDACTED]');
+    const plain = `bunx vitest run --config=vitest.ci.config.ts --passWithNoTests 'src/a b.test.ts' src/auth.test.ts && go test -run=TestX ./...`;
+    expect(redactCommandText(`\n${plain}\n`)).toBe(plain);
   });
+
+  effectIt.effect('remember_context stores no part of a command that the redaction cannot read', () =>
+    Effect.gen(function* () {
+      const {remember, start, stored} = yield* fixture;
+      yield* start('session-a');
+      for (const verification of [...UNREADABLE_COMMANDS, `bazel test --test_env=NPM_AUTH=${FAKE} //a:b`]) {
+        const outcome = {attempted: 'Retry', result: 'succeeded', verification};
+        const saved = yield* stored((yield* remember({outcome})).structuredContent);
+        expect(saved.outcome?.verification?.command, verification).toContain('[REDACTED]');
+        expect(saved.content, verification).not.toContain(FAKE);
+      }
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
 
   effectIt.effect('remember_context stores a verified outcome without the environment values', () =>
     Effect.gen(function* () {

@@ -151,112 +151,46 @@ export function redactCredentialText(content: string): string {
 }
 
 const REDACTED = '[REDACTED]';
-/** A shell environment assignment, optionally behind a flag such as `--env=`, `-e` or the PowerShell `$env:` prefix. */
-const COMMAND_ASSIGNMENT = /^(?:--?[A-Za-z][A-Za-z-]*=|-[A-Za-z](?=[A-Z_])|\$env:)?[A-Za-z_][A-Za-z0-9_]*\+?=/u;
-const COMMAND_CREDENTIAL_FLAG =
-  /^--?[A-Za-z0-9_-]*(?:token|secret|passw|passphrase|api[_-]?key|auth|credential|cookie)[A-Za-z0-9_-]*(=?)/iu;
-const COMMAND_SEPARATORS = new Set([' ', '\t', '\n', '\r', '\v', '\f', ';', '&', '|', '(', ')', '<', '>', '`']);
-const MAXIMUM_COMMAND_NESTING = 3;
+/** Expansions, escapes, subshells, heredocs, and every control, invisible or space character except space and tab. */
+const UNREADABLE_COMMAND = /[$`\\()]|<<|[^\P{C}\t]|[^\P{Z} ]/u;
+const BALANCED_QUOTES = /^(?:[^"']|"[^"]*"|'[^']*')*$/u;
+const COMMAND_PART = /[ \t]+|[;&|]+|(?:"[^"]*"|'[^']*'|[^ \t;&|"'])+/gu;
+const CREDENTIAL_NAME =
+  /token|secret|password|passwd|pwd|passphrase|(?:api|access|private)[_-]?key|auth|credential|cookie|bearer/iu;
+/** The name of a `NAME=value` word, also behind an option: `--env=NAME=value` or `-eNAME=value`. */
+const COMMAND_ASSIGNMENT = /^(?:-[^\s=]*=[^\s=]*=|-[A-Za-z][A-Z_][^\s=]*=|(?!-)[^\s=]*=)/u;
 
 /**
- * Redact a shell command line before it is stored: the value of every environment assignment, whatever its name, the
- * value of every credential flag, and everything `redactSensitiveText` covers. A quoted command such as
- * `bash -c '...'` is read as a command again. A value with an expansion that this scan cannot bound is redacted up to
- * the end of the command. Callers bound the command length.
+ * Redact a shell command line before it is stored: the value of every assignment, whatever its name, the value of
+ * every option or header with a credential name, and everything `redactSensitiveText` covers. Only plain words, plain
+ * quotes and the separators `;`, `&` and `|` are read. Any other command is replaced as a whole, because a partial
+ * reading of shell syntax can miss a value. Callers bound the command length.
  */
 export function redactCommandText(command: string): string {
-  return redactSensitiveText(redactCommandWords(command, 0));
-}
-
-function redactCommandWords(command: string, depth: number): string {
-  const output: string[] = [];
-  let index = 0;
+  const text = EffectString.trim(command);
+  if (UNREADABLE_COMMAND.test(text) || !BALANCED_QUOTES.test(text)) return REDACTED;
   let redactNext = false;
-  while (index < command.length) {
-    const character = command[index];
-    if (COMMAND_SEPARATORS.has(character)) {
-      if (redactNext && (character === '(' || character === '`')) return EffectArray.join([...output, REDACTED], '');
-      if (!isAssignmentWhitespace(character)) redactNext = false;
-      output.push(character);
-      index += 1;
-      continue;
-    }
-    const word = readCommandWord(command, index);
-    const unbounded = word.expansion !== undefined || command[word.end] === '(' || command[word.end] === '`';
-    const flag = COMMAND_CREDENTIAL_FLAG.exec(word.text);
-    const prefix = redactNext
-      ? ''
-      : flag !== null && flag[1] === '='
-        ? flag[0]
-        : COMMAND_ASSIGNMENT.exec(word.text)?.[0];
-    if (prefix !== undefined) {
-      output.push(prefix, REDACTED);
-      if (unbounded) break;
-      redactNext = false;
-      index = word.end;
-      continue;
-    }
-    // The commands inside an expansion have their own quotes, so the scan starts again after its opening.
-    const end = word.expansion ?? word.end;
-    const raw = Effect.pipe(command, EffectString.slice(index, end));
-    index = end;
-    redactNext = flag !== null && flag[0].length === word.text.length;
-    if (word.expansion !== undefined || !/[\s;&|()<>`]/u.test(word.text)) {
-      output.push(raw);
-      continue;
-    }
-    const nested = depth < MAXIMUM_COMMAND_NESTING ? redactCommandWords(word.text, depth + 1) : REDACTED;
-    output.push(nested === word.text ? raw : `'${nested}'`);
-  }
-  return EffectArray.join(output, '');
+  const parts = EffectArray.map(
+    Effect.Option.getOrElse(EffectString.match(COMMAND_PART)(text), () => []),
+    part => {
+      if (/^[ \t]/u.test(part)) return part;
+      const word = EffectString.replace(/"([^"]*)"|'([^']*)'/gu, '$1$2')(part);
+      const redactWord = redactNext;
+      redactNext = /^-|:$/u.test(word) && !/[\s=]/u.test(word) && CREDENTIAL_NAME.test(word);
+      return redactWord && !/^[;&|]/u.test(part) ? REDACTED : redactCommandWord(part, word);
+    },
+  );
+  return redactSensitiveText(EffectArray.join(parts, ''));
 }
 
-/**
- * One shell word from `start`: its text without quotes and escapes, and its end. An unterminated quote runs to the end
- * of the command. `expansion` is the position after the first `$(`, `${` or quoted backtick.
- */
-function readCommandWord(
-  command: string,
-  start: number,
-): {readonly end: number; readonly expansion?: number; readonly text: string} {
-  const text: string[] = [];
-  let expansion: number | undefined;
-  let quote: '"' | "'" | "$'" | undefined;
-  let index = start;
-  for (; index < command.length; index += 1) {
-    const character = command[index];
-    const next = command[index + 1];
-    if (quote === undefined) {
-      if (COMMAND_SEPARATORS.has(character)) break;
-      if (character === '$' && next === "'") {
-        quote = "$'";
-        index += 1;
-        continue;
-      }
-      if (character === "'" || character === '"') {
-        quote = character;
-        continue;
-      }
-    } else if (character === (quote === "$'" ? "'" : quote)) {
-      quote = undefined;
-      continue;
-    }
-    if (expansion === undefined && (quote === undefined || quote === '"')) {
-      if (character === '$' && (next === '(' || next === '{')) expansion = index + 2;
-      else if (character === '`') expansion = index + 1;
-    }
-    if (character === '\\' && quote !== "'" && (quote !== '"' || /["$`\\\n]/u.test(next ?? ''))) {
-      if (next !== undefined && next !== '\n') text.push(next);
-      index += 1;
-      continue;
-    }
-    text.push(character);
-  }
-  return {
-    end: Math.min(index, command.length),
-    ...(expansion === undefined ? {} : {expansion}),
-    text: EffectArray.join(text, ''),
-  };
+/** `part` is the word as written, and `word` is its text without quotes. */
+function redactCommandWord(part: string, word: string): string {
+  const option = /^-[^\s=]*=/u.exec(word)?.[0];
+  const name = option !== undefined && CREDENTIAL_NAME.test(option) ? option : COMMAND_ASSIGNMENT.exec(word)?.[0];
+  if (name !== undefined) return redactCredentialText(name) === name ? `${name}${REDACTED}` : REDACTED;
+  // A word with spaces can be a command itself, such as the argument of `bash -c`.
+  const readable = /\s/u.test(word) ? redactCommandText(word) === EffectString.trim(word) : true;
+  return readable && redactCredentialText(word) === word ? part : REDACTED;
 }
 
 function redactCredentialAssignments(content: string): string {
