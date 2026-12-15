@@ -136,7 +136,11 @@ describe('standard task plan reconciliation', () => {
         yield* reconcile(taskRef, {one: {branch: 'feature/other', baseBranch: 'main'}}).pipe(Effect.result),
       ).toMatchObject({failure: {code: 'invalid-request'}});
       expect(yield* f.fs.readFileString(f.statePath())).toBe(before);
-      expect(yield* reconcile()).toMatchObject({status: 'reconciled', replayed: false});
+      const keptDelivery = {
+        delivery: 'pr',
+        deliveryNote: 'Reconcile keeps the delivery mode PR, which is fixed at admission.',
+      };
+      expect(yield* reconcile()).toMatchObject({status: 'reconciled', replayed: false, ...keptDelivery});
       const after = yield* readNativeWorkflowState(f.config, 'native-run');
       const runtime = after?.state.cycle;
       if (!runtime) throw new Error('Expected reconciled cycle.');
@@ -151,7 +155,7 @@ describe('standard task plan reconciliation', () => {
       expect(runtime.reviewLimits).toEqual(prior.reviewLimits);
       expect(runtime.reviewExpansions).toEqual(prior.reviewExpansions);
       const acceptedBytes = yield* f.fs.readFileString(f.statePath());
-      expect(yield* reconcile()).toMatchObject({status: 'reconciled', replayed: true});
+      expect(yield* reconcile()).toMatchObject({status: 'reconciled', replayed: true, ...keptDelivery});
       expect(yield* f.fs.readFileString(f.statePath())).toBe(acceptedBytes);
       expect(
         yield* reconcile(taskRef, {one: {branch: 'feature/one', baseBranch: 'main'}}).pipe(Effect.result),

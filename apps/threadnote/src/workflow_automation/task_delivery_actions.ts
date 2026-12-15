@@ -1,5 +1,6 @@
 import {
   NativeCycleDeliverySchema,
+  NativeCyclePublicationAuthoritySchema,
   type NativeCycleDelivery,
   nextNativeCycle,
   nativeCyclePublicationField,
@@ -63,6 +64,21 @@ import {nativeWorkflowError} from './memory.js';
 import type {NativeTaskActionRequest} from './task_actions.js';
 import {runNativeTaskCandidateWatch} from './task_candidate_watch.js';
 import {runNativeTaskSupplementalPublication} from './task_supplemental_publication.js';
+
+export const nativeTaskPrSchema = Schema.Struct({
+  url: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2048)),
+  headSha: Schema.String.check(Schema.isPattern(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u)),
+  branch: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256)),
+  baseBranch: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256)),
+  state: Schema.Literals(['open', 'merged']),
+});
+export const NativeTaskPrDeliveryFieldsSchema = Schema.Struct({
+  // Optional only for exact replay of legacy receipts; new delivery requires explicit text.
+  userAuthority: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096))),
+  commitEvidence: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2048)),
+  pr: nativeTaskPrSchema,
+  publication: Schema.optionalKey(NativeCyclePublicationAuthoritySchema),
+});
 
 /** The admitted plan, not the attempted action, decides which delivery applies. */
 const deliveryScopeRefusal = (runId: string, callerCwd: string, delivery: NativeCycleDelivery['delivery']) =>
