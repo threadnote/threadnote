@@ -369,7 +369,7 @@ effectIt.effect(
 );
 
 effectIt.effect(
-  're-pins a plan to the current ready spec with save and specRef',
+  're-pins a plan to the current ready spec with save, specRef and the refs of the task view',
   () =>
     Effect.gen(function* () {
       const f = yield* setup;
@@ -397,6 +397,23 @@ effectIt.effect(
         installationTarget: 'codex',
       };
       const firstSpec = yield* approve((yield* f.author({...start, kind: 'spec'})).authoringRef);
+      const viewAuthoring = readNativeTaskView(f.config, {runId: String(firstSpec.runId), callerCwd: f.repo}).pipe(
+        Effect.provideService(SystemInfo, f.scoped),
+        Effect.map(view => ({view, authoring: object(object(view).authoring)})),
+      );
+      const specOnly = yield* viewAuthoring;
+      expect(specOnly.view).toMatchObject({status: 'uninitialized', next: {action: 'initialize-cycle'}});
+      expect(specOnly.authoring).toEqual({
+        kind: 'spec',
+        root: firstSpec.root,
+        documentHash: firstSpec.documentHash,
+        readiness: 'ready',
+        authoringRef: firstSpec.authoringRef,
+      });
+      expect(yield* f.author({command: 'read', authoringRef: specOnly.authoring.authoringRef})).toMatchObject({
+        status: 'ready',
+        kind: 'spec',
+      });
       const planStart = {...start, kind: 'plan', contentFile: planFile};
       const firstPlan = yield* approve((yield* f.author({...planStart, specRef: firstSpec.authoringRef})).authoringRef);
       expect(firstPlan.status).toBe('ready');
@@ -405,7 +422,7 @@ effectIt.effect(
       yield* f.fs.writeFileString(specFile, JSON.stringify({...specBusiness, requirements: [{id: 'read', behavior}]}));
       const specDraft = yield* f.author({
         command: 'save',
-        authoringRef: (yield* f.author({command: 'read', authoringRef: firstSpec.authoringRef})).authoringRef,
+        authoringRef: (yield* viewAuthoring).authoring.specRef,
         contentFile: specFile,
       });
       const plan = {authoringRef: firstPlan.authoringRef, contentFile: planFile, command: 'save'};
@@ -413,7 +430,14 @@ effectIt.effect(
       const secondSpec = yield* approve(specDraft.authoringRef);
       expect(secondSpec.status).toBe('ready');
 
-      const current = yield* f.author({command: 'read', authoringRef: firstPlan.authoringRef});
+      // The view alone gives both refs that an agent needs after it lost them.
+      const current = (yield* viewAuthoring).authoring;
+      expect(current.specRef).toBe(secondSpec.authoringRef);
+      expect(yield* f.author({command: 'read', authoringRef: current.authoringRef})).toMatchObject({
+        status: 'ready',
+        kind: 'plan',
+        root: firstPlan.root,
+      });
       yield* f.fs.writeFileString(planFile, JSON.stringify({...planBusiness, title: 'Implement the revised readback'}));
       const oldPin = yield* refusal({...plan, authoringRef: current.authoringRef});
       expect(oldPin.code).toBe('revision-conflict');
@@ -480,7 +504,7 @@ effectIt.effect('refuses to share an admitted plan whose pinned bytes were never
       workflowProfile: 'standard',
     }).pipe(
       Effect.provideService(SystemInfo, f.scoped),
-      Effect.flatMap(Schema.decodeUnknownEffect(Schema.Struct({authoringRef: Schema.String}))),
+      Effect.flatMap(Schema.decodeUnknownEffect(Schema.Struct({authoringRef: Schema.String, runId: Schema.String}))),
     );
     const approved = yield* f.author({
       command: 'decide',
@@ -498,7 +522,11 @@ effectIt.effect('refuses to share an admitted plan whose pinned bytes were never
     ).toMatchObject({status: 'admitted'});
     yield* f.fs.writeFileString(f.path.join(f.repo, 'source.ts'), 'export const fixture = "implemented";\n');
     yield* commitSource('Implement the phase');
-    const current = yield* f.author({command: 'read', authoringRef: approved.authoringRef});
+    const view = yield* readNativeTaskView(f.config, {runId: draft.runId, callerCwd: f.repo}).pipe(
+      Effect.provideService(SystemInfo, f.scoped),
+    );
+    const current = object(object(view).authoring);
+    expect(current.status).toBe('admitted');
     const refused = yield* runNativeTaskAuthoring(f.config, {
       command: 'share',
       callerCwd: f.repo,
