@@ -10,43 +10,37 @@ description: Investigate unfamiliar local source relationships with Threadnote's
 Use only for unfamiliar source relationships, unresolved evidence gaps, or repo instructions; exact-path/literal checks go
 directly to source.
 
-Construct local payloads once and completely: both tools require absolute `callerCwd` + `operation`; never probe empty or
-partial. Examples:
+Construct complete local payloads: both tools require absolute `callerCwd` + `operation`. Examples:
 
 - `inspect_code_graph({"callerCwd":"/abs/repo","operation":"query","query":"exclusive file lock"})`
 - `analyze_code_graph({"callerCwd":"/abs/repo","operation":"stats","freshness":"allow-stale"})`
 
 Selectors: `query` -> `query`; `node`/`neighbors` -> `nodeId`; `explain` -> `symbol` or `query`; `path` -> `from` + `to`;
-`impact` normally -> `query`; `contract` -> `symbol`, or `query` with a file path; analysis `community` also needs
-`communityId`. On a missing-key error, fix the same payload.
+`impact` -> `query` or `base`; `contract` -> `symbol`, or `query` with a file path; analysis `community` needs
+`communityId`.
 
 `query` discovers; `node`/`neighbors` round-trip `cgs_`/`cgr_`; `explain` expands symbols; `path` connects local `cgs_` or
-qualified Workset endpoints; `impact` finds reverse dependencies; `topology` summarizes Worksets. `analyze_code_graph` supports `stats`, `communities`,
+qualified Workset endpoints; `impact` finds transitive reverse dependencies; `topology` summarizes Worksets. `analyze_code_graph` supports `stats`, `communities`,
 `community`, `groups`, `hubs`, `surprises`, `confidence`, and `full`.
 
-Before changing a symbol or file contract, run `contract` (ready graph; `path#symbol`): call sites with call text and
-structural covering tests. `impact` is transitive.
+Before changing a symbol or file contract, run `contract` (ready graph; `path#symbol`): call sites and covering tests.
 
-Before you finish a change, use `check` (optional `base`; default: merge base with the default branch). It lists the
-changed symbols, their call sites and covering tests with the run status that test-run capture recorded in this
-session, and memories cited to the changed files. A test passed only when the check says `passed`; `unknown` is not a
-pass. CLI: `threadnote context prefinish`. If the status is `unknown`, use the CLI with `--session`. If a test is
-`unknown`, `not-run` or run before the last change, run it by path after the last edit. Otherwise, if it is not
-`passed`, follow the next action in its status note.
+Before finishing, run `check` (optional `base`; CLI `threadnote context prefinish`): changed symbols, call
+sites, covering tests with captured run status, and cited memories. Only `passed` is a pass; otherwise follow the
+status note's action; if none, run the test by path after the last edit.
 
 Freshness defaults to `current`. `ready` can use stale evidence or refresh. `allow-stale` never indexes.
-A missing graph needs `threadnote graph index` or `analyze_code_graph` with `freshness: "ready"`. Structural queries need no embedding.
-Use `current` for exact path, impact, or citation claims.
+A missing graph needs `threadnote graph index` or `analyze_code_graph` with `freshness: "ready"`.
+Use `current` for path, impact, or citation claims.
 
 For local `inspect_code_graph`, omit `responseFormat` for schema-aware text-only `agent` output; budgets apply after
 formatting/truncation. Worksets lack agent projection and default to lossless JSON; request `dual`
-for canonical structured content and inspect older schemas (`text`/`dual`).
+for canonical structured content.
 
-Mermaid: `output: "mermaid"` on a local query.
+Mermaid: `output: "mermaid"` on local queries.
 
 `context_brief.codeRefs` accept repository-relative POSIX paths or lowercase `cgs_<32 hex>` IDs, not `cgr_`. Follow retained
-selectors when truncated; bounded cards cannot prove absence. During indexing verify stale/deferred evidence against source;
-retry strict current/relationship claims or unusable cards.
+selectors when truncated; bounded cards cannot prove absence. Verify stale/deferred evidence against source.
 
 Preserve the Context Brief `project` selector and `projectCoverage`. Project graphs cover configured roots, forward dependencies, and explicit
 includes, not repository-wide absence. For `outside-project-graph`, partial coverage, or ambiguity, follow returned actions;

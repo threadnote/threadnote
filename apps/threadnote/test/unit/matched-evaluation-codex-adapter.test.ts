@@ -1254,7 +1254,7 @@ describe('matched evaluation Codex adapter', () => {
   it('attributes cumulative usage and safe completed-item metadata without retaining item bodies', () => {
     const events = [
       usageEvent({
-        cacheWriteTokens: 0,
+        cacheWriteInputTokens: 0,
         cachedInputTokens: 0,
         inputTokens: 0,
         outputTokens: 0,
@@ -1263,7 +1263,7 @@ describe('matched evaluation Codex adapter', () => {
       }),
       completedEvent('brief', 'mcpToolCall', {tool: 'context_brief'}),
       usageEvent({
-        cacheWriteTokens: 4,
+        cacheWriteInputTokens: 4,
         cachedInputTokens: 80,
         inputTokens: 100,
         outputTokens: 10,
@@ -1271,7 +1271,7 @@ describe('matched evaluation Codex adapter', () => {
         totalTokens: 110,
       }),
       usageEvent({
-        cacheWriteTokens: 4,
+        cacheWriteInputTokens: 4,
         cachedInputTokens: 80,
         inputTokens: 100,
         outputTokens: 10,
@@ -1301,7 +1301,7 @@ describe('matched evaluation Codex adapter', () => {
       completedEvent('edit', 'fileChange'),
       completedEvent('second-read', 'commandExecution'),
       usageEvent({
-        cacheWriteTokens: 6,
+        cacheWriteInputTokens: 6,
         cachedInputTokens: 100,
         inputTokens: 140,
         outputTokens: 20,
@@ -1324,9 +1324,9 @@ describe('matched evaluation Codex adapter', () => {
       tokens: {
         cacheWriteTokens: 6,
         cachedInputTokens: 100,
-        newTokens: 66,
+        newTokens: 60,
         outputTokens: 20,
-        processedTokens: 166,
+        processedTokens: 160,
         rawInputTokens: 140,
         uncachedInputTokens: 40,
       },
@@ -1595,9 +1595,9 @@ describe('matched evaluation Codex adapter', () => {
             inputTokens += input;
             cachedInputTokens += Math.floor(input / 2);
             outputTokens += output;
-            cacheWriteTokens += cacheWrite;
+            cacheWriteTokens += Math.min(cacheWrite, Math.ceil(input / 2));
             return usageEvent({
-              cacheWriteTokens,
+              cacheWriteInputTokens: cacheWriteTokens,
               cachedInputTokens,
               inputTokens,
               outputTokens,
@@ -1619,6 +1619,22 @@ describe('matched evaluation Codex adapter', () => {
         },
       ),
       {numRuns: 50},
+    );
+  });
+
+  it('fails closed when cache writes do not fit inside the input tokens of an update or of one call', () => {
+    const usage = (inputTokens: number, cachedInputTokens: number, cacheWriteInputTokens: number) =>
+      usageEvent({
+        cacheWriteInputTokens,
+        cachedInputTokens,
+        inputTokens,
+        outputTokens: 1,
+        reasoningOutputTokens: 0,
+        totalTokens: inputTokens + 1,
+      });
+    expect(() => analyzeMatchedEvaluationAttributionV1([usage(10, 6, 5)])).toThrow('components are inconsistent');
+    expect(() => analyzeMatchedEvaluationAttributionV1([usage(100, 0, 0), usage(110, 6, 5)])).toThrow(
+      'components are inconsistent',
     );
   });
 
@@ -2290,7 +2306,7 @@ function adapterConfig() {
 }
 
 function usageEvent(total: {
-  readonly cacheWriteTokens?: number;
+  readonly cacheWriteInputTokens?: number;
   readonly cachedInputTokens: number;
   readonly inputTokens: number;
   readonly outputTokens: number;

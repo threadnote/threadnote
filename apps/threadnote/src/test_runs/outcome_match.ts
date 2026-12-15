@@ -10,7 +10,7 @@ import {
 } from '@threadnote/memory/outcome';
 import {redactCommandText, redactSensitiveText} from '@threadnote/platform/scrubber';
 import {resolveTestRunLocation} from './hook.js';
-import {recognizeTestRun, type RecognizedTestRun} from './recognizer.js';
+import {recognizeTestRun, splitLeadingDirectory, type RecognizedTestRun} from './recognizer.js';
 import {
   readRunnerPatterns,
   runnerCollects,
@@ -123,7 +123,11 @@ const observeOutcomeRun = Effect.fn('testRuns.observeOutcomeRun')(function* (
   if (callerCwd === undefined) return 'no local callerCwd is available to match a test run';
   const location = yield* resolveTestRunLocation(callerCwd);
   if (location === undefined) return 'callerCwd is not in a Git worktree';
-  const recognized = recognizeTestRun(command, location.cwd, location.worktreeRoot);
+  // The capture credits a leading `cd` to the worktree of its directory, so another worktree holds another session.
+  const leading = splitLeadingDirectory(command);
+  const start = leading === undefined ? location : yield* resolveTestRunLocation(leading.directory);
+  if (start?.worktreeRoot !== location.worktreeRoot) return 'the command runs outside the worktree of callerCwd';
+  const recognized = recognizeTestRun(leading?.command ?? command, start.cwd, location.worktreeRoot);
   if (recognized === undefined) return 'the command is not a recognized test run';
   const runs = yield* listStoringSessionTestRuns(home, location.worktreeRoot);
   if (runs === undefined) return 'the session could not be identified uniquely in this worktree';

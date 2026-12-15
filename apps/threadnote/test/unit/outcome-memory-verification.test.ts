@@ -118,7 +118,7 @@ describe('outcome memory verification', () => {
 
   effectIt.effect('reports an outcome without a matching run, a test command or a local checkout', () =>
     Effect.gen(function* () {
-      const {home, resolve, run, start} = yield* fixture;
+      const {home, repo, resolve, run, start} = yield* fixture;
       const input = {attempted: 'Retry', result: 'succeeded', verification: COMMAND} as const;
       expect(statusOf(yield* resolve('succeeded'))).toBe('reported');
       yield* start('session-a');
@@ -130,6 +130,8 @@ describe('outcome memory verification', () => {
         expect(resolved.reason, command).toBeDefined();
       }
       expect((yield* resolve('succeeded', '')).outcome.verification).toBeUndefined();
+      expect(statusOf(yield* resolve('succeeded', `cd ${repo} && ${COMMAND}`))).toBe('verified');
+      expect(statusOf(yield* resolve('succeeded', `cd ${home} && ${COMMAND}`))).toBe('reported');
       expect(statusOf(yield* resolveMemoryOutcome(home, input, undefined))).toBe('reported');
       expect(statusOf(yield* resolveMemoryOutcome(home, input, '/missing/checkout'))).toBe('reported');
     }).pipe(provideTestLayer(ApplicationLayer)),

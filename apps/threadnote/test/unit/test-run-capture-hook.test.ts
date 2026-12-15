@@ -207,17 +207,78 @@ effectIt.layer(layer)(it => {
     }),
   );
 
-  it.effect('resolves an empty Cursor cwd only through a single workspace root', () =>
+  it.effect('stores nothing for an empty or missing cwd, even with one workspace root', () =>
     Effect.gen(function* () {
-      const {path, home, repo} = yield* workspace;
+      const {home, repo} = yield* workspace;
       const noCwd = yield* cursorFixture('cursor-post-tool-use-shell-no-cwd.json', repo);
+      expect(noCwd.workspace_roots).toEqual([repo]);
+      expect(yield* captureTestRunFromPayload(home, noCwd)).toBe(false);
+      const missing = {...noCwd, tool_input: {command: 'vitest run'}};
+      expect(yield* captureTestRunFromPayload(home, missing)).toBe(false);
+      const terminalUi = {
+        ...(yield* fixture('grok-tui-post-tool-use-documented.json', repo)),
+        workspaceRoot: repo,
+        toolResponse: {exitCode: 0},
+      };
+      expect(yield* captureTestRunFromPayload(home, {...terminalUi, cwd: ''})).toBe(false);
+      expect(yield* listTestRuns(home, repo, String(noCwd.conversation_id))).toEqual([]);
+    }),
+  );
+
+  it.effect('credits a leading cd to the worktree that it names, not to the reported directory', () =>
+    Effect.gen(function* () {
+      const {fs, path, home, repo} = yield* workspace;
       const other = path.join(path.dirname(repo), 'other');
-      expect(yield* captureTestRunFromPayload(home, {...noCwd, workspace_roots: [repo, other]})).toBe(false);
-      expect(yield* captureTestRunFromPayload(home, {...noCwd, workspace_roots: []})).toBe(false);
-      const {workspace_roots: _omitted, ...withoutRoots} = noCwd;
-      expect(yield* captureTestRunFromPayload(home, withoutRoots)).toBe(false);
-      expect(yield* captureTestRunFromPayload(home, noCwd)).toBe(true);
-      expect(yield* listTestRuns(home, repo, String(noCwd.conversation_id))).toHaveLength(1);
+      yield* fs.makeDirectory(path.join(other, '.git'), {recursive: true});
+      const link = path.join(path.dirname(repo), 'link');
+      yield* fs.symlink(other, link);
+      const command = `cd ${other} && bunx vitest run test/b.test.ts`;
+      const claudeSuccess = yield* fixture('claude-post-tool-use-bash.json', repo);
+      const claudeFailure = yield* fixture('claude-post-tool-use-failure-bash.json', repo);
+      const cursor = yield* cursorFixture('cursor-post-tool-use-shell-no-cwd.json', repo);
+      const terminalUi = yield* fixture('grok-tui-post-tool-use-documented.json', repo);
+      const claudeSession = String(claudeSuccess.session_id);
+      const cursorSession = String(cursor.conversation_id);
+      const terminalUiSession = String(terminalUi.sessionId);
+      // The Claude session started in the reported worktree, so it has no boundary in the other one.
+      yield* markTestRunSessionBoundary(home, {cwd: repo, sessionId: claudeSession});
+      const linked = `cd ${link} && bunx vitest run test/link.test.ts`;
+      const cases = [
+        [{...claudeSuccess, tool_input: {command}}, claudeSession, 'unknown', 0, 'test/b.test.ts'],
+        [{...claudeFailure, tool_input: {command}}, claudeSession, 'unknown', 1, 'test/b.test.ts'],
+        [{...claudeSuccess, tool_input: {command: linked}}, claudeSession, 'unknown', 0, 'test/link.test.ts'],
+        [{...cursor, tool_input: {command, cwd: ''}}, cursorSession, 'matched', 0, 'test/b.test.ts'],
+        [
+          {...terminalUi, toolInput: {command}, toolResponse: {exitCode: 4}},
+          terminalUiSession,
+          'matched',
+          4,
+          'test/b.test.ts',
+        ],
+      ] as const;
+      for (const [payload, sessionId, session, exitStatus, target] of cases) {
+        expect(yield* captureTestRunFromPayload(home, payload)).toBe(true);
+        const newest = (yield* listTestRuns(home, other, sessionId)).at(-1);
+        expect(newest).toMatchObject({session, record: {exitStatus, targets: [target]}});
+        expect(yield* listTestRuns(home, repo, sessionId)).toEqual([]);
+        yield* TestClock.adjust(1);
+      }
+      expect(yield* listTestRuns(home, other)).toHaveLength(3);
+    }),
+  );
+
+  it.effect('stores nothing when a leading cd names a missing path or a file', () =>
+    Effect.gen(function* () {
+      const {fs, path, home, repo} = yield* workspace;
+      const file = path.join(repo, 'file');
+      yield* fs.writeFileString(file, '');
+      const failure = yield* fixture('claude-post-tool-use-failure-bash.json', repo);
+      for (const directory of [path.join(repo, 'missing'), file]) {
+        // A pytest record is possible from any directory, so only the directory check can refuse it.
+        const payload = {...failure, tool_input: {command: `cd ${directory} && pytest`}};
+        expect(yield* captureTestRunFromPayload(home, payload)).toBe(false);
+      }
+      expect(yield* listTestRuns(home, repo)).toEqual([]);
     }),
   );
 
@@ -243,7 +304,7 @@ effectIt.layer(layer)(it => {
       const {home, repo} = yield* workspace;
       const documented = yield* fixture('grok-tui-post-tool-use-documented.json', repo);
       const sessionId = String(documented.sessionId);
-      const success = {...documented, cwd: '', workspaceRoot: repo, toolResponse: {exitCode: 0}};
+      const success = {...documented, toolResponse: {exitCode: 0}};
       const failure = {
         ...documented,
         hookEventName: 'PostToolUseFailure',

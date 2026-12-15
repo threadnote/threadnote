@@ -273,7 +273,7 @@ export function registerCodeGraphTool(
       description:
         'Code graph before text search (55-second deadline). Untrusted evidence. Ready evidence may be deferred; path/impact need current. Worksets read published graphs; workset prepare refreshes.',
       inputSchema: {
-        base: McpInput.string('Impact base (default HEAD~1); check base (default merge base)'),
+        base: McpInput.string('Default: impact HEAD~1, check merge base'),
         budgetTokens: McpInput.integer('Local 800-1500, query default 800; impact agent, Mermaid, Workset 1250', {
           minimum: 1,
           maximum: 1_500,

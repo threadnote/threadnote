@@ -182,6 +182,7 @@
     "./evaluation/memory-connections-retrieval-bench-contract": "./src/evaluation/memory-connections-retrieval-bench-contract.ts",
     "./evaluation/memory-connections-scale": "./src/evaluation/memory-connections-scale.ts",
     "./evaluation/memory-connections-scale-contract": "./src/evaluation/memory-connections-scale-contract.ts",
+    "./evaluation/price-tables": "./src/evaluation/price-tables.ts",
     "./evaluation/ready/query_evidence": "./src/evaluation/ready/query_evidence.ts",
     "./evaluation/ready/query_host": "./src/evaluation/ready/query_host.ts",
     "./evaluation/recall": "./src/evaluation/recall.ts",
