@@ -146,7 +146,7 @@ const packetInputSchema = Schema.Struct({
   budgetBytes: NativeCyclePacketOptionsSchema.fields.budgetBytes,
   detailRefs: NativeCyclePacketOptionsSchema.fields.detailRefs,
 });
-const reviewInputSchema = Schema.Struct({
+export const reviewInputSchema = Schema.Struct({
   mode: NativeCycleReviewSchema.fields.mode,
   selected: NativeCycleReviewSchema.fields.selected,
   lanes: Schema.optionalKey(NativeCycleReviewSchema.fields.lanes),
@@ -755,7 +755,7 @@ const runNativeTaskActionCore = (config: RuntimeConfig, input: unknown) =>
   Effect.gen(function* () {
     const request = yield* Schema.decodeUnknownEffect(requestSchema, {onExcessProperty: 'error'})(input).pipe(
       Effect.mapError(error =>
-        fail('invalid-request', `Invalid task-action input: ${EffectString.slice(0, 768)(error.message)}`),
+        fail('invalid-request', `Invalid task-action input: ${EffectString.slice(0, 768)(EffectString.replace(/\s*\n\s*/gu, ' ')(error.message))}`),
       ),
     );
     if (request.command === 'integrate-same-label-base-snapshot')
