@@ -270,6 +270,7 @@ describe('standard-profile tree snapshots', () => {
       yield* write('export const fixture = 1;\n');
       yield* f.git(['commit', '-qam', 'phase one']);
       const first = yield* record(f);
+      // An orchestrator review is the semantic failure that stays on record as an invalid attempt.
       for (const attemptId of ['invalid-first', 'invalid-second'])
         yield* f.mutate('validate-review', {
           snapshotId: first.snapshotId,
@@ -280,27 +281,9 @@ describe('standard-profile tree snapshots', () => {
             snapshotTree: first.tree,
             status: 'complete',
             mode: 'full',
-            selected: ['correctness', 'simplicity'],
-            lanes: [
-              {name: 'correctness', status: 'complete'},
-              {name: 'simplicity', status: 'complete'},
-            ],
-            // A semantic mismatch is kept as an invalid attempt; malformed input is refused before recording.
-            findings: [
-              {
-                id: 'never-reported',
-                file: 'source.ts',
-                line: 1,
-                body: 'The helper is wrong.',
-                trigger: 'Always.',
-                impact: 'Breaks the phase.',
-                evidence: 'Read it.',
-                severity: 'important',
-                category: 'correctness',
-                confidence: 90,
-                state: 'carried',
-              },
-            ],
+            selected: ['orchestrator'],
+            lanes: [{name: 'orchestrator', status: 'complete'}],
+            findings: [],
           },
         });
       expect(yield* view()).toMatchObject({status: 'blocked', next: {action: 'resolve-review-failure'}});
