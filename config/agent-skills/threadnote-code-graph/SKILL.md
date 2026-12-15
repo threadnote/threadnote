@@ -16,7 +16,7 @@ Construct complete local payloads: both tools require absolute `callerCwd` + `op
 - `analyze_code_graph({"callerCwd":"/abs/repo","operation":"stats","freshness":"allow-stale"})`
 
 Selectors: `query` -> `query`; `node`/`neighbors` -> `nodeId`; `explain` -> `symbol` or `query`; `path` -> `from` + `to`;
-`impact` -> `query`; `contract` -> `symbol`, or `query` with a file path; analysis `community` also needs
+`impact` -> `query` or `base`; `contract` -> `symbol`, or `query` with a file path; analysis `community` needs
 `communityId`.
 
 `query` discovers; `node`/`neighbors` round-trip `cgs_`/`cgr_`; `explain` expands symbols; `path` connects local `cgs_` or
@@ -27,11 +27,11 @@ Before changing a symbol or file contract, run `contract` (ready graph; `path#sy
 
 Before finishing, run `check` (optional `base`; CLI `threadnote context prefinish`): changed symbols, call
 sites, covering tests with captured run status, and cited memories. Only `passed` is a pass; otherwise follow the
-status note, or run the test by path after the last edit.
+status note's action; if none, run it by path after the last edit.
 
 Freshness defaults to `current`. `ready` can use stale evidence or refresh. `allow-stale` never indexes.
 A missing graph needs `threadnote graph index` or `analyze_code_graph` with `freshness: "ready"`.
-Use `current` for exact path, impact, or citation claims.
+Use `current` for path, impact, or citation claims.
 
 For local `inspect_code_graph`, omit `responseFormat` for schema-aware text-only `agent` output; budgets apply after
 formatting/truncation. Worksets lack agent projection and default to lossless JSON; request `dual`

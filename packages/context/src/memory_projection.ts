@@ -132,6 +132,36 @@ export function requiredContextBriefAgentMemoryItem<T extends {readonly id: stri
   );
 }
 
+/**
+ * A long callerCwd leaves no inspect-node follow-up for the graph cards. Put the memory read first among the optional
+ * items, so other optional evidence cannot push out the only next action. A read that does not fit keeps its place.
+ */
+export function contextBriefMemoryReadFirst<T extends {readonly id: string; readonly lane: string}>(
+  logical: ContextBriefLogicalResultV1,
+  optionalItems: readonly T[],
+  fits: (item: T) => boolean,
+): readonly T[] {
+  // A trace or impact brief answers with contracts, so they keep their place.
+  const relationshipMode = logical.mode === 'trace' || logical.mode === 'impact';
+  if (
+    relationshipMode ||
+    logical.scope.kind !== 'repository' ||
+    logical.sourceDetail === true ||
+    logical.graph.cards.length === 0
+  ) {
+    return optionalItems;
+  }
+  const readIds = new Set(
+    EffectArray.map(
+      EffectArray.filter(logical.recommendedFollowUps, followUp => followUp.operation === 'read-memory'),
+      followUp => followUp.id,
+    ),
+  );
+  const read = EffectOption.getOrUndefined(EffectArray.findFirst(optionalItems, item => item.lane === 'follow-up'));
+  if (read === undefined || !readIds.has(read.id) || !fits(read)) return optionalItems;
+  return [read, ...EffectArray.filter(optionalItems, item => item !== read)];
+}
+
 export function withStableContextBriefMemoryIdentityGap(
   logical: ContextBriefLogicalResultV1,
 ): ContextBriefLogicalResultV1 {

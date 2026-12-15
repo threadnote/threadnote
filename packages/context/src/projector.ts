@@ -46,6 +46,7 @@ import {
   topicProjectionError,
 } from './topic_projection.js';
 import {
+  contextBriefMemoryReadFirst,
   contextBriefResumeFocusUri,
   deriveContextBriefEvidenceState,
   isContextBriefGraphOnlyGap,
@@ -261,7 +262,7 @@ function projectContextBriefCore(
     return !requiredKeys.has(key) && !excludedKeys.has(key);
   });
   // An agent locate keeps only more locations: further graph cards and text matches.
-  const optionalItems = suppressOptional
+  const orderedOptionalItems = suppressOptional
     ? []
     : responseFormat === 'agent'
       ? agentSemanticOptionalProjectionItems(
@@ -274,6 +275,14 @@ function projectContextBriefCore(
           requiredItems,
         )
       : laneStableOptionalProjectionItems(eligibleOptionalItems);
+  const render = (selected: readonly ProjectionItem[]) =>
+    renderProjection(logical, selected, protectedMemoryUri, compactMemoryUris, resumeFocusUri);
+  const fits = (item: ProjectionItem) =>
+    measureContextBriefResponse(render([...requiredItems, item]), responseFormat).totalBytes <= maximumBytes;
+  const optionalItems =
+    graphRecoveryItem === undefined
+      ? contextBriefMemoryReadFirst(logical, orderedOptionalItems, fits)
+      : orderedOptionalItems;
   const selectItems = (count: number): readonly ProjectionItem[] => [
     ...requiredItems,
     ...optionalItems.slice(0, count),
@@ -283,7 +292,7 @@ function projectContextBriefCore(
     optional: optionalItems,
     maximumBytes,
     format: responseFormat,
-    render: selected => renderProjection(logical, selected, protectedMemoryUri, compactMemoryUris, resumeFocusUri),
+    render,
     renderText: brief => renderContextBriefForFormat(brief, responseFormat),
   });
   const selectedCount = selection?.count;
@@ -334,9 +343,7 @@ function projectContextBriefCore(
     const codeLinkedFallback = projectCodeLinkedFallback();
     if (codeLinkedFallback !== undefined) return codeLinkedFallback;
   }
-  const structuredContent = parseContextBriefV1(
-    renderProjection(logical, selectItems(selectedCount), protectedMemoryUri, compactMemoryUris, resumeFocusUri),
-  );
+  const structuredContent = parseContextBriefV1(render(selectItems(selectedCount)));
   const text = renderContextBriefForFormat(structuredContent, responseFormat);
   const measurement = measureContextBriefResponse(structuredContent, responseFormat);
   return {maximumBytes, measurement, structuredContent, text};
