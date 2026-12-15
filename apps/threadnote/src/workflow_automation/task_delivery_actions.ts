@@ -58,11 +58,19 @@ import {readNativeWatch, withNativeWatchControlLock} from './watch_store.js';
 import {mergedWatchProof, mergedWatchProofMarker, receiptCitesMergedWatchProof} from './task_watched_merge_proof.js';
 
 import type {NativeTaskCycleRuntime, NativeTaskStoredState} from './task_action_helpers.js';
-import {cycleRequest, fail, inCheckout, unwrapCycle} from './task_action_helpers.js';
+import {cycleRequest, fail, inCheckout, nativeDeliveryName, unwrapCycle} from './task_action_helpers.js';
 import {nativeWorkflowError} from './memory.js';
 import type {NativeTaskActionRequest} from './task_actions.js';
 import {runNativeTaskCandidateWatch} from './task_candidate_watch.js';
 import {runNativeTaskSupplementalPublication} from './task_supplemental_publication.js';
+
+/** The admitted plan, not the attempted action, decides which delivery applies. */
+const deliveryScopeRefusal = (runId: string, callerCwd: string, delivery: NativeCycleDelivery['delivery']) =>
+  nativeRefusal(
+    'delivery-scope',
+    `This plan uses ${nativeDeliveryName(delivery)} delivery; use deliver-${delivery}. Delivery is fixed at admission.`,
+    {next: nativeNext.deliver({runId, callerCwd}, delivery)},
+  );
 
 export const runNativeTaskCommitDelivery = (
   config: RuntimeConfig,
@@ -91,7 +99,7 @@ export const runNativeTaskCommitDelivery = (
         'Use the current canonical validation reference for commit delivery.',
       );
     if (state.plan.delivery !== 'commit')
-      return yield* fail('delivery-scope', 'This task action supports commit delivery only.');
+      return yield* deliveryScopeRefusal(request.runId, checkout, state.plan.delivery);
     const proof = state.phases[ref.phaseId];
     const snapshots = EffectArray.filter(
       runtime.snapshots,
@@ -208,8 +216,7 @@ export const runNativeTaskPrDelivery = (
       !ref.payloadDigest
     )
       return yield* fail('invalid-validation-ref', 'Use the current canonical validation reference for PR delivery.');
-    if (state.plan.delivery !== 'pr')
-      return yield* fail('delivery-scope', 'This task action supports PR delivery only.');
+    if (state.plan.delivery !== 'pr') return yield* deliveryScopeRefusal(request.runId, checkout, state.plan.delivery);
     const matchingPhases = EffectArray.filter(state.plan.phases, item => item.id === ref.phaseId);
     const phase = matchingPhases.length === 1 ? matchingPhases[0] : undefined;
     const proof = state.phases[ref.phaseId];
@@ -1519,7 +1526,7 @@ export const runNativeTaskLocalDelivery = (
         'Use the current canonical validation reference for local delivery.',
       );
     if (state.plan.delivery !== 'local')
-      return yield* fail('delivery-scope', 'This task operation supports local delivery only.');
+      return yield* deliveryScopeRefusal(request.runId, checkout, state.plan.delivery);
     const proof = state.phases[ref.phaseId];
     // Delivery moves the validation to the commit that carries its tree, so a reference minted before it names the
     // validation at the snapshot head.

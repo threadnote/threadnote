@@ -1336,8 +1336,31 @@ describe('native task actions', () => {
           delivery.pr.url,
         );
         expect(attempt.result.ok, `${scenario.delivery} reviewed=${scenario.reviewed}`).toBe(false);
-        if (!attempt.result.ok && 'code' in scenario)
+        if (!attempt.result.ok && 'code' in scenario) {
           expect(attempt.result.failure).toMatchObject({code: scenario.code});
+          // Every other delivery action names the admitted mode and a callable deliver command with the same reference.
+          for (const command of ['deliver-pr', 'deliver-commit'])
+            expect(
+              yield* runNativeTaskAction(f.config, {
+                command,
+                runId: 'native-run',
+                callerCwd: f.repo,
+                validationRef,
+                commitEvidence: 'Private fixture commit.',
+                ...(command === 'deliver-pr' ? {pr: delivery.pr, userAuthority: 'Private fixture approval.'} : {}),
+              }).pipe(Effect.result),
+            ).toMatchObject({
+              failure: {
+                code: 'delivery-scope',
+                message: 'This plan uses local delivery; use deliver-local. Delivery is fixed at admission.',
+                next: {
+                  tool: 'workflow_task_deliver',
+                  command: 'deliver-local',
+                  arguments: {delivery: {command: 'local', validationRef}},
+                },
+              },
+            });
+        }
         expect(attempt.collectorSpawns).toBe(0);
         expect(attempt.startedWatch).toBeUndefined();
         expect(
