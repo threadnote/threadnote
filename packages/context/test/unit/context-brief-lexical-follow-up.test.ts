@@ -37,6 +37,11 @@ describe('Context Brief lexical hits beside code-linked memory', () => {
     expect(projected.structuredContent.recommendedFollowUps).toMatchObject([{operation: 'read-memory', uri}]);
   });
 
+  it('keeps the linked memory of a locate without graph cards', () => {
+    const projected = projectContextBrief(codeLinkedLogical(), 1000, 'dual');
+    expect(projected.structuredContent.activeHandoffs).toMatchObject([{uri}]);
+  });
+
   it.each(['brief', 'explain'] as const)('keeps the linked memory and a card when the read does not fit a %s', mode => {
     const projected = projectContextBrief({...withGraphCards(codeLinkedLogical()), mode}, 1100, 'dual');
     expect(projected.structuredContent.activeHandoffs).toMatchObject([{uri}]);

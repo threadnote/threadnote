@@ -46,7 +46,7 @@ import {
   topicProjectionError,
 } from './topic_projection.js';
 import {
-  contextBriefMemoryReadFirst,
+  contextBriefPromoteMemoryRead,
   contextBriefResumeFocusUri,
   deriveContextBriefEvidenceState,
   isContextBriefGraphOnlyGap,
@@ -279,7 +279,7 @@ function projectContextBriefCore(
     renderProjection(logical, selected, protectedMemoryUri, compactMemoryUris, resumeFocusUri);
   const fits = (selected: readonly ProjectionItem[]) =>
     measureContextBriefResponse(render([...requiredItems, ...selected]), responseFormat).totalBytes <= maximumBytes;
-  const optionalItems = contextBriefMemoryReadFirst(logical, requiredItems, orderedOptionalItems, fits);
+  const optionalItems = contextBriefPromoteMemoryRead(logical, requiredItems, orderedOptionalItems, fits);
   const selectItems = (count: number): readonly ProjectionItem[] => [
     ...requiredItems,
     ...optionalItems.slice(0, count),

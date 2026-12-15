@@ -137,16 +137,18 @@ export function requiredContextBriefAgentMemoryItem<T extends {readonly id: stri
  * the first procedure, memory and card, so later optional evidence cannot push it out. A locate brief prefers its next
  * action to the memory text, as it does with inspect-node. When these items do not all fit, the order stays unchanged.
  */
-export function contextBriefMemoryReadFirst<T extends {readonly id: string; readonly lane: string}>(
+export function contextBriefPromoteMemoryRead<T extends {readonly id: string; readonly lane: string}>(
   logical: ContextBriefLogicalResultV1,
   requiredItems: readonly T[],
   optionalItems: readonly T[],
   fits: (items: readonly T[]) => boolean,
 ): readonly T[] {
   const next = logical.recommendedFollowUps[0];
-  // A trace or impact brief answers with contracts and a source brief with excerpts, so these keep their place.
+  // A trace or impact brief answers with contracts and a source brief with excerpts, so these keep their place. Without
+  // cards there is no page to continue, and the memory can be the only evidence.
   if (
     next?.operation !== 'read-memory' ||
+    logical.graph.cards.length === 0 ||
     logical.scope.kind !== 'repository' ||
     logical.mode === 'trace' ||
     logical.mode === 'impact' ||
