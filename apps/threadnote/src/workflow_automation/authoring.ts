@@ -95,7 +95,7 @@ export const authoringSaveIntentMismatch = 'Resume the exact authoring save admi
 export const compactSavePrefixMismatch =
   'The admitted compact save prefix differs from its exact original write sequence.';
 export const admittedSpecMessage =
-  'The admitted plan keeps its approved specification. Finish this run, then start a new task with a new feature name for the revised specification.';
+  'The admitted plan keeps its approved specification. Start a new task with a new feature name for the revised specification.';
 const fail = (code: string, message: string) => WorkflowAutomationError.make({code, message});
 const digest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u));
 const id = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u));
