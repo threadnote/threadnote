@@ -43,7 +43,7 @@ import {
 import {readNativeWorkflowState} from './store.js';
 import {runWorkflowAutomation} from './index.js';
 import {inspectNativeSourcePaths, nativeAuthoringSourceOrigins} from './authoring.js';
-import {nativeSourceDrift} from './committed_source.js';
+import {committedSourceDigests, nativeSourceDrift} from './committed_source.js';
 import {readNativeTaskInstalledTarget} from './task_admission.js';
 import {encodeNativeAuthoringTaskRef} from './task.js';
 export {encodeNativeAuthoringTaskRef} from './task.js';
@@ -679,6 +679,51 @@ export const runNativeTaskAuthoring = (config: RuntimeConfig, input: unknown) =>
       if (!existing) return yield* fail('authoring-root-missing', 'Save a standard authoring draft first.');
       return result(existing, false, request.detail === 'document');
     }
+    /**
+     * The live checkout proves the pinned source. Once the plan is admitted its phases change cited files, so the
+     * commit that the document recorded may prove each file that now differs or is missing.
+     */
+    const verifySharedSource = (
+      document: NativeAuthoringDocument,
+      source: NonNullable<NativeAuthoringDocument['source']>,
+      admitted: boolean,
+    ) =>
+      Effect.gen(function* () {
+        const subject = document.kind === 'plan' ? 'plan' : 'linked specification';
+        const origins = nativeAuthoringSourceOrigins(document);
+        const inspect = (files: typeof source.files) =>
+          inCheckout(
+            inspectNativeSourcePaths(
+              checkout,
+              A.map(files, file => file.path),
+            ),
+          ).pipe(Effect.option);
+        const observed = yield* inspect(source.files);
+        const drift = O.isSome(observed) ? nativeSourceDrift(source, observed.value, origins) : undefined;
+        if (O.isSome(observed) && drift === undefined) return;
+        if (!admitted)
+          return yield* fail(
+            'source-drift',
+            drift === undefined
+              ? `The ${subject} source cannot be verified for sharing.`
+              : `${drift} changed. Refresh and review the ${subject} against the current source before sharing.`,
+          );
+        const proven: (typeof source.files)[number][] = [];
+        for (const file of source.files) {
+          const live = O.isSome(observed) ? observed : yield* inspect([file]);
+          if (
+            (O.isSome(live) && A.some(live.value.files, item => stableJson(item) === stableJson(file))) ||
+            A.contains(yield* committedSourceDigests(checkout, source.head, file.path), file.sha256)
+          )
+            proven.push(file);
+        }
+        const unproven = nativeSourceDrift(source, {files: proven}, origins);
+        if (unproven !== undefined)
+          return yield* fail(
+            'source-drift',
+            `${unproven} changed or is missing, and the recorded commit ${source.head} of the ${subject} does not contain the pinned content. Refresh and review the ${subject} against the current source before sharing.`,
+          );
+      });
     if (request.command === 'share') {
       if (
         !existing ||
@@ -708,20 +753,8 @@ export const runNativeTaskAuthoring = (config: RuntimeConfig, input: unknown) =>
         );
       if (!document.source)
         return yield* fail('portable-plan-source', 'Record current source evidence before sharing this plan.');
-      const planOrigins = nativeAuthoringSourceOrigins(document);
-      const source = yield* inCheckout(
-        inspectNativeSourcePaths(
-          checkout,
-          A.map(document.source.files, file => file.path),
-          planOrigins,
-        ),
-      ).pipe(Effect.mapError(() => fail('source-drift', 'The plan source cannot be verified for sharing.')));
-      const planDrift = nativeSourceDrift(document.source, source, planOrigins);
-      if (planDrift !== undefined)
-        return yield* fail(
-          'source-drift',
-          `${planDrift} changed. Refresh and review the plan against the current source before sharing.`,
-        );
+      const admitted = stored.state.cycle?.state.plan.source.documentHash === root.documentHash;
+      yield* verifySharedSource(document, document.source, admitted);
       let spec: PortablePlanPayload['spec'];
       let linkedSpecDocument: NativeAuthoringDocument | undefined;
       if (document.spec) {
@@ -734,24 +767,7 @@ export const runNativeTaskAuthoring = (config: RuntimeConfig, input: unknown) =>
           nativeAuthoringDigest(specDocument) !== document.spec.documentHash
         )
           return yield* fail('portable-plan-conflict', 'The linked ready specification changed.');
-        const specOrigins = nativeAuthoringSourceOrigins(specDocument);
-        const specSource = yield* inCheckout(
-          inspectNativeSourcePaths(
-            checkout,
-            A.map(specDocument.source.files, file => file.path),
-            specOrigins,
-          ),
-        ).pipe(
-          Effect.mapError(() =>
-            fail('source-drift', 'The linked specification source cannot be verified for sharing.'),
-          ),
-        );
-        const specDrift = nativeSourceDrift(specDocument.source, specSource, specOrigins);
-        if (specDrift !== undefined)
-          return yield* fail(
-            'source-drift',
-            `${specDrift} changed. Refresh and review the linked specification source before sharing.`,
-          );
+        yield* verifySharedSource(specDocument, specDocument.source, admitted);
         linkedSpecDocument = specDocument;
         spec = {document: canonicalAuthoringJson(specDocument), documentHash: nativeAuthoringDigest(specDocument)};
       }

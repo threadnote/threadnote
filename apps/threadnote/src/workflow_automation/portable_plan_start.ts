@@ -1,7 +1,7 @@
 import {Array as EffectArray, Effect, FileSystem, Path, Schema, Struct, pipe} from 'effect';
 import * as EffectRecord from 'effect/Record';
 import {SystemInfo} from '@threadnote/platform/system';
-import {runBinaryCommandEffect, runCommandEffect} from '@threadnote/platform/command';
+import {runCommandEffect} from '@threadnote/platform/command';
 import {ResourceStore} from '@threadnote/store/resource-store';
 import {formatMemoryDocument} from '@threadnote/memory/document';
 import {uriSegment} from '@threadnote/workspace/manifest';
@@ -13,7 +13,7 @@ import {gitValue, resolveRepoName} from '../utils.js';
 import {sha256HexSync} from '../workflow_memory/native_digest.js';
 import {stableJson} from '../workflow_memory/protocol.js';
 import {inspectNativeSourcePaths, nativeAuthoringSourceOrigins} from './authoring.js';
-import {nativeSourceDrift} from './committed_source.js';
+import {committedSourceDigests, nativeSourceDrift} from './committed_source.js';
 import {runNativeTaskAuthoring, encodeNativeAuthoringTaskRef} from './task_authoring.js';
 import {readNativeTaskView} from './task.js';
 import {portableEvidenceRefs, readPortablePlanPayload} from './portable_plan.js';
@@ -167,29 +167,7 @@ export const runNativeSharedPlanStart = Effect.fn('workflowAutomation.runNativeS
       if (stat.type !== 'File' || Number(stat.size) > 1_000_000) return yield* differs();
       const bytes = yield* fs.readFile(actual).pipe(Effect.mapError(differs));
       if (bytes.byteLength > 1_000_000 || sha256HexSync(bytes) !== current) return yield* differs();
-      const blob = yield* runBinaryCommandEffect(
-        'git',
-        ['--no-optional-locks', '--no-replace-objects', '-C', checkout, 'show', `${head}:${pinned.path}`, '--'],
-        {allowFailure: true, timeoutMs: 10_000, maxOutputBytes: 1_000_001, sensitiveOutput: true},
-      ).pipe(Effect.mapError(differs));
-      if (blob.exitCode !== 0 || blob.stdout.byteLength > 1_000_000) return yield* differs();
-      let lineFeeds = 0;
-      for (const byte of blob.stdout) {
-        if (byte === 0 || byte === 13) return yield* differs();
-        if (byte === 10) lineFeeds++;
-      }
-      if (lineFeeds === 0 || blob.stdout.byteLength + lineFeeds > 1_000_000) return yield* differs();
-      yield* Effect.try({
-        try: () => new TextDecoder('utf-8', {fatal: true}).decode(blob.stdout),
-        catch: differs,
-      });
-      const crlf = new Uint8Array(blob.stdout.byteLength + lineFeeds);
-      let position = 0;
-      for (const byte of blob.stdout) {
-        if (byte === 10) crlf[position++] = 13;
-        crlf[position++] = byte;
-      }
-      const allowed = new Set([sha256HexSync(blob.stdout), sha256HexSync(crlf)]);
+      const allowed = new Set(yield* committedSourceDigests(checkout, head, pinned.path));
       if (!allowed.has(pinned.sha256) || !allowed.has(current)) return yield* differs();
       const clean = yield* runCommandEffect(
         'git',

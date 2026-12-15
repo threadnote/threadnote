@@ -142,6 +142,15 @@ const planBusiness = {
   openQuestions: [],
   review: {required: true, reason: 'An independent architecture review is required.'},
 };
+/** A plan that carries its own requirements instead of a linked specification. */
+const unlinkedPlanBusiness = {
+  ...planBusiness,
+  requirements: specBusiness.requirements,
+  phases: A.map(planBusiness.phases, phase => ({
+    ...phase,
+    acceptance: A.map(phase.acceptance, item => ({...item, scenarioIds: []})),
+  })),
+};
 const setupWithCleanup = Effect.fn('test.nativeAuthoring.setup')(function* (
   cleanupRoot?: (root: string) => Effect.Effect<void>,
   indexed = true,
@@ -441,6 +450,65 @@ effectIt.effect(
       expect((yield* approve(repinned.authoringRef)).status).toBe('ready');
     }).pipe(TestClock.withLive, provideNative),
   {timeout: 120_000},
+);
+
+effectIt.effect('refuses to share an admitted plan whose pinned bytes were never committed', () =>
+  Effect.gen(function* () {
+    const f = yield* setupWithCleanup(undefined, false);
+    const commitSource = (message: string) =>
+      runCommandEffect('git', [
+        '-C',
+        f.repo,
+        '-c',
+        'user.name=Fixture',
+        '-c',
+        'user.email=fixture@example.invalid',
+        'commit',
+        '-am',
+        message,
+      ]);
+    const contentFile = f.path.join(f.root, 'uncommitted-plan.json');
+    yield* f.fs.writeFileString(contentFile, JSON.stringify(unlinkedPlanBusiness));
+    yield* f.fs.writeFileString(f.path.join(f.repo, 'source.ts'), 'export const fixture = "uncommitted";\n');
+    const draft = yield* runNativeTaskAuthoring(f.config, {
+      command: 'start',
+      callerCwd: f.repo,
+      featureName: 'Uncommitted pin',
+      kind: 'plan',
+      contentFile,
+      installationTarget: 'codex',
+      workflowProfile: 'standard',
+    }).pipe(
+      Effect.provideService(SystemInfo, f.scoped),
+      Effect.flatMap(Schema.decodeUnknownEffect(Schema.Struct({authoringRef: Schema.String}))),
+    );
+    const approved = yield* f.author({
+      command: 'decide',
+      authoringRef: draft.authoringRef,
+      userDecision: 'approve',
+      userResponse: 'I approve this exact plan.',
+      review: {outcome: 'accepted', blockingIssueCount: 0},
+    });
+    expect(
+      yield* f.author({
+        command: 'admit',
+        authoringRef: approved.authoringRef,
+        bindings: {readback: {branch: 'main', baseBranch: 'main'}},
+      }),
+    ).toMatchObject({status: 'admitted'});
+    yield* f.fs.writeFileString(f.path.join(f.repo, 'source.ts'), 'export const fixture = "implemented";\n');
+    yield* commitSource('Implement the phase');
+    const current = yield* f.author({command: 'read', authoringRef: approved.authoringRef});
+    const refused = yield* runNativeTaskAuthoring(f.config, {
+      command: 'share',
+      callerCwd: f.repo,
+      authoringRef: current.authoringRef,
+      team: 'default',
+    }).pipe(Effect.provideService(SystemInfo, f.scoped), Effect.flip);
+    expect(refused.code).toBe('source-drift');
+    expect(refused.message).toContain('source.ts');
+    expect(refused.message).toContain('recorded commit');
+  }).pipe(TestClock.withLive, provideNative),
 );
 
 effectIt.effect('selects a configured graph project on task-author start in an ambiguous checkout', () =>
