@@ -235,6 +235,66 @@ later brief. Finding a relocation never edits the original citation.
 This distinction matters: a citation says which code evidence was captured. Even an `exact` receipt does not prove
 that a natural-language memory is a correct interpretation of that code.
 
+## Recorded outcomes
+
+A durable memory can record what an agent attempted and how it ended. Pass `outcome` to `remember_context`:
+
+```json
+{
+  "kind": "durable",
+  "project": "payments",
+  "topic": "session-lease-retry",
+  "callerCwd": "/workspace/payments",
+  "codeRefs": ["src/session.ts"],
+  "outcome": {
+    "attempted": "Retry the session lease once after a fence conflict",
+    "result": "succeeded",
+    "verification": "bunx vitest run src/session.test.ts"
+  },
+  "text": "One retry after a fence conflict is safe, because the fence rejects the stale writer."
+}
+```
+
+`result` is `succeeded`, `failed` or `partial`. `verification` is the test command that ran in the same session. Other
+memory kinds refuse `outcome`. A replacement without `outcome` drops the old one, as it does with citations. Rewrites
+that keep the body, such as a deferred citation finalization or a share publish, keep the outcome.
+
+The memory stores one header line, `outcome: <JSON>`. Readers of an older version ignore it. A malformed, duplicate,
+oversized or non-durable line counts as no outcome.
+
+### Verified and reported
+
+Threadnote compares the command with the runs that [test-run capture](test-run-capture.md) stored. The outcome is
+`verified` only when all of these are true:
+
+- `callerCwd` is in a Git worktree, and the session that stores the memory is the only session seen in that worktree
+  since it started. A run of an earlier session, or of a session that cannot be identified, does not count.
+- A captured run has the same runner and covers every target of the command: the same target, a target that includes
+  it, or a whole-suite run that collects it. A whole-suite command needs a whole-suite run. When the runner
+  configuration cannot be read statically, only the same target counts.
+- The newest such run supports the claim: exit 0 for `succeeded`, a nonzero exit for `failed`, any run for `partial`.
+
+Otherwise the outcome is `reported`, and the receipt gives the reason. If the newest matching run contradicts the
+claim, the header keeps the observed exit status. A failure to read the captures never fails the write. The team memory
+server does not read the caller's checkout, so it always stores `reported`.
+
+### Retrieval
+
+`recall_context` accepts up to eight `codeRefs`: repository-relative paths or `cgs_` IDs, with an absolute `callerCwd`.
+Memories cited to that code come first: verified outcomes, then reported outcomes, then other notes. A path needs no
+ready graph; a `cgs_` ID does, and an unresolved reference gives a warning. Project, URI scope and lifecycle filters
+still apply. The CLI form is `threadnote recall --code-ref src/session.ts`. The edit hook and
+[`threadnote context prefinish`](prefinish-check.md) use the same order.
+
+### Limits
+
+- Credentials in `attempted`, and the values of environment assignments and credential flags in the command, are
+  redacted before storage. Do not put secrets in either field.
+- `verified` is evidence from the author's machine. A recipient of a shared memory cannot check it again.
+- It proves that a matching test run ended as claimed. It does not prove that the memory text is correct, or that the
+  code did not change after the run.
+- A parallel session in the same worktree that Threadnote has not observed cannot be detected.
+
 ## Freshness states
 
 Each citation receives one status:

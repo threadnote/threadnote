@@ -198,8 +198,12 @@ The Claude SessionStart hook writes the session boundary marker, and each captur
 active session does not expire. A Cursor-family capture writes its own marker, as described above. A capture goes to
 its session partition only when that marker exists. A payload without a session id, or a session without a marker, goes
 to the `unknown` partition. `listTestRuns(home, worktreeRoot, sessionId?)` returns the matched session's records and
-every `unknown` record, each marked with its session state; an `unknown` record can never verify an outcome
-(`testRunCaptureVerifies`).
+every `unknown` record, each marked with its session state. An `unknown` record can never verify an outcome.
+
+The marker holds `startedAt` and `lastSeenAt`; a refresh keeps `startedAt`. The MCP server receives no host session id,
+so `listStoringSessionTestRuns` takes the session with the latest `lastSeenAt`, and only when no other session was seen
+since that session started. A recorded outcome uses these runs. Exit 0 verifies `succeeded` and a nonzero exit verifies
+`failed`; see [recorded outcomes](memory-code-citations.md#recorded-outcomes).
 
 The [pre-finish check](prefinish-check.md) reads these records to show the run status of covering tests. It uses
 `testRunSessionActive` to tell `not-run` from `unknown`.

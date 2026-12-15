@@ -3,14 +3,21 @@ import {Array as EffectArray, Effect, FileSystem, Option, Path} from 'effect';
 import * as EffectString from 'effect/String';
 import {TestClock} from 'effect/testing';
 import {describe, expect} from 'vitest';
-import {parseMemoryDocument} from '@threadnote/memory/document';
+import {resolveRepositoryIdentity} from '@threadnote/graph/repository';
+import {createMemoryCodeCitation, MEMORY_SCHEMA_VERSION} from '@threadnote/memory/code/citation';
+import {formatMemoryDocument, parseMemoryDocument} from '@threadnote/memory/document';
 import type {MemoryOutcome} from '@threadnote/memory/outcome';
+import {runCommandEffect} from '@threadnote/platform/command';
 import {redactCommandText} from '@threadnote/platform/scrubber';
 import {isJsonObject} from '@threadnote/platform/json';
+import {deriveRecallEligibilityPolicy} from '@threadnote/recall/eligibility';
+import {loadRecallIndexData} from '@threadnote/recall/index';
 import {ResourceStore} from '@threadnote/store/resource-store';
 import {EffectMcpServerRegistry} from '../../src/effect/ai/mcp.js';
 import {ApplicationLayer} from '../../src/effect/runtime.js';
 import {registerStoreTool} from '../../src/mcp/server/store.js';
+import {readRecallCodeRefMemories} from '../../src/recall/code_refs.js';
+import {stripPersonalProvenanceForSharedPublication} from '../../src/share/core.js';
 import {recognizeTestRun} from '../../src/test_runs/recognizer.js';
 import {
   listStoringSessionTestRuns,
@@ -281,4 +288,65 @@ const onlyPartition = (directory: string) =>
   Effect.gen(function* () {
     const names = yield* (yield* FileSystem.FileSystem).readDirectory(directory);
     return Option.getOrThrow(EffectArray.findFirst(names, name => /^[0-9a-f]{32}$/u.test(name)));
+
+    effectIt.effect('gives a new agent the verified outcome of an earlier session before a note on the same file', () =>
+      Effect.gen(function* () {
+        const {config, home, remember, repo, run, start, stored} = yield* fixture;
+        yield* runCommandEffect('git', ['init', '-q', repo]);
+        yield* start('session-a');
+        yield* run('session-a', 0);
+        const result = yield* remember({
+          topic: 'z-session-lease',
+          outcome: {attempted: 'Fence the retry', result: 'succeeded', verification: COMMAND},
+        });
+        const saved = yield* stored(result.structuredContent);
+        const record = parseMemoryDocument(saved.uri, saved.content)!;
+        const shared = stripPersonalProvenanceForSharedPublication(saved.content);
+        expect(parseMemoryDocument(saved.uri, shared)?.metadata.outcome).toEqual(saved.outcome);
+
+        const identity = yield* resolveRepositoryIdentity(repo);
+        const citation = createMemoryCodeCitation({
+          extractorSet: 'test',
+          fileContentHash: {algorithm: 'sha256', value: EffectString.repeat(64)('a')},
+          path: 'src/session.ts',
+          repositoryId: identity.repositoryId,
+          repositoryIdentityKind: 'local',
+          sourceCommit: EffectString.repeat(40)('b'),
+          sourceDirty: false,
+          sourceSnapshotId: `cgsn_${EffectString.repeat(40)('c')}`,
+          target: {kind: 'file'},
+          version: 1,
+        });
+        const cited = {...record.metadata, codeCitations: [citation], schemaVersion: MEMORY_SCHEMA_VERSION};
+        const noteUri = EffectString.replace('z-session-lease', 'a-note')(saved.uri);
+        yield* (yield* ResourceStore).mutate({home, account: 'local', user: 'tester'}, [
+          {
+            type: 'write',
+            uri: saved.uri,
+            options: {mode: 'replace'},
+            content: formatMemoryDocument('MEMORY', cited, record.body),
+          },
+          {
+            type: 'write',
+            uri: noteUri,
+            options: {mode: 'create'},
+            content: formatMemoryDocument(
+              'MEMORY',
+              {...cited, memoryId: undefined, outcome: undefined, topic: 'a-note'},
+              'A note.',
+            ),
+          },
+        ]);
+        yield* loadRecallIndexData(config, {forceRefresh: true, includeInactive: false, query: 'session'});
+
+        yield* start('session-b');
+        const recalled = yield* readRecallCodeRefMemories(config, {
+          callerCwd: repo,
+          codeRefs: ['src/session.ts'],
+          eligibility: deriveRecallEligibilityPolicy({explicitProject: 'threadnote', originalQuery: ''}),
+          includeInactive: false,
+        });
+        expect(recalled).toEqual({uris: [saved.uri, noteUri], warnings: []});
+      }).pipe(provideTestLayer(ApplicationLayer)),
+    );
   });

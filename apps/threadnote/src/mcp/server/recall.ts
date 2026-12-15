@@ -911,29 +911,29 @@ export function registerSearchTool(
       annotations: {readOnlyHint: true, destructiveHint: false},
       description,
       inputSchema: {
-        budgetTokens: McpInput.integer('Default 1500', {
+        budgetTokens: McpInput.integer(undefined, {
           minimum: RECALL_MCP_RESPONSE_MINIMUM_ESTIMATED_TOKENS,
           maximum: RECALL_MCP_RESPONSE_MAXIMUM_ESTIMATED_TOKENS,
         }),
-        query: McpInput.string('Query; optional with memoryRefs/codeRefs'),
+        query: McpInput.string(),
         uri: McpInput.string('Scope subtree'),
         callerCwd: McpInput.string('Absolute cwd'),
-        inferScope: McpInput.boolean('false disables implicit scope selection'),
+        inferScope: McpInput.boolean('false: no implicit scope'),
         project: McpInput.string('Exact project + projectless; default checkout projects'),
         nodeLimit: McpInput.integer(undefined, {minimum: 1, maximum: 100}),
         includeArchived: McpInput.boolean(),
-        codeRefs: McpInput.stringOrStrings('Repo paths/cgs_; cited memories first', {
+        codeRefs: McpInput.stringOrStrings('Repo paths/cgs_', {
           maximumItems: MAX_RECALL_CODE_LINK_ANCHORS,
         }),
-        memoryRefs: McpInput.stringOrStrings('One-hop memory IDs/URIs', {
+        memoryRefs: McpInput.stringOrStrings('IDs/URIs', {
           maximumItems: 8,
         }),
-        relationTypes: McpInput.literalsOrLiterals(MEMORY_RELATION_TYPES, 'Relation-type filter', {
+        relationTypes: McpInput.literalsOrLiterals(MEMORY_RELATION_TYPES, undefined, {
           maximumItems: 5,
         }),
-        responseFormat: McpInput.literals(['dual', 'agent'], 'dual adds structured content'),
-        explain: McpInput.boolean('Include reasons and warnings'),
-        threshold: McpInput.number('Relevance floor; default THREADNOTE_RECALL_THRESHOLD or 0.3', {
+        responseFormat: McpInput.literals(['dual', 'agent'], 'dual adds structure'),
+        explain: McpInput.boolean('Add reasons'),
+        threshold: McpInput.number('Relevance floor; default 0.3', {
           minimum: 0,
           maximum: 1,
         }),
@@ -1646,12 +1646,12 @@ export function registerReadTool(
       description: `${description} Max ${MEMORY_READ_MAXIMUM_CONTENT_BYTES} bytes. Oversize: mode=outline or section, or offsetBytes=0.`,
       inputSchema: {
         mode: McpInput.literals(['content', 'outline']),
-        offsetBytes: McpInput.integer('UTF-8 byte offset of a bounded page; start at 0', {minimum: 0}),
+        offsetBytes: McpInput.integer('UTF-8 page offset from 0', {minimum: 0}),
         responseFormat: McpInput.literals(['agent', 'dual', 'text'], 'Default agent; text=canonical; dual=structured.'),
         section: McpInput.string(),
         sourceHash: McpInput.string('First page SHA-256; required when offsetBytes > 0'),
-        uri: McpInput.string('Memory pointer'),
-        uris: McpInput.stringOrStrings('Memory pointers'),
+        uri: McpInput.string(),
+        uris: McpInput.stringOrStrings(),
         ...storeReadMinSequenceInput(serverReads !== undefined),
       },
     },

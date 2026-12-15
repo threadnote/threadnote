@@ -141,7 +141,7 @@ export function registerStoreTool(
           Schema.Struct({
             attempted: Schema.String,
             result: Schema.Literals(MEMORY_OUTCOME_RESULTS),
-            verification: McpInput.string('Test command run in this session'),
+            verification: McpInput.string('Test command run'),
           }).annotate({description: 'durable only'}),
         ),
         keywords: McpInput.stringOrStrings('Keywords; no smoke', {
@@ -149,11 +149,9 @@ export function registerStoreTool(
         }),
         // The server does not read the caller's checkout, so it infers no project from callerCwd.
         project: McpInput.string(
-          serverWrites
-            ? 'Namespace; a handoff without it has no project'
-            : 'Namespace; handoff default: repo name from callerCwd',
+          serverWrites ? 'Namespace; a handoff without it has no project' : 'Handoff default: callerCwd repo name',
         ),
-        references: McpInput.stringOrStrings('Memory URI(s)'),
+        references: McpInput.stringOrStrings('URIs'),
         relations: Schema.optionalKey(
           Schema.Array(
             Schema.Struct({

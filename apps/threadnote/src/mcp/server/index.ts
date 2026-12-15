@@ -389,7 +389,7 @@ export function registerTools(
       server,
       config,
       'recall_context',
-      'Search memory by query, or follow verified one-hop relations from memoryRefs alone. Results are unread threadnote:// pointers, not evidence; read useful ones with read_context.',
+      'Search memory by query, one-hop memoryRefs or codeRefs (cited first). Results are unread threadnote:// pointers, not evidence; use read_context.',
       recallProgressTiming,
       memoryScope,
     );
