@@ -996,6 +996,8 @@ function tokenize(command: string): readonly Piece[] | undefined {
 function skipRedirectionTarget(command: string, start: number): number | undefined {
   let cursor = start;
   while (command[cursor] === ' ' || command[cursor] === '\t') cursor += 1;
+  // zsh reads `>!` as an overwrite of the next word.
+  if (command[cursor] === '!') return undefined;
   const begin = cursor;
   while (cursor < command.length && !includesText(' \t\n;&|<>()', command[cursor])) {
     if (includesText('$`"\'\\', command[cursor])) {

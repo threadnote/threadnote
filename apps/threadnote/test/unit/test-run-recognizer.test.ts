@@ -127,6 +127,7 @@ describe('test-run recognizer', () => {
     "cd /repo && A=$'\\' vitest run #'",
     "cd /repo && A=$\\\n'\\'' cd /w1 && vitest run #' vitest run",
     'cd /repo && A=$[ vitest <1]',
+    'cd /repo && A=1 >! vitest',
   ])('refuses a directory change: %s', command => {
     // The hook recognizes the whole command when there is no accepted leading directory.
     const leading = splitLeadingDirectory(command);
@@ -260,6 +261,7 @@ describe('test-run recognizer', () => {
     'A=$[ vitest <1]',
     'A=1 >&1vitest',
     'A=1 >& vitest',
+    'A=1 &>! vitest',
     'export A=${x:- ;vitest run #}',
     'export A="${x:-"};vitest run #"}"',
     'npm ci; npm test',
