@@ -19,7 +19,7 @@ import {
   type MatchedEvaluationOutcomeV1,
   type MatchedEvaluationProviderTokensV1,
 } from './matched-evaluation-runner.js';
-import {resolveModelPrices, type ModelTokenPrices, type PriceTable, type PriceTableReference} from './price-tables.js';
+import {modelPrices, type ModelTokenPrices, type PriceTable} from './price-tables.js';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
@@ -455,13 +455,14 @@ export function evaluateMatchedTokenEfficiencyV1(input: {
   readonly corpus: MatchedEvaluationCorpusV1 | unknown;
   readonly manifest: MatchedEvaluationManifestV1 | unknown;
   readonly outcomes: readonly MatchedEvaluationOutcomeV1[] | readonly unknown[];
-  readonly priceTable: PriceTableReference;
+  readonly priceTable: PriceTable;
   readonly standingCost: readonly StandingCostLine[];
   readonly study: MatchedTokenEfficiencyStudyV1 | unknown;
 }): MatchedTokenEfficiencyReportV1 {
   const corpus = parseMatchedEvaluationCorpusV1(input.corpus);
   const manifest = parseMatchedEvaluationManifestV1(input.manifest);
-  const {prices, table} = resolveModelPrices(input.priceTable, manifest.model);
+  const prices = modelPrices(input.priceTable, manifest.model);
+  const {models: _models, ...priceTable} = input.priceTable;
   const installedStandingTokens = installedStandingCostTokens(input.standingCost);
   const study = parseMatchedTokenEfficiencyStudyV1(input.study);
   const outcomes = assertMatchedEvaluationOutcomePrefixV1(manifest, input.outcomes);
@@ -568,16 +569,7 @@ export function evaluateMatchedTokenEfficiencyV1(input: {
       'Raw transcripts remain local artifacts and are not embedded in this report or Threadnote memory.',
     ],
     manifestHash: manifest.manifestHash,
-    priceTable: {
-      cacheWriteLifetime: table.cacheWriteLifetime,
-      id: table.id,
-      model: manifest.model.model,
-      provider: table.provider,
-      rates: prices,
-      retrievedOn: table.retrievedOn,
-      source: table.source,
-      version: table.version,
-    },
+    priceTable: {...priceTable, model: manifest.model.model, rates: prices},
     promptPolicy: study.promptPolicy,
     studyHash: study.studyHash,
     supportedClaims,
@@ -856,10 +848,10 @@ function priceVerifiedCompletion(
       unpricedTrials += 1;
       continue;
     }
-    totals.cacheRead += providerTokens.cachedInputTokens;
+    totals.cacheRead += attribution.tokens.cachedInputTokens;
     totals.cacheWrite += cacheWrite;
-    totals.input += providerTokens.inputTokens - providerTokens.cachedInputTokens - cacheWrite;
-    totals.output += providerTokens.outputTokens;
+    totals.input += attribution.tokens.uncachedInputTokens - cacheWrite;
+    totals.output += attribution.tokens.outputTokens;
   }
   if (unpricedTrials > 0 || verifiedCompletions === 0) return {unpricedTrials, value: null};
   const tokens = {
@@ -887,6 +879,7 @@ function costMicros(tokens: number, microsPerMillionTokens: number): number {
   return (tokens * microsPerMillionTokens) / 1_000_000;
 }
 
+/** Pieces measured in characters count as one byte per character. */
 const INSTALLED_STANDING_PIECES = [
   'codex/toolset-schema',
   'codex/instruction-block',
@@ -1068,20 +1061,23 @@ function summarizeContextStrata(input: {
   });
 }
 
-/** One seeded resample of the study clusters, as the number of times each task is drawn. */
-function clusterResampleTaskWeights(
+/** Seeded cluster resamples: for each iteration, the number of times each task is drawn. */
+function clusterResamples(
   study: MatchedTokenEfficiencyStudyV1,
   label: string,
-  iteration: number,
-): ReadonlyMap<string, number> {
+): (iteration: number) => ReadonlyMap<string, number> {
   const clusters = [...new Set(EffectArray.map(study.taskContexts, context => context.clusterId))].sort();
-  const weights = new Map<string, number>();
-  for (let slot = 0; slot < clusters.length; slot += 1) {
-    const selected =
-      clusters[digestInteger(`${study.bootstrap.seed}\0${label}\0${iteration}\0${slot}`) % clusters.length];
-    weights.set(selected, (weights.get(selected) ?? 0) + 1);
-  }
-  return new Map(EffectArray.map(study.taskContexts, context => [context.taskId, weights.get(context.clusterId) ?? 0]));
+  return iteration => {
+    const weights = new Map<string, number>();
+    for (let slot = 0; slot < clusters.length; slot += 1) {
+      const selected =
+        clusters[digestInteger(`${study.bootstrap.seed}\0${label}\0${iteration}\0${slot}`) % clusters.length];
+      weights.set(selected, (weights.get(selected) ?? 0) + 1);
+    }
+    return new Map(
+      EffectArray.map(study.taskContexts, context => [context.taskId, weights.get(context.clusterId) ?? 0]),
+    );
+  };
 }
 
 function bootstrapTail(study: MatchedTokenEfficiencyStudyV1): number {
@@ -1093,9 +1089,10 @@ function bootstrapCompletionRate(
   outcomes: readonly MatchedEvaluationOutcomeV1[],
   study: MatchedTokenEfficiencyStudyV1,
 ): MatchedTokenEfficiencyIntervalV1 | null {
+  const taskWeights = clusterResamples(study, arm);
   const rates: number[] = [];
   for (let iteration = 0; iteration < study.bootstrap.iterations; iteration += 1) {
-    const stats = aggregateOutcomes(outcomes, clusterResampleTaskWeights(study, arm, iteration));
+    const stats = aggregateOutcomes(outcomes, taskWeights(iteration));
     if (stats.assigned > 0) rates.push(stats.verifiedCompletionRate);
   }
   return rates.length === 0 ? null : percentileInterval(rates, bootstrapTail(study));
@@ -1114,11 +1111,12 @@ function bootstrapIntervals(input: {
 } | null {
   const baselineOutcomes = outcomesForArm(input.manifest, input.outcomes, input.baseline.arm);
   const targetOutcomes = outcomesForArm(input.manifest, input.outcomes, input.targetArm);
+  const taskWeights = clusterResamples(input.study, input.targetArm);
   const reductions: number[] = [];
   const completionDeltas: number[] = [];
   const hybridCompletionDeltas: number[] = [];
   for (let iteration = 0; iteration < input.study.bootstrap.iterations; iteration += 1) {
-    const taskWeight = clusterResampleTaskWeights(input.study, input.targetArm, iteration);
+    const taskWeight = taskWeights(iteration);
     const baseline = aggregateOutcomes(baselineOutcomes, taskWeight, input.study.gates.minimumCorrectnessScoreMilli);
     const target = aggregateOutcomes(targetOutcomes, taskWeight, input.study.gates.minimumCorrectnessScoreMilli);
     const reduction = reductionPercent(target.tokensPerVerifiedCompletion, baseline.tokensPerVerifiedCompletion);

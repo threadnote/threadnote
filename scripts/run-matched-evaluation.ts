@@ -55,7 +55,7 @@ import {
   renderMatchedTokenEfficiencyArticleEvidenceV1,
   type MatchedTokenEfficiencyStudyV1,
 } from '@threadnote/threadnote/evaluation/matched-token-efficiency';
-import {newestPriceTable, resolveModelPrices} from '@threadnote/threadnote/evaluation/price-tables';
+import {modelPrices, newestPriceTable} from '@threadnote/threadnote/evaluation/price-tables';
 import {captureCodeMemoryLinkProcessGroup} from './code-memory-link-process-boundary.js';
 import {tokenizeCodeMemoryLinkCommandV1} from './code-memory-link-app-server-policy.js';
 import {
@@ -2522,7 +2522,7 @@ export async function runMatchedEvaluationFromFilesV1(options: {
 
 async function matchedEvaluationValueInputs(model: MatchedEvaluationManifestV1['model']) {
   const priceTable = newestPriceTable(model.provider);
-  resolveModelPrices(priceTable, model);
+  modelPrices(priceTable, model);
   const pieces = await Effect.runPromise(
     provideScriptLayer(gatherStandingCostPieces(resolve(import.meta.dirname, '..')), BunServices.layer),
   );

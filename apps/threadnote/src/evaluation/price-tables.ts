@@ -1,4 +1,4 @@
-import {Array as EffectArray, Option as EffectOption} from 'effect';
+import {Array as EffectArray} from 'effect';
 import * as EffectRecord from 'effect/Record';
 
 /** Integer micro-USD per million tokens. */
@@ -11,22 +11,14 @@ export interface ModelTokenPrices {
   readonly output: number;
 }
 
-export interface PriceTableReference {
-  readonly id: string;
-  readonly version: number;
-}
-
-export interface PriceTable extends PriceTableReference {
+export interface PriceTable {
   readonly cacheWriteLifetime: string;
+  readonly id: string;
   readonly models: Readonly<Record<string, ModelTokenPrices>>;
   readonly provider: string;
   readonly retrievedOn: string;
   readonly source: string;
-}
-
-interface PricedModel {
-  readonly model: string;
-  readonly provider: string;
+  readonly version: number;
 }
 
 function prices(
@@ -74,23 +66,19 @@ const PRICE_TABLES: readonly PriceTable[] = Object.freeze([
   }),
 ]);
 
-/** Exact-match lookup; an unknown table, another provider or an unlisted model is an error, never a guess. */
-export function resolveModelPrices(
-  reference: PriceTableReference,
-  model: PricedModel,
-): {readonly prices: ModelTokenPrices; readonly table: PriceTable} {
-  const label = `${reference.id} version ${reference.version}`;
-  const table = EffectOption.getOrUndefined(
-    EffectArray.findFirst(PRICE_TABLES, entry => entry.id === reference.id && entry.version === reference.version),
-  );
-  if (table === undefined) throw new Error(`Unknown price table ${label}.`);
+/** Exact-match lookup; another provider or an unlisted model is an error, never a guess. */
+export function modelPrices(
+  table: PriceTable,
+  model: {readonly model: string; readonly provider: string},
+): ModelTokenPrices {
+  const label = `${table.id} version ${table.version}`;
   if (table.provider !== model.provider) {
     throw new Error(`Price table ${label} lists ${table.provider} models, not ${model.provider} models.`);
   }
   if (!EffectRecord.has(table.models, model.model)) {
     throw new Error(`Price table ${label} has no price for model ${model.model}.`);
   }
-  return {prices: table.models[model.model], table};
+  return table.models[model.model];
 }
 
 export function newestPriceTable(provider: string): PriceTable {

@@ -1,9 +1,12 @@
-import {Array as EffectArray} from 'effect';
+import {BunServices} from '@effect/platform-bun';
+import {it as effectIt} from '@effect/vitest';
+import {mkdtemp, readdir, rm, writeFile} from '@threadnote/testing/node-fs-promises';
+import {tmpdir} from '@threadnote/testing/node-os';
+import {join} from '@threadnote/testing/node-path';
+import {Array as EffectArray, Effect} from 'effect';
 import {describe, expect, it} from 'vitest';
-import {
-  createMatchedEvaluationManifestV1,
-  type MatchedEvaluationArm,
-} from '@threadnote/threadnote/evaluation/matched-evaluation';
+import {gatherStandingCostPieces, measureStandingCost} from '@threadnote/threadnote/agent_integration/standing_cost';
+import type {MatchedEvaluationArm} from '@threadnote/threadnote/evaluation/matched-evaluation';
 import type {
   MatchedEvaluationMetricsV1,
   MatchedEvaluationTokenAccountingV1,
@@ -13,7 +16,13 @@ import {
   renderMatchedTokenEfficiencyArticleEvidenceV1,
   type MatchedTokenEfficiencyReportV1,
 } from '@threadnote/threadnote/evaluation/matched-token-efficiency';
-import {newestPriceTable} from '@threadnote/threadnote/evaluation/price-tables';
+import {modelPrices, newestPriceTable} from '@threadnote/threadnote/evaluation/price-tables';
+import {
+  MATCHED_EVALUATION_RUNTIME_VERSION,
+  runMatchedEvaluationFromFilesV1,
+} from '../../../../scripts/run-matched-evaluation.js';
+import {provideTestLayer} from '../helpers/effect-layer.js';
+import {attributionFor, providerTokensFor, tokenAccounting} from '../helpers/matched-token-accounting.js';
 import {
   createManifest,
   createStudy,
@@ -133,36 +142,72 @@ describe('matched value report', () => {
     });
   });
 
-  it('fails closed on an unpriced model, provider, table or standing-cost measurement', async () => {
-    const {corpus, manifest, study} = await setup();
-    const evaluate = (model: {readonly model?: string; readonly provider?: string}, overrides = {}) => {
-      const {blindAssignment: _blind, manifestHash: _hash, ...rest} = manifest;
-      const repriced = createMatchedEvaluationManifestV1({
-        arms: rest.arms,
-        corpus,
-        model: {...manifest.model, ...model},
-        repetitions: rest.repetitions,
-        repository: rest.repository,
-        scheduleSeed: rest.scheduleSeed,
-      });
-      return () =>
-        evaluateMatchedTokenEfficiencyV1({
-          ...valueInputs,
-          corpus,
-          manifest: repriced,
-          outcomes: [],
-          study,
-          ...overrides,
-        });
-    };
-    expect(evaluate({model: 'gpt-6.2'})).toThrow('has no price for model gpt-6.2');
-    expect(evaluate({provider: 'anthropic'})).toThrow('lists openai models, not anthropic models');
-    expect(evaluate({}, {priceTable: {id: 'openai-standard', version: 2}})).toThrow(
-      'Unknown price table openai-standard version 2',
+  it('fails closed on an unpriced model or provider and on a missing standing-cost measurement', async () => {
+    const table = newestPriceTable('openai');
+    expect(() => modelPrices(table, {model: 'gpt-6.2', provider: 'openai'})).toThrow('has no price for model gpt-6.2');
+    expect(() => modelPrices(table, {model: 'gpt-6.2-sol', provider: 'anthropic'})).toThrow(
+      'lists openai models, not anthropic models',
     );
-    expect(evaluate({}, {standingCost: []})).toThrow('standing cost has no codex/toolset-schema measurement');
-    expect(newestPriceTable('openai')).toMatchObject({id: 'openai-standard', version: 1});
     expect(() => newestPriceTable('unlisted')).toThrow('No price table exists for provider unlisted');
+
+    const {corpus, manifest, study} = await setup();
+    expect(() =>
+      evaluateMatchedTokenEfficiencyV1({...valueInputs, corpus, manifest, outcomes: [], standingCost: [], study}),
+    ).toThrow('standing cost has no codex/toolset-schema measurement');
+  });
+
+  effectIt.effect('accepts the real standing-cost measurement', () =>
+    Effect.gen(function* () {
+      const standingCost = measureStandingCost(yield* gatherStandingCostPieces(process.cwd()));
+      const {corpus, manifest, study} = yield* Effect.promise(setup);
+      const report = evaluateMatchedTokenEfficiencyV1({
+        ...valueInputs,
+        corpus,
+        manifest,
+        outcomes: [],
+        standingCost,
+        study,
+      });
+      expect(armOf(report, 'threadnote-compact').standingCostPerTurn.installed?.tokens).toBeGreaterThan(0);
+      expect(armOf(report, 'files').standingCostPerTurn.installed?.tokens).toBe(0);
+    }).pipe(provideTestLayer(BunServices.layer)),
+  );
+
+  it('stops a study run on an unlisted model before it touches repositories or artifacts', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'threadnote-unpriced-study-'));
+    try {
+      const corpus = await fixture();
+      const manifest = createManifest(corpus, 'unlisted-model');
+      const study = createStudy(corpus, manifest);
+      const artifactDirectory = join(root, 'artifacts');
+      const runtime = {
+        arms: [],
+        artifactDirectory,
+        repositories: EffectArray.map(study.clusters, cluster => ({
+          clusterId: cluster.clusterId,
+          repositoryDirectory: join(root, cluster.clusterId),
+          repositoryIdentityHash: cluster.repositoryIdentityHash,
+        })),
+        timeoutMilliseconds: 60_000,
+        verificationPlanHash: study.verificationPlanHash,
+        version: MATCHED_EVALUATION_RUNTIME_VERSION,
+      };
+      const write = async (name: string, value: unknown) => {
+        await writeFile(join(root, name), JSON.stringify(value));
+        return join(root, name);
+      };
+      await expect(
+        runMatchedEvaluationFromFilesV1({
+          corpusPath: await write('corpus.json', corpus),
+          manifestPath: await write('manifest.json', manifest),
+          runtimePath: await write('runtime.json', runtime),
+          studyPath: await write('study.json', study),
+        }),
+      ).rejects.toThrow('has no price for model unlisted-model');
+      await expect(readdir(artifactDirectory)).rejects.toThrow('ENOENT');
+    } finally {
+      await rm(root, {force: true, recursive: true});
+    }
   });
 });
 
@@ -189,55 +234,10 @@ function withUsage(
   metrics: MatchedEvaluationMetricsV1,
   calls: readonly MatchedEvaluationTokenAccountingV1[],
 ): MatchedEvaluationMetricsV1 {
-  const sum = (select: (call: MatchedEvaluationTokenAccountingV1) => number) =>
-    EffectArray.reduce(calls, 0, (total, call) => total + select(call));
-  const total = tokens(
-    sum(call => call.rawInputTokens),
-    sum(call => call.cachedInputTokens),
-    EffectArray.some(calls, call => call.cacheWriteTokens === null) ? null : sum(call => call.cacheWriteTokens ?? 0),
-    sum(call => call.outputTokens),
-  );
+  const attribution = attributionFor(calls, metrics.usage.modelVisibleBytes);
   return {
     ...metrics,
-    usage: {
-      ...metrics.usage,
-      attribution: {
-        completedItemBytes: {
-          agentMessage: 0,
-          commandExecution: 0,
-          fileChange: 0,
-          mcpToolCall: 0,
-          other: 0,
-          reasoning: 0,
-        },
-        firstSufficientEvidenceMilliseconds: null,
-        graphRequests: [],
-        lastTwoModelCallTokens: total,
-        modelCallCount: calls.length,
-        modelCalls: calls,
-        modelVisibleBytes: {
-          completedItemBytes: 0,
-          promptBytes: metrics.usage.modelVisibleBytes,
-          totalBytes: metrics.usage.modelVisibleBytes,
-        },
-        repeatedToolCalls: {
-          commandExecution: 0,
-          contextBrief: 0,
-          fileChange: 0,
-          inspectCodeGraph: 0,
-          readContext: 0,
-          recallContext: 0,
-        },
-        tokens: total,
-      },
-      providerTokens: {
-        cachedInputTokens: total.cachedInputTokens,
-        inputTokens: total.rawInputTokens,
-        outputTokens: total.outputTokens,
-        reasoningOutputTokens: 0,
-        totalTokens: total.totalTokens,
-      },
-    },
+    usage: {...metrics.usage, attribution, providerTokens: providerTokensFor(attribution.tokens)},
   };
 }
 
@@ -247,17 +247,11 @@ function tokens(
   cacheWriteTokens: number | null,
   outputTokens: number,
 ): MatchedEvaluationTokenAccountingV1 {
-  const uncachedInputTokens = rawInputTokens - cachedInputTokens;
-  const newTokens = cacheWriteTokens === null ? null : uncachedInputTokens + outputTokens;
-  return {
+  return tokenAccounting({
     cacheWriteTokens,
     cachedInputTokens,
-    newTokens,
     outputTokens,
-    processedTokens: newTokens === null ? null : newTokens + cachedInputTokens,
     rawInputTokens,
     reasoningOutputTokens: 0,
-    totalTokens: rawInputTokens + outputTokens,
-    uncachedInputTokens,
-  };
+  });
 }

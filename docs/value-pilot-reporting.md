@@ -95,6 +95,6 @@ Costs are in micro-USD and use the list prices in `apps/threadnote/src/evaluatio
 A value that cannot be established is null, never zero or a partial sum:
 
 - `verifiedCompletionRate95` is null when the arm has no recorded trials.
-- `verifiedCompletionValue` is null when no completion is verified or when `unpricedTrials` is above zero. A completed trial is unpriced when its provider usage or cache writes are unknown, or when one model call is larger than the prompt size that the listed rate covers.
+- `verifiedCompletionValue` is null when no completion is verified or when `unpricedTrials` is above zero. A completed trial is unpriced when its provider usage or cache writes are unknown, or when one model call is larger than the prompt size that the listed rate covers. Cost needs Codex 0.145.0 or later: older versions do not report cache writes, so every trial is unpriced.
 - `standingCostPerTurn.installed` is null for `reference-scope`, because the measurement covers only Threadnote.
 - `standingCostPerTurn.observedFirstTurnCachedInput` is null when no completed trial has usage for each model call.

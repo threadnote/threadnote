@@ -117,7 +117,8 @@ and harmful-action gates pass. It reports total product effects against files-on
 effect of `threadnote-compact` against `threadnote-graph`; the latter uses a separately preregistered reduction threshold
 and incremental lifecycle setup cost. Missing usage or an incomplete matrix is inconclusive, never a win.
 For each arm, the report also shows the verified completion rate with a 95% interval, tokens and list-price cost per
-verified completion, and standing cost per turn. These values have no threshold. See
+verified completion, and standing cost per turn. These values have no threshold. Cost needs Codex 0.145.0 or later,
+because older versions do not report cache writes and every trial is then unpriced. See
 [the matched evaluation value report](../../../../docs/value-pilot-reporting.md#matched-evaluation-value-report).
 Provider usage covers the complete agent task window, including any adapter-internal retries or recovery calls, while
 the blinded judge's own tokens are evaluation overhead and remain outside the product-arm numerator. A pinned adapter
@@ -131,7 +132,7 @@ With the minimum six tasks and five repetitions, the bundled four-arm runtime pe
 turns: one agent and one blinded judge per attempt) and records 30 preregistered `reference-scope` slots as unavailable.
 Adding a real reference adapter would raise this to 150 attempts and 300 turns. The optional adapter pricing fills only
 the per-trial `providerCostMicros` value. The report does not use it: cost per verified completion always comes from the
-versioned price table, and it is null when any completed trial cannot be priced.
+versioned price table.
 
 Raw transcripts stay local and must not be stored in Threadnote memory. After every completed experiment—including a
 failed or null result—review `article-evidence.md` and store one replace-in-place durable memory under the stable topic

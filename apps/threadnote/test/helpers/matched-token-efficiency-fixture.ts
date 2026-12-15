@@ -25,24 +25,29 @@ import {
   createMatchedTokenEfficiencyTaskContextV1,
   type MatchedTokenEfficiencyStudyV1,
 } from '@threadnote/threadnote/evaluation/matched-token-efficiency';
+import {newestPriceTable} from '@threadnote/threadnote/evaluation/price-tables';
 import {createMatchedEvaluationVerificationReceiptV1} from '@threadnote/threadnote/evaluation/matched-verification';
 
-const standingLine = (piece: string, measured: number): StandingCostLine => ({
+const standingLine = (
+  piece: string,
+  measured: number,
+  unit: StandingCostLine['unit'] = 'characters',
+): StandingCostLine => ({
   budget: 20_000,
   measured,
   ok: true,
   piece,
-  unit: 'bytes',
+  unit,
 });
 
-/** The four required lines add up to 12,001 bytes; the others must not count. */
+/** The four required lines add up to 12,001; the others must not count. */
 export const valueInputs = {
-  priceTable: {id: 'openai-standard', version: 1},
+  priceTable: newestPriceTable('openai'),
   standingCost: [
-    standingLine('claude/upfront-tools', 9_000),
-    standingLine('codex/toolset-schema', 10_000),
-    standingLine('codex/toolset-schema[activation-pending]', 11_000),
-    standingLine('codex/resume-context', 2_400),
+    standingLine('claude/upfront-tools', 9_000, 'bytes'),
+    standingLine('codex/toolset-schema', 10_000, 'bytes'),
+    standingLine('codex/toolset-schema[activation-pending]', 11_000, 'bytes'),
+    standingLine('codex/resume-context', 2_400, 'bytes'),
     standingLine('codex/instruction-block', 500),
     standingLine('codex/server-instructions', 400),
     standingLine('codex/skill-descriptions', 1_101),
@@ -56,12 +61,12 @@ export async function fixture(): Promise<MatchedEvaluationCorpusV1> {
   return parseMatchedEvaluationCorpusV1(JSON.parse(await readFile(path, 'utf8')) as unknown);
 }
 
-export function createManifest(corpus: MatchedEvaluationCorpusV1): MatchedEvaluationManifestV1 {
+export function createManifest(corpus: MatchedEvaluationCorpusV1, model = 'gpt-6.2-sol'): MatchedEvaluationManifestV1 {
   return createMatchedEvaluationManifestV1({
     arms: armDefinitions(),
     corpus,
     model: {
-      model: 'gpt-6.2-sol',
+      model,
       parametersHash: Effect.pipe('b', EffectString.repeat(64)),
       provider: 'openai',
     },

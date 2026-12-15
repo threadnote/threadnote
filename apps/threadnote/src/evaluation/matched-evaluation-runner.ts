@@ -885,7 +885,11 @@ function parseAttribution(value: unknown): MatchedEvaluationAttributionV1 {
     invalid('last two model call tokens differ from model call deltas');
   }
   const tokens = parseAttributionTokens(attribution.tokens, 'attribution tokens');
-  assertReconciledAttributionTokens(tokens, sumTokenAccounting(modelCalls), 'model call deltas');
+  const callTokens = sumTokenAccounting(modelCalls);
+  assertReconciledAttributionTokens(tokens, callTokens, 'model call deltas');
+  if (tokens.cacheWriteTokens !== null && tokens.cacheWriteTokens !== callTokens.cacheWriteTokens) {
+    invalid('attribution tokens differ from model call deltas: cache write tokens');
+  }
   const modelVisibleBytes = object(attribution.modelVisibleBytes, 'attribution model-visible bytes');
   exactKeys(modelVisibleBytes, ['completedItemBytes', 'promptBytes', 'totalBytes'], 'attribution model-visible bytes');
   const completedItemByteTotal = EffectArray.reduce(
