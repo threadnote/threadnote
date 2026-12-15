@@ -149,7 +149,8 @@ The recognizer discards leading environment assignments and these wrappers: `env
 Compound commands are conservative. Segments may be joined only by `&&`, `;` or a newline. Exactly one segment may run
 a test runner, and it must be the last segment so that the shell exit status belongs to it. Earlier segments may only
 be `export NAME=VALUE`. A pipe, `||`, a background job, a subshell, command substitution, a heredoc or an unresolved
-variable produces no record. `${NAME}`, `$'...'` and `$"..."` also produce no record, even in an environment assignment.
+variable produces no record. The only `$` form that an environment assignment can contain is a
+plain `$NAME`. Every other form, such as `${NAME}` or `$'...'`, produces no record.
 
 The recognizer accepts one form of directory change: `cd <absolute path> && <one runner call>`. The hook credits the run
 to the worktree that the `cd` names. It ignores the directory that the host reports, because Claude reports the shell

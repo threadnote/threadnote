@@ -46,6 +46,8 @@ describe('test-run recognizer', () => {
     ['npm test -- --watch=false', run('npm-test-script', [], false)],
     ['time env -u HOME NODE_ENV=test timeout 60 bunx vitest run test/a.test.ts', run('vitest', ['test/a.test.ts'])],
     ['env -i -uHOME nice -n5 npx --package=vitest vitest run', run('vitest')],
+    ['A=$HOME B="$HOME/x" vitest run', run('vitest')],
+    ['vitest run 2>&1', run('vitest')],
     ['uv run --frozen --with=pytest-cov pytest', run('pytest')],
     ['bunx vitest run test/a.test.ts 2>&1 > /dev/null', run('vitest', ['test/a.test.ts'])],
   ])('recognizes %s', (command, expected) => {
@@ -123,6 +125,8 @@ describe('test-run recognizer', () => {
     "cd '/repo'/a && vitest run",
     "cd /repo && A=$'\\'' cd /w1 && vitest run #' vitest run",
     "cd /repo && A=$'\\' vitest run #'",
+    "cd /repo && A=$\\\n'\\'' cd /w1 && vitest run #' vitest run",
+    'cd /repo && A=$[ vitest <1]',
   ])('refuses a directory change: %s', command => {
     // The hook recognizes the whole command when there is no accepted leading directory.
     const leading = splitLeadingDirectory(command);
@@ -253,6 +257,9 @@ describe('test-run recognizer', () => {
     'export A=1 >/tmp/x\\;vitest run',
     "export A=$'\\';vitest run #'",
     'export A=$"x";vitest run',
+    'A=$[ vitest <1]',
+    'A=1 >&1vitest',
+    'A=1 >& vitest',
     'export A=${x:- ;vitest run #}',
     'export A="${x:-"};vitest run #"}"',
     'npm ci; npm test',

@@ -855,6 +855,14 @@ function packageScript(
   };
 }
 
+/**
+ * The character after `$` in a plain `$NAME`. Every other form, such as `$'...'`, `${...}` or `$[...]`, has its own
+ * quoting rules, so a word or segment could end elsewhere.
+ */
+const PLAIN_PARAMETER = /^[A-Za-z0-9_]$/;
+/** The complete word after `>&` or `<&`; any other word is a file name. */
+const DUPLICATED_DESCRIPTOR = /^(?:\d+|-)(?=[ \t\n;&|]|$)/;
+
 /** A minimal POSIX shell word splitter that refuses every construct it cannot resolve statically. */
 function tokenize(command: string): readonly Piece[] | undefined {
   const pieces: Piece[] = [];
@@ -910,9 +918,9 @@ function tokenize(command: string): readonly Piece[] | undefined {
       let cursor = index + 1;
       if (command[cursor] === '>' || command[cursor] === '|') cursor += 1;
       if (command[cursor] === '&') {
-        cursor += 1;
-        while (cursor < command.length && /[\d-]/.test(command[cursor])) cursor += 1;
-        index = cursor;
+        const descriptor = DUPLICATED_DESCRIPTOR.exec(sliceText(command, cursor + 1));
+        if (descriptor === null) return undefined;
+        index = cursor + 1 + descriptor[0].length;
         continue;
       }
       const consumed = skipRedirectionTarget(command, cursor);
@@ -954,7 +962,7 @@ function tokenize(command: string): readonly Piece[] | undefined {
         }
         if (inner === '`') return undefined;
         if (inner === '$') {
-          if (command[cursor + 1] === '(' || command[cursor + 1] === '{') return undefined;
+          if (!PLAIN_PARAMETER.test(command[cursor + 1] ?? '')) return undefined;
           dynamic = true;
         }
         if (inner === '\\' && cursor + 1 < command.length && includesText('"\\$`\n', command[cursor + 1])) {
@@ -971,8 +979,7 @@ function tokenize(command: string): readonly Piece[] | undefined {
       continue;
     }
     if (character === '$') {
-      // `$'...'`, `$"..."` and `${...}` have their own quoting rules, so a word or segment could end elsewhere.
-      if (next !== undefined && includesText('(\'"{', next)) return undefined;
+      if (!PLAIN_PARAMETER.test(next ?? '')) return undefined;
       dynamic = true;
     }
     if ((character === '{' || character === '}') && !started && (next === undefined || next === ' ')) return undefined;
