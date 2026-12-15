@@ -27,7 +27,7 @@ Before changing a symbol or file contract, run `contract` (ready graph; `path#sy
 
 Before finishing, run `check` (optional `base`; CLI `threadnote context prefinish`): changed symbols, call
 sites, covering tests with captured run status, and cited memories. Only `passed` is a pass; otherwise follow the
-status note's action; if none, run it by path after the last edit.
+status note's action; if none, run the test by path after the last edit.
 
 Freshness defaults to `current`. `ready` can use stale evidence or refresh. `allow-stale` never indexes.
 A missing graph needs `threadnote graph index` or `analyze_code_graph` with `freshness: "ready"`.
@@ -37,7 +37,7 @@ For local `inspect_code_graph`, omit `responseFormat` for schema-aware text-only
 formatting/truncation. Worksets lack agent projection and default to lossless JSON; request `dual`
 for canonical structured content.
 
-Mermaid: `output: "mermaid"` on a local query.
+Mermaid: `output: "mermaid"` on local queries.
 
 `context_brief.codeRefs` accept repository-relative POSIX paths or lowercase `cgs_<32 hex>` IDs, not `cgr_`. Follow retained
 selectors when truncated; bounded cards cannot prove absence. Verify stale/deferred evidence against source.

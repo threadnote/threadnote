@@ -133,33 +133,37 @@ export function requiredContextBriefAgentMemoryItem<T extends {readonly id: stri
 }
 
 /**
- * A long callerCwd leaves no inspect-node follow-up for the graph cards. Put the memory read first among the optional
- * items, so other optional evidence cannot push out the only next action. A read that does not fit keeps its place.
+ * A long callerCwd leaves no inspect-node follow-up, so a memory read is the only next action. Put it directly after
+ * the first procedure, memory and card, so later optional evidence cannot push it out. A locate brief prefers its next
+ * action to the memory text, as it does with inspect-node. When these items do not all fit, the order stays unchanged.
  */
 export function contextBriefMemoryReadFirst<T extends {readonly id: string; readonly lane: string}>(
   logical: ContextBriefLogicalResultV1,
+  requiredItems: readonly T[],
   optionalItems: readonly T[],
-  fits: (item: T) => boolean,
+  fits: (items: readonly T[]) => boolean,
 ): readonly T[] {
-  // A trace or impact brief answers with contracts, so they keep their place.
-  const relationshipMode = logical.mode === 'trace' || logical.mode === 'impact';
+  const next = logical.recommendedFollowUps[0];
+  // A trace or impact brief answers with contracts and a source brief with excerpts, so these keep their place.
   if (
-    relationshipMode ||
+    next?.operation !== 'read-memory' ||
     logical.scope.kind !== 'repository' ||
-    logical.sourceDetail === true ||
-    logical.graph.cards.length === 0
+    logical.mode === 'trace' ||
+    logical.mode === 'impact' ||
+    logical.sourceDetail === true
   ) {
     return optionalItems;
   }
-  const readIds = new Set(
-    EffectArray.map(
-      EffectArray.filter(logical.recommendedFollowUps, followUp => followUp.operation === 'read-memory'),
-      followUp => followUp.id,
-    ),
+  const read = EffectArray.filter(optionalItems, item => item.lane === 'follow-up' && item.id === next.id);
+  if (read.length === 0) return optionalItems;
+  const memoryLanes = logical.mode === 'locate' ? [] : [['handoff', 'durable-decision']];
+  const leads = EffectArray.flatMap([['verified-procedure'], ...memoryLanes, ['graph-card']], lanes =>
+    EffectArray.some(requiredItems, item => lanes.includes(item.lane))
+      ? []
+      : EffectArray.filter(optionalItems, item => lanes.includes(item.lane)).slice(0, 1),
   );
-  const read = EffectOption.getOrUndefined(EffectArray.findFirst(optionalItems, item => item.lane === 'follow-up'));
-  if (read === undefined || !readIds.has(read.id) || !fits(read)) return optionalItems;
-  return [read, ...EffectArray.filter(optionalItems, item => item !== read)];
+  const first = [...leads, ...read];
+  return fits(first) ? [...first, ...EffectArray.filter(optionalItems, item => !first.includes(item))] : optionalItems;
 }
 
 export function withStableContextBriefMemoryIdentityGap(

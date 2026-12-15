@@ -277,12 +277,9 @@ function projectContextBriefCore(
       : laneStableOptionalProjectionItems(eligibleOptionalItems);
   const render = (selected: readonly ProjectionItem[]) =>
     renderProjection(logical, selected, protectedMemoryUri, compactMemoryUris, resumeFocusUri);
-  const fits = (item: ProjectionItem) =>
-    measureContextBriefResponse(render([...requiredItems, item]), responseFormat).totalBytes <= maximumBytes;
-  const optionalItems =
-    graphRecoveryItem === undefined
-      ? contextBriefMemoryReadFirst(logical, orderedOptionalItems, fits)
-      : orderedOptionalItems;
+  const fits = (selected: readonly ProjectionItem[]) =>
+    measureContextBriefResponse(render([...requiredItems, ...selected]), responseFormat).totalBytes <= maximumBytes;
+  const optionalItems = contextBriefMemoryReadFirst(logical, requiredItems, orderedOptionalItems, fits);
   const selectItems = (count: number): readonly ProjectionItem[] => [
     ...requiredItems,
     ...optionalItems.slice(0, count),

@@ -32,8 +32,15 @@ describe('Context Brief lexical hits beside code-linked memory', () => {
   it('keeps the read-memory follow-up when graph cards and a source excerpt compete for the budget', () => {
     const projected = projectContextBrief(withGraphCards(codeLinkedLogical()), 1500, 'dual');
     expect(projected.structuredContent.graph.continuation?.state).toBe('rerun-required');
+    expect(projected.structuredContent.graph.cards).not.toHaveLength(0);
     expect(projected.structuredContent.graph.sources).toHaveLength(1);
     expect(projected.structuredContent.recommendedFollowUps).toMatchObject([{operation: 'read-memory', uri}]);
+  });
+
+  it.each(['brief', 'explain'] as const)('keeps the linked memory and a card when the read does not fit a %s', mode => {
+    const projected = projectContextBrief({...withGraphCards(codeLinkedLogical()), mode}, 1100, 'dual');
+    expect(projected.structuredContent.activeHandoffs).toMatchObject([{uri}]);
+    expect(projected.structuredContent.graph.cards).not.toHaveLength(0);
   });
 });
 
