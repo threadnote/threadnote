@@ -117,9 +117,8 @@ and harmful-action gates pass. It reports total product effects against files-on
 effect of `threadnote-compact` against `threadnote-graph`; the latter uses a separately preregistered reduction threshold
 and incremental lifecycle setup cost. Missing usage or an incomplete matrix is inconclusive, never a win.
 For each arm, the report also shows the verified completion rate with a 95% interval, tokens and list-price cost per
-verified completion, and standing cost per turn. These values have no threshold. Cost needs Codex 0.145.0 or later,
-because older versions do not report cache writes and every trial is then unpriced. See
-[the matched evaluation value report](../../../../docs/value-pilot-reporting.md#matched-evaluation-value-report).
+verified completion, and standing cost per turn. These values have no threshold. Cost needs Codex 0.145.0 or later.
+See [the matched evaluation value report](../../../../docs/value-pilot-reporting.md#matched-evaluation-value-report).
 Provider usage covers the complete agent task window, including any adapter-internal retries or recovery calls, while
 the blinded judge's own tokens are evaluation overhead and remain outside the product-arm numerator. A pinned adapter
 must keep agent execution isolated from `judgeTask` gold evidence; adapter review is part of study admission.

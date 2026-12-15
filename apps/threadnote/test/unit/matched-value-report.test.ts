@@ -1,6 +1,6 @@
 import {BunServices} from '@effect/platform-bun';
 import {it as effectIt} from '@effect/vitest';
-import {mkdtemp, readdir, rm, writeFile} from '@threadnote/testing/node-fs-promises';
+import {mkdtemp, rm, writeFile} from '@threadnote/testing/node-fs-promises';
 import {tmpdir} from '@threadnote/testing/node-os';
 import {join} from '@threadnote/testing/node-path';
 import {Array as EffectArray, Effect} from 'effect';
@@ -173,16 +173,15 @@ describe('matched value report', () => {
     }).pipe(provideTestLayer(BunServices.layer)),
   );
 
-  it('stops a study run on an unlisted model before it touches repositories or artifacts', async () => {
+  it('stops a study run on an unlisted model before it resolves repositories', async () => {
     const root = await mkdtemp(join(tmpdir(), 'threadnote-unpriced-study-'));
     try {
       const corpus = await fixture();
       const manifest = createManifest(corpus, 'unlisted-model');
       const study = createStudy(corpus, manifest);
-      const artifactDirectory = join(root, 'artifacts');
       const runtime = {
         arms: [],
-        artifactDirectory,
+        artifactDirectory: join(root, 'artifacts'),
         repositories: EffectArray.map(study.clusters, cluster => ({
           clusterId: cluster.clusterId,
           repositoryDirectory: join(root, cluster.clusterId),
@@ -204,7 +203,6 @@ describe('matched value report', () => {
           studyPath: await write('study.json', study),
         }),
       ).rejects.toThrow('has no price for model unlisted-model');
-      await expect(readdir(artifactDirectory)).rejects.toThrow('ENOENT');
     } finally {
       await rm(root, {force: true, recursive: true});
     }

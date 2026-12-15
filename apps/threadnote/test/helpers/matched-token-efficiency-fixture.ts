@@ -25,7 +25,7 @@ import {
   createMatchedTokenEfficiencyTaskContextV1,
   type MatchedTokenEfficiencyStudyV1,
 } from '@threadnote/threadnote/evaluation/matched-token-efficiency';
-import {newestPriceTable} from '@threadnote/threadnote/evaluation/price-tables';
+import type {PriceTable} from '@threadnote/threadnote/evaluation/price-tables';
 import {createMatchedEvaluationVerificationReceiptV1} from '@threadnote/threadnote/evaluation/matched-verification';
 
 const standingLine = (
@@ -40,9 +40,28 @@ const standingLine = (
   unit,
 });
 
+/** A fixed table, so a later published price cannot change the expected report. */
+const priceTable: PriceTable = {
+  cacheWriteLifetime: '30m',
+  id: 'openai-standard',
+  models: {
+    'gpt-6.2-sol': {
+      cacheRead: 100_000,
+      cacheWrite: 2_500_000,
+      input: 2_000_000,
+      maximumInputTokensPerCall: 272_000,
+      output: 10_000_000,
+    },
+  },
+  provider: 'openai',
+  retrievedOn: '2026-12-15',
+  source: 'https://developers.openai.com/api/docs/pricing',
+  version: 1,
+};
+
 /** The four required lines add up to 12,001; the others must not count. */
 export const valueInputs = {
-  priceTable: newestPriceTable('openai'),
+  priceTable,
   standingCost: [
     standingLine('claude/upfront-tools', 9_000, 'bytes'),
     standingLine('codex/toolset-schema', 10_000, 'bytes'),
