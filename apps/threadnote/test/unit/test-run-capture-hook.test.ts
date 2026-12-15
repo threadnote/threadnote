@@ -230,32 +230,40 @@ effectIt.layer(layer)(it => {
       const {fs, path, home, repo} = yield* workspace;
       const other = path.join(path.dirname(repo), 'other');
       yield* fs.makeDirectory(path.join(other, '.git'), {recursive: true});
+      const link = path.join(path.dirname(repo), 'link');
+      yield* fs.symlink(other, link);
       const command = `cd ${other} && bunx vitest run test/b.test.ts`;
       const claudeSuccess = yield* fixture('claude-post-tool-use-bash.json', repo);
       const claudeFailure = yield* fixture('claude-post-tool-use-failure-bash.json', repo);
       const cursor = yield* cursorFixture('cursor-post-tool-use-shell-no-cwd.json', repo);
       const terminalUi = yield* fixture('grok-tui-post-tool-use-documented.json', repo);
-      for (const payload of [
-        {...claudeSuccess, tool_input: {command}},
-        {...claudeFailure, tool_input: {command}},
-        {...cursor, tool_input: {command, cwd: ''}},
-        {...terminalUi, toolInput: {command}, toolResponse: {exitCode: 4}},
-      ]) {
+      const claudeSession = String(claudeSuccess.session_id);
+      const cursorSession = String(cursor.conversation_id);
+      const terminalUiSession = String(terminalUi.sessionId);
+      // The Claude session started in the reported worktree, so it has no boundary in the other one.
+      yield* markTestRunSessionBoundary(home, {cwd: repo, sessionId: claudeSession});
+      const linked = `cd ${link} && bunx vitest run test/link.test.ts`;
+      const cases = [
+        [{...claudeSuccess, tool_input: {command}}, claudeSession, 'unknown', 0, 'test/b.test.ts'],
+        [{...claudeFailure, tool_input: {command}}, claudeSession, 'unknown', 1, 'test/b.test.ts'],
+        [{...claudeSuccess, tool_input: {command: linked}}, claudeSession, 'unknown', 0, 'test/link.test.ts'],
+        [{...cursor, tool_input: {command, cwd: ''}}, cursorSession, 'matched', 0, 'test/b.test.ts'],
+        [
+          {...terminalUi, toolInput: {command}, toolResponse: {exitCode: 4}},
+          terminalUiSession,
+          'matched',
+          4,
+          'test/b.test.ts',
+        ],
+      ] as const;
+      for (const [payload, sessionId, session, exitStatus, target] of cases) {
         expect(yield* captureTestRunFromPayload(home, payload)).toBe(true);
+        const newest = (yield* listTestRuns(home, other, sessionId)).at(-1);
+        expect(newest).toMatchObject({session, record: {exitStatus, targets: [target]}});
+        expect(yield* listTestRuns(home, repo, sessionId)).toEqual([]);
         yield* TestClock.adjust(1);
       }
-      const sessions = [cursor.conversation_id, terminalUi.sessionId];
-      const statuses = new Set<unknown>();
-      for (const session of sessions) {
-        expect(yield* listTestRuns(home, repo, String(session))).toEqual([]);
-        for (const {record} of yield* listTestRuns(home, other, String(session))) {
-          expect(record.targets).toEqual(['test/b.test.ts']);
-          statuses.add(`${record.observedAt}:${record.exitStatus}`);
-        }
-      }
-      expect(statuses.size).toBe(4);
-      const claudeRuns = yield* listTestRuns(home, other);
-      expect(EffectArray.map(claudeRuns, capture => capture.record.exitStatus)).toEqual([0, 1]);
+      expect(yield* listTestRuns(home, other)).toHaveLength(3);
     }),
   );
 

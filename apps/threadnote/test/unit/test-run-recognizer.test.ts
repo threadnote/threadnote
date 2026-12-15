@@ -88,7 +88,6 @@ describe('test-run recognizer', () => {
     'cd apps/threadnote && bunx vitest run',
     "cd 'TOKEN=abc123' ; vitest run",
     "cd 'https://user:pw@example.com' && vitest run",
-    'cd x && vitest run a.test.ts',
     'pushd /repo && jest',
     'export CI=1 && cd /repo && vitest run',
     'cd /repo; vitest run',
@@ -97,23 +96,31 @@ describe('test-run recognizer', () => {
     'cd /repo | vitest run',
     'cd /repo && vitest run | tail',
     'cd /repo && vitest run; echo done',
+    'cd /repo && vitest run\n',
     'cd /repo && export CI=1 && vitest run',
     'cd /repo && cd /repo/a && vitest run',
-    'cd /repo && cd /repo/a',
     'cd $(pwd) && vitest run',
-    'cd "$ROOT" && vitest run',
     'cd /repo/$NAME && vitest run',
+    'cd "/repo/$NAME" && vitest run',
+    'cd "/repo/`pwd`" && vitest run',
+    'cd "/repo/a\\b" && vitest run',
+    'cd "/repo/!!" && vitest run',
+    "cd '/repo/a\nb' && vitest run",
     'cd ~/repo && vitest run',
-    'cd ./repo && vitest run',
     'cd /repo/../other && vitest run',
-    'cd /repo/.. && vitest run',
+    "cd '/repo/..' && vitest run",
     'cd /rep* && vitest run',
-    'cd /rep? && vitest run',
-    'cd /rep[o] && vitest run',
     'cd /{repo,other} && vitest run',
-    'cd -P /repo && vitest run',
     'cd /repo /other && vitest run',
-    'cd && vitest run',
+    // Shells read these differently from a word splitter, so the runner may start in another directory.
+    'cd /repo >/tmp/x\\&& vitest run',
+    'cd /repo<1-2>x && vitest run',
+    'cd >&1/repo && vitest run',
+    'cd /repo &>/dev/null && vitest run',
+    'cd /repo#x && vitest run',
+    'cd /repo^x && vitest run',
+    'cd /repo/my\\ app && vitest run',
+    "cd '/repo'/a && vitest run",
   ])('refuses a directory change: %s', command => {
     // The hook recognizes the whole command when there is no accepted leading directory.
     const leading = splitLeadingDirectory(command);
@@ -122,7 +129,9 @@ describe('test-run recognizer', () => {
 
   it.each([
     ['cd /repo && vitest run', '/repo', run('vitest')],
-    ["cd '/repo/my ..app' && CI=1 npx pytest", '/repo/my ..app', undefined],
+    [' cd\t/repo/&& vitest run', '/repo/', run('vitest')],
+    ["cd '/repo/$a [1]*' && npx pytest /repo/tests/a.py", '/repo/$a [1]*', run('pytest', ['tests/a.py'])],
+    ['cd "/repo/it\'s {a}" && pytest /repo/tests/a.py', "/repo/it's {a}", run('pytest', ['tests/a.py'])],
     ['cd "/repo/py" && CI=1 uv run pytest tests/a.py 2>&1', '/repo/py', run('pytest', ['py/tests/a.py'])],
   ])('splits one leading absolute directory: %s', (command, directory, expected) => {
     const leading = splitLeadingDirectory(command);
@@ -239,6 +248,7 @@ describe('test-run recognizer', () => {
   it.each([
     'go test -count=1 github.com/acme/tool/...',
     'echo hi && bunx vitest run',
+    'export A=1 >/tmp/x\\;vitest run',
     'npm ci; npm test',
     'ls -la',
     'git status',

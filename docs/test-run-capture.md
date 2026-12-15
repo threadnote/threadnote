@@ -157,13 +157,19 @@ directory after a successful command but before a failed one. These rules apply:
 
 - The `cd` is the first segment and has one argument. `&&` joins it to the runner call. With `;` or a newline, the
   runner would start in another directory after a failed `cd`.
-- The command has no other segment. An `export`, a second `cd` or a trailing `; echo` produces no record.
-- The path is literal and absolute. A relative path, `~`, a variable, a `..` component, or a glob or brace character
+- The command has no other segment. An `export`, a second `cd`, a trailing `; echo`, or a trailing newline or `;`
   produces no record.
+- The path is literal and absolute, and it has no `..` component. An unquoted path has only letters, digits and
+  `._-+/,@%:`. Put a path with other characters, such as a space, fully in single or double quotes. A double-quoted
+  path must not contain `$`, a backtick, a backslash or `!`. A backslash-escaped space produces no record.
+- The `cd` segment has no redirection.
 - A path that does not exist or is not a directory produces no record.
 
 If the `cd` fails but the directory exists, the hook stores the nonzero exit status. Such a record can never show a
 pass. All other commands with a `cd` or `pushd` segment produce no record.
+
+A Claude session has a boundary marker only in the worktree where it started. If a `cd` credits a Claude run to another
+worktree, the record goes to the `unknown` partition. `threadnote context prefinish` then shows `unknown` for that run.
 
 An unknown wrapper option produces no record, because it can change the directory. Examples are `env --chdir`, `env -C`,
 `uv run --directory` and `npm exec --workspace`.
