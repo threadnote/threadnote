@@ -487,6 +487,19 @@ effectIt.effect(
         authoringRef: approvedRepin.authoringRef,
         bindings: {readback: {branch: 'main', baseBranch: 'main'}},
       });
+      expect((yield* viewAuthoring).view).toMatchObject({next: {action: 'implement', phaseId: 'readback'}});
+      // The unchanged pin does not block a plan edit, also after implementation changed the spec source.
+      const source = f.path.join(f.repo, 'source.ts');
+      const originalSource = yield* f.fs.readFileString(source);
+      yield* f.fs.writeFileString(source, `${originalSource}// implementation edit\n`);
+      yield* (yield* CodeGraphIndexer).index({cwd: f.repo, threadnoteHome: f.home});
+      yield* f.fs.writeFileString(planFile, JSON.stringify({...planBusiness, title: 'Implement the edited readback'}));
+      const {authoringRef, specRef} = (yield* viewAuthoring).authoring;
+      const edited = yield* f.author({...plan, authoringRef, specRef});
+      expect(edited).toMatchObject({status: 'draft', replayed: false});
+      expect(
+        (yield* f.author({command: 'read', authoringRef: edited.authoringRef, detail: 'document'})).document,
+      ).toMatchObject({title: 'Implement the edited readback', spec: object(read.document).spec});
       yield* f.fs.writeFileString(specFile, JSON.stringify({...specBusiness, title: 'Third readback specification'}));
       const thirdSpec = yield* approve(
         (yield* f.author({
@@ -502,8 +515,11 @@ effectIt.effect(
       expect(yield* refusal({...admittedSave, specRef: thirdSpec.authoringRef})).toMatchObject({
         code: 'cycle-conflict',
       });
+      expect(yield* refusal({...admittedSave, specRef: secondSpec.authoringRef})).toMatchObject({
+        code: 'stale-spec-ref',
+      });
       expect(yield* f.fs.readFileString(statePath)).toBe(beforeRefusal);
-      expect((yield* viewAuthoring).view).toMatchObject({next: {action: 'implement', phaseId: 'readback'}});
+      expect((yield* viewAuthoring).view).toEqual(admitted.view);
       // The other refusals of an admitted run must not send the caller to the refused re-pin.
       yield* f.fs.writeFileString(planFile, JSON.stringify({...planBusiness, title: 'Implement the third readback'}));
       const refusals = [yield* refusal(admittedSave), yield* refusal({...planStart, specRef: thirdSpec.authoringRef})];
@@ -797,6 +813,11 @@ effectIt.effect('names every drifted file and the bound branch when admission ru
     expect(otherBranch.message).not.toContain('part-5.ts');
     expect(otherBranch.message).toContain('and 2 more');
     expect(otherBranch.message).toContain('git switch -c feature/readback main');
+    const unsafeBranch = yield* admit('feature/x; $(touch pwned)');
+    expect(unsafeBranch.code).toBe('source-drift');
+    expect(unsafeBranch.message).toContain('wrong branch');
+    expect(unsafeBranch.message).not.toContain('git switch');
+    expect(unsafeBranch.message).not.toContain('touch pwned');
     const boundBranch = yield* admit('main');
     expect(boundBranch.code).toBe('source-drift');
     expect(boundBranch.message).not.toContain('branch');

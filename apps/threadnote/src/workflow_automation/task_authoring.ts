@@ -72,6 +72,8 @@ const metadata = NativeAuthoringMetadataKeys;
 const specContent = Schema.Struct(Struct.omit(NativeAuthoringSpecDocumentSchema.fields, [...metadata, 'kind']));
 const evidenceRefsSchema = NativeAuthoringSpecDocumentSchema.fields.context.fields.evidenceRefs;
 const maximumEvidenceRefs = 16;
+/** Bindings are caller text: a hint prints only names that are safe to copy into a shell. */
+const hintableBranch = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,255}$/u;
 const digest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u));
 const id = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u));
 const refSchema = Schema.Struct({
@@ -530,6 +532,17 @@ export const runNativeTaskAuthoring = (config: RuntimeConfig, input: unknown) =>
             'The specification changed; review and approve its exact current content first.',
           );
         const packet = yield* call('export-plan', {uri: artifact.uri});
+        const requirements = object(packet.document).requirements;
+        if (request.command === 'save' && stored.state.cycle) {
+          // A re-pinned plan needs a reconcile with user authority, which no public task action accepts.
+          if (
+            existing?.document.kind !== 'plan' ||
+            stableJson(existing.document.spec ?? null) !== stableJson(packet.spec)
+          )
+            return yield* fail('cycle-conflict', admittedSpecMessage);
+          // The pin does not move, so implementation edits to the spec source do not block this save.
+          return {spec: packet.spec, requirements};
+        }
         const approvedSpec = decodeNativeAuthoringDocument(packet.document);
         if (!approvedSpec.source)
           return yield* fail(
@@ -550,7 +563,7 @@ export const runNativeTaskAuthoring = (config: RuntimeConfig, input: unknown) =>
             'source-drift',
             `${approvedDrift} changed in the approved spec source; explicitly update and approve its exact current content before transfer.`,
           );
-        return {spec: packet.spec, requirements: object(packet.document).requirements};
+        return {spec: packet.spec, requirements};
       });
     const pendingOriginal = () =>
       Effect.gen(function* () {
@@ -873,6 +886,11 @@ export const runNativeTaskAuthoring = (config: RuntimeConfig, input: unknown) =>
             const binding = firstPhase && request.bindings[firstPhase.id];
             if (!binding || !A.contains(['source-drift', 'source-path-unavailable'], error.code)) return yield* error;
             if ((yield* gitValue(['branch', '--show-current'], checkout)) === binding.branch) return yield* error;
+            if (!A.every([binding.branch, binding.baseBranch], name => hintableBranch.test(name)))
+              return yield* fail(
+                error.code,
+                `${error.message} The drift can come from the wrong branch: switch to the branch that the phase binds, then retry.`,
+              );
             const create =
               binding.baseBranch === binding.branch
                 ? ''
@@ -955,9 +973,6 @@ export const runNativeTaskAuthoring = (config: RuntimeConfig, input: unknown) =>
         return {...result(draft), status: 'needs-planning', issues: approved.readinessBlockers};
       }
     } else {
-      // A re-pinned plan needs a reconcile with user authority, which no public task action accepts.
-      if (request.command === 'save' && documentKind === 'plan' && request.specRef && stored?.state.cycle)
-        return yield* fail('cycle-conflict', admittedSpecMessage);
       if (
         request.command === 'start' &&
         documentKind === 'plan' &&
