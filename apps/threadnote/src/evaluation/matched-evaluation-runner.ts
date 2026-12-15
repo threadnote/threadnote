@@ -42,6 +42,7 @@ export interface MatchedEvaluationProviderTokensV1 {
 }
 
 export interface MatchedEvaluationTokenAccountingV1 {
+  /** A subset of raw and uncached input tokens; null when the provider did not report it. */
   readonly cacheWriteTokens: number | null;
   readonly cachedInputTokens: number;
   readonly newTokens: number | null;
@@ -1028,13 +1029,13 @@ function parseAttributionTokens(value: unknown, label: string): MatchedEvaluatio
     uncachedInputTokens: nonNegativeInteger(tokens.uncachedInputTokens, `${label} uncached input tokens`),
   };
   if (
-    parsed.cachedInputTokens > parsed.rawInputTokens ||
+    parsed.cachedInputTokens + (parsed.cacheWriteTokens ?? 0) > parsed.rawInputTokens ||
     parsed.reasoningOutputTokens > parsed.outputTokens ||
     parsed.uncachedInputTokens !== parsed.rawInputTokens - parsed.cachedInputTokens ||
     parsed.totalTokens !== parsed.rawInputTokens + parsed.outputTokens ||
     (parsed.cacheWriteTokens === null && (parsed.newTokens !== null || parsed.processedTokens !== null)) ||
     (parsed.cacheWriteTokens !== null &&
-      (parsed.newTokens !== parsed.uncachedInputTokens + parsed.cacheWriteTokens + parsed.outputTokens ||
+      (parsed.newTokens !== parsed.uncachedInputTokens + parsed.outputTokens ||
         parsed.processedTokens !== parsed.newTokens + parsed.cachedInputTokens))
   ) {
     invalid(`${label} components are inconsistent`);
@@ -1084,7 +1085,7 @@ function sumTokenAccounting(values: readonly MatchedEvaluationTokenAccountingV1[
   const cachedInputTokens = sum('cachedInputTokens');
   const outputTokens = sum('outputTokens');
   const uncachedInputTokens = rawInputTokens - cachedInputTokens;
-  const newTokens = cacheWriteTokens === null ? null : uncachedInputTokens + cacheWriteTokens + outputTokens;
+  const newTokens = cacheWriteTokens === null ? null : uncachedInputTokens + outputTokens;
   return {
     cacheWriteTokens,
     cachedInputTokens,

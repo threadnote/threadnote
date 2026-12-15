@@ -505,6 +505,26 @@ describe('matched Threadnote, reference, and files evaluation', () => {
       ).toThrow(label);
     }
 
+    const oversizedCacheWrite = tokenAccounting({
+      cacheWriteTokens: 14,
+      cachedInputTokens: 8,
+      outputTokens: 9,
+      rawInputTokens: 21,
+      reasoningOutputTokens: 3,
+    });
+    expect(() =>
+      parseMatchedEvaluationObservationV1({
+        ...observationWithAttribution,
+        metrics: {
+          ...observationWithAttribution.metrics,
+          usage: {
+            ...observationWithAttribution.metrics.usage,
+            attribution: {...attributed, tokens: oversizedCacheWrite},
+          },
+        },
+      }),
+    ).toThrow('attribution tokens components are inconsistent');
+
     for (const [label, providerTokens] of [
       [
         'raw input tokens',
@@ -744,8 +764,7 @@ function tokenAccounting(input: {
 }) {
   const uncachedInputTokens = input.rawInputTokens - input.cachedInputTokens;
   const totalTokens = input.rawInputTokens + input.outputTokens;
-  const newTokens =
-    input.cacheWriteTokens === null ? null : uncachedInputTokens + input.cacheWriteTokens + input.outputTokens;
+  const newTokens = input.cacheWriteTokens === null ? null : uncachedInputTokens + input.outputTokens;
   return {
     cacheWriteTokens: input.cacheWriteTokens,
     cachedInputTokens: input.cachedInputTokens,
