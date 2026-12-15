@@ -289,8 +289,8 @@ const PACKAGE_OPTIONS: WrapperOptions = {
     '--prefer-offline',
   ],
 };
-const PYTHON_RUN_OPTIONS: WrapperOptions = {
-  valued: ['--with', '--extra', '--group', '--package', '-p', '--python'],
+const PROJECT_RUN_OPTIONS: WrapperOptions = {
+  valued: ['--with', '--extra', '--group', '--package', '-p'],
   booleans: [
     '-m',
     '--module',
@@ -337,7 +337,7 @@ function stripWrapper(words: readonly Word[]): readonly Word[] {
     case 'uv':
     case 'poetry':
     case 'pipenv':
-      return words[1]?.value === 'run' ? skipOptions(words.slice(2), PYTHON_RUN_OPTIONS) : words;
+      return words[1]?.value === 'run' ? skipOptions(words.slice(2), PROJECT_RUN_OPTIONS) : words;
     case 'python':
     case 'python3':
       return words[1]?.value === '-m' && words[2]?.value === 'pytest' ? words.slice(2) : words;
