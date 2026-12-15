@@ -70,6 +70,7 @@ describe('code graph inventory cache rehydration', () => {
     expect(firstByPath.get('package.json')?.content).toBe(
       JSON.stringify({
         dependencies: {'@fixture/library': 'workspace:*'},
+        exports: {'.': './src/entry.ts'},
         main: './src/entry.ts',
         name: '@fixture/root',
       }),

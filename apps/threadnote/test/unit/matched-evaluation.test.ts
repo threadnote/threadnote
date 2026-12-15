@@ -25,6 +25,7 @@ import {
 } from '@threadnote/threadnote/evaluation/matched-evaluation-runner';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
+import {attributionFor, providerTokensFor, tokenAccounting} from '../helpers/matched-token-accounting.js';
 
 const unknownFields = [Schema.Record(Schema.String, Schema.Unknown)];
 const matchedProvenanceContextSchema = Schema.StructWithRest(
@@ -505,6 +506,40 @@ describe('matched Threadnote, reference, and files evaluation', () => {
       ).toThrow(label);
     }
 
+    const oversizedCacheWrite = tokenAccounting({
+      cacheWriteTokens: 14,
+      cachedInputTokens: 8,
+      outputTokens: 9,
+      rawInputTokens: 21,
+      reasoningOutputTokens: 3,
+    });
+    expect(() =>
+      parseMatchedEvaluationObservationV1({
+        ...observationWithAttribution,
+        metrics: {
+          ...observationWithAttribution.metrics,
+          usage: {
+            ...observationWithAttribution.metrics.usage,
+            attribution: {...attributed, tokens: oversizedCacheWrite},
+          },
+        },
+      }),
+    ).toThrow('attribution tokens components are inconsistent');
+
+    const knownCacheWrites = attribution();
+    expect(() =>
+      parseMatchedEvaluationObservationV1({
+        ...observationWithAttribution,
+        metrics: {
+          ...observationWithAttribution.metrics,
+          usage: {
+            ...observationWithAttribution.metrics.usage,
+            attribution: {...knownCacheWrites, tokens: {...knownCacheWrites.tokens, cacheWriteTokens: 1}},
+          },
+        },
+      }),
+    ).toThrow('differ from model call deltas: cache write tokens');
+
     for (const [label, providerTokens] of [
       [
         'raw input tokens',
@@ -679,35 +714,18 @@ function metrics(): MatchedEvaluationMetricsV1 {
 }
 
 function attribution() {
-  const tokens = {
-    cacheWriteTokens: 0,
-    cachedInputTokens: 0,
-    newTokens: 2,
-    outputTokens: 1,
-    processedTokens: 2,
-    rawInputTokens: 1,
-    reasoningOutputTokens: 0,
-    totalTokens: 2,
-    uncachedInputTokens: 1,
-  } as const;
-  return {
-    completedItemBytes: {agentMessage: 0, commandExecution: 0, fileChange: 0, mcpToolCall: 0, other: 0, reasoning: 0},
-    firstSufficientEvidenceMilliseconds: null,
-    graphRequests: [],
-    lastTwoModelCallTokens: tokens,
-    modelCallCount: 1,
-    modelCalls: [tokens],
-    modelVisibleBytes: {completedItemBytes: 0, promptBytes: 7, totalBytes: 7},
-    repeatedToolCalls: {
-      commandExecution: 0,
-      contextBrief: 0,
-      fileChange: 0,
-      inspectCodeGraph: 0,
-      readContext: 0,
-      recallContext: 0,
-    },
-    tokens,
-  } as const;
+  return attributionFor(
+    [
+      tokenAccounting({
+        cacheWriteTokens: 0,
+        cachedInputTokens: 0,
+        outputTokens: 1,
+        rawInputTokens: 1,
+        reasoningOutputTokens: 0,
+      }),
+    ],
+    7,
+  );
 }
 
 function mixedCachedAttribution() {
@@ -725,46 +743,5 @@ function mixedCachedAttribution() {
     rawInputTokens: 11,
     reasoningOutputTokens: 2,
   });
-  const tokens = tokenAccounting({
-    cacheWriteTokens: null,
-    cachedInputTokens: 8,
-    outputTokens: 9,
-    rawInputTokens: 21,
-    reasoningOutputTokens: 3,
-  });
-  return {...attribution(), lastTwoModelCallTokens: tokens, modelCallCount: 2, modelCalls: [first, second], tokens};
-}
-
-function tokenAccounting(input: {
-  readonly cacheWriteTokens: number | null;
-  readonly cachedInputTokens: number;
-  readonly outputTokens: number;
-  readonly rawInputTokens: number;
-  readonly reasoningOutputTokens: number;
-}) {
-  const uncachedInputTokens = input.rawInputTokens - input.cachedInputTokens;
-  const totalTokens = input.rawInputTokens + input.outputTokens;
-  const newTokens =
-    input.cacheWriteTokens === null ? null : uncachedInputTokens + input.cacheWriteTokens + input.outputTokens;
-  return {
-    cacheWriteTokens: input.cacheWriteTokens,
-    cachedInputTokens: input.cachedInputTokens,
-    newTokens,
-    outputTokens: input.outputTokens,
-    processedTokens: newTokens === null ? null : newTokens + input.cachedInputTokens,
-    rawInputTokens: input.rawInputTokens,
-    reasoningOutputTokens: input.reasoningOutputTokens,
-    totalTokens,
-    uncachedInputTokens,
-  };
-}
-
-function providerTokensFor(tokens: ReturnType<typeof tokenAccounting>) {
-  return {
-    cachedInputTokens: tokens.cachedInputTokens,
-    inputTokens: tokens.rawInputTokens,
-    outputTokens: tokens.outputTokens,
-    reasoningOutputTokens: tokens.reasoningOutputTokens,
-    totalTokens: tokens.totalTokens,
-  };
+  return attributionFor([first, second], 7);
 }

@@ -28,7 +28,65 @@ describe('Context Brief lexical hits beside code-linked memory', () => {
     expect(projected.structuredContent.graph.lexical?.length ?? 0).toBeGreaterThan(0);
     expect(projected.structuredContent.recommendedFollowUps).toMatchObject([{operation: 'read-memory', uri}]);
   });
+
+  it('keeps the read-memory follow-up when graph cards and a source excerpt compete for the budget', () => {
+    const projected = projectContextBrief(withGraphCards(codeLinkedLogical()), 1500, 'dual');
+    expect(projected.structuredContent.graph.continuation?.state).toBe('rerun-required');
+    expect(projected.structuredContent.graph.cards).not.toHaveLength(0);
+    expect(projected.structuredContent.graph.sources).toHaveLength(1);
+    expect(projected.structuredContent.recommendedFollowUps).toMatchObject([{operation: 'read-memory', uri}]);
+  });
+
+  it('keeps the linked memory of a locate without graph cards', () => {
+    const projected = projectContextBrief(codeLinkedLogical(), 1000, 'dual');
+    expect(projected.structuredContent.activeHandoffs).toMatchObject([{uri}]);
+  });
+
+  it.each(['brief', 'explain'] as const)('keeps the linked memory and a card when the read does not fit a %s', mode => {
+    const projected = projectContextBrief({...withGraphCards(codeLinkedLogical()), mode}, 1100, 'dual');
+    expect(projected.structuredContent.activeHandoffs).toMatchObject([{uri}]);
+    expect(projected.structuredContent.graph.cards).not.toHaveLength(0);
+  });
 });
+
+function withGraphCards(logical: ReturnType<typeof codeLinkedLogical>) {
+  const refs = EffectArray.makeBy(8, index => `cgs_${Effect.pipe(`${index}`, EffectString.repeat(32))}`);
+  return {
+    ...logical,
+    graph: {
+      ...logical.graph,
+      cards: EffectArray.map(refs, (ref, rank) => ({
+        id: `card-${rank}`,
+        rank,
+        ref,
+        repositoryKey: 'synthetic',
+        symbol: {
+          kind: 'function',
+          language: 'typescript',
+          line: 1,
+          name: `recover${rank}`,
+          path: `src/recovery-${rank}.ts`,
+          qualifiedName: `recover${rank}`,
+        },
+      })),
+      sourceExcerpts: [
+        {
+          content: Effect.pipe('export const recover = () => undefined;\n', EffectString.repeat(8)),
+          coveredGraphRefs: [refs[0]],
+          endLine: 8,
+          evidenceKind: 'graph-snapshot' as const,
+          freshness: 'fresh' as const,
+          id: 'source-0',
+          path: 'src/recovery-0.ts',
+          repositoryKey: 'synthetic',
+          snapshotIdentity: 'current-clean' as const,
+          startLine: 1,
+          truncated: false,
+        },
+      ],
+    },
+  };
+}
 
 function codeLinkedLogical() {
   const citation = formatMemoryCodeCitation(
