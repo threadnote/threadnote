@@ -5,10 +5,12 @@
  *
  * Recognition fails closed:
  * - Segments may be joined only by `&&`, `;` or a newline. Exactly one segment may run a test runner and it must be the
- *   last one, so the shell exit status belongs to it. Earlier segments may only be `export NAME=VALUE`; a directory
- *   change is refused because the host reports the directory after a successful command but before a failed one.
- *   Pipes, `||`, background jobs, subshells, command substitution, heredocs and unresolved variables yield no
- *   recognition.
+ *   last one, so the shell exit status belongs to it. Earlier segments may only be `export NAME=VALUE`. Pipes,
+ *   `||`, background jobs, subshells, command substitution, heredocs and unresolved variables yield no recognition.
+ * - A directory change is refused, because the host reports the directory after a successful command but before a failed
+ *   one. The exception is exactly `cd <literal absolute path> && <one runner call>`: `splitLeadingDirectory` returns
+ *   that path, and the caller must use it instead of the reported directory.
+ * - An unknown wrapper option yields no recognition, because it may change the directory (`env --chdir=/other`).
  * - A name or selection filter yields no recognition, because a record cannot say that only part of a target ran.
  * - Flags match by normalized name, so `--name=value`, kebab-case aliases and Go's `--name` and `-test.name` spellings
  *   are filters too. Outside Go, a single-dash group such as `-vk` is read letter by letter, getopt-style.
@@ -61,6 +63,30 @@ const MAXIMUM_COMMAND_LENGTH = 16_384;
 const PATH_TARGET = /^[A-Za-z0-9._\-+/*?[\]{},]+$/;
 const PYTEST_NODE = /^(?:::[A-Za-z0-9_\-.[\]]+)+$/;
 const BAZEL_LABEL = /^(?:\/\/)?[A-Za-z0-9._\-+/]*(?::[A-Za-z0-9._\-+/*]+)?$/;
+
+/**
+ * `cd`, one absolute path word and `&&`, matched as raw text because the tokenizer drops quoting, escapes and
+ * redirections. The word is wholly unquoted without characters that any shell expands, single-quoted or double-quoted.
+ */
+const LEADING_DIRECTORY = /^[ \t]*cd[ \t]+(?:(\/[A-Za-z0-9._\-+/,@%:]*)|'(\/[^'\n]*)'|"(\/[^"$`\\!\n]*)")[ \t]*&&/;
+
+/**
+ * Split exactly `cd <literal absolute path> && <one segment>` into the directory and the remaining command. Any other
+ * form returns `undefined`, and `recognizeTestRun` then refuses its `cd` segment. `..` is refused because the shell
+ * resolves it before symbolic links.
+ */
+export function splitLeadingDirectory(
+  command: string,
+): {readonly directory: string; readonly command: string} | undefined {
+  const match = LEADING_DIRECTORY.exec(command);
+  if (match === null) return undefined;
+  const directory = match[1] ?? match[2] ?? match[3];
+  if (EffectArray.contains(EffectString.split('/')(directory), '..')) return undefined;
+  const rest = sliceText(command, match[0].length);
+  const pieces = tokenize(rest);
+  if (pieces === undefined || EffectArray.some(pieces, piece => piece.kind === 'separator')) return undefined;
+  return {directory, command: rest};
+}
 
 /** Recognize a test run; `cwd` and `worktreeRoot` are absolute, canonical POSIX paths. */
 export function recognizeTestRun(command: string, cwd: string, worktreeRoot: string): RecognizedTestRun | undefined {
@@ -232,6 +258,59 @@ function stripPrefix(segment: readonly Word[]): readonly Word[] {
   return words;
 }
 
+interface WrapperOptions {
+  /** Options whose value follows as a separate word, attached to a single-letter option or after `=`. */
+  readonly valued: readonly string[];
+  /** Options known to take no separate value. */
+  readonly booleans: readonly string[];
+}
+
+/** Only options that keep the working directory and still run the command once belong here. */
+const ENV_OPTIONS: WrapperOptions = {valued: ['-u', '--unset'], booleans: ['-i', '--ignore-environment']};
+const PLAIN_OPTIONS: WrapperOptions = {valued: [], booleans: ['-p']};
+const NICE_OPTIONS: WrapperOptions = {valued: ['-n', '--adjustment'], booleans: []};
+const TIMEOUT_OPTIONS: WrapperOptions = {
+  valued: ['-s', '--signal', '-k', '--kill-after'],
+  booleans: ['--foreground', '-v', '--verbose'],
+};
+const PACKAGE_OPTIONS: WrapperOptions = {
+  valued: ['-p', '--package'],
+  booleans: [
+    '-y',
+    '--yes',
+    '--no',
+    '--no-install',
+    '--bun',
+    '-q',
+    '--quiet',
+    '-s',
+    '--silent',
+    '--offline',
+    '--prefer-offline',
+  ],
+};
+const PROJECT_RUN_OPTIONS: WrapperOptions = {
+  valued: ['--with', '--extra', '--group', '--package', '-p'],
+  booleans: [
+    '-m',
+    '--module',
+    '--frozen',
+    '--locked',
+    '--no-sync',
+    '--offline',
+    '--isolated',
+    '--active',
+    '--all-extras',
+    '--all-groups',
+    '--dev',
+    '--no-dev',
+    '-q',
+    '--quiet',
+    '-v',
+    '--verbose',
+  ],
+};
+
 const RUNNER_BINARIES = new Set(['bazel', 'bazelisk', 'jest', 'py.test', 'pytest', 'vitest']);
 
 function stripWrapper(words: readonly Word[]): readonly Word[] {
@@ -239,41 +318,41 @@ function stripWrapper(words: readonly Word[]): readonly Word[] {
   if (head === undefined) return words;
   switch (head) {
     case 'env':
-      return skipOptions(words.slice(1), ['-u', '--unset']);
+      return skipOptions(words.slice(1), ENV_OPTIONS);
     case 'time':
     case 'command':
     case 'nohup':
     case 'exec':
-      return skipOptions(words.slice(1), []);
+      return skipOptions(words.slice(1), PLAIN_OPTIONS);
     case 'nice':
-      return skipOptions(words.slice(1), ['-n', '--adjustment']);
+      return skipOptions(words.slice(1), NICE_OPTIONS);
     case 'timeout': {
-      const rest = skipOptions(words.slice(1), ['-s', '--signal', '-k', '--kill-after']);
+      const rest = skipOptions(words.slice(1), TIMEOUT_OPTIONS);
       return rest.slice(1);
     }
     case 'npx':
     case 'bunx':
     case 'pnpx':
-      return skipOptions(words.slice(1), ['-p', '--package']);
+      return skipOptions(words.slice(1), PACKAGE_OPTIONS);
     case 'uv':
     case 'poetry':
     case 'pipenv':
-      return words[1]?.value === 'run' ? skipOptions(words.slice(2), []) : words;
+      return words[1]?.value === 'run' ? skipOptions(words.slice(2), PROJECT_RUN_OPTIONS) : words;
     case 'python':
     case 'python3':
       return words[1]?.value === '-m' && words[2]?.value === 'pytest' ? words.slice(2) : words;
     case 'bun':
-      if (words[1]?.value === 'x') return skipOptions(words.slice(2), ['-p', '--package']);
+      if (words[1]?.value === 'x') return skipOptions(words.slice(2), PACKAGE_OPTIONS);
       return words[1]?.value === '--bun' && words[2] !== undefined && RUNNER_BINARIES.has(words[2].value)
         ? words.slice(2)
         : words;
     case 'npm':
       return words[1]?.value === 'exec' || words[1]?.value === 'x'
-        ? skipOptions(words.slice(2), ['-p', '--package'])
+        ? skipOptions(words.slice(2), PACKAGE_OPTIONS)
         : words;
     case 'pnpm':
     case 'yarn':
-      if (words[1]?.value === 'exec' || words[1]?.value === 'dlx') return skipOptions(words.slice(2), []);
+      if (words[1]?.value === 'exec' || words[1]?.value === 'dlx') return skipOptions(words.slice(2), PACKAGE_OPTIONS);
       return words[1] !== undefined && RUNNER_BINARIES.has(words[1].value) ? words.slice(1) : words;
     default: {
       const slash = lastIndexOfText(head, '/');
@@ -285,7 +364,8 @@ function stripWrapper(words: readonly Word[]): readonly Word[] {
   }
 }
 
-function skipOptions(words: readonly Word[], valued: readonly string[]): readonly Word[] {
+/** The words after the wrapper options, or no words when an option is unknown. */
+function skipOptions(words: readonly Word[], options: WrapperOptions): readonly Word[] {
   let index = 0;
   while (index < words.length) {
     const value = words[index].value;
@@ -295,16 +375,15 @@ function skipOptions(words: readonly Word[], valued: readonly string[]): readonl
       continue;
     }
     if (!startsWith(value, '-') || value === '-') break;
-    index += EffectArray.contains(valued, value) ? 2 : 1;
+    const name = startsWith(value, '--') ? EffectString.split('=')(value)[0] : sliceText(value, 0, 2);
+    if (EffectArray.contains(options.valued, name)) index += value === name ? 2 : 1;
+    else if (EffectArray.contains(options.booleans, value)) index += 1;
+    else return [];
   }
   return words.slice(index);
 }
 
-interface FlagGrammar {
-  /** Flags whose value follows as a separate word, attached to a single-letter flag or after `=`. */
-  readonly valued: readonly string[];
-  /** Flags known to take no separate value. */
-  readonly booleans: readonly string[];
+interface FlagGrammar extends WrapperOptions {
   /** Flags that narrow the run by name, tag, shard, change set or failure history; any value form refuses the run. */
   readonly filters: readonly string[];
   /** Flags that change the root, configuration, project or package. */
@@ -776,6 +855,14 @@ function packageScript(
   };
 }
 
+/**
+ * The character after `$` in a plain `$NAME`. Every other form, such as `$'...'`, `${...}` or `$[...]`, has its own
+ * quoting rules, so a word or segment could end elsewhere.
+ */
+const PLAIN_PARAMETER = /^[A-Za-z0-9_]$/;
+/** The complete word after `>&` or `<&`; any other word is a file name. */
+const DUPLICATED_DESCRIPTOR = /^(?:\d+|-)(?=[ \t\n;&|]|$)/;
+
 /** A minimal POSIX shell word splitter that refuses every construct it cannot resolve statically. */
 function tokenize(command: string): readonly Piece[] | undefined {
   const pieces: Piece[] = [];
@@ -831,9 +918,9 @@ function tokenize(command: string): readonly Piece[] | undefined {
       let cursor = index + 1;
       if (command[cursor] === '>' || command[cursor] === '|') cursor += 1;
       if (command[cursor] === '&') {
-        cursor += 1;
-        while (cursor < command.length && /[\d-]/.test(command[cursor])) cursor += 1;
-        index = cursor;
+        const descriptor = DUPLICATED_DESCRIPTOR.exec(sliceText(command, cursor + 1));
+        if (descriptor === null) return undefined;
+        index = cursor + 1 + descriptor[0].length;
         continue;
       }
       const consumed = skipRedirectionTarget(command, cursor);
@@ -875,7 +962,7 @@ function tokenize(command: string): readonly Piece[] | undefined {
         }
         if (inner === '`') return undefined;
         if (inner === '$') {
-          if (command[cursor + 1] === '(') return undefined;
+          if (!PLAIN_PARAMETER.test(command[cursor + 1] ?? '')) return undefined;
           dynamic = true;
         }
         if (inner === '\\' && cursor + 1 < command.length && includesText('"\\$`\n', command[cursor + 1])) {
@@ -892,7 +979,7 @@ function tokenize(command: string): readonly Piece[] | undefined {
       continue;
     }
     if (character === '$') {
-      if (next === '(') return undefined;
+      if (!PLAIN_PARAMETER.test(next ?? '')) return undefined;
       dynamic = true;
     }
     if ((character === '{' || character === '}') && !started && (next === undefined || next === ' ')) return undefined;
@@ -905,13 +992,15 @@ function tokenize(command: string): readonly Piece[] | undefined {
   return pieces;
 }
 
-/** Skip whitespace and one redirection target word; refuse a dynamic or missing target. */
+/** Skip whitespace and one redirection target word; refuse a dynamic, quoted, escaped or missing target. */
 function skipRedirectionTarget(command: string, start: number): number | undefined {
   let cursor = start;
   while (command[cursor] === ' ' || command[cursor] === '\t') cursor += 1;
+  // zsh reads `>!` as an overwrite of the next word.
+  if (command[cursor] === '!') return undefined;
   const begin = cursor;
   while (cursor < command.length && !includesText(' \t\n;&|<>()', command[cursor])) {
-    if (command[cursor] === '$' || command[cursor] === '`' || command[cursor] === '"' || command[cursor] === "'") {
+    if (includesText('$`"\'\\', command[cursor])) {
       return undefined;
     }
     cursor += 1;
