@@ -2,6 +2,7 @@ import {
   nativeWorkflowPolicies,
   nativeWorkflowPolicyOf,
   nativeNext,
+  nativeRefusal,
   resolveNativeWorkflowPolicy,
   withNativeNext,
 } from '@threadnote/workflow-automations/gates';
@@ -42,6 +43,7 @@ import {
 } from '@threadnote/workflow-automations/authoring';
 import {readNativeWorkflowState} from './store.js';
 import {runWorkflowAutomation} from './index.js';
+import {nativeDeliveryName} from './task_action_helpers.js';
 import {inspectNativeSourcePaths, nativeAuthoringSourceOrigins, nativeSourceDrift} from './authoring.js';
 import {readNativeTaskInstalledTarget} from './task_admission.js';
 import {encodeNativeAuthoringTaskRef} from './task.js';
@@ -776,16 +778,24 @@ export const runNativeTaskAuthoring = (config: RuntimeConfig, input: unknown) =>
         const priorBindings = Record.fromEntries(
           A.map(plan.phases, phase => [phase.id, {branch: phase.branch, baseBranch: phase.baseBranch}]),
         );
-        if (
+        const requested = request.delivery ?? 'local';
+        const samePlan =
           plan.source.root.revision === existing.operation.artifact?.revision &&
           plan.source.documentHash === existing.root.documentHash &&
-          plan.delivery === (request.delivery ?? 'local') &&
-          stableJson(priorBindings) === stableJson(request.bindings)
-        )
-          return {status: 'admitted', runId, replayed: true};
-        return yield* fail(
+          stableJson(priorBindings) === stableJson(request.bindings);
+        const kept = nativeDeliveryName(plan.delivery);
+        const next = nativeNext.view({runId, callerCwd: checkout});
+        if (plan.delivery !== requested)
+          return yield* nativeRefusal(
+            'delivery-fixed',
+            `This task was admitted with ${kept} delivery, but the request asks for ${nativeDeliveryName(requested)} delivery. Delivery is fixed at admission; reconcile does not change it.${plan.delivery === 'pr' ? ' An open PR can be delivered with unwatchedReason.' : ''}${samePlan ? '' : ' The plan or its bindings differ too; for those, follow the current reconciliation action.'}`,
+            {next},
+          );
+        if (samePlan) return {status: 'admitted', runId, replayed: true};
+        return yield* nativeRefusal(
           'cycle-conflict',
-          'This task already has a different admitted plan; follow its current reconciliation action.',
+          `This task already has a different admitted plan; follow its current reconciliation action. Reconcile keeps ${kept} delivery.`,
+          {next},
         );
       }
       if (!exactCurrent())
