@@ -539,9 +539,9 @@ effectIt.effect('refuses to share an admitted plan whose pinned bytes were never
   }).pipe(TestClock.withLive, provideNative),
 );
 
-effectIt.effect('selects a configured graph project on task-author start in an ambiguous checkout', () =>
+/** Two package projects in one checkout, so that a run must select its graph project. */
+const writeGraphProjects = (f: Effect.Success<typeof setup>) =>
   Effect.gen(function* () {
-    const f = yield* setup;
     yield* f.fs.makeDirectory(f.path.join(f.repo, 'apps', 'alpha'), {recursive: true});
     yield* f.fs.makeDirectory(f.path.join(f.repo, 'apps', 'beta'), {recursive: true});
     yield* f.fs.writeFileString(
@@ -578,6 +578,13 @@ effectIt.effect('selects a configured graph project on task-author start in an a
       graph: {closure: 'dependencies' as const, roots: [`apps/${EffectString.toLowerCase(name)}`]},
     }));
     yield* f.fs.writeFileString(f.config.manifestPath, JSON.stringify({version: 1, projects}));
+    return projects;
+  });
+
+effectIt.effect('selects a configured graph project on task-author start in an ambiguous checkout', () =>
+  Effect.gen(function* () {
+    const f = yield* setup;
+    const projects = yield* writeGraphProjects(f);
     const contentFile = f.path.join(f.root, 'graph-spec-business.json');
     yield* f.fs.writeFileString(
       contentFile,
@@ -627,6 +634,80 @@ effectIt.effect('selects a configured graph project on task-author start in an a
     }).pipe(Effect.provideService(SystemInfo, f.scoped), Effect.result);
     expect(outside).toMatchObject({failure: {failureCode: 'outside-project-graph'}});
   }).pipe(TestClock.withLive, provideNative),
+);
+
+effectIt.effect(
+  'saves a standard graph-project plan after a cited file changed without a graph reindex',
+  () =>
+    Effect.gen(function* () {
+      const f = yield* setup;
+      const projects = yield* writeGraphProjects(f);
+      yield* (yield* CodeGraphIndexer).index({cwd: f.repo, threadnoteHome: f.home, project: projects[0]});
+      const contentFile = f.path.join(f.root, 'graph-plan-business.json');
+      const codeRefs = ['apps/alpha/source.ts'];
+      const business = {
+        ...unlinkedPlanBusiness,
+        context: {...unlinkedPlanBusiness.context, codeRefs},
+        phases: A.map(unlinkedPlanBusiness.phases, phase => ({...phase, affectedPaths: codeRefs})),
+      };
+      const author = (input: object) =>
+        runNativeTaskAuthoring(f.config, {callerCwd: f.repo, ...input}).pipe(
+          Effect.provideService(SystemInfo, f.scoped),
+          Effect.map(object),
+        );
+      const start = (workflowProfile: 'standard' | 'strict') =>
+        author({
+          command: 'start',
+          featureName: `Graph plan ${workflowProfile}`,
+          kind: 'plan',
+          contentFile,
+          installationTarget: 'codex',
+          graphProject: 'Alpha',
+          workflowProfile,
+        });
+      yield* f.fs.writeFileString(contentFile, JSON.stringify(business));
+      const standard = yield* start('standard');
+      const strict = yield* start('strict');
+      const changed = 'export const selected = false;\n';
+      yield* f.fs.writeFileString(f.path.join(f.repo, 'apps', 'alpha', 'source.ts'), changed);
+      yield* f.fs.writeFileString(contentFile, JSON.stringify({...business, title: 'Revise the plan note'}));
+      const saved = yield* author({command: 'save', contentFile, authoringRef: standard.authoringRef});
+      expect(saved).toMatchObject({status: 'draft', replayed: false});
+      const read = yield* author({
+        command: 'read',
+        authoringRef: saved.authoringRef,
+        detail: 'document',
+      });
+      expect(read.document).toMatchObject({
+        source: {files: [{path: 'apps/alpha/source.ts', sha256: sha256HexSync(changed)}]},
+      });
+      const refused = yield* author({command: 'save', contentFile, authoringRef: strict.authoringRef}).pipe(
+        Effect.flip,
+      );
+      expect(refused.message).toContain('graph');
+      // The stale-graph tolerance does not widen the selected project scope.
+      const state = yield* readNativeWorkflowState(f.config, String(standard.runId));
+      if (!state) throw new Error('Expected the standard run state');
+      const body = 'Outside selected graph.\n';
+      expect(
+        yield* runWorkflowMemory(f.config, {
+          protocolVersion: 1,
+          action: 'create',
+          bindingId: state.state.bindingId,
+          operationId: 'outside-scope',
+          artifactKey: 'outside',
+          sourceRunId: state.state.runId,
+          role: 'evidence',
+          body,
+          bodySha256: sha256HexSync(body),
+          expectedRevision: null,
+          storageKind: 'durable',
+          codeRefs: ['apps/beta/source.ts'],
+          citationPolicy: 'require-current',
+        }).pipe(Effect.provideService(SystemInfo, f.scoped), Effect.flip),
+      ).toMatchObject({failureCode: 'outside-project-graph'});
+    }).pipe(TestClock.withLive, provideNative),
+  {timeout: 60_000},
 );
 
 effectIt.effect('reports field-specific schema failures on task-author start and save without changing state', () =>
