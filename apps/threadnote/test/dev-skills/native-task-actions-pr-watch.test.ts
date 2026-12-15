@@ -1148,6 +1148,26 @@ describe('native task actions', () => {
         status: 'watch-updated',
       });
       yield* f.git(['checkout', '--', 'source.ts']);
+      // An unwatched receipt would deny the running watch, so deliver-pr refuses to record one.
+      const system = yield* SystemInfo;
+      expect(
+        yield* runNativeTaskAction(f.config, {
+          command: 'deliver-pr',
+          runId: 'native-run',
+          callerCwd: f.repo,
+          validationRef,
+          commitEvidence: `Private fixture commit ${headSha}`,
+          pr,
+          publication: {exemption: 'small-fix', reason: 'Private bounded fixture publication authority.'},
+          unwatchedReason: 'This chat host cannot register a wakeup.',
+        }).pipe(
+          Effect.provideService(
+            SystemInfo,
+            SystemInfo.of({...system, isProcessRunning: pid => pid === 77777 || system.isProcessRunning(pid)}),
+          ),
+          Effect.result,
+        ),
+      ).toMatchObject({failure: {code: 'watch-active'}});
       const completed = object(yield* runNativeTaskAction(f.config, {...route, operation: 'complete'}));
       expect(completed).toMatchObject({status: 'delivered', replayed: false, receipt: {headSha, pr: {headSha}}});
       const phase = (yield* readNativeWorkflowState(f.config, 'native-run'))?.state.cycle?.state.phases.one;
@@ -6318,7 +6338,7 @@ describe('watch refusal recovery', () => {
   });
 });
 
-describe('first delivery of an already merged PR', () => {
+describe('PR delivery without a workflow watch', () => {
   const prUrl = 'https://github.com/example/repo/pull/7';
   const authority = 'The private fixture user approved delivery of this merged PR.';
   const publication = {exemption: 'small-fix' as const, reason: 'Private merged PR fixture authority.'};
@@ -6358,14 +6378,14 @@ describe('first delivery of an already merged PR', () => {
       expect(review.status).toBe('recorded');
       return snapshotRef;
     });
-  const recordValidation = (f: Fixture, snapshotRef: string) =>
+  const recordValidation = (f: Fixture, snapshotRef: string, phaseId = 'one') =>
     runNativeTaskAction(f.config, {
       command: 'record-validation',
       ...identity(f),
       snapshotRef,
       validation: {
         checks: [{command: 'merged PR check', result: 'passed', evidence: 'The private fixture passed.'}],
-        acceptance: [{criterion: 'one works', result: 'passed', evidence: 'The reviewed source works.'}],
+        acceptance: [{criterion: `${phaseId} works`, result: 'passed', evidence: 'The reviewed source works.'}],
       },
     });
   const validate = (f: Fixture, reason?: string) =>
@@ -6456,6 +6476,175 @@ describe('first delivery of an already merged PR', () => {
         }).pipe(Effect.provideService(CommandExecutor, yield* provider(observed.head, observed.merge))),
       );
     });
+
+  effectIt.effect(
+    'records open PRs without a watch, starts the next phase, and finishes after the provider merge',
+    () =>
+      Effect.gen(function* () {
+        const f = yield* fixture(['one', 'two'], 'pr');
+        const prs = new Map<
+          string,
+          {url: string; headSha: string; branch: string; baseBranch: string; state: 'open'}
+        >();
+        let mergedUrls: readonly string[] = [];
+        const executor = yield* CommandExecutor;
+        const github = CommandExecutor.of({
+          ...executor,
+          execute: (executable, args, options) => {
+            if (executable !== 'gh') return executor.execute(executable, args, options);
+            const pr = EffectOption.getOrUndefined(
+              EffectArray.findFirst([...prs.values()], item =>
+                args.includes(`repos/example/repo/pulls/${EffectString.split(item.url, '/').at(-1)}`),
+              ),
+            );
+            if (!pr) return Effect.die('Unexpected provider call.');
+            const merged = mergedUrls.includes(pr.url);
+            return Effect.succeed({
+              exitCode: 0,
+              stderr: '',
+              stdout: JSON.stringify({
+                number: Number(EffectString.split(pr.url, '/').at(-1)),
+                url: pr.url,
+                baseRepository: 'example/repo',
+                headRepository: 'example/repo',
+                baseBranch: pr.baseBranch,
+                headBranch: pr.branch,
+                headSha: pr.headSha,
+                state: merged ? 'closed' : 'open',
+                merged,
+                ...(merged ? {mergeCommit: pr.headSha} : {}),
+              }),
+            });
+          },
+        });
+        const act = (request: object) =>
+          runNativeTaskActionCore(f.config, {...identity(f), ...request}).pipe(
+            Effect.provideService(CommandExecutor, github),
+            Effect.map(object),
+          );
+        const reason = 'This desktop chat cannot register a wakeup.';
+        const ready = (phaseId: 'one' | 'two', baseBranch: string) =>
+          Effect.gen(function* () {
+            yield* f.mutate('begin-phase', {phaseId});
+            yield* f.fs.writeFileString(f.path.join(f.repo, 'source.ts'), `export const fixture = "${phaseId}";\n`);
+            yield* f.git(['commit', '-qam', `Phase ${phaseId}`]);
+            const snapshotRef = yield* reviewSource(f);
+            const validation = object(yield* recordValidation(f, snapshotRef, phaseId));
+            const pr = {
+              url: `https://github.com/example/repo/pull/${phaseId === 'one' ? 11 : 12}`,
+              headSha: yield* rev(f, 'HEAD'),
+              branch: `feature/${phaseId}`,
+              baseBranch,
+              state: 'open' as const,
+            };
+            prs.set(phaseId, pr);
+            return {
+              command: 'deliver-pr',
+              validationRef: String(validation.validationRef),
+              commitEvidence: `Private fixture commit ${pr.headSha}`,
+              pr,
+              publication,
+              userAuthority: authority,
+            };
+          });
+
+        const first = yield* ready('one', 'main');
+        const before = yield* f.fs.readFileString(f.statePath());
+        const watchRequired = yield* act(first);
+        expect(watchRequired).toMatchObject({status: 'watch-required'});
+        expect(object(watchRequired.next).expectedConsumer).toContain('unwatchedReason');
+        for (const invalid of [
+          {...first, unwatchedReason: '  '},
+          {...first, unwatchedReason: reason, pr: {...first.pr, state: 'merged'}},
+        ])
+          expect(yield* act(invalid).pipe(Effect.result)).toMatchObject({failure: {code: 'invalid-request'}});
+        const {userAuthority: _authority, ...unauthorized} = first;
+        expect(yield* act({...unauthorized, unwatchedReason: reason}).pipe(Effect.result)).toMatchObject({
+          failure: {code: 'user-authority-required'},
+        });
+        expect(yield* f.fs.readFileString(f.statePath())).toBe(before);
+
+        const delivered = yield* act({...first, unwatchedReason: ` ${reason} `});
+        expect(delivered).toMatchObject({
+          status: 'delivered',
+          replayed: false,
+          receipt: {phaseId: 'one', pr: {state: 'open'}, unwatched: {reason}},
+          next: {action: 'implement', phaseId: 'two'},
+        });
+        expect(delivered.notice).toContain('No Threadnote watch exists');
+        expect(delivered.receipt).not.toHaveProperty('watch');
+        const recorded = yield* f.fs.readFileString(f.statePath());
+        for (const replay of [{...first, unwatchedReason: reason}, first])
+          expect(yield* act(replay)).toMatchObject({status: 'delivered', replayed: true, receipt: delivered.receipt});
+        for (const conflict of [
+          {...first, unwatchedReason: 'Another reason.'},
+          {...first, unwatchedReason: reason, pr: {...first.pr, url: 'https://github.com/example/repo/pull/99'}},
+        ])
+          expect(yield* act(conflict).pipe(Effect.result)).toMatchObject({failure: {code: 'delivery-conflict'}});
+        expect(yield* act({...first, pr: {...first.pr, state: 'merged'}}).pipe(Effect.result)).toMatchObject({
+          failure: {code: 'delivery-conflict', next: {tool: 'workflow_task_finish'}},
+        });
+        // Both the recorded reference and the earlier watch-required reference must not arm a workflow watch.
+        for (const deliveryRef of [delivered.deliveryRef, watchRequired.deliveryRef]) {
+          const attempt = yield* attemptSimulatedTaskWatch(
+            f,
+            'native-run',
+            'one',
+            first.validationRef,
+            String(deliveryRef),
+            first.pr.url,
+          );
+          expect(attempt.collectorSpawns).toBe(0);
+          expect(attempt.result).toMatchObject({
+            ok: false,
+            failure: {code: 'delivery-unwatched', message: expect.stringContaining('standalone watch')},
+          });
+        }
+        expect(yield* f.fs.readFileString(f.statePath())).toBe(recorded);
+
+        yield* f.git(['checkout', '-qb', 'feature/two']);
+        const {command: _command, ...second} = yield* ready('two', 'feature/one');
+        const mcp = new EffectMcpServerAdapter('test', '1', 'fixture');
+        registerWorkflowTaskTool(mcp, f.config);
+        const response = yield* mcp
+          .invokeTool('workflow_task_deliver', {
+            ...identity(f),
+            delivery: {...second, command: 'pr', unwatchedReason: reason},
+          })
+          .pipe(Effect.provideService(CommandExecutor, github));
+        expect(response.structuredContent).toMatchObject({
+          status: 'delivered',
+          receipt: {phaseId: 'two', unwatched: {reason}},
+        });
+        const finish = runNativeTaskAction(f.config, {
+          command: 'finish',
+          ...identity(f),
+          proposal: {
+            ...proposal,
+            phaseEvidence: [
+              ...proposal.phaseEvidence,
+              {id: 'two', acceptance: [{criterion: 'two works', evidence: 'The second phase merged.'}]},
+            ],
+          },
+        }).pipe(
+          Effect.provideService(CommandExecutor, github),
+          Effect.provideService(CurrentNativeJobAutoLaunch, false),
+        );
+        expect((yield* Effect.result(finish))._tag).toBe('Failure');
+        mergedUrls = [first.pr.url, second.pr.url];
+        expect(yield* finish).toMatchObject({status: 'pending', stage: 'prepare'});
+        const phases = (yield* readNativeWorkflowState(f.config, 'native-run'))?.state.cycle?.state.phases;
+        for (const [phaseId, pr] of [
+          ['one', first.pr],
+          ['two', second.pr],
+        ] as const)
+          expect(phases?.[phaseId]).toMatchObject({
+            status: 'merged',
+            delivery: {pr: {state: 'merged'}, unwatched: {reason}, mergedSource: {headSha: pr.headSha}},
+          });
+      }).pipe(run),
+    windowsRealGitFixtureTimeout,
+  );
 
   effectIt.effect(
     'records a squash merge over a base change to a reviewed file and refuses inexact provider proof',

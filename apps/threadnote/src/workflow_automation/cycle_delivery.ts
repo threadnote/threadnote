@@ -328,7 +328,7 @@ export const verifyNativeHistoricalDeliveryBase = (
       return yield* fail('base-ref-unverified', 'The historical PR base no longer matches its canonical receipt.');
   });
 
-/** A published open PR advances only to its exact merged receipt with the same source, authority and watch consumer. */
+/** A watched open PR advances only to its exact merged receipt with the same source, authority and watch consumer. */
 export const decodeNativeHistoricalMergeReceipt = (
   prior: NativeCycleDelivery | undefined,
   input: unknown,
@@ -338,6 +338,11 @@ export const decodeNativeHistoricalMergeReceipt = (
     const priorPr = prior?.pr;
     if (prior?.delivery !== 'pr' || priorPr?.state !== 'open')
       return yield* fail('delivery-conflict', 'Historical PR completion needs its prior canonical open receipt.');
+    if (prior.unwatched)
+      return yield* fail(
+        'delivery-conflict',
+        'This open PR delivery has no Threadnote watch to complete it. After the merge, call workflow_task_finish; it verifies the merge with the provider.',
+      );
     const incoming = yield* Schema.decodeUnknownEffect(NativeCycleDeliverySchema, {onExcessProperty: 'error'})(
       input,
     ).pipe(Effect.mapError(() => fail('invalid-cycle', 'Invalid historical PR completion receipt.')));

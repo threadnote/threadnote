@@ -546,7 +546,7 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
     {
       annotations: {readOnlyHint: false, destructiveHint: false},
       description:
-        'Record approved local/commit/PR delivery with exact review/validation and actual userAuthority; open PRs need a watch. Supplemental attaches an existing authorized PR to unchanged completed local proof, preserving original delivery.',
+        'Record approved local/commit/PR delivery with exact review/validation and actual userAuthority. An open PR needs a watch, or unwatchedReason. Supplemental attaches an existing authorized PR to unchanged completed local proof.',
       inputSchema: {
         runId: McpInput.requiredString(),
         callerCwd: McpInput.requiredString(),
@@ -592,6 +592,7 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
                   pr: delivery.pr,
                   ...nativeCyclePublicationField(delivery.publication),
                   ...(delivery.userAuthority === undefined ? {} : {userAuthority: delivery.userAuthority}),
+                  ...(delivery.unwatchedReason === undefined ? {} : {unwatchedReason: delivery.unwatchedReason}),
                 };
       const result = yield* runNativeTaskAction(config, request);
       const text = JSON.stringify(result);

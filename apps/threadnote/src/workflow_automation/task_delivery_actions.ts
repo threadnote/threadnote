@@ -35,7 +35,7 @@ import {
 import {CurrentNativeFirstMergedDelivery, selectNativeFirstMergedSource} from './cycle_first_merged_delivery.js';
 import {captureNativeCycleSource} from './cycle_git.js';
 import {runWorkflowAutomation} from './index.js';
-import {stopSupersededStandalonePrWatch} from './standalone_pr_watch.js';
+import {nativeWatchMonitorsPr, stopSupersededStandalonePrWatch} from './standalone_pr_watch.js';
 import {readNativeWorkflowRevision, readNativeWorkflowState, withNativeWorkflowLock} from './store.js';
 import {readNativeTaskView} from './task.js';
 import {runNativeWatch} from './watch.js';
@@ -78,6 +78,8 @@ export const NativeTaskPrDeliveryFieldsSchema = Schema.Struct({
   commitEvidence: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2048)),
   pr: nativeTaskPrSchema,
   publication: Schema.optionalKey(NativeCyclePublicationAuthoritySchema),
+  // Records an open PR whose host cannot register a watch wakeup.
+  unwatchedReason: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1024))),
 });
 
 /** The admitted plan, not the attempted action, decides which delivery applies. */
@@ -209,6 +211,9 @@ export const runNativeTaskCommitDelivery = (
     return {status: 'delivered', replayed: false, deliveryRef, receipt: persisted, next: cycle.next};
   });
 
+const unwatchedDeliveryNotice =
+  'No Threadnote watch exists for this delivery, so Threadnote reports no checks, reviews or merge of this PR. After the merge, call workflow_task_finish; it verifies the merge with the provider.';
+
 export const runNativeTaskPrDelivery = (
   config: RuntimeConfig,
   request: Extract<NativeTaskActionRequest, {command: 'deliver-pr'}>,
@@ -233,6 +238,15 @@ export const runNativeTaskPrDelivery = (
     )
       return yield* fail('invalid-validation-ref', 'Use the current canonical validation reference for PR delivery.');
     if (state.plan.delivery !== 'pr') return yield* deliveryScopeRefusal(request.runId, checkout, state.plan.delivery);
+    const suppliedReason =
+      request.unwatchedReason === undefined ? undefined : EffectString.trim(request.unwatchedReason);
+    if (suppliedReason === '')
+      return yield* fail('invalid-request', 'unwatchedReason must say why this open PR has no watch.');
+    if (suppliedReason !== undefined && request.pr.state !== 'open')
+      return yield* fail(
+        'invalid-request',
+        'unwatchedReason applies only to pr.state "open". A merged PR needs no watch; omit the field.',
+      );
     const matchingPhases = EffectArray.filter(state.plan.phases, item => item.id === ref.phaseId);
     const phase = matchingPhases.length === 1 ? matchingPhases[0] : undefined;
     const proof = state.phases[ref.phaseId];
@@ -260,6 +274,7 @@ export const runNativeTaskPrDelivery = (
     const userAuthority = request.userAuthority ?? proof.delivery?.userAuthority;
     // A replay that omits publication keeps the stored receipt's publication, like its authority.
     const publication = request.publication ?? proof.delivery?.publication;
+    const unwatched = suppliedReason === undefined ? proof.delivery?.unwatched : {reason: suppliedReason};
     if (!proof.delivery && !EffectString.trim(userAuthority ?? ''))
       return yield* fail(
         'user-authority-required',
@@ -309,6 +324,8 @@ export const runNativeTaskPrDelivery = (
     }
     if (request.pr.headSha !== (expectedPrHead ?? deliveryHead))
       return yield* fail('pr-source-mismatch', 'The supplied PR head must match the validated phase head.');
+    if (proof.delivery?.pr && proof.delivery.pr.url !== request.pr.url)
+      return yield* fail('delivery-conflict', 'The phase delivery is already recorded for another PR.');
     const supplied = {
       phaseId: ref.phaseId,
       phaseHash: ref.phaseHash,
@@ -333,6 +350,7 @@ export const runNativeTaskPrDelivery = (
       commitEvidence: request.commitEvidence,
       pr: request.pr,
       ...nativeCyclePublicationField(publication),
+      ...(unwatched && request.pr.state === 'open' ? {unwatched} : {}),
     }).pipe(
       Effect.mapError(() => fail('invalid-pr-receipt', 'The supplied PR evidence is not a valid canonical receipt.')),
     );
@@ -345,7 +363,7 @@ export const runNativeTaskPrDelivery = (
         storedPr !== undefined &&
         suppliedPr !== undefined &&
         stableJson({...storedPr, baseRefBinding: undefined}) === stableJson(suppliedPr);
-      // A watch start already recorded the open PR; its merge advances through closeout, not a second delivery.
+      // The open PR is already recorded, watched or not; its merge advances through closeout, not a second delivery.
       if (
         storedPr?.state === 'open' &&
         suppliedPr?.state === 'merged' &&
@@ -366,6 +384,7 @@ export const runNativeTaskPrDelivery = (
         storedReceipt.commitEvidence !== receipt.commitEvidence ||
         stableJson(storedReceipt.publication) !== stableJson(receipt.publication) ||
         storedReceipt.userAuthority !== receipt.userAuthority ||
+        storedReceipt.unwatched?.reason !== unwatched?.reason ||
         stableJson(storedReceipt.providerIdentity) !== stableJson(receipt.providerIdentity) ||
         (ref.kind === 'delivery' && ref.payloadDigest !== sha256HexSync(stableJson(storedReceipt)))
       )
@@ -379,6 +398,7 @@ export const runNativeTaskPrDelivery = (
           payloadDigest: sha256HexSync(stableJson(storedReceipt)),
         }),
         receipt: storedReceipt,
+        ...(storedReceipt.unwatched && storedPr?.state === 'open' ? {notice: unwatchedDeliveryNotice} : {}),
         next: 'complete',
       };
     }
@@ -415,7 +435,14 @@ export const runNativeTaskPrDelivery = (
     const latestBeforeDelivery = yield* readNativeWorkflowState(config, request.runId);
     if (latestBeforeDelivery?.revision !== stored.revision)
       return yield* fail('source-drift', 'Source or canonical task changed during remote PR verification.');
-    if (request.pr.state === 'open') {
+    if (unwatched) {
+      const {watch} = yield* resolveNativeTaskPrWatch(config, request.runId, phase.id, request.pr.url);
+      if (yield* nativeWatchMonitorsPr(watch, request.pr.url))
+        return yield* fail(
+          'watch-active',
+          'A workflow watch already monitors this PR. Record the delivery with workflow_task_watch_pr operation "complete", or stop that watch before an unwatched delivery.',
+        );
+    } else if (request.pr.state === 'open') {
       return {
         status: 'watch-required',
         replayed: false,
@@ -431,7 +458,7 @@ export const runNativeTaskPrDelivery = (
           phaseId: phase.id,
           validationRef: request.validationRef,
           deliveryRef,
-          expectedConsumer: `This delivery is not recorded yet. If the user policy is to merge now (for example admin-merge without CI), merge the PR, then call workflow_task_deliver again with the same delivery fields and pr.state "merged"; no watch is needed. To watch the open PR instead, call workflow_task_watch_pr with operation "start", callerCwd, these runId, phaseId, validationRef and deliveryRef fields, and the host wakeup. A successful start records the delivery. ${nativeWatchHostRegistrationHint}`,
+          expectedConsumer: `This delivery is not recorded yet. If the user policy is to merge now (for example admin-merge without CI), merge the PR, then call workflow_task_deliver again with the same delivery fields and pr.state "merged"; no watch is needed. To watch the open PR instead, call workflow_task_watch_pr with operation "start", callerCwd, these runId, phaseId, validationRef and deliveryRef fields, and the host wakeup. A successful start records the delivery. If this host cannot register a wakeup, call workflow_task_deliver again with the same delivery fields and unwatchedReason; that records the open PR without a watch. ${nativeWatchHostRegistrationHint}`,
         },
       };
     }
@@ -471,7 +498,14 @@ export const runNativeTaskPrDelivery = (
       payloadDigest: sha256HexSync(stableJson(persisted)),
       delivery: persisted,
     });
-    return {status: 'delivered', replayed: false, deliveryRef: persistedRef, receipt: persisted, next: result.next};
+    return {
+      status: 'delivered',
+      replayed: false,
+      deliveryRef: persistedRef,
+      receipt: persisted,
+      ...(unwatched ? {notice: unwatchedDeliveryNotice} : {}),
+      next: result.next,
+    };
   });
 
 type StoredWatch = NonNullable<Effect.Success<ReturnType<typeof readNativeWatch>>>;
@@ -901,6 +935,12 @@ export const runNativeTaskPrWatch = (
       !deliveryMatches(phase.delivery)
     )
       return yield* fail('stale-delivery-ref', 'The validated PR source changed; reload the current task card.');
+    // The receipt says that this delivery has no Threadnote watch, so this route must neither start nor claim one.
+    if (phase.delivery?.unwatched)
+      return yield* fail(
+        'delivery-unwatched',
+        `This PR delivery is recorded without a Threadnote watch, so it has no workflow watch. ${standaloneWatchRoute}`,
+      );
     if (
       embeddedDelivery.watch !== undefined &&
       (!phase.delivery?.watch || embeddedDelivery.watch.consumerId !== phase.delivery.watch.consumerId)
