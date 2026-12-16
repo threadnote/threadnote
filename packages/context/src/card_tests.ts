@@ -49,14 +49,10 @@ export function contextBriefCardTestNames(graph: ContextBriefGraphEvidenceV1, ta
   const excerpts = [...(graph.sourceExcerpts ?? []), ...(graph.followUpExcerpts ?? [])];
   const cards = EffectArray.filter(
     EffectArray.filter(graph.cards, card => card.symbol.kind !== 'module').slice(0, CONTEXT_BRIEF_TEST_CARDS),
-    card => codeGraphSymbolPathClass(card.symbol.path) !== 'test',
+    ({symbol: {kind, path}}) =>
+      codeGraphSymbolPathClass(path) !== 'test' && kind !== 'section' && !CONTEXT_BRIEF_LEXICAL_CONFIG_FILE.test(path),
   );
-  // A local variable only holds the value of that name; another card can define it.
-  const own = new Set(
-    EffectArray.flatMap(cards, ({symbol}) =>
-      symbol.kind === 'variable' && containerName(symbol) !== undefined ? [] : [symbol.name],
-    ),
-  );
+  const own = new Set(EffectArray.flatMap(cards, ({symbol}) => (isLocalVariable(symbol) ? [] : [symbol.name])));
   const taken = new Set<string>();
   return EffectArray.flatMap(cards, ({ref, repositoryKey, symbol}) => {
     const source = EffectArray.join(
@@ -75,12 +71,16 @@ export function contextBriefCardTestNames(graph: ContextBriefGraphEvidenceV1, ta
     const container = containerName(symbol);
     return [
       ...EffectArray.map(used, name => ({name, ref})),
-      ...(isContextBriefCompoundName(symbol.name) && !taken.has(symbol.name)
+      ...(isContextBriefCompoundName(symbol.name) && !taken.has(symbol.name) && !isLocalVariable(symbol)
         ? [{name: symbol.name, ref, ...(container === undefined ? {} : {container})}]
         : []),
     ];
   });
 }
+
+/** A local variable does not define its name for other files: a test cannot use it, and another card can define it. */
+const isLocalVariable = (symbol: ContextBriefGraphCardV1['symbol']) =>
+  symbol.kind === 'variable' && containerName(symbol) !== undefined;
 
 /** `Class` of `Class.method`. */
 function containerName({name, qualifiedName}: ContextBriefGraphCardV1['symbol']): string | undefined {
@@ -106,11 +106,15 @@ export function contextBriefTestNames(
   });
 }
 
+/** `document.test.perf-data.ts`: recorded input of a test, where a name says nothing about the test. */
+const TEST_DATA_FILE = /[-_./]data\.[^./]+$/iu;
+
 const isTestFile = (path: string) =>
   codeGraphSymbolPathClass(path) === 'test' &&
   !isCodeGraphFixturePath(path) &&
   !CONTEXT_BRIEF_LEXICAL_CONFIG_FILE.test(path) &&
-  !CONTEXT_BRIEF_LEXICAL_DATA_FILE.test(path);
+  !CONTEXT_BRIEF_LEXICAL_DATA_FILE.test(path) &&
+  !TEST_DATA_FILE.test(path);
 
 const fileStem = (path: string) => /([^/.]*)[^/]*$/u.exec(path)?.[1] ?? '';
 

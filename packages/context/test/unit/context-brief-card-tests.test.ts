@@ -66,6 +66,13 @@ describe('Context Brief card tests', () => {
     ]);
     const others = [card('f', 'src/node/a.ts', 'src/node/a.ts'), card('0', 'makeServer', 'test/helper.ts')];
     expect(contextBriefCardTestNames(graph(others), task)).toEqual([]);
+    // Other files cannot use a local variable, and the key of a configuration file is no symbol of a test.
+    const local = card('1', 'builtUrl', 'src/node/css.ts', 'emitCss.builtUrl');
+    const unnamed = [
+      {...local, symbol: {...local.symbol, kind: 'variable' as const}},
+      card('2', 'lineComment', 'language.json'),
+    ];
+    expect(contextBriefCardTestNames(graph(unnamed), task)).toEqual([]);
   });
 
   it('takes a name only from test files, and the name of a member only beside its container', () => {
@@ -77,6 +84,7 @@ describe('Context Brief card tests', () => {
       ...mentions('src/__tests__/build.spec.ts', 'renderBuiltUrl', 7),
       ...mentions('src/__tests__/fixtures/config.ts', 'renderBuiltUrl', 1),
       ...mentions('src/__tests__/build.spec.ts.snap', 'renderBuiltUrl', 1),
+      ...mentions('src/__tests__/build.perf-data.ts', 'renderBuiltUrl', 1),
       ...mentions('src/build.ts', 'renderBuiltUrl', 1),
       ...mentions('test/server.test.ts', 'loadModule', 4),
       ...mentions('test/server.test.ts', 'Server', 1),
@@ -122,16 +130,18 @@ describe('Context Brief card tests', () => {
     testNames: Dependencies['testNames'],
     {
       budgetTokens = 1_250,
+      cards = [output, caller],
       gaps = [],
       workset = false,
     }: Partial<Record<'budgetTokens', number>> & {
+      readonly cards?: readonly ContextBriefGraphCardV1[];
       readonly gaps?: readonly string[];
       readonly workset?: boolean;
     } = {},
   ) =>
     compileContextBriefWith(
       {
-        graphEvidence: () => Effect.succeed(graph([output, caller])),
+        graphEvidence: () => Effect.succeed(graph(cards)),
         lexicalEvidence: () =>
           Effect.succeed({
             gaps,
@@ -209,6 +219,19 @@ describe('Context Brief card tests', () => {
         expect(kept(result)).toEqual(kept(without));
         expect(result.measurement.totalBytes).toBeLessThanOrEqual(result.maximumBytes);
       }
+    }),
+  );
+
+  it.effect('keeps a short module card in a small budget, where a longer card takes the room of other evidence', () =>
+    Effect.gen(function* () {
+      const file = card('c', output.symbol.path, output.symbol.path);
+      const others = EffectArray.map(['d', 'e', 'f'], id => card(id, `other${id}`, `src/node/${id}.ts`));
+      const refs = (budgetTokens: number) =>
+        brief(undefined, {budgetTokens, cards: [file, caller, ...others]}).pipe(
+          Effect.map(({structuredContent}) => EffectArray.map(structuredContent.graph.cards, ({ref}) => ref)),
+        );
+      expect(yield* refs(800)).toContain(file.ref);
+      expect(yield* refs(1_250)).not.toContain(file.ref);
     }),
   );
 

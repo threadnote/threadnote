@@ -52,7 +52,7 @@ import {
   withContextBriefLiteralCallers,
   withContextBriefWeakMatch,
 } from './lexical_fusion.js';
-import {CONTEXT_BRIEF_GRAPH_STATUS_DEADLINE_GAP} from './types.js';
+import {CONTEXT_BRIEF_DEFAULT_ESTIMATED_TOKENS, CONTEXT_BRIEF_GRAPH_STATUS_DEADLINE_GAP} from './types.js';
 import type {
   ContextBriefGraphEvidenceV1,
   ContextBriefLexicalEvidenceV1,
@@ -525,7 +525,12 @@ export const compileContextBriefWith = Effect.fn('contextBrief.compileWith')(fun
   graph = withContextBriefWeakMatch(graph, plan.mode === 'brief' || plan.mode === 'locate' ? lexical : undefined);
   if (lexical !== undefined) graph = withLexicalEvidence(graph, lexical);
   const taskBrief = scope.kind === 'repository' && (plan.mode === 'brief' || plan.mode === 'locate');
-  if (taskBrief && plan.graph.codeRefs.length === 0)
+  // In a smaller budget fewer cards fit, and a longer card in the place of a module card would take a `used in` line.
+  if (
+    taskBrief &&
+    plan.graph.codeRefs.length === 0 &&
+    plan.outputBudgetTokens >= CONTEXT_BRIEF_DEFAULT_ESTIMATED_TOKENS
+  )
     graph = withContextBriefInformativeOrder(graph, contextBriefLexicalTaskWords(plan.task).terms);
   // A text scan with a match and no gap proves a usable checkout that is not too large for a scan of its test files.
   const testNames =
