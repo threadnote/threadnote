@@ -472,8 +472,13 @@ function changedNativeWitness(
 const fs = process.getBuiltinModule('fs'),
   path = process.getBuiltinModule('path'),
   os = process.getBuiltinModule('os');
+/**
+ * The writer requires stable timestamps on every ancestor while it compares one sample. Test files that run at the same
+ * time create entries in the shared temporary directory, so this fixture must not have that directory as an ancestor.
+ */
 function ownedFixture<A>(use: (directory: string) => A): A {
-  const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tn-windows-writer-')));
+  const parent = process.env.LOCALAPPDATA ?? os.tmpdir();
+  const directory = fs.realpathSync(fs.mkdtempSync(path.join(parent, 'tn-windows-writer-')));
   try {
     return use(directory);
   } catch (error) {
