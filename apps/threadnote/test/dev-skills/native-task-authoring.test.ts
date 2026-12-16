@@ -760,7 +760,7 @@ effectIt.effect(
         }).pipe(Effect.provideService(SystemInfo, f.scoped), Effect.flip),
       ).toMatchObject({failureCode: 'outside-project-graph'});
     }).pipe(TestClock.withLive, provideNative),
-  // Two authoring runs over a real graph; 31 Windows CI runs took 32 to 60 seconds and always kept making progress.
+  // Two authoring runs over a real graph: 30 passing Windows CI runs took 32 to 60 seconds, and one was stopped at 60.
   {timeout: 120_000},
 );
 
@@ -1769,11 +1769,16 @@ effectIt.effect(
         const exactJobId = jobId!;
         const exactJobRef = jobRef!;
         const exactStatePath = statePath!;
-        expect(launch).toBeDefined();
+        if (!launch)
+          return yield* WorkflowAutomationError.make({
+            code: 'test-worker-launch',
+            message: 'No owned authoring worker was launched.',
+          });
+        const launchedChild = launch.child;
         expect(yield* Ref.get(ownedWorkers)).toHaveLength(1);
-        expect(launch?.executable).toBe(system.executablePath);
-        expect(launch?.cwd).toBe(expectedWorkerCwd);
-        expect(launch?.args).toEqual([
+        expect(launch.executable).toBe(system.executablePath);
+        expect(launch.cwd).toBe(expectedWorkerCwd);
+        expect(launch.args).toEqual([
           system.developmentEntrypoint,
           'workflow-automation',
           'job-worker',
@@ -1782,36 +1787,45 @@ effectIt.effect(
           '--job-id',
           exactJobId,
         ]);
-        expect(launch?.env?.THREADNOTE_HOME).toBe(f.home);
-        expect(launch?.env?.THREADNOTE_MANIFEST).toBe(f.config.manifestPath);
-        expect(launch?.env?.THREADNOTE_ACCOUNT).toBe(f.config.account);
-        expect(launch?.env?.THREADNOTE_USER).toBe(f.config.user);
-        expect(launch?.env?.THREADNOTE_AGENT_ID).toBe(f.config.agentId);
-        expect(launch?.processStartIdentity).toBeDefined();
+        expect(launch.env?.THREADNOTE_HOME).toBe(f.home);
+        expect(launch.env?.THREADNOTE_MANIFEST).toBe(f.config.manifestPath);
+        expect(launch.env?.THREADNOTE_ACCOUNT).toBe(f.config.account);
+        expect(launch.env?.THREADNOTE_USER).toBe(f.config.user);
+        expect(launch.env?.THREADNOTE_AGENT_ID).toBe(f.config.agentId);
+        expect(launch.processStartIdentity).toBeDefined();
         process.stdout.write(
           `THREADNOTE_P4_REAL_JOB_LAUNCH ${JSON.stringify({
-            executable: launch?.executable,
+            executable: launch.executable,
             executableSha256: executableDigest,
             entrypoint: system.developmentEntrypoint,
             entrypointSha256: entrypointDigest,
-            args: launch?.args,
+            args: launch.args,
             privateHome: f.home,
-            privateManifest: launch?.env?.THREADNOTE_MANIFEST,
+            privateManifest: launch.env?.THREADNOTE_MANIFEST,
             runId,
             jobId,
-            pid: launch?.child.pid,
-            processStartIdentitySha256: launch?.processStartIdentity
+            pid: launch.child.pid,
+            processStartIdentitySha256: launch.processStartIdentity
               ? sha256HexSync(launch.processStartIdentity)
               : undefined,
           })}\n`,
         );
 
         const pollStartedAt = Number(yield* Clock.monotonicTimeNanos);
-        // The owned child is the real bound of the wait: a nonterminal result read after it exited is final. The
-        // deadline only catches a child that hangs; Windows CI workers finish in 6 to 14 seconds under normal load.
-        const pollDeadlineNanos = process.platform === 'win32' ? 60_000_000_000 : 15_000_000_000;
+        // A nonterminal result read after the owned child exited is final. The deadline is for a child that does not
+        // exit. In 37 Windows CI runs 34 workers exited 6 to 14 seconds after their launch. The old limits stopped the
+        // other three after 15 seconds, two of them with an accepted receipt that had not started. That can be a slow
+        // start or a hang, so the failure names the receipt state.
+        const pollDeadlineNanos = 60_000_000_000;
+        const receiptState = f.fs.readFileString(jobPath!).pipe(
+          Effect.map(text => {
+            const receipt = parseRecord(text);
+            return `receipt ${finiteJobStatus(receipt.status) ?? 'unknown'}, ${receipt.started === true ? 'started' : 'not started'}`;
+          }),
+          Effect.orElseSucceed(() => 'receipt unreadable'),
+        );
         const waitForCanonicalResult = (): ReturnType<typeof author> => {
-          const exitedBeforeRead = launch?.child.exitCode !== null;
+          const exitedBeforeRead = launchedChild.exitCode !== null || launchedChild.signalCode !== null;
           return author({command: 'job', jobRef: exactJobRef, operation: 'result'}).pipe(
             // The worker may advance the run between the public read's two revisions.
             // Retry only its typed optimistic-read conflict, with the same continuation
@@ -1866,13 +1880,14 @@ effectIt.effect(
                         failureReason,
                         exitedBeforeRead ? 'worker-exited-nonterminal' : 'bounded-result-deadline',
                       ).pipe(
-                        Effect.andThen(
+                        Effect.andThen(receiptState),
+                        Effect.flatMap(state =>
                           Effect.fail(
                             WorkflowAutomationError.make({
                               code: 'test-worker-incomplete',
                               message: exitedBeforeRead
-                                ? 'Spawned authoring worker exited and left a nonterminal result.'
-                                : 'Spawned authoring worker remained nonterminal past the fixture diagnostic deadline.',
+                                ? `Spawned authoring worker exited and left a nonterminal result (${state}).`
+                                : `Spawned authoring worker was alive and nonterminal at the poll deadline (${state}).`,
                             }),
                           ),
                         ),
@@ -2007,6 +2022,8 @@ effectIt.effect(
         () => cleanup,
       );
     }).pipe(TestClock.withLive, provideNative),
+  // The setup, the 60 second poll limit, and the forced exit and diagnostic of a worker that hangs.
+  {timeout: 150_000},
 );
 
 const cleanupGitKeys = ['core.fsmonitor', 'core.untrackedcache', 'gc.auto', 'maintenance.auto'] as const;
