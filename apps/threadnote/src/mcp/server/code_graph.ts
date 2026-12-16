@@ -88,7 +88,7 @@ import {
   codeGraphRefreshBlocksCompletedInspection,
   completeCodeGraphReadyReadRefresh,
 } from './code_graph/ready_read.js';
-import {compactPersonalMemoryReferences} from './common.js';
+import {compactPersonalMemoryReferences, normalizeOptionalMetadata} from './common.js';
 import {codeGraphContractMcpResult} from './code_graph/contract.js';
 import {codeGraphCheckMcpResult} from './code_graph/check.js';
 import {argumentError, mcpErrorResult, requiredText, type RuntimeConfig} from './common.js';
@@ -179,32 +179,26 @@ export function registerContextBriefTool(server: EffectMcpServerAdapter, config:
       workset,
     }) => {
       const selectedResponseFormat = responseFormat ?? 'agent';
-      const worksetName = Effect2.pipe(workset, effectOptionalString =>
-        effectOptionalString == null ? undefined : Effect2.pipe(effectOptionalString, EffectString.trim),
-      );
-      const trimmedCwd = worksetName
-        ? undefined
-        : callerCwd == null
-          ? undefined
-          : Effect2.pipe(callerCwd, EffectString.trim);
-      const trimmedTask = task == null ? undefined : Effect2.pipe(task, EffectString.trim);
-      const missingArguments = [
-        ...(worksetName || trimmedCwd ? [] : ['"callerCwd" (absolute checkout path)']),
-        ...(trimmedTask ? [] : ['"task" (the request)']),
-      ];
-      if (missingArguments.length > 0) {
-        const example = {
-          ...(worksetName ? {workset: worksetName} : {callerCwd: trimmedCwd || '/abs/checkout'}),
-          task: '<the request>',
-        };
-        return argumentError(
-          `context_brief needs ${EffectArray.join(missingArguments, ' and ')}. Call it again: context_brief(${JSON.stringify(example)})`,
-        );
-      }
-      const checkedTask = {value: trimmedTask!};
+      const worksetName = normalizeOptionalMetadata(workset);
+      const repositoryCwd = worksetName ? undefined : normalizeOptionalMetadata(callerCwd);
+      const requestedTask = normalizeOptionalMetadata(task);
       return Effect.gen(function* () {
         const path = yield* Path.Path;
-        const repositoryCwd = trimmedCwd || undefined;
+        const missingArguments = [
+          ...(worksetName || repositoryCwd ? [] : ['"callerCwd" (absolute checkout path)']),
+          ...(requestedTask ? [] : ['"task" (the request)']),
+        ];
+        if (!requestedTask || missingArguments.length > 0) {
+          const example = {
+            ...(worksetName
+              ? {workset: worksetName}
+              : {callerCwd: repositoryCwd && path.isAbsolute(repositoryCwd) ? repositoryCwd : '/abs/checkout'}),
+            task: requestedTask ?? '<the request>',
+          };
+          return argumentError(
+            `context_brief needs ${EffectArray.join(missingArguments, ' and ')}. Call it again: context_brief(${JSON.stringify(example)})`,
+          );
+        }
         if (!worksetName && (repositoryCwd === undefined || !path.isAbsolute(repositoryCwd))) {
           return argumentError('context_brief callerCwd must be an absolute workspace path.');
         }
@@ -231,7 +225,7 @@ export function registerContextBriefTool(server: EffectMcpServerAdapter, config:
               },
           // oxlint-disable-next-line effecttsgo/prefer-effect-string -- Preserve optional-chain narrowing for `surface`.
           ...(surface?.trim() ? {surface: surface.trim()} : {}),
-          task: checkedTask.value,
+          task: requestedTask,
         };
         if (continuation !== undefined && mode !== 'navigate')
           return argumentError('context_brief continuation requires mode navigate.');

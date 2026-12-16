@@ -224,8 +224,9 @@ describe('agent catalog and adapter contracts', () => {
               expect(initial.root).toBe(fixture.root);
               expect(initial.mcpPath).toBe(path.join(fixture.root, fixture.mcpFile));
               expect(initial.artifacts[0].path).toBe(path.join(fixture.root, fixture.instruction));
-              expect(initial.artifacts[0].content).toContain('`threadnote context brief --cwd <cwd> --task <task>`');
-              expect(initial.artifacts[0].content).not.toContain('threadnote context brief --caller-cwd');
+              expect(initial.artifacts[0].content).toContain(
+                '`context_brief({"callerCwd":"/abs/checkout","task":"<request>"})`',
+              );
               expect(
                 EffectOption.getOrUndefined(
                   EffectArray.findFirst(initial.artifacts, artifact => artifact.name === 'skill threadnote-context'),
@@ -236,10 +237,7 @@ describe('agent catalog and adapter contracts', () => {
               expect(yield* fs.exists(home)).toBe(false);
               const staleInstruction = Effect2.pipe(
                 initial.artifacts[0].content,
-                EffectString.replace(
-                  'threadnote context brief --cwd <cwd> --task <task>',
-                  'threadnote context brief --caller-cwd <cwd> --task <task>',
-                ),
+                EffectString.replace('"callerCwd":"/abs/checkout"', '"caller-cwd":"/abs/checkout"'),
               );
               expect(staleInstruction).not.toBe(initial.artifacts[0].content);
               yield* fs.makeDirectory(path.dirname(initial.artifacts[0].path), {recursive: true});
@@ -249,10 +247,8 @@ describe('agent catalog and adapter contracts', () => {
               yield* fs.writeFileString(initial.mcpPath, JSON.stringify(unrelated));
               yield* installAgentSurface(config, adapter.catalog.id, {apply: true});
               const first = yield* fs.readFileString(initial.mcpPath);
-              expect(yield* fs.readFileString(initial.artifacts[0].path)).toContain(
-                '`threadnote context brief --cwd <cwd> --task <task>`',
-              );
-              expect(yield* fs.readFileString(initial.artifacts[0].path)).not.toContain('--caller-cwd');
+              expect(yield* fs.readFileString(initial.artifacts[0].path)).toContain('"callerCwd":"/abs/checkout"');
+              expect(yield* fs.readFileString(initial.artifacts[0].path)).not.toContain('caller-cwd');
               expect((yield* agentAdapterStatus(config, adapter)).state).toBe('current');
               if (adapter.json!.unverifiedPolicyFile !== undefined) {
                 const enablementPath = path.join(initial.root, adapter.json!.unverifiedPolicyFile);

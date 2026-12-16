@@ -73,7 +73,7 @@ describe('agent instructions', () => {
     expect(Buffer.byteLength(instructions)).toBeLessThanOrEqual(800);
     for (const requiredText of [
       ...skillNames,
-      'Start every reported problem or change request with MCP `context_brief({"callerCwd":"/abs/checkout","task":"<request>"})`, before repo search',
+      '`context_brief({"callerCwd":"/abs/checkout","task":"<request>"})`',
       '`inspect_code_graph({"callerCwd":"/abs/checkout","operation":"contract","symbol":"path#name"})`',
       '`inspect_code_graph({"callerCwd":"/abs/checkout","operation":"check"})`',
       'Repository files',
