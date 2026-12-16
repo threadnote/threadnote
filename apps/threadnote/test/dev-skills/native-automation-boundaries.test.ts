@@ -1,7 +1,7 @@
 import {it as effectIt} from '@effect/vitest';
 import {Console, Effect, FileSystem, Result, Schema, Stdio, Stream} from 'effect';
 import {Command} from 'effect/cli';
-import {describe, expect} from 'vitest';
+import {describe, expect, vi} from 'vitest';
 import {nativeWorkflowIntentDigest} from '@threadnote/workflow-automations/native';
 import {makeWorkflowAutomationCommand, readNativeWorkflowInput} from '../../src/effect/workflow_automation_cli.js';
 import {
@@ -13,6 +13,18 @@ import {nativeFixture, provideNative} from './native-automation-fixture.js';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
+
+const taskActionRequests = vi.hoisted(() => [] as unknown[]);
+vi.mock('../../src/workflow_automation/task_actions.js', async importOriginal => {
+  const original = await importOriginal<typeof import('../../src/workflow_automation/task_actions.js')>();
+  return {
+    ...original,
+    runNativeTaskAction: ((config, request) => {
+      taskActionRequests.push(request);
+      return original.runNativeTaskAction(config, request);
+    }) as typeof original.runNativeTaskAction,
+  };
+});
 
 describe('native workflow automation boundaries', () => {
   effectIt.effect('decodes UTF-8 across stdin chunks and rejects malformed or truncated input', () =>
@@ -47,6 +59,38 @@ describe('native workflow automation boundaries', () => {
       ]).pipe(Effect.provideService(Console.Console, captureConsole));
       expect(printed).toHaveLength(1);
       expect(JSON.parse(printed[0])).toMatchObject({schema: {type: 'object', additionalProperties: false}});
+    }).pipe(provideNative),
+  );
+
+  effectIt.effect('passes the deliver-pr unwatched reason to the task action request', () =>
+    Effect.gen(function* () {
+      taskActionRequests.length = 0;
+      const printed: string[] = [];
+      const captureConsole: Console.Console = {...console, log: (line: unknown) => void printed.push(String(line))};
+      const f = yield* nativeFixture();
+      const automation = makeWorkflowAutomationCommand(program => program(f.config));
+      const cli = Command.make('threadnote').pipe(Command.withSubcommands([automation]));
+      const pr = {url: 'https://github.com/example/repo/pull/1', headSha: Effect2.pipe('a', EffectString.repeat(40)), branch: 'b', baseBranch: 'main', state: 'open'};
+      yield* Command.runWith(cli, {version: 'fixture'})([
+        'workflow-automation',
+        'task-action',
+        'deliver-pr',
+        '--run-id',
+        'native-run',
+        '--caller-cwd',
+        f.repo,
+        '--validation-ref',
+        'validation-ref',
+        '--commit-evidence',
+        'evidence',
+        '--pr',
+        JSON.stringify(pr),
+        '--unwatched-reason',
+        'The repository has no watch capability.',
+      ]).pipe(Effect.provideService(Console.Console, captureConsole), Effect.result);
+      expect(taskActionRequests).toMatchObject([
+        {command: 'deliver-pr', runId: 'native-run', unwatchedReason: 'The repository has no watch capability.'},
+      ]);
     }).pipe(provideNative),
   );
 
