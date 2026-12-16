@@ -50,11 +50,11 @@ export const SCRUBBER_PATTERNS: readonly ScrubberPattern[] = [
   {name: 'Slack webhook', regex: /https:\/\/hooks\.slack\.com\/services\/[A-Z0-9]+\/[A-Z0-9]+\/[A-Za-z0-9]+/i},
   {
     name: 'URL password',
-    // Any scheme, empty user allowed. The lookbehind starts a scheme only at a run start, which keeps scans linear.
-    // Skips an IPv6 host, an empty password, and a port before a path, query, or fragment. A password may be quoted
-    // and may hold a raw "/" or ":" but not "://", so repeated URLs cannot start a quadratic scan.
+    // Any scheme. The lookbehind starts a scheme only at a run start, and at most 16 colons in the password keep
+    // scans linear. The user name may hold an at sign. A port, an empty password, an IPv6 host, and an image digest
+    // (name:tag@sha256:) are not passwords. A 1-5 digit password before a raw slash reads as a port and is missed.
     regex:
-      /(?<![a-z0-9+.-])[a-z0-9+.-]+:\/\/(?!\[[\da-f]*:)[^\s/?#:@]*:(?!@|\d{1,5}[/?#])(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s:@]*(?::(?!\/\/)[^\s:@]*)*)@[^\s)>"'`,]*/i,
+      /(?<![a-z0-9+.-])[a-z0-9+.-]+:\/\/(?!\[[\da-f]*:)(?:[^\s/?#:@]+@(?=[^\s/?#:@]+:[^\s/?#@]+@))?(?:[^\s/?#:@]+:(?!\d{1,5}[/?#])|:)(?!@)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s:@]*(?::[^\s:@]*){0,16})@(?!sha(?:256|512):)[^\s)>"'`,]*/i,
   },
 
   {

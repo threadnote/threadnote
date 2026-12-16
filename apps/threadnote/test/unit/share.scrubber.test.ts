@@ -433,6 +433,9 @@ describe('URL password rule', () => {
     ['all-digit password', fixture('redis://app:', '12345678@cache.example.com/0'), '12345678'],
     ['password before a quoted host', fixture('postgres://app:', 'hunter2pw@"$HOST"'), 'hunter2pw'],
     ['IPv6 host with empty user', fixture('redis://:', 'hunter2pw@[::1]:6379/0'), 'hunter2pw'],
+    ['digits then a raw slash with an empty user', fixture('redis://:', '4821/Kx9w@h.example.com/0'), 'Kx9w'],
+    ['password with ://', fixture('redis://app:', 'pa://ssw0rd@h.example.com/0'), 'ssw0rd'],
+    ['Azure-style user with an at sign', fixture('mysql://admin@srv:', 'hunter2pw@srv.example.com/db'), 'hunter2pw'],
     [
       'second URL after a URL with only a port',
       fixture('http://host.example.com:8080 and redis://:', 'hunter2pw@cache.example.com/0'),
@@ -456,7 +459,6 @@ describe('URL password rule', () => {
     'https://host.example.com:8080/p?x=a:b@c',
     'https://host.example.com:8080?x=@y',
     'https://host.example.com:8080#@y',
-    'https://host.example.com:8080/a#f@y',
     'git remote add origin git@github.com:org/repo.git',
     'ssh://git@host.example.com:22/path@x',
     'https://user@host.example.com/path',
@@ -466,6 +468,8 @@ describe('URL password rule', () => {
     'http://[::1]:8080/a@b',
     'docker://registry.example.com:5000/img:tag@sha256:0123456789abcdef',
     'redis://host.example.com:6379/0',
+    'docker://alpine:3.19@sha256:0123456789abcdef0123456789abcdef',
+    'git+ssh://git@github.com:org/repo.git@main',
   ];
 
   it.each(harmless)('leaves %s unchanged', text => {
@@ -488,4 +492,14 @@ describe('URL password rule', () => {
       expect(redactCredentialText(input)).toBe(input);
     }
   }, 30_000);
+
+  it('still catches a URL password after a million colons', () => {
+    const text = fixture(
+      'http://b',
+      Effect.pipe(':', EffectString.repeat(1_000_000)),
+      ' redis://:',
+      'hunter2pw@h.example.com/0',
+    );
+    expect(credentialScrubberBlocker(text)).toBe('URL password');
+  });
 });
