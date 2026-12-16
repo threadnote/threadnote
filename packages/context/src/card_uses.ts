@@ -1,12 +1,14 @@
 import {Array as EffectArray} from 'effect';
-import * as EffectString from 'effect/String';
 import type {CodeGraphQueryResult, CodeGraphRelation} from '@threadnote/graph/types';
 import {codeGraphSymbolPathScoreMultiplier} from '@threadnote/graph/store/query/core';
+import {contextBriefLexicalTaskWords} from './lexical_evidence.js';
 import {withContextBriefCardSources} from './source_projection.js';
 import type {
   ContextBriefCardUsesV1,
+  ContextBriefGraphCardV1,
   ContextBriefGraphEvidenceV1,
   ContextBriefIncomingUsesV1,
+  ContextBriefLogicalResultV1,
   ContextBriefV1,
 } from './types.js';
 
@@ -27,18 +29,23 @@ const USE_RELATIONS = new Set<CodeGraphRelation>([
   'references',
   'tests',
 ]);
-/** A file that only imports or re-exports a symbol still depends on it; next to a real use the line says nothing new. */
+/** A file that only imports or re-exports a symbol also depends on it. Its import counts when it has no use above. */
 const IMPORT_RELATIONS = new Set<CodeGraphRelation>(['imports', 'reexports']);
 
 const isUse = (relation: CodeGraphRelation) => USE_RELATIONS.has(relation) || IMPORT_RELATIONS.has(relation);
 
-/** Places that use each target of an incoming graph read. It is complete only when no limit ended the read. */
+/**
+ * Places that use each target of an incoming graph read. They are complete only for a current graph of the whole
+ * repository without a warning; a read that stops at a limit always has one.
+ */
 export function contextBriefIncomingUses(
-  result: Pick<CodeGraphQueryResult, 'edges' | 'warnings'>,
-  edgeLimit: number,
+  result: Pick<CodeGraphQueryResult, 'edges' | 'freshness' | 'projectCoverage' | 'warnings'>,
 ): readonly ContextBriefIncomingUsesV1[] {
   const complete =
-    result.edges.length < edgeLimit && !EffectArray.some(result.warnings, EffectString.includes('budget'));
+    result.freshness === 'current' &&
+    result.projectCoverage?.kind !== 'project' &&
+    result.projectCoverage?.completeness !== 'partial' &&
+    result.warnings.length === 0;
   const places = new Map<string, ContextBriefIncomingUsesV1['places'][number][]>();
   for (const {evidencePath, evidenceSpan, relation, targetId} of result.edges) {
     if (targetId === undefined) continue;
@@ -49,86 +56,70 @@ export function contextBriefIncomingUses(
   return EffectArray.map([...places], ([ref, of]) => ({complete, places: of, ref}));
 }
 
-/**
- * Uses of the best cards in other files, product files first. A card that no follow-up read covers gets the uses among
- * the relationships of the task read, so its count is a lower bound. One more read for such cards was measured: it
- * named no further changed file in 170 briefs of real tasks. A module card has no line: it stands for a file, not for a symbol.
- */
-export function contextBriefCardUses(
-  graph: Pick<ContextBriefGraphEvidenceV1, 'cards' | 'contracts'>,
-  incoming: readonly ContextBriefIncomingUsesV1[],
-  taskTerms: readonly string[],
-): NonNullable<ContextBriefGraphEvidenceV1['cardUses']> {
-  return EffectArray.flatMap(graph.cards.slice(0, CONTEXT_BRIEF_USE_CARDS), card => {
-    if (card.symbol.kind === 'module') return [];
-    const reads = EffectArray.filter(incoming, uses => uses.ref === card.ref);
-    const places = EffectArray.filter(
-      [
-        ...EffectArray.flatMap(reads, uses => uses.places),
-        ...EffectArray.flatMap(graph.contracts, ({evidence, relation, targetRef}) =>
-          targetRef === card.ref && isUse(relation) ? [{...evidence, relation}] : [],
-        ),
-      ],
-      place => place.path !== card.symbol.path,
-    );
-    const files = EffectArray.map(EffectArray.dedupe(EffectArray.map(places, place => place.path)), path => {
-      const inFile = EffectArray.filter(places, place => place.path === path);
-      const used = EffectArray.filter(inFile, place => USE_RELATIONS.has(place.relation));
-      const lines = EffectArray.map(used.length > 0 ? used : inFile, place => place.line);
-      return {
-        lines: EffectArray.dedupe(lines).sort((left, right) => left - right),
-        path,
-        product: codeGraphSymbolPathScoreMultiplier(path, taskTerms),
-        used: Number(used.length > 0),
-      };
-    }).sort((left, right) => right.product - left.product || right.used - left.used);
-    return files.length === 0
-      ? []
-      : [
-          {
-            complete: EffectArray.some(reads, uses => uses.complete),
-            files: EffectArray.map(files, ({lines, path}) => ({lines, path})),
-            ref: card.ref,
-          },
-        ];
-  });
+/** Uses among the relationships that a brief holds. The task read selects these, so they are never complete. */
+export function contextBriefContractUses(
+  contracts: ContextBriefGraphEvidenceV1['contracts'],
+): readonly ContextBriefIncomingUsesV1[] {
+  return EffectArray.flatMap(contracts, ({evidence: {line, path}, relation, targetRef}) =>
+    isUse(relation) ? [{complete: false, places: [{line, path, relation}], ref: targetRef}] : [],
+  );
 }
 
-/** The line of a card with at most `fileLimit` files. Each use that it does not name is in the count. */
-function cardUses(
-  {complete, files}: NonNullable<ContextBriefGraphEvidenceV1['cardUses']>[number],
-  fileLimit: number,
-): ContextBriefCardUsesV1 {
-  const shown = EffectArray.map(files.slice(0, fileLimit), ({lines, path}) => ({
-    lines: lines.slice(0, CONTEXT_BRIEF_USE_FILE_LINES),
-    path,
-  }));
-  const count = (of: typeof files) => EffectArray.reduce(of, 0, (total, {lines}) => total + lines.length);
-  const omitted = count(files) - count(shown);
+/** Uses of a card's symbol in other files, product files first. A module card has none: it stands for a file. */
+export function contextBriefCardUses(
+  card: ContextBriefGraphCardV1,
+  incomingUses: readonly ContextBriefIncomingUsesV1[],
+  taskTerms: readonly string[],
+): {readonly complete: boolean; readonly files: ContextBriefCardUsesV1['files']} {
+  if (card.symbol.kind === 'module') return {complete: false, files: []};
+  const reads = EffectArray.filter(incomingUses, uses => uses.ref === card.ref);
+  const places = EffectArray.filter(
+    EffectArray.flatMap(reads, uses => uses.places),
+    place => place.path !== card.symbol.path,
+  );
+  const files = EffectArray.map(EffectArray.dedupe(EffectArray.map(places, place => place.path)), path => {
+    const inFile = EffectArray.filter(places, place => place.path === path);
+    const used = EffectArray.filter(inFile, place => USE_RELATIONS.has(place.relation));
+    const lines = EffectArray.map(used.length > 0 ? used : inFile, place => place.line);
+    return {
+      lines: EffectArray.dedupe(lines).sort((left, right) => left - right),
+      path,
+      product: codeGraphSymbolPathScoreMultiplier(path, taskTerms),
+      used: Number(used.length > 0),
+    };
+  }).sort((left, right) => right.product - left.product || right.used - left.used);
   return {
-    ...(complete ? {} : {atLeast: true as const}),
-    files: shown,
-    ...(omitted === 0 ? {} : {omitted}),
+    complete: EffectArray.some(reads, uses => uses.complete),
+    files: EffectArray.map(files, ({lines, path}) => ({lines, path})),
   };
 }
 
-/** Add to each best card the line of its uses, as far as free budget allows. */
+const countUses = (files: ContextBriefCardUsesV1['files']) =>
+  EffectArray.reduce(files, 0, (total, {lines}) => total + lines.length);
+
+/** Add to each best card the line of its uses, as far as free budget allows. Each use not named is in the count. */
 function withContextBriefCardUses(
   brief: ContextBriefV1,
-  graph: ContextBriefGraphEvidenceV1,
+  {graph, mode, task}: ContextBriefLogicalResultV1,
   fits: (brief: ContextBriefV1) => boolean,
 ): ContextBriefV1 {
-  return EffectArray.reduce(graph.cardUses ?? [], brief, (current, uses) => {
-    if (!EffectArray.some(current.graph.cards, card => card.ref === uses.ref)) return current;
-    for (let files = Math.min(CONTEXT_BRIEF_USE_FILES, uses.files.length); files > 0; files -= 1) {
-      const line = cardUses(uses, files);
-      const next = {
-        ...current,
-        graph: {
-          ...current.graph,
-          cards: EffectArray.map(current.graph.cards, card => (card.ref === uses.ref ? {...card, uses: line} : card)),
-        },
+  if (mode !== 'brief' && mode !== 'locate') return brief;
+  const {terms} = contextBriefLexicalTaskWords(task);
+  return EffectArray.reduce(brief.graph.cards.slice(0, CONTEXT_BRIEF_USE_CARDS), brief, (current, card) => {
+    const {complete, files} = contextBriefCardUses(card, graph.incomingUses ?? [], terms);
+    for (let limit = Math.min(CONTEXT_BRIEF_USE_FILES, files.length); limit > 0; limit -= 1) {
+      const shown = EffectArray.map(files.slice(0, limit), ({lines, path}) => ({
+        lines: lines.slice(0, CONTEXT_BRIEF_USE_FILE_LINES),
+        path,
+      }));
+      const omitted = countUses(files) - countUses(shown);
+      const uses = {
+        ...(complete ? {} : {atLeast: true as const}),
+        files: shown,
+        ...(omitted === 0 ? {} : {omitted}),
       };
+      const cards = EffectArray.map(current.graph.cards, value => (value.ref === card.ref ? {...value, uses} : value));
+      const next = {...current, graph: {...current.graph, cards}};
       if (fits(next)) return next;
     }
     return current;
@@ -141,10 +132,10 @@ function withContextBriefCardUses(
  */
 export function withContextBriefCardEvidence(
   brief: ContextBriefV1,
-  graph: ContextBriefGraphEvidenceV1,
+  logical: ContextBriefLogicalResultV1,
   fits: (brief: ContextBriefV1) => boolean,
 ): ContextBriefV1 {
-  return withContextBriefCardSources(withContextBriefCardUses(brief, graph, fits), graph, fits);
+  return withContextBriefCardSources(withContextBriefCardUses(brief, logical, fits), logical.graph, fits);
 }
 
 /** `used in: a.ts:1,2; b.ts:3; +4 more`; `at least` when the graph read did not see every use. */

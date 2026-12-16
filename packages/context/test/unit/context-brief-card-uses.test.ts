@@ -1,8 +1,6 @@
 import {describe, expect, it} from '@effect/vitest';
-import {Array as EffectArray} from 'effect';
 import type {CodeGraphEdge, CodeGraphRelation} from '@threadnote/graph/types';
 import {contextBriefCardUses, contextBriefIncomingUses} from '../../src/card_uses.js';
-import type {ContextBriefGraphEvidenceV1} from '../../src/types.js';
 
 const edge = (relation: CodeGraphRelation, path: string, line: number): CodeGraphEdge => ({
   confidence: 1,
@@ -16,13 +14,11 @@ const edge = (relation: CodeGraphRelation, path: string, line: number): CodeGrap
   targetId: 'cgs_target',
   targetName: 'target',
 });
-const incoming = (edges: readonly CodeGraphEdge[], edgeLimit = 32, warnings: readonly string[] = []) =>
-  contextBriefIncomingUses({edges, warnings}, edgeLimit);
-const graph = (
-  contracts: ContextBriefGraphEvidenceV1['contracts'] = [],
-  kind = 'function',
-): Pick<ContextBriefGraphEvidenceV1, 'cards' | 'contracts'> => ({
-  cards: [
+type Read = Parameters<typeof contextBriefIncomingUses>[0];
+const incoming = (edges: readonly CodeGraphEdge[], read: Partial<Read> = {}) =>
+  contextBriefIncomingUses({edges, freshness: 'current', warnings: [], ...read});
+const uses = (incomingUses: ReturnType<typeof incoming>, kind = 'function') =>
+  contextBriefCardUses(
     {
       id: 'target',
       rank: 0,
@@ -30,13 +26,13 @@ const graph = (
       repositoryKey: 'owner/repo',
       symbol: {kind, language: 'typescript', line: 1, name: 'target', path: 'src/target.ts', qualifiedName: 'target'},
     },
-  ],
-  contracts,
-});
+    incomingUses,
+    [],
+  );
 
 describe('Context Brief card uses', () => {
   it('lists real uses in other files, product files first, and an import only for a file without a use', () => {
-    const uses = incoming([
+    const read = incoming([
       edge('imports', 'src/a.ts', 1),
       edge('imports', 'src/types.ts', 3),
       edge('calls', 'test/a.test.ts', 9),
@@ -45,41 +41,38 @@ describe('Context Brief card uses', () => {
       edge('calls', 'src/target.ts', 40),
       edge('contains', 'src/b.ts', 1),
     ]);
-    expect(contextBriefCardUses(graph(), uses, [])).toEqual([
-      {
-        complete: true,
-        files: [
-          {lines: [12, 20], path: 'src/a.ts'},
-          {lines: [3], path: 'src/types.ts'},
-          {lines: [9], path: 'test/a.test.ts'},
-        ],
-        ref: 'cgs_target',
-      },
-    ]);
+    expect(uses(read)).toEqual({
+      complete: true,
+      files: [
+        {lines: [12, 20], path: 'src/a.ts'},
+        {lines: [3], path: 'src/types.ts'},
+        {lines: [9], path: 'test/a.test.ts'},
+      ],
+    });
   });
 
-  it('gives a lower bound when the read hit a limit or only the task read knows a use', () => {
-    const edges = [edge('calls', 'src/a.ts', 2)];
-    const complete = (uses: ReturnType<typeof incoming>, of = graph()) =>
-      EffectArray.map(contextBriefCardUses(of, uses, []), value => value.complete);
-    expect(complete(incoming(edges))).toEqual([true]);
-    expect(complete(incoming(edges, 1))).toEqual([false]);
-    expect(complete(incoming(edges, 32, ['Graph traversal reached its elapsed-time budget.']))).toEqual([false]);
-    const contract = {
-      authority: 'authoritative' as const,
-      evidence: {line: 2, path: 'src/a.ts', repositoryKey: 'owner/repo'},
-      id: 'contract',
-      provenance: 'resolved' as const,
-      rank: 0,
-      relation: 'calls' as const,
-      sourceRef: 'cgs_a',
-      targetRef: 'cgs_target',
-    };
-    expect(complete([], graph([contract]))).toEqual([false]);
+  it('is complete only for a current read of the whole repository without a warning', () => {
+    const complete = (read: Partial<Read>) => uses(incoming([edge('calls', 'src/a.ts', 2)], read)).complete;
+    const projectCoverage = {
+      completeness: 'complete',
+      configuredRoots: [],
+      dependencyComponents: 0,
+      kind: 'full-repository',
+      negativeProof: 'selected-graph-only',
+      observedWorktreeCommit: '0123456789abcdef0123456789abcdef01234567',
+      project: 'repo',
+      reusedEquivalentSnapshot: false,
+      rootComponents: 1,
+    } as const;
+    expect(complete({projectCoverage})).toBe(true);
+    expect(complete({projectCoverage: {...projectCoverage, kind: 'project'}})).toBe(false);
+    expect(complete({projectCoverage: {...projectCoverage, completeness: 'partial'}})).toBe(false);
+    expect(complete({freshness: 'stale'})).toBe(false);
+    expect(complete({warnings: ['Graph traversal reached a configured result limit.']})).toBe(false);
   });
 
-  it('gives no line without a use in another file, and none for a module', () => {
-    expect(contextBriefCardUses(graph(), incoming([edge('calls', 'src/target.ts', 4)]), [])).toEqual([]);
-    expect(contextBriefCardUses(graph([], 'module'), incoming([edge('imports', 'src/a.ts', 1)]), [])).toEqual([]);
+  it('has no file without a use in another file, and none for a module', () => {
+    expect(uses(incoming([edge('calls', 'src/target.ts', 4)])).files).toEqual([]);
+    expect(uses(incoming([edge('imports', 'src/a.ts', 1)]), 'module').files).toEqual([]);
   });
 });

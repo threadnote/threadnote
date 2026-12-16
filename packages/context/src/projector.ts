@@ -168,7 +168,7 @@ export function projectContextBrief(
   const {maximumBytes, structuredContent} = projected;
   const brief = withContextBriefCardEvidence(
     structuredContent,
-    logical.graph,
+    logical,
     candidate => measureContextBriefResponse(candidate, responseFormat).totalBytes <= maximumBytes,
   );
   return brief === structuredContent ? projected : projectedContextBrief(brief, maximumBytes, responseFormat);

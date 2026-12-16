@@ -428,8 +428,7 @@ const retrieveReadyRepositoryGraphEvidence = Effect.fn('contextBrief.retrieveRea
             const nodeLimit = Math.floor(plan.nodeLimit / anchoredRequests.length);
             return {
               complete: true as const,
-              incomingUses:
-                plan.mode === 'impact' ? contextBriefIncomingUses(primary.success, request.edgeLimit) : undefined,
+              incomingUses: plan.mode === 'impact' ? contextBriefIncomingUses(primary.success) : [],
               readFailed: false,
               result: contextBriefLocatedCalls(request, primary.success, nodeLimit),
             };
@@ -519,9 +518,7 @@ const retrieveReadyRepositoryGraphEvidence = Effect.fn('contextBrief.retrieveRea
       outcomes,
       (outcome, __effectArrayIndex) => __effectArrayIndex in outcomes && outcome.complete,
     ).length;
-    const incomingUses = EffectArray.flatMap(outcomes, outcome =>
-      'incomingUses' in outcome ? (outcome.incomingUses ?? []) : [],
-    );
+    const incomingUses = EffectArray.flatMap(outcomes, outcome => outcome.incomingUses ?? []);
     const merged = {
       ...(incomingUses.length === 0 ? {} : {incomingUses}),
       ...(yield* repositoryEvidenceWithSources(

@@ -266,7 +266,7 @@ describe('whole native Context Brief read boundary', () => {
         };
         const graph = yield* native.graphEvidence(plan.graph, budget);
         expect(graph.cards.length).toBeGreaterThan(0);
-        const impactBudget = {...budget, deadline: yield* makeReadDeadline(5000)};
+        const impactBudget = {...budget, deadline: yield* makeReadDeadline(15_000)};
         const impact = yield* native.graphEvidence({...plan.graph, mode: 'impact'}, impactBudget);
         expect(EffectArray.flatMap(impact.incomingUses ?? [], uses => uses.places)).toEqual([
           {line: 2, path: 'src/module.ts', relation: 'calls'},

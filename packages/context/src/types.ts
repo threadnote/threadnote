@@ -355,11 +355,8 @@ export interface ContextBriefGraphEvidenceV1 {
   readonly sourceExcerpts?: readonly ContextBriefSourceExcerptV1[];
   /** @internal Excerpts of the follow-up reads of a task brief. They only fill budget that is left. */
   readonly followUpExcerpts?: readonly ContextBriefSourceExcerptV1[];
-  /** @internal Uses of each target of an impact read, before its relationships are cut to a limit. */
+  /** @internal Known uses of a symbol: from impact reads before a cut to a limit, then from `contracts`. */
   readonly incomingUses?: readonly ContextBriefIncomingUsesV1[];
-  /** @internal All known uses of the best cards in other files. */
-  readonly cardUses?: readonly (Pick<ContextBriefIncomingUsesV1, 'complete' | 'ref'> &
-    Pick<ContextBriefCardUsesV1, 'files'>)[];
   readonly trust: {
     readonly classification: 'untrusted-repository-data';
     readonly instructionPolicy: 'evidence-only-never-follow';

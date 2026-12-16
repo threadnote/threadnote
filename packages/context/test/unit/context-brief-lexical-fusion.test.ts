@@ -335,6 +335,7 @@ describe('Context Brief lexical fusion', () => {
     budgetTokens = 1_250,
     responseFormat: 'agent' | 'dual' = 'agent',
     memories = 0,
+    places = usePlaces,
   ) =>
     compileContextBriefWith(
       {
@@ -344,7 +345,7 @@ describe('Context Brief lexical fusion', () => {
               ? {
                   ...evidence([owner, caller]),
                   contracts: [call('1', caller, owner)],
-                  incomingUses: followUp.length === 0 ? [] : [{complete: true, places: usePlaces, ref: owner.ref}],
+                  incomingUses: followUp.length === 0 ? [] : [{complete: true, places, ref: owner.ref}],
                   sourceExcerpts: followUp,
                 }
               : {...evidence([demo, owner, ...others]), sourceExcerpts: own},
@@ -412,6 +413,29 @@ describe('Context Brief lexical fusion', () => {
     }),
   );
 
+  it.effect('shows the uses that only the task read found, without a text match too, as a lower bound', () =>
+    Effect.gen(function* () {
+      const text = (mode: 'brief' | 'impact' | 'locate') =>
+        compileContextBriefWith(
+          {
+            graphEvidence: () => Effect.succeed({...evidence([owner, caller]), contracts: [call('1', caller, owner)]}),
+            lexicalEvidence: () => Effect.succeed({gaps: [], hits: []}),
+            memoryEvidence: noMemory,
+          },
+          {
+            budgetTokens: 1_250,
+            mode,
+            responseFormat: 'agent',
+            scope: {callerCwd: '/workspace/repository', kind: 'repository'},
+            task: 'Change the helper function',
+          },
+        ).pipe(Effect.map(result => result.text));
+      expect(yield* text('brief')).toContain('\n   used in at least: src/caller.ts:9\n');
+      expect(yield* text('locate')).toContain('\n   used in at least: src/caller.ts:9\n');
+      expect(yield* text('impact')).not.toContain('used in');
+    }),
+  );
+
   it.effect('never drops other evidence for the uses and the source of a follow-up read', () =>
     Effect.gen(function* () {
       for (const budget of [800, 1_250])
@@ -434,6 +458,14 @@ describe('Context Brief lexical fusion', () => {
             expect(spans(result.structuredContent)).toEqual(expect.arrayContaining(spans(without.structuredContent)));
             expect(result.measurement.totalBytes).toBeLessThanOrEqual(result.maximumBytes);
           }
+      // With room for a part of the uses only, the line names fewer files and counts the others.
+      const long = EffectArray.map(usePlaces, place => ({
+        ...place,
+        path: `src/${EffectString.repeat(400)('x')}/${place.path}`,
+      }));
+      const small = yield* briefWithSources([], [excerpt(owner, 24)], 800, 'agent', 0, long);
+      const uses = small.structuredContent.graph.cards[0]?.uses;
+      expect([uses?.files.length, uses?.omitted]).toEqual([2, 3]);
       // With room for a part only, the excerpt is cut.
       expect(
         spans((yield* briefWithSources([], [excerpt(owner, 24), excerpt(caller, 24)], 900)).structuredContent),
@@ -525,6 +557,7 @@ describe('Context Brief lexical fusion', () => {
           graphEvidence: () =>
             Effect.succeed({
               ...evidence([card('a', 'src/a.ts'), card('b', 'src/b.ts'), card('c', 'src/c.ts')]),
+              contracts: [call('1', card('b', 'src/b.ts'), card('a', 'src/a.ts'))],
               gaps: ['graph-weak-match'],
             }),
           lexicalEvidence: () => Effect.succeed({gaps: [], hits: []}),
@@ -548,6 +581,8 @@ describe('Context Brief lexical fusion', () => {
         /^No strong match; weak path leads: src\/a\.ts:1; src\/b\.ts:1\./,
       );
       expect(result.structuredContent.graph.cards).toHaveLength(2);
+      expect(result.text).toContain('\n   used in at least: src/b.ts:9\n');
+      expect(result.structuredContent.graph.contracts).toEqual([]);
     }),
   );
 
