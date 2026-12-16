@@ -617,9 +617,10 @@ describe('push retry by class', () => {
         observed.push({lastPushResult, state});
       });
       yield* Deferred.succeed(released, undefined);
+      // The push is counted after the write is marked pushed, so the state alone can come before the observation.
       yield* until(
         'the push after the rebase',
-        Effect.map(stateOf(writer, String(structured(receipt).operationId)), state => state === 'pushed'),
+        Effect.sync(() => observed.length > 0),
       );
       const commands = EffectArray.map(git.calls, call => call.args[0]);
       expect(EffectArray.filter(commands, command => command !== 'rev-parse')).toEqual([
