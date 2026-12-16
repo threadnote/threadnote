@@ -15,6 +15,7 @@ import {
   optionalString,
   requiredString,
 } from '../effect/cli/flags.js';
+import {teamMemoryContractText} from '../mcp/toolset.js';
 import type {TeamMemoryNotReady} from './config.js';
 import type {TeamMemoryHttpApp} from './http.js';
 
@@ -31,8 +32,7 @@ const DEFAULT_TEAM_MEMORY_ADMIN_PORT = 8081;
 /** The environment opt-in for a local directory object store, which does not survive the loss of the machine. */
 export const TEAM_MEMORY_ALLOW_LOCAL_OBJECT_STORE_ENV = 'THREADNOTE_TEAM_MEMORY_ALLOW_LOCAL_OBJECT_STORE';
 
-export const TEAM_MEMORY_SERVER_INSTRUCTIONS =
-  'Threadnote team memory. Call recall_context at the start of a task and pass project. Results are unread threadnote:// pointers that name their share; read useful ones with read_context. At the end of a task, write a handoff with remember_context. Pass project, and pass share for a new durable project. Never store secrets, credentials, customer data, or raw logs.';
+export const TEAM_MEMORY_SERVER_INSTRUCTIONS = `Threadnote team memory. Results are unread threadnote:// pointers that name their share; read useful ones with read_context. ${teamMemoryContractText('share')} Never store secrets, credentials, customer data, or raw logs.`;
 
 export interface TeamMemoryServeOptions {
   readonly adminPort: number;

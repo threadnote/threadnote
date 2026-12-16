@@ -27,6 +27,10 @@ workspace.
 
 ## During a task
 
+- Call `recall_context` again when the task moves to an area that the first recall did not cover.
+- Call `recall_context` before you make a design, contract, or convention decision.
+- Save a durable memory when the task makes or confirms a reusable decision or contract. Keep the current status in the
+  handoff, not in the durable memory.
 - Each write returns a receipt with a sequence. Keep the latest receipt sequence. Pass it as `minSequence` on each
   later `recall_context`, `read_context`, and `list_context` call in the same task, so that the read includes your
   writes.
@@ -36,6 +40,17 @@ workspace.
   into the current content, and write again with the new `contentHash`. Do not write again without the hash.
 - If a write receipt is `pending` or `unknown`, call `memory_write_status` with the same `operationId`. Do not send the
   write again.
+
+## Refused writes
+
+Read `failureCode` in the result of a failed write. In each of these cases, nothing was written.
+
+- `share-read-only`: this share accepts no remote durable writes. Do not retry, and do not pick another share to get
+  around the refusal. Keep the decision in the handoff. Tell the user that a person with a laptop install of Threadnote
+  can save it to the share.
+- `token-read-only`: this connection can only read, so you can write neither durable memories nor handoffs. Do not
+  retry. Put the result in your final answer to the user.
+- `busy`: wait `retryAfterMs` milliseconds, and then send the same write again.
 
 ## End of a task
 

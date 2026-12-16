@@ -35,6 +35,15 @@ class RecallNotReady extends Schema.TaggedError<RecallNotReady, {readonly brand:
 }) {}
 
 const RECALL_ATTEMPTS = 10;
+const CONTRACT_MARKERS = [
+  'recall-at-start',
+  'recall-on-new-area',
+  'recall-before-decision',
+  'save-decisions',
+  'handoff-at-end',
+  'pass-project',
+  'share-for-new-project',
+] as const;
 const LISTENING = /listening on (http:\/\/127\.0\.0\.1:\d+\/mcp)/u;
 
 const memoryDocument = (share: string) =>
@@ -271,6 +280,27 @@ describe('team memory server over MCP Streamable HTTP', () => {
         ).pipe(provideTestLayer(FetchHttpClient.layer));
         expect(unauthorized.status).toBe(401);
 
+        // A host that shows the server instructions gives the model the same contract.
+        const initialized = yield* HttpClient.execute(
+          HttpClientRequest.post(url).pipe(
+            HttpClientRequest.setHeader('accept', 'application/json, text/event-stream'),
+            HttpClientRequest.setHeader('authorization', `Bearer ${TOKEN}`),
+            HttpClientRequest.bodyJsonUnsafe({
+              id: 1,
+              jsonrpc: '2.0',
+              method: 'initialize',
+              params: {
+                capabilities: {},
+                clientInfo: {name: 'instructions-fixture', version: '1.0.0'},
+                protocolVersion: '2025-06-18',
+              },
+            }),
+          ),
+        ).pipe(provideTestLayer(FetchHttpClient.layer));
+        const {instructions} = recordOf(recordOf(teamMemoryJsonRpc(yield* initialized.text)).result);
+        for (const marker of CONTRACT_MARKERS) expect(instructions).toContain(`[${marker}]`);
+        expect(instructions).toMatch(/never store\b.*\bsecrets\b/iu);
+
         yield* Effect.gen(function* () {
           // oxlint-disable-next-line effecttsgo/experimental-api-usage
           const client = yield* McpClient.McpClient;
@@ -280,8 +310,7 @@ describe('team memory server over MCP Streamable HTTP', () => {
           // The minimum agent contract: an agent without a skill reads it from the tool list.
           for (const name of ['recall_context', 'remember_context']) {
             const description = Option.getOrThrow(EffectArray.findFirst(tools, tool => tool.name === name)).description;
-            for (const marker of ['recall-at-start', 'handoff-at-end', 'pass-project', 'share-for-new-project'])
-              expect(description, name).toContain(`[${marker}]`);
+            for (const marker of CONTRACT_MARKERS) expect(description, name).toContain(`[${marker}]`);
           }
           // Background synchronization may still settle; retry until both shares rank. A small bound keeps a broken
           // recall from using the whole test timeout, and the failure names the last answer.

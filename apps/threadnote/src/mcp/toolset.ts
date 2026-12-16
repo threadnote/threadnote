@@ -170,8 +170,21 @@ export const TEAM_MEMORY_TOOL_NAMES = [
 ] as const;
 
 /**
- * The minimum agent contract line of the team memory tool descriptions (R-AGENT-GUIDANCE). Each rule has a stable
- * marker in brackets, so a client or a test can find it. `shareInput` names the share input.
+ * The minimum agent contract of the team memory server, in its tool descriptions and its server instructions
+ * (R-AGENT-GUIDANCE, R-AGENT-TRIGGERS, R-SERVER-INSTRUCTIONS). Each rule is one short sentence with a stable marker in
+ * brackets, so a client or a test can find it. `shareInput` names the share input.
  */
 export const teamMemoryContractText = (shareInput: string) =>
-  `Contract: [recall-at-start] call recall_context at the start of a task; [handoff-at-end] write a handoff with remember_context at the end; [pass-project] pass project on each call; [share-for-new-project] pass ${shareInput} for a new project.`;
+  EffectArray.join(
+    [
+      'Contract:',
+      '[recall-at-start] Call recall_context at the start of a task.',
+      '[recall-on-new-area] Recall again when the task moves to an area that the first recall did not cover.',
+      '[recall-before-decision] Recall before a design, contract, or convention decision.',
+      '[save-decisions] Save a durable memory when the task makes or confirms a reusable decision or contract, and keep the current status in the handoff.',
+      '[handoff-at-end] Write a handoff with remember_context at the end.',
+      '[pass-project] Pass project on each call.',
+      `[share-for-new-project] Pass ${shareInput} for a new project.`,
+    ],
+    ' ',
+  );
