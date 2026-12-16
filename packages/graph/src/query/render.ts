@@ -18,7 +18,7 @@ export function renderCodeGraphResult(
   ];
   // MCP results carry the reason structurally; the refresh-continuity warning names the step there.
   if (target === 'standalone' && result.freshness === 'stale')
-    lines.push(`Next: ${codeGraphStaleNextStep(result.staleReason, codeGraphScopedProject(result))}`);
+    lines.push(`Next: ${codeGraphStaleNextStep(result.staleReason, result.projectCoverage?.project)}`);
   if (result.projectCoverage) {
     const coverage = result.projectCoverage;
     lines.push(
@@ -71,11 +71,6 @@ export function renderCodeGraphResult(
 /** A stale result may rank unrelated symbols; name the step that makes the snapshot current evidence again. */
 function codeGraphStaleNextStep(reason: CodeGraphStaleReason | undefined, project?: string): string {
   return `${codeGraphStaleCause(reason)}; results can be incomplete or unrelated. Run \`${codeGraphIndexCommand(project)}\` in the worktree of this repository to refresh it, then repeat the query.`;
-}
-
-/** The project a scoped result was read from; a full-repository result has no graph scope. */
-export function codeGraphScopedProject(result: CodeGraphQueryResult): string | undefined {
-  return result.projectCoverage?.kind === 'project' ? result.projectCoverage.project : undefined;
 }
 
 /** The index command for the same selection; a project-scoped result refreshes only that project. */

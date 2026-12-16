@@ -9,6 +9,7 @@ import {
   type CodeGraphScopeEvidenceTier,
   type CodeGraphScopeRepository,
 } from '@threadnote/graph/scope/selection';
+import {requestedCodeGraphProjectName} from '@threadnote/graph/scope/routing';
 import {CommandExecutor} from '@threadnote/platform/command';
 import {
   isReadCleanupUnconfirmed,
@@ -17,6 +18,7 @@ import {
   type ReadDeadline,
 } from '@threadnote/platform/read_deadline';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {readSeedManifest} from '@threadnote/workspace/manifest';
 import {resolvePrefinishBase} from '../context_check/prefinish.js';
 
 const TASK_PATHS_INCOMPLETE = 'The check of the paths in the task against your changes did not finish.';
@@ -98,6 +100,16 @@ type ContextBriefEvidenceTier = CodeGraphScopeEvidenceTier<
   Effect.Error<EvidenceRead> | ReadDeadlineExceeded,
   Effect.Services<EvidenceRead>
 >;
+
+/**
+ * The configured project that the requested name or graph root selects, for a graph read that expired or failed before
+ * it could report its project. Absent for a name that the manifest does not know: that is only a memory label.
+ */
+export const configuredContextBriefProject = (config: Pick<RuntimeConfig, 'manifestPath'>, requested: string) =>
+  readSeedManifest(config.manifestPath).pipe(
+    Effect.map(manifest => requestedCodeGraphProjectName(manifest?.projects ?? [], requested)),
+    Effect.orElseSucceed(() => undefined),
+  );
 
 /**
  * Select the graph project of a brief before its reads start, strongest evidence first: code refs, then paths in the

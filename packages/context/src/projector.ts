@@ -3,16 +3,12 @@ import {isSafeInteger as checkedIsSafeInteger} from '@threadnote/platform/valida
 import {Array as EffectArray, Option as EffectOption} from 'effect';
 import {Predicate, Schema} from 'effect';
 import {isContextBriefAgentViewV1, isContextBriefV1} from './projector-validation.js';
-import {CONTEXT_BRIEF_NO_PROJECT_MEMORY_GAP} from './memory-evidence.js';
 import {
   AGENT_RESPONSE_ESTIMATED_BYTES_PER_TOKEN,
   AgentResponseBudgetTooSmallError,
 } from '@threadnote/protocol/agent-response';
 import {
   CONTEXT_BRIEF_GRAPH_READ_INCOMPLETE_GAPS,
-  CONTEXT_BRIEF_GRAPH_READY_SNAPSHOT_MISSING_GAP,
-  CONTEXT_BRIEF_GRAPH_WEAK_MATCH_GAP,
-  CONTEXT_BRIEF_OUTSIDE_PROJECT_GRAPH_GAP,
   CONTEXT_BRIEF_DEFAULT_ESTIMATED_TOKENS,
   CONTEXT_BRIEF_AGENT_VIEW_VERSION,
   CONTEXT_BRIEF_FOLLOW_UP_BUDGET_TOKENS,
@@ -46,8 +42,10 @@ import {
   topicProjectionError,
 } from './topic_projection.js';
 import {
+  contextBriefCoverageGapRank,
   contextBriefPromoteMemoryRead,
   contextBriefResumeFocusUri,
+  firstContextBriefCoverageGap,
   deriveContextBriefEvidenceState,
   isContextBriefGraphOnlyGap,
   requiredContextBriefAgentMemoryItem,
@@ -78,6 +76,7 @@ import {
 } from './lexical_projection.js';
 import {
   compactContextBriefScope,
+  CONTEXT_BRIEF_AGENT_VIEW_SCOPE_KEYS,
   compactMinimumContextBriefScope,
   preservesBaselineEvidence,
 } from './projection_view.js';
@@ -344,11 +343,11 @@ function projectContextBriefCore(
     }
     const codeLinkedFallback = projectCodeLinkedFallback();
     if (codeLinkedFallback !== undefined) return codeLinkedFallback;
-    const minimum = projectedContextBrief(
-      renderMinimumProjection(logical, baseRequiredItems),
-      maximumBytes,
-      responseFormat,
-    );
+    const brief = renderMinimumProjection(logical, baseRequiredItems);
+    const withCommand = projectedContextBrief(brief, maximumBytes, responseFormat);
+    if (withCommand.measurement.totalBytes <= maximumBytes) return withCommand;
+    const {indexCommand: _indexCommand, ...scope} = brief.scope;
+    const minimum = projectedContextBrief({...brief, scope}, maximumBytes, responseFormat);
     if (minimum.measurement.totalBytes > maximumBytes)
       throw AgentResponseBudgetTooSmallError.of(maximumBytes, minimum.measurement.totalBytes);
     return minimum;
@@ -473,11 +472,7 @@ export function parseContextBriefJsonText(text: string): ContextBriefAgentViewV1
   if (value.answer !== undefined) {
     if (typeof value.answer !== 'string' || value.answer.length === 0) throw invalid('answer is invalid');
   }
-  assertAgentViewKeys(
-    value.scope,
-    ['freshness', 'project', 'readyRepositories', 'requestedRepositories', 'projectCoverage', 'projectSelection'],
-    'scope',
-  );
+  assertAgentViewKeys(value.scope, CONTEXT_BRIEF_AGENT_VIEW_SCOPE_KEYS, 'scope');
   if (value.scope.project !== undefined && typeof value.scope.project !== 'string') {
     throw invalid('scope project is invalid');
   }
@@ -1291,11 +1286,7 @@ function renderMinimumProjection(
   const readIncomplete = EffectArray.findFirst(logical.coverage.gaps, gap =>
     CONTEXT_BRIEF_GRAPH_READ_INCOMPLETE_GAPS.includes(gap),
   );
-  // Keep an incomplete-read gap. Otherwise keep the first leading gap, as ranked trimming does.
-  const leadingGap = EffectOption.orElse(readIncomplete, () =>
-    EffectArray.findFirst(logical.coverage.gaps, isLeadingCoverageGap),
-  );
-  const gaps = EffectOption.isSome(leadingGap) ? [leadingGap.value] : logical.coverage.gaps.slice(0, 1);
+  const gaps = firstContextBriefCoverageGap(logical.coverage.gaps);
   const sourceExcerpts = contextBriefSourceExcerptOmissionCount(logical);
   const omissions = {
     activeHandoffs: logical.activeHandoffs.length,
@@ -1376,18 +1367,11 @@ function projectionItems(
   const sourceFirst =
     responseFormat === 'agent' && logical.coverage.memory.codeAnchors === undefined && logical.mode === 'locate';
   // Reserve one linked memory, then the exact card, before admitting more stale handoffs.
-  // A budget gap explains why evidence is missing, so it is the limitation that output trimming keeps first.
-  // A missing project memory is also stated first: it tells the agent that no decisions exist, not that they were cut.
-  // A graph read that stopped early is stated first too: the repository was not searched, so a retry can help.
-  // A missing ready graph is stated first: the other graph gaps follow from it.
-  // A weak search is stated first: it tells the agent that the cards are only weak leads.
-  const budgetGapRank = (gap: string, rank: number) =>
-    isLeadingCoverageGap(gap) ? rank - logical.coverage.gaps.length : rank;
   const projected = [
     ...EffectArray.map(logical.coverage.gaps, (gap, rank) => ({
       id: coverageGapProjectionId(gap),
       lane: 'coverage-gap' as const,
-      laneRank: budgetGapRank(gap, rank),
+      laneRank: contextBriefCoverageGapRank(gap, rank, logical.coverage.gaps.length),
       priority: 3,
     })),
     ...EffectArray.map(logical.graph.cards, card => ({
@@ -1589,7 +1573,7 @@ function requiredAgentGraphEvidenceItems(
 /**
  * A projected graph page that drops cards cannot expose its upstream cursor: doing so would skip
  * the omitted part of the current page. Reserve the planner's first exact card selector instead.
- * If the ready snapshot is stale or could not be read, reserve the graph-status follow-up.
+ * If the ready snapshot is stale, not verified or could not be read, reserve the graph-status follow-up.
  * Every successful partial response therefore gives both MCP channels one next action.
  */
 function requiredGraphRecoveryItem(
@@ -1600,7 +1584,7 @@ function requiredGraphRecoveryItem(
     EffectArray.findFirst(logical.recommendedFollowUps, candidate => candidate.operation === 'graph-status'),
   );
   const staleReadyRepository =
-    logical.scope.kind === 'repository' && logical.scope.freshness === 'stale' && logical.scope.readyRepositories > 0;
+    logical.scope.kind === 'repository' && logical.scope.freshness !== 'fresh' && logical.scope.readyRepositories > 0;
   if (staleReadyRepository && graphStatus !== undefined) {
     return EffectOption.getOrUndefined(
       EffectArray.findFirst(items, item => item.lane === 'follow-up' && item.id === graphStatus.id),
@@ -1986,15 +1970,4 @@ function compareText(left: string, right: string): number {
 
 function invalid(message: string): Error {
   return new Error(`Invalid Context Brief projection: ${message}.`);
-}
-
-function isLeadingCoverageGap(gap: string): boolean {
-  return (
-    EffectString.endsWith('-budget-exhausted')(gap) ||
-    gap === CONTEXT_BRIEF_NO_PROJECT_MEMORY_GAP ||
-    gap === CONTEXT_BRIEF_GRAPH_READY_SNAPSHOT_MISSING_GAP ||
-    gap === CONTEXT_BRIEF_GRAPH_WEAK_MATCH_GAP ||
-    gap === CONTEXT_BRIEF_OUTSIDE_PROJECT_GRAPH_GAP ||
-    CONTEXT_BRIEF_GRAPH_READ_INCOMPLETE_GAPS.includes(gap)
-  );
 }

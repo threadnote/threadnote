@@ -24,6 +24,7 @@ import {
 import {makeReadDeadline, ReadDeadlineExceeded} from '@threadnote/platform/read_deadline';
 import type {
   ContextBriefCitationValidationFenceV2,
+  ContextBriefGraphEvidenceV1,
   ContextBriefMemoryCandidateV1,
   ContextBriefLogicalResultV1,
 } from '../../src/types.js';
@@ -662,6 +663,109 @@ describe('task-aligned ordinary Context Brief anchors', () => {
       });
       expect(budget).toMatchObject({remaining: 2, primaryRemaining: 15});
     }),
+  );
+
+  effectIt.effect(
+    'reports a scoped preview as not verified, with a retry that names its project, in every bounded form',
+    () =>
+      Effect.gen(function* () {
+        const ready = attachCodeGraphStatusObservation(
+          {
+            ...STATUS,
+            freshness: 'stale',
+            stale: true,
+            projectCoverage: {
+              project: 'web app',
+              kind: 'project',
+              configuredRoots: ['packages/context'],
+              rootComponents: 1,
+              dependencyComponents: 0,
+              completeness: 'partial',
+              negativeProof: 'unavailable',
+              observedWorktreeCommit: COMMIT,
+              reusedEquivalentSnapshot: false,
+            },
+          },
+          {
+            identity: STATUS.identity,
+            projectScopeObserved: true,
+            unverifiedScope: {
+              scope: {
+                closureDigest: 'closure',
+                definitionDigest: 'definition',
+                membershipDigest: 'members',
+                scopeKey: 'scope',
+              },
+            },
+          },
+        );
+        const query = Layer.mock(CodeGraphQueryService, {
+          // The stored snapshot is ready, but the status check never finishes.
+          status: (_home, _cwd, options) =>
+            (options?.onScopedReadyStatus?.(ready) ?? Effect.void).pipe(Effect.andThen(Effect.never)),
+          inspect: call =>
+            Effect.succeed({
+              ...queryResult({
+                edges: [],
+                nodes: [
+                  sourceNode(`cgs_${Effect2.pipe('d', EffectString.repeat(32))}`, 'workflow', WORKFLOW, 'function'),
+                ],
+                operation: call.operation ?? 'query',
+              }),
+              freshness: 'stale' as const,
+            }),
+        });
+        const services = yield* Layer.build(query);
+        for (const [mode, responseFormat, budgetTokens] of [
+          ['locate', 'agent', 1250],
+          ['resume', 'dual', 800],
+        ] as const) {
+          const fiber = yield* compileContextBriefWith(
+            {
+              // As the native reader does: a status check that misses its deadline leaves only the preview.
+              graphEvidence: (graphPlan, budget) =>
+                Effect.gen(function* () {
+                  let preview: ContextBriefGraphEvidenceV1 | undefined;
+                  return yield* retrieveContextBriefGraphEvidence(CONFIG, graphPlan, undefined, {
+                    ...budget!,
+                    deadline: undefined,
+                    onScopedReadyEvidence: value =>
+                      Effect.sync(() => {
+                        preview = value;
+                      }),
+                  }).pipe(
+                    Effect.timeoutOrElse({duration: 1000, orElse: () => Effect.sync(() => preview!)}),
+                    Effect.provide(services),
+                    provideFixtureServices,
+                  );
+                }),
+              memoryEvidence: () => Effect.succeed({candidates: [], consideredCandidates: 0, gaps: [], trust: TRUST}),
+            },
+            {
+              task: TASK,
+              scope: {kind: 'repository', callerCwd: '/workspace/effect', project: 'web app'},
+              mode,
+              responseFormat,
+              budgetTokens,
+            },
+          ).pipe(Effect.forkScoped);
+          yield* TestClock.adjust(1000);
+          const brief = yield* Fiber.join(fiber);
+          expect(brief.structuredContent.scope).toMatchObject({freshness: 'unknown', readyRepositories: 1});
+          expect(brief.structuredContent.coverage.gaps).toContain('graph-status-deadline-exceeded');
+          expect(brief.structuredContent.coverage.gaps).not.toContain('graph-query-warning');
+          expect(brief.text).toContain('graph-status-deadline-exceeded');
+          expect(brief.text).not.toMatch(/scope stale|"freshness":"stale"/u);
+          expect(brief.structuredContent.recommendedFollowUps).toContainEqual(
+            expect.objectContaining({
+              operation: 'graph-status',
+              arguments: expect.objectContaining({project: 'web app'}),
+            }),
+          );
+          // The graph can be fresh, so there is no index command.
+          expect(brief.structuredContent.scope.indexCommand).toBeUndefined();
+        }
+      }),
   );
 
   effectIt.effect('answers a code ref outside the selected graph scope as complete with the outside gap', () =>

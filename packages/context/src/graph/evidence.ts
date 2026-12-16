@@ -32,6 +32,7 @@ import type {
 import {
   CONTEXT_BRIEF_GRAPH_GIT_TIMEOUT_GAP,
   CONTEXT_BRIEF_GRAPH_READY_SNAPSHOT_MISSING_GAP,
+  CONTEXT_BRIEF_GRAPH_STATUS_DEADLINE_GAP,
   CONTEXT_BRIEF_GRAPH_WEAK_MATCH_GAP,
   CONTEXT_BRIEF_OUTSIDE_PROJECT_GRAPH_GAP,
   CONTEXT_BRIEF_WEAK_MATCH_SCORE,
@@ -109,13 +110,15 @@ export interface ContextBriefGraphReadBudget {
   statusObserved?: boolean;
   /** Sticky: the finished status phase found a ready snapshot, so a later expiry still has a known scope. */
   statusReady?: boolean;
+  /** Sticky: the finished status phase found that snapshot stale. Without it, an expired read proves no freshness. */
+  statusStale?: boolean;
   /**
    * Symbols in the ready snapshot the finished status phase found. Only a graph above the base symbol count earns
    * size-scaled time, so only then may the lanes after it run past the shared deadline.
    */
   readySymbolCount?: number;
   /** Native worker only: report the completed status phase to the parent before inspection starts. */
-  readonly onStatusObserved?: (ready: boolean) => Effect.Effect<void>;
+  readonly onStatusObserved?: (ready: boolean, stale: boolean) => Effect.Effect<void>;
   /**
    * Native worker only: send separately bounded evidence while current applicability is pending, with the symbol
    * count of the ready snapshot it read, so a returned preview still tells the parent the graph size.
@@ -218,8 +221,10 @@ const retrieveRepositoryGraphEvidence = Effect.fn('contextBrief.retrieveReposito
   if (readBudget !== undefined) {
     readBudget.statusObserved = true;
     readBudget.statusReady = status.readySnapshot !== undefined;
+    readBudget.statusStale = status.readySnapshot !== undefined && status.freshness === 'stale';
     if (status.readySnapshot !== undefined) readBudget.readySymbolCount = status.readySnapshot.symbolCount;
-    if (readBudget.onStatusObserved !== undefined) yield* readBudget.onStatusObserved(readBudget.statusReady);
+    if (readBudget.onStatusObserved !== undefined)
+      yield* readBudget.onStatusObserved(readBudget.statusReady, readBudget.statusStale);
   }
   const read = retrieveReadyRepositoryGraphEvidence(query, config, plan, callerCwd, status, sourceEvidence, readBudget);
   const evidence = yield* baseDeadline === undefined
@@ -324,16 +329,19 @@ const retrieveScopedReadyPreview = Effect.fn('contextBrief.retrieveScopedReadyPr
   return {
     ...evidence,
     projectCoverage: status.projectCoverage,
-    coverage: {...evidence.coverage, complete: false},
+    // The brief uses a preview only when the status check misses its deadline. `stale` is then only the placeholder
+    // of the stored snapshot: nothing compared it with the checkout.
+    coverage: {...evidence.coverage, complete: false, states: {deferred: 1}},
+    resolvedSnapshots: EffectArray.map(evidence.resolvedSnapshots, snapshot => ({
+      ...snapshot,
+      freshness: 'unknown' as const,
+    })),
     gaps: stableGraphStrings([
+      CONTEXT_BRIEF_GRAPH_STATUS_DEADLINE_GAP,
       ...evidence.gaps,
       'graph-scoped-applicability-unverified',
       ...(plan.detail === 'source' ? ['graph-source-snapshot-not-current'] : []),
     ]),
-    warnings: stableGraphStrings([
-      ...evidence.warnings,
-      'Current project graph applicability could not be verified within the read deadline.',
-    ]).slice(0, 16),
   };
 });
 
@@ -843,12 +851,20 @@ export function unavailableContextBriefGraphEvidence(
 }
 
 /** The read deadline ended after graph status: a ready snapshot keeps its scope known, but no evidence was read. */
-export function budgetExhaustedContextBriefGraphEvidence(statusReady: boolean): ContextBriefGraphEvidenceV1 {
+export function budgetExhaustedContextBriefGraphEvidence(
+  statusReady: boolean,
+  statusStale: boolean,
+): ContextBriefGraphEvidenceV1 {
   const evidence = unavailableContextBriefGraphEvidence('graph-read-budget-exhausted', 1);
   return statusReady
     ? {
         ...evidence,
-        coverage: {...evidence.coverage, consideredRepositories: 1, readyRepositories: 1, states: {ready: 1}},
+        coverage: {
+          ...evidence.coverage,
+          consideredRepositories: 1,
+          readyRepositories: 1,
+          states: {[statusStale ? 'stale' : 'ready']: 1},
+        },
       }
     : evidence;
 }

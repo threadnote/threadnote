@@ -7,6 +7,7 @@ import {
   outsideCodeGraphProjectPaths,
   type CodeGraphQueryScope,
 } from '@threadnote/graph/query/scope';
+import {codeGraphIndexCommand} from '@threadnote/graph/query/render';
 import type {
   CodeGraphQueryOptions,
   CodeGraphQueryResult,
@@ -73,7 +74,10 @@ export function codeGraphQueryExecutionBudget(requestBudget: number): number {
   return Math.max(1, requestBudget - MCP_CODE_GRAPH_QUERY_RESERVE_MILLISECONDS);
 }
 
-export function codeGraphNoReadySnapshotResult(operation: CodeGraphInspectionOperation): CallToolResult {
+export function codeGraphNoReadySnapshotResult(
+  operation: CodeGraphInspectionOperation,
+  project?: string,
+): CallToolResult {
   return attachAnonymousTelemetryReportedOutcome(
     {
       content: [
@@ -82,7 +86,7 @@ export function codeGraphNoReadySnapshotResult(operation: CodeGraphInspectionOpe
           text:
             'No compatible ready code graph snapshot is available for this repository. ' +
             'Threadnote did not start a background build for this read-only inspection. ' +
-            'Run `threadnote graph index`, then retry inspect_code_graph.',
+            `Run \`${codeGraphIndexCommand(project)}\`, then retry inspect_code_graph.`,
         },
       ],
       structuredContent: {
