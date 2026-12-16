@@ -31,8 +31,8 @@ const FORMATS: Partial<Record<TestRunner, SummaryFormat>> = {
   },
 };
 
-/** `1 failed | 2 passed (3)` or `1 failed, 2 passed, 3 total`. */
-const COUNTS = /^\d+ [a-z ]+(?:(?: \| |, )\d+ [a-z ]+)*(?: \(\d+\))?$/u;
+/** `1 failed | 2 passed (3)`, or `1 skipped, 2 passed, 2 of 3 total`. */
+const COUNTS = /^\d+ [a-z\d ]+(?:(?: \| |, )\d+ [a-z\d ]+)*(?: \(\d+\))?$/u;
 const FAILURE = /(?:^| )[1-9]\d* (?:failed|errors?)\b/u;
 const PASS = /(?:^| )[1-9]\d* passed\b/u;
 // eslint-disable-next-line no-control-regex
