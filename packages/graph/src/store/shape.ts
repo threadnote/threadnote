@@ -1,4 +1,3 @@
-import type {CodeGraphModuleImporter} from './query/module_importers.js';
 import type {Effect, Option} from 'effect';
 import type {ResolvedCodeGraphIndexScope} from '../index_scope.js';
 import type {CodeGraphTraversalEdge} from './internal_models.js';
@@ -120,6 +119,11 @@ import type {
   CodeGraphSymbol,
   RepositoryIdentity,
 } from '../types.js';
+
+export interface CodeGraphModuleImporter {
+  readonly path: string;
+  readonly relation: 'imports' | 'reexports';
+}
 
 export interface CodeGraphStoreShape {
   readonly withSession: <A, E, R>(
