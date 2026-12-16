@@ -246,18 +246,36 @@ function quotedValueEnd(
   }
   let end = closing - escapes;
   if (closing >= lineEnd) {
-    end = lineEnd;
-    let textEnd = lineEnd;
-    while (textEnd > start && isAssignmentWhitespace(content[textEnd - 1])) textEnd -= 1;
-    // The credential can be on the next line, where the rules find it only after this key or scheme.
-    const cue = Effect.pipe(content, EffectString.slice(Math.max(start, textEnd - 6), textEnd));
-    if (lineEnd < content.length && /(?:[:=]|bearer|basic)$/i.test(cue)) return undefined;
+    end = lineEnd < content.length ? nextLineCueStart(content, start, lineEnd) : lineEnd;
   } else if (onLaterLine) {
     // In YAML the string on the next line can be a nested key.
     KEY_SEPARATOR.lastIndex = closing + 1;
     if (KEY_SEPARATOR.test(content)) return undefined;
   }
   return end > start ? end : undefined;
+}
+
+/**
+ * The credential can be on the next line, where the rules find it only after its key or scheme. Returns the start of a
+ * sensitive key, a scheme, or both at the end of the line; `lineEnd` when there is none.
+ */
+function nextLineCueStart(content: string, start: number, lineEnd: number): number {
+  const back = (from: number, matches: (value: string | undefined) => boolean) => {
+    let index = from;
+    while (index > start && matches(content[index - 1])) index -= 1;
+    return index;
+  };
+  const textEnd = back(lineEnd, isAssignmentWhitespace);
+  const tail = Effect.pipe(content, EffectString.slice(Math.max(start, textEnd - 7), textEnd));
+  const schemeStart = textEnd - (/\b(?:bearer|basic)$/i.exec(tail)?.[0].length ?? 0);
+  const separator = back(schemeStart, isAssignmentWhitespace) - 1;
+  if (separator > start && (content[separator] === ':' || content[separator] === '=')) {
+    const keyEnd = back(separator, isAssignmentWhitespace);
+    const keyStart = back(keyEnd, isCredentialKeyCharacter);
+    const key = Effect.pipe(content, EffectString.slice(keyStart, keyEnd), EffectString.toLowerCase);
+    if (sensitiveCredentialKey(key)) return keyStart;
+  }
+  return schemeStart < textEnd ? schemeStart : lineEnd;
 }
 
 function sensitiveCredentialKey(key: string): boolean {

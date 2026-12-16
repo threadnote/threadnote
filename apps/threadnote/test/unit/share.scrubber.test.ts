@@ -533,6 +533,12 @@ describe('quoted credential keys', () => {
     ['a nested object', '{"credentials": {"password": "made-up"}}', '{"credentials": {"password": "[REDACTED]"}}'],
     ['a cut-off string', '{"password": "made up, a: b\nnext "x"', '{"password": "[REDACTED]\nnext "x"'],
     ['a cut-off string that ends in a colon', '{"password": "made-up:', '{"password": "[REDACTED]'],
+    ['a cut-off string with padding', '"token": "bWFkZS11cA==\nnext', '"token": "[REDACTED]\nnext'],
+    [
+      'text before a key at the end of a cut-off string',
+      '"token": "made-up client_secret:\n made-up"',
+      '"token": "[REDACTED]client_secret:\n [REDACTED]',
+    ],
     [
       'a key at the end of a cut-off string',
       '"sessionId":"client_secret:\n made-up"',
