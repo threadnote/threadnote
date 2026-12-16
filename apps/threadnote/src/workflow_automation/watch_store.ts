@@ -7,6 +7,7 @@ import * as Path from 'effect/Path';
 import * as Schema from 'effect/Schema';
 import {fromPromiseInterruptible} from '@threadnote/platform/errors';
 import {readExclusiveFileLockOwner, withExclusiveFileLock} from '@threadnote/platform/file/lock';
+import {replaceFileWithReaders} from '@threadnote/platform/file/replace';
 import {sha256HexSync} from '../workflow_memory/native_digest.js';
 import {WorkflowAutomationError} from '@threadnote/workflow-automations/contracts';
 import {
@@ -873,7 +874,7 @@ export const writeNativeWatch = Effect.fn('workflowAutomation.writeState')(funct
     const immediate = yield* stateBytes(file);
     if ((immediate === undefined ? null : sha256HexSync(immediate)) !== expectedRevision)
       return yield* issue('state-conflict', 'Watch state changed before commit.');
-    yield* fs.rename(temporary, file);
+    yield* replaceFileWithReaders(temporary, file);
     const result = {envelope: validated, revision: sha256HexSync(serialized)};
     return result;
   }).pipe(Effect.ensuring(fs.remove(temporary, {force: true}).pipe(Effect.ignore)));

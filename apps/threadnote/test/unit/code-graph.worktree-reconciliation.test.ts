@@ -184,6 +184,17 @@ const allMissingAuthority: CodeGraphWorktreeReconciliationDependencies['observeA
         },
   );
 
+/**
+ * Limits for hangs, not for speed: a slow start of eight processes must not fail the test. The test limit is longer than
+ * their sum, so the phase that hangs reports itself. A tick has at most a few Git checks of 2 to 10 seconds.
+ */
+const CONTENTION_LIMITS = {
+  settleMilliseconds: 30_000,
+  startMilliseconds: 40_000,
+  testMilliseconds: 120_000,
+  tickMilliseconds: 30_000,
+} as const;
+
 describe('automatic missing-worktree reconciliation', () => {
   effectIt.effect('holds the target lock across the final proof and exact snapshot CAS', () =>
     Effect.gen(function* () {
@@ -2136,38 +2147,74 @@ describe('automatic missing-worktree reconciliation', () => {
     ),
   );
 
-  effectIt.effect('converges one exact tombstone under eight real Bun process contenders', () =>
-    TestClock.withLive(
-      Effect.gen(function* () {
-        const fixture = yield* createLiveReconciliationFixture('threadnote-reconciliation-process-load-');
-        yield* Effect.sync(() => removeLiveLinkedWorktree(fixture));
-        const outcomes = yield* Effect.promise(() => runLiveReconciliationContenders(fixture, 8));
-        const removed = EffectArray.filter(outcomes, outcome => outcome.state === 'removed');
+  effectIt.effect(
+    'converges one exact tombstone under eight real Bun process contenders',
+    () =>
+      TestClock.withLive(
+        Effect.gen(function* () {
+          const fixture = yield* createLiveReconciliationFixture('threadnote-reconciliation-process-load-');
+          yield* Effect.sync(() => removeLiveLinkedWorktree(fixture));
+          const outcomes = yield* Effect.promise(() => runLiveReconciliationContenders(fixture, 8));
+          const contenderRemovals = EffectArray.filter(outcomes, outcome => outcome.state === 'removed').length;
+          const counts: Record<string, number> = {};
+          for (const outcome of outcomes) {
+            const name = outcome.state === 'removed' ? 'removed' : `${outcome.state}:${outcome.reason}`;
+            counts[name] = (counts[name] ?? 0) + 1;
+          }
+          const contention = `contender outcomes ${JSON.stringify(counts)}`;
 
-        expect(removed).toHaveLength(1);
-        expect(
-          EffectArray.every(outcomes, outcome => {
-            if (outcome.state === 'removed') return true;
-            if (outcome.state === 'preserved') {
-              return ['already-removed', 'no-candidates', 'stale-target'].includes(outcome.reason);
-            }
-            return outcome.reason === 'target-busy' || outcome.reason === 'writer-busy';
-          }),
-        ).toBe(true);
-        expect(
-          EffectArray.every(
-            outcomes,
-            outcome => !Effect2.pipe(JSON.stringify(outcome), EffectString.includes(fixture.root)),
-          ),
-        ).toBe(true);
-        const view = readViewState(fixture);
-        expect(view.activeSnapshotId).toBeUndefined();
-        expect(view.removedSnapshotId).toBe(fixture.snapshotId);
-        expect(['retired', undefined]).toContain(view.snapshotState);
-        expect(readFileSync(fixture.mainFile, 'utf8')).toBe('main source\n');
-        expect(existsSync(fixture.provenancePath)).toBe(true);
-      }).pipe(provideTestLayer(liveLayer)),
-    ),
+          // Contenders never wait for one another, and each Git check has a 2 s limit. So a contender can lose a lock or
+          // run out of time on a loaded host, and all eight may legally defer. Two removals are never legal.
+          expect(contenderRemovals, contention).toBeLessThanOrEqual(1);
+          expect(
+            EffectArray.filter(
+              outcomes,
+              outcome =>
+                outcome.state !== 'removed' &&
+                ![
+                  'already-removed',
+                  'evidence-changed',
+                  'no-candidates',
+                  'no-missing-candidates',
+                  'registry-unavailable',
+                  'stale-target',
+                  'target-busy',
+                  'writer-busy',
+                ].includes(outcome.reason),
+            ),
+            contention,
+          ).toEqual([]);
+          expect(readViewState(fixture).removedSnapshotId, contention).toBe(
+            contenderRemovals === 1 ? fixture.snapshotId : undefined,
+          );
+
+          // Without contention the next final answer converges: it removes the view only if no contender did.
+          const {reconciler} = yield* observedLiveReconciler;
+          const settleDeadline = (yield* Clock.currentTimeMillis) + CONTENTION_LIMITS.settleMilliseconds;
+          let settled = yield* reconciler.tick(liveTick(fixture));
+          while (settled.state === 'deferred' && (yield* Clock.currentTimeMillis) < settleDeadline) {
+            yield* Effect.sleep(50);
+            settled = yield* reconciler.tick(liveTick(fixture));
+          }
+          const last = settled.state === 'removed' ? settled.state : `${settled.state}:${settled.reason}`;
+          expect(settled, `last tick ${last}; ${contention}`).toMatchObject(
+            contenderRemovals === 1 ? {reason: 'no-candidates', state: 'preserved'} : {state: 'removed'},
+          );
+          expect(
+            EffectArray.every(
+              outcomes,
+              outcome => !Effect2.pipe(JSON.stringify(outcome), EffectString.includes(fixture.root)),
+            ),
+          ).toBe(true);
+          const view = readViewState(fixture);
+          expect(view.activeSnapshotId).toBeUndefined();
+          expect(view.removedSnapshotId).toBe(fixture.snapshotId);
+          expect(['retired', undefined]).toContain(view.snapshotState);
+          expect(readFileSync(fixture.mainFile, 'utf8')).toBe('main source\n');
+          expect(existsSync(fixture.provenancePath)).toBe(true);
+        }).pipe(provideTestLayer(liveLayer)),
+      ),
+    {timeout: CONTENTION_LIMITS.testMilliseconds},
   );
 
   fcEffectProp(
@@ -2476,7 +2523,7 @@ async function runLiveReconciliationContenders(
   const contenders = Array.from({length: count}, (_, index) => runLiveReconciliationContender(fixture, barrier, index));
   const completed = Promise.all(contenders);
   await Promise.race([
-    waitForContenderBarrier(barrier, count, 10_000),
+    waitForContenderBarrier(barrier, count, CONTENTION_LIMITS.startMilliseconds),
     completed.then(() =>
       Promise.reject(TestError.make({message: 'E4 contenders exited before the shared barrier was released.'})),
     ),
@@ -2513,7 +2560,10 @@ async function runLiveReconciliationContender(
     child.stderr.on('data', chunk => {
       stderr = Effect2.pipe(`${stderr}${String(chunk)}`, EffectString.slice(-maximumOutputCharacters));
     });
-    const timeout = setTimeout(() => child.kill('SIGKILL'), 20_000);
+    const timeout = setTimeout(
+      () => child.kill('SIGKILL'),
+      CONTENTION_LIMITS.startMilliseconds + CONTENTION_LIMITS.tickMilliseconds,
+    );
     child.once('error', error => {
       clearTimeout(timeout);
       reject(error);
