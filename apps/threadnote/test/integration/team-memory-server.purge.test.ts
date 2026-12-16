@@ -1246,6 +1246,17 @@ describe('team memory purge', () => {
         yield* eventually('the purge of the old history', clean);
         yield* eventually('the share to settle', settled(writer));
         expect(yield* writer.remember('durable', 'next-note', 'A note after the purge.')).toHaveProperty('operationId');
+        yield* eventually('the next note in Git', remoteHas(remote, file('next-note')));
+
+        // After the purge. The server purges one path again after an hour, and the operator can do it at once.
+        yield* forceBack;
+        expect(yield* gitLeaks(remote, 'reachable')).not.toEqual([]);
+        yield* refreshed(writer, git);
+        expect(yield* writer.read(LEAKED_URI)).not.toContain('persimmon');
+        expect(yield* purge(writer)).toMatchObject({state: 'success'});
+        expect(yield* gitLeaks(remote, 'reachable')).toEqual([]);
+        // The write that the forced push removed from the remote is there again.
+        expect(yield* remoteHas(remote, file('next-note'))).toBe(true);
       }).pipe(provideTestLayer(ApplicationLayer)),
     240_000,
   );
