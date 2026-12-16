@@ -352,12 +352,15 @@ install, a repair and a removal refuse a hook file that is a symbolic link.
 | Grok Build CLI (`grok`, also installed as `cursor-agent`) | not proven    | no real run                                      |
 | Cursor Cloud                                              | not installed | none from a real run                             |
 
-Measured means that a temporary hook recorded real payloads and that the host used the hook output. For `codex exec`, the
-built Threadnote command also ran in real sessions of both versions: it gave one message, and it was silent in a later
-turn. In Cursor, the Threadnote command itself has not run yet. Version 2026.12.15 of the Cursor CLI is no longer
-available: its command now starts the Grok Build CLI.
+Measured means that a temporary hook recorded real payloads and that the host used the hook output. For `codex exec`,
+the built Threadnote command also ran in real sessions of both versions: it gave one message, and it was silent in a
+later turn. In a later Cursor desktop run, through the Grok agent service (`cursor_version` `"headless"`),
+`sessionStart` did fire, and `user_email` and `transcript_path` were null. That run showed that Cursor appends the
+payload to the command text as a heredoc, so the commands are now wrapped in `sh -c '...'`. The corrected Threadnote
+commands have not run in Cursor yet. Version 2026.12.15 of the Cursor CLI is no longer available: its command now starts
+the Grok Build CLI.
 
-The stop commands need a POSIX `sh`. They are not tested on Windows.
+The commands of this check need a POSIX `sh`. They are not tested on Windows.
 
 **Codex.** The entry is `Stop` in `~/.codex/hooks.json`. The hook returns a `block` decision with the message as the
 reason, so Codex continues the turn once. Codex skips a new or changed hook until you review it, and `codex exec` gives

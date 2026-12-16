@@ -32,13 +32,21 @@ export const HOOK_TEST_RUN_COMMAND = 'threadnote test-run-hook >/dev/null 2>&1 |
  * its help text on stdout.
  */
 export const HOOK_PREFINISH_COMMAND = `out=$(threadnote prefinish-hook 2>/dev/null) && printf '%s' "$out" || true`;
-/** The same for other hosts, in an explicit `sh`, because a host can use the login shell of the user. */
+/**
+ * One simple command for a host that does not run the text in a plain POSIX shell with the payload on stdin. Cursor
+ * appends the payload to the text as a heredoc, so in `a || true` only `true` gets it. Codex runs the text in `$SHELL`,
+ * and a shell such as fish cannot read `out=$(...)`. The script must have no single quote.
+ */
+const inPosixShell = (script: string) => `sh -c '${script}'`;
 const hostPrefinishCommand = (host: 'codex' | 'cursor') =>
-  `sh -c 'out=$(threadnote prefinish-hook --host ${host} 2>/dev/null) && printf "%s" "$out" || true'`;
+  inPosixShell(`out=$(threadnote prefinish-hook --host ${host} 2>/dev/null) && printf "%s" "$out" || true`);
 export const HOOK_CODEX_PREFINISH_COMMAND = hostPrefinishCommand('codex');
 export const HOOK_CURSOR_PREFINISH_COMMAND = hostPrefinishCommand('cursor');
 /** The Cursor prompt hook only stores the session baseline, so its output is never needed. */
-export const HOOK_CURSOR_BASELINE_COMMAND = 'threadnote prefinish-hook --host cursor >/dev/null 2>&1 || true';
+export const HOOK_CURSOR_BASELINE_COMMAND = inPosixShell(
+  'threadnote prefinish-hook --host cursor >/dev/null 2>&1 || true',
+);
+export const HOOK_CURSOR_TEST_RUN_COMMAND = inPosixShell(HOOK_TEST_RUN_COMMAND);
 /** Seconds. Above the 8 seconds of the check itself, for the process start and the payload read. */
 export const HOOK_PREFINISH_HOST_TIMEOUT_SECONDS = 12;
 export const THREADNOTE_CODEX_RESUME_PRELOAD_ENV = 'THREADNOTE_CODEX_RESUME_PRELOAD';

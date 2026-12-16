@@ -40,7 +40,7 @@ describe('Cursor hook config', () => {
     const capture = {
       _threadnote: 'managed',
       type: 'command',
-      command: 'threadnote test-run-hook >/dev/null 2>&1 || true',
+      command: `sh -c 'threadnote test-run-hook >/dev/null 2>&1 || true'`,
       matcher: 'Shell',
       timeout: 5,
     };
@@ -59,7 +59,7 @@ describe('Cursor hook config', () => {
           {
             _threadnote: 'managed',
             type: 'command',
-            command: 'threadnote prefinish-hook --host cursor >/dev/null 2>&1 || true',
+            command: `sh -c 'threadnote prefinish-hook --host cursor >/dev/null 2>&1 || true'`,
             timeout: 5,
           },
         ],
@@ -204,7 +204,7 @@ describe('Cursor hook config', () => {
         {
           _threadnote: 'managed',
           type: 'command',
-          command: 'threadnote test-run-hook >/dev/null 2>&1 || true',
+          command: `sh -c 'threadnote test-run-hook >/dev/null 2>&1 || true'`,
           matcher: 'Shell',
           timeout: 5,
         },

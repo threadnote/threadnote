@@ -7,8 +7,8 @@ import {readSessionStopMessage} from './stop_check.js';
 
 /**
  * `threadnote prefinish-hook --host cursor`: the managed Cursor `beforeSubmitPrompt` and `stop` hooks. The first prompt
- * stores the session baseline, because `sessionStart` does not fire for the first chat of a newly opened desktop folder.
- * Silent on every failure, exit 0.
+ * stores the session baseline, because in desktop 3.32.25 `sessionStart` did not fire for the first chat of a newly
+ * opened folder. Silent on every failure, exit 0.
  */
 export const runCursorStopHook = <E, R>(config: RuntimeConfig, readPayload: Effect.Effect<unknown, E, R>) =>
   Effect.gen(function* () {

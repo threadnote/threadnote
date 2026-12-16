@@ -3,8 +3,8 @@ import {Console, Effect, FileSystem, Path, Schema} from 'effect';
 import {
   HOOK_CURSOR_BASELINE_COMMAND,
   HOOK_CURSOR_PREFINISH_COMMAND,
+  HOOK_CURSOR_TEST_RUN_COMMAND,
   HOOK_PREFINISH_HOST_TIMEOUT_SECONDS,
-  HOOK_TEST_RUN_COMMAND,
   THREADNOTE_HOOK_MARKER,
   THREADNOTE_HOOK_MARKER_VALUE,
 } from '../constants.js';
@@ -52,7 +52,7 @@ export function withCursorHooks(input: JsonObject, target: CursorHookTarget, rem
       append(event, {type: 'command', command: `threadnote cursor-hook ${event}`, timeout: 15});
     }
     for (const event of testRunCaptureEvents) {
-      append(event, {type: 'command', command: HOOK_TEST_RUN_COMMAND, matcher: 'Shell', timeout: 5});
+      append(event, {type: 'command', command: HOOK_CURSOR_TEST_RUN_COMMAND, matcher: 'Shell', timeout: 5});
     }
     // Not in Cloud: there is no evidence from a real run.
     if (target === 'desktop') {

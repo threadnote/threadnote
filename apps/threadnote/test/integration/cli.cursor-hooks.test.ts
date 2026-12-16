@@ -2,11 +2,14 @@ import {loadRecallIndexData} from '@threadnote/recall/index';
 import {runEffect} from '../helpers/effect-runtime.js';
 import {Array as EffectArray} from 'effect';
 import {execFile} from '@threadnote/testing/node-child-process';
-import {mkdir, mkdtemp, readFile, readdir, rm, writeFile} from '@threadnote/testing/node-fs-promises';
+import {chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile} from '@threadnote/testing/node-fs-promises';
 import {tmpdir} from '@threadnote/testing/node-os';
-import {join} from '@threadnote/testing/node-path';
+import {delimiter, join} from '@threadnote/testing/node-path';
 import {promisify} from '@threadnote/testing/node-util';
+import * as EffectRecord from 'effect/Record';
+import * as EffectString from 'effect/String';
 import {expect, it} from 'vitest';
+import {withCursorHooks} from '../../src/cursor/hooks.js';
 
 const execute = promisify(execFile);
 const entry = join(process.cwd(), 'apps/threadnote/src/standalone.ts');
@@ -101,3 +104,44 @@ it('runs the actual Cursor CLI protocol from a user-hook cwd, recalls the payloa
     await rm(root, {recursive: true, force: true});
   }
 }, 45_000);
+
+it.skipIf(process.platform === 'win32').each(['desktop', 'cloud'] as const)(
+  'gives each managed %s command the payload that Cursor appends to its text',
+  async target => {
+    const root = await mkdtemp(join(tmpdir(), 'threadnote-cursor-heredoc-'));
+    try {
+      const received = join(root, 'received');
+      const bin = join(root, 'threadnote');
+      await writeFile(bin, '#!/bin/sh\ncat > "$RECEIVED"\nexit "$STATUS"\n');
+      await chmod(bin, 0o755);
+      const {hooks} = withCursorHooks({}, target);
+      const commands = EffectArray.flatMap(EffectRecord.values(hooks ?? {}), (entries: readonly {command: string}[]) =>
+        EffectArray.map(entries, entry => entry.command),
+      );
+      expect(commands).toHaveLength(target === 'desktop' ? 6 : 3);
+      const payload = '{"prompt":"it\'s $HOME `x`"}';
+      for (const command of commands) {
+        // Cursor writes nothing to stdin.
+        const run = (status: string) => {
+          const running = execute('sh', ['-c', `${command} <<'CURSOR_HOOK_EOF'\n${payload}\nCURSOR_HOOK_EOF`], {
+            env: {
+              ...process.env,
+              PATH: `${root}${delimiter}${process.env.PATH ?? ''}`,
+              RECEIVED: received,
+              STATUS: status,
+            },
+          });
+          running.child.stdin?.end();
+          return running;
+        };
+        await rm(received, {force: true});
+        await run('0');
+        expect(await readFile(received, 'utf8'), command).toBe(`${payload}\n`);
+        // The recall and snapshot entries show an error to the user; the others fail open.
+        if (!EffectString.startsWith('threadnote cursor-hook ')(command)) await run('1');
+      }
+    } finally {
+      await rm(root, {recursive: true, force: true});
+    }
+  },
+);

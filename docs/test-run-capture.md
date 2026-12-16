@@ -26,16 +26,17 @@ failure. A Codex capture would therefore never store a record, so Threadnote doe
 the capture hooks. There is no capture-only opt-out. Records are local and disposable; removing
 `~/.threadnote/test-runs` loses nothing else.
 
-The Claude and Cursor capture entries run `threadnote test-run-hook >/dev/null 2>&1 || true`, so they fail open. An
-older binary rejects `test-run-hook`, but the capture entries still exit 0 and print nothing. Install or repair
-migrates an existing capture entry to this command. `threadnote update --stable` is one downgrade path, because it can
-install an older binary. The managed SessionStart entry does not fail open. An older binary rejects
-`session-start-hook --claude-payload` with exit 1, so Claude shows a SessionStart hook error. The error stops when the
-older binary's repair rewrites that entry or when you run `threadnote install-hooks claude --remove --apply`. Before
-you downgrade Threadnote to a version without `test-run-hook`, run `threadnote install-hooks claude --remove --apply`.
-The Cursor capture entries keep working after a downgrade, because they fail open. To remove them, run
-`threadnote install-hooks cursor --remove --apply`. Add `--target cloud --project <repository>` for each project with
-committed Cursor Cloud hooks.
+The Claude capture entries run `threadnote test-run-hook >/dev/null 2>&1 || true`, so they fail open. The Cursor entries
+run the same text inside `sh -c '...'`, because Cursor appends the payload to the command text as a heredoc, and without
+the wrapper only `true` gets it. An older binary rejects `test-run-hook`, but the capture entries still exit 0 and print
+nothing. Install or repair migrates an existing capture entry to this command. `threadnote update --stable` is one
+downgrade path, because it can install an older binary. The managed SessionStart entry does not fail open. An older
+binary rejects `session-start-hook --claude-payload` with exit 1, so Claude shows a SessionStart hook error. The error
+stops when the older binary's repair rewrites that entry or when you run `threadnote install-hooks claude --remove
+--apply`. Before you downgrade Threadnote to a version without `test-run-hook`, run `threadnote install-hooks claude
+--remove --apply`. The Cursor capture entries keep working after a downgrade, because they fail open. To remove them,
+run `threadnote install-hooks cursor --remove --apply`. Add `--target cloud --project <repository>` for each project
+with committed Cursor Cloud hooks.
 
 ## Host payloads and exit status
 
@@ -69,11 +70,13 @@ Threadnote installs `threadnote test-run-hook` for three Cursor-family surfaces.
 | Cloud agent (Grok Build, Cursor Cloud) | committed `.cursor/hooks.json`, by `--target cloud --project <repository>` | inferred         |
 | Grok Build Terminal UI (`grok`)        | reads `~/.cursor/hooks.json` and `.grok/hooks/*.json`                      | inferred         |
 
-The managed entries are `postToolUse` and `postToolUseFailure`. Each runs `threadnote test-run-hook >/dev/null 2>&1 ||
-true` with matcher `Shell` and a 5-second timeout. They sit beside the managed `preCompact` entry, and on desktop also
-beside `sessionStart`, `beforeSubmitPrompt` and `stop`. `threadnote install-hooks cursor --remove --apply` removes them
-with the other managed entries. A re-run of the install changes nothing. A cloud VM needs `threadnote` on its `PATH` to
-store records. Without it, the entry exits 0, prints nothing and stores nothing, and the agent continues.
+The managed entries are `postToolUse` and `postToolUseFailure`. Each runs `sh -c 'threadnote test-run-hook >/dev/null
+2>&1 || true'` with matcher `Shell` and a 5-second timeout. They sit beside the managed `preCompact` entry, and on
+desktop also beside `sessionStart`, `beforeSubmitPrompt` and `stop`. `threadnote install-hooks cursor --remove --apply`
+removes them with the other managed entries. A re-run of the install changes nothing. An entry without the `sh -c`
+wrapper stores no run in Cursor: `threadnote repair` updates the user file, and you must install the committed project
+file again. A cloud VM needs `threadnote` on its `PATH` to store records. Without it, the entry exits 0, prints nothing
+and stores nothing, and the agent continues.
 
 The hook tells hosts apart by payload shape. Claude Code sends snake_case fields with `tool_name` `Bash`. Cursor desktop
 and Cloud send snake_case fields with `tool_name` `Shell` and camelCase events. The Terminal UI sends camelCase fields
