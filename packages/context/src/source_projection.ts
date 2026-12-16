@@ -3,11 +3,14 @@ import {Array as EffectArray, Option as EffectOption} from 'effect';
 import {Predicate} from 'effect';
 import {
   CONTEXT_BRIEF_SOURCE_MAXIMUM_COVERED_REFS,
+  type ContextBriefGraphCardV1,
+  type ContextBriefGraphEvidenceV1,
   type ContextBriefLogicalResultV1,
   type ContextBriefSourceExcerptV1,
   type ContextBriefV1,
 } from './types.js';
 import * as EffectRecord from 'effect/Record';
+import * as EffectString from 'effect/String';
 
 type ProjectionItemLike = {
   readonly id: string;
@@ -34,6 +37,21 @@ export const CONTEXT_BRIEF_AGENT_VIEW_SOURCE_EXCERPT_FIELD_POLICY = {
   truncated: 'agent-view',
 } as const satisfies Readonly<Record<keyof ContextBriefSourceExcerptV1, 'agent-view' | 'audit-only' | 'represented'>>;
 
+interface SourceLocation {
+  readonly line: number;
+  readonly path: string;
+  readonly repositoryKey: string;
+}
+
+function showsLocation(source: ContextBriefSourceExcerptV1, location: SourceLocation): boolean {
+  return (
+    source.repositoryKey === location.repositoryKey &&
+    source.path === location.path &&
+    source.startLine <= location.line &&
+    location.line <= source.endLine
+  );
+}
+
 /**
  * Say which of the locations that the answer names have their source in the brief, so an agent does not read them
  * again. A cut excerpt does not count: its own marker names the next unread line.
@@ -41,18 +59,10 @@ export const CONTEXT_BRIEF_AGENT_VIEW_SOURCE_EXCERPT_FIELD_POLICY = {
 export function contextBriefAnswerWithSourceReadSignal(
   brief: ContextBriefV1,
   answer: string,
-  locations: readonly {readonly line: number; readonly path: string; readonly repositoryKey: string}[],
+  locations: readonly SourceLocation[],
 ): string {
   const shown = EffectArray.filter(locations, location =>
-    EffectArray.some(
-      brief.graph.sources ?? [],
-      source =>
-        !source.truncated &&
-        source.repositoryKey === location.repositoryKey &&
-        source.path === location.path &&
-        source.startLine <= location.line &&
-        location.line <= source.endLine,
-    ),
+    EffectArray.some(brief.graph.sources ?? [], source => !source.truncated && showsLocation(source, location)),
   );
   if (shown.length === 0) return answer;
   const named =
@@ -66,6 +76,63 @@ export function contextBriefAnswerWithSourceReadSignal(
         : 'these locations';
   // The answer is already bounded and may end with a whole path, so the signal is appended without a cut.
   return `${answer} Source of ${named} is included in full.`;
+}
+
+/** Cards that the answer line can name. */
+const CONTEXT_BRIEF_NAMED_CARDS = 2;
+
+/**
+ * Keep the excerpts of the follow-up reads for the cards that they show, and put all excerpts in card order. This
+ * happens only when a card that the answer names gets its source; other briefs keep the excerpts of the task read. The
+ * head of a file holds mostly imports, so a follow-up read adds none for a module card. `maximumBytes` is the
+ * allowance of one read: the first excerpt is cut, to half of it at most, only to leave room for the second.
+ */
+export function withContextBriefCardSources(
+  graph: ContextBriefGraphEvidenceV1,
+  followUps: readonly ContextBriefGraphEvidenceV1[],
+  maximumBytes: number,
+): ContextBriefGraphEvidenceV1 {
+  const own = graph.sourceExcerpts ?? [];
+  const all = [...own, ...EffectArray.flatMap(followUps, read => read.sourceExcerpts ?? [])];
+  const sourceOf = (card: ContextBriefGraphCardV1) =>
+    EffectArray.filter(
+      card.symbol.kind === 'module' ? own : all,
+      source => source.coveredGraphRefs.includes(card.ref) && showsLocation(source, {...card, ...card.symbol}),
+    ).slice(0, 1);
+  if (EffectArray.flatMap(graph.cards.slice(0, CONTEXT_BRIEF_NAMED_CARDS), sourceOf).length === 0) return graph;
+  const ordered: ContextBriefSourceExcerptV1[] = [];
+  for (const source of [...EffectArray.flatMap(graph.cards, sourceOf), ...own])
+    if (
+      !EffectArray.some(
+        ordered,
+        other => other.path === source.path && other.startLine <= source.endLine && source.startLine <= other.endLine,
+      )
+    )
+      ordered.push(source);
+  const second = ordered[1] === undefined ? 0 : Buffer.byteLength(ordered[1].content, 'utf8');
+  let remaining = maximumBytes;
+  const sourceExcerpts = EffectArray.flatMap(ordered, (source, index) => {
+    const reserved = index === 0 ? Math.min(second, Math.floor(maximumBytes / 2)) : 0;
+    const cut = cutSourceExcerpt(source, remaining - reserved) ?? cutSourceExcerpt(source, remaining);
+    remaining -= cut === undefined ? 0 : Buffer.byteLength(cut.content, 'utf8');
+    return cut === undefined ? [] : [cut];
+  });
+  return {...graph, sourceExcerpts};
+}
+
+/** The whole lines of an excerpt that fit, or nothing. */
+function cutSourceExcerpt(
+  source: ContextBriefSourceExcerptV1,
+  maximumBytes: number,
+): ContextBriefSourceExcerptV1 | undefined {
+  if (Buffer.byteLength(source.content, 'utf8') <= maximumBytes) return source;
+  const lines = EffectString.split('\n')(source.content);
+  for (let count = lines.length - 1; count > 0; count -= 1) {
+    const content = EffectArray.join(lines.slice(0, count), '\n');
+    if (Buffer.byteLength(content, 'utf8') <= maximumBytes)
+      return {...source, content, endLine: source.startLine + count - 1, truncated: true};
+  }
+  return undefined;
 }
 
 /**

@@ -12,11 +12,13 @@ import {
   withContextBriefUseSites,
   withContextBriefWeakMatch,
 } from '../../src/lexical_fusion.js';
+import {withContextBriefCardSources} from '../../src/source_projection.js';
 import type {
   ContextBriefGraphCardV1,
   ContextBriefGraphEvidenceV1,
   ContextBriefLexicalHitV1,
   ContextBriefPlanV1,
+  ContextBriefSourceExcerptV1,
 } from '../../src/types.js';
 
 const card = (id: string, path: string, kind = 'method'): ContextBriefGraphCardV1 => ({
@@ -299,6 +301,95 @@ describe('Context Brief lexical fusion', () => {
       ]);
     }),
   );
+
+  const excerpt = (of: ContextBriefGraphCardV1, content: string): ContextBriefSourceExcerptV1 => ({
+    content,
+    coveredGraphRefs: [of.ref],
+    endLine: EffectString.split('\n')(content).length,
+    evidenceKind: 'graph-snapshot',
+    freshness: 'fresh',
+    id: `cbsx_${of.id}`,
+    path: of.symbol.path,
+    repositoryKey: 'owner/repo',
+    snapshotIdentity: 'current-clean',
+    startLine: 1,
+    truncated: false,
+  });
+
+  it.effect('shows the source that a follow-up read found for the leading cards first', () =>
+    Effect.gen(function* () {
+      const demo = card('de', 'playground/config.ts');
+      const owner = card('aa', 'src/build.ts', 'function');
+      const caller = card('bb', 'src/caller.ts');
+      const result = yield* compileContextBriefWith(
+        {
+          graphEvidence: plan =>
+            Effect.succeed(
+              plan.mode === 'impact'
+                ? {
+                    ...evidence([owner, caller]),
+                    contracts: [call('1', caller, owner)],
+                    sourceExcerpts: [excerpt(caller, 'build();'), excerpt(owner, 'function build() {}')],
+                  }
+                : {...evidence([demo, owner]), sourceExcerpts: [excerpt(demo, 'build();')]},
+            ),
+          lexicalEvidence: () => Effect.succeed({gaps: [], hits: [hit('src/build.ts', 0)]}),
+          memoryEvidence: noMemory,
+        },
+        {
+          budgetTokens: 1_250,
+          mode: 'brief',
+          responseFormat: 'agent',
+          scope: {callerCwd: '/workspace/repository', kind: 'repository'},
+          task: 'Limit the editor groups',
+        },
+      );
+      const {graph} = result.structuredContent;
+      expect(EffectArray.map(graph.cards, value => value.symbol.path)).toEqual([
+        'src/build.ts',
+        'src/caller.ts',
+        'playground/config.ts',
+      ]);
+      expect(EffectArray.map(graph.sources ?? [], source => source.path)).toEqual([
+        'src/build.ts',
+        'src/caller.ts',
+        'playground/config.ts',
+      ]);
+      expect(result.text).toContain('Source of these locations is included in full.');
+    }),
+  );
+
+  it('cuts the first excerpt only to keep the second one, inside the allowance of one read', () => {
+    const [first, second, last] = [card('aa', 'src/a.ts'), card('bb', 'src/b.ts'), card('cc', 'src/c.ts', 'module')];
+    const lines = (count: number) =>
+      EffectArray.join(
+        EffectArray.makeBy(count, () => 'xxxxxxxxx'),
+        '\n',
+      );
+    const graph = {...evidence([first, second, last]), sourceExcerpts: [excerpt(first, lines(10))]};
+    const read = evidence([second, last]);
+    const shown = (secondLines: number) =>
+      EffectArray.map(
+        withContextBriefCardSources(
+          graph,
+          [{...read, sourceExcerpts: [excerpt(second, lines(secondLines)), excerpt(last, lines(1))]}],
+          100,
+        ).sourceExcerpts ?? [],
+        source => [source.path, source.endLine, source.truncated],
+      );
+    // The head of a module is never added from a follow-up read.
+    expect(shown(2)).toEqual([
+      ['src/a.ts', 8, true],
+      ['src/b.ts', 2, false],
+    ]);
+    expect(shown(10)).toEqual([
+      ['src/a.ts', 5, true],
+      ['src/b.ts', 5, true],
+    ]);
+    // Without source for a card that the answer names, the excerpts of the task read stay as they are.
+    const weak = {...evidence([second, last, first]), sourceExcerpts: [excerpt(first, lines(1))]};
+    expect(withContextBriefCardSources(weak, [], 100)).toBe(weak);
+  });
 
   it('takes use sites only from product source that holds a named identifier', () => {
     // The card shares the matched word `filename` with the file, but it is not the named symbol.
