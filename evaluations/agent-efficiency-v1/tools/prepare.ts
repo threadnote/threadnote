@@ -282,6 +282,8 @@ async function prepareHome(arm: ThreadnoteArm): Promise<Record<string, unknown>>
   await step('install-hooks', ['install-hooks', 'claude', '--apply']);
   const settings = readJson<{hooks?: Record<string, unknown>}>(join(slot.home, '.claude', 'settings.json'));
   if (settings.hooks?.PostToolUse === undefined) fail(`Threadnote ${version} does not capture test runs`);
+  // The check reaches the agent through this hook; no agent of the first two quick tries called it.
+  if (settings.hooks?.Stop === undefined) fail(`Threadnote ${version} has no pre-finish stop hook`);
   const mcpTools = await probeMcpServer(slot.home, {...env, THREADNOTE_CALLER_CWD: slot.repo});
   console.error(`threadnote MCP server: ${mcpTools.length} tools`);
   // The MCP command that the agent will start must exist in the home (it is not checked by mcp-install).

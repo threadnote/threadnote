@@ -1,0 +1,48 @@
+{
+  "schema": 1,
+  "taskId": "vite#23586",
+  "verified": false,
+  "reason": "fail-to-pass tests fail",
+  "steps": [
+    {
+      "name": "verify build",
+      "command": "corepack pnpm run build",
+      "exitCode": 0,
+      "durationMs": 7604,
+      "timedOut": false
+    },
+    {
+      "name": "fail-to-pass test",
+      "command": "npx vitest run packages/vite/src/node/__tests__/build.spec.ts",
+      "exitCode": 1,
+      "durationMs": 2523,
+      "timedOut": false
+    }
+  ],
+  "failToPass": [
+    "packages/vite/src/node/__tests__/build.spec.ts"
+  ],
+  "passToPass": [
+    "packages/vite/src/node/__tests__/assetSource.spec.ts",
+    "packages/vite/src/node/__tests__/config.spec.ts",
+    "packages/vite/src/node/__tests__/constants.spec.ts",
+    "packages/vite/src/node/__tests__/dev.spec.ts",
+    "packages/vite/src/node/__tests__/env.spec.ts",
+    "packages/vite/src/node/__tests__/environment.spec.ts",
+    "packages/vite/src/node/__tests__/external.spec.ts",
+    "packages/vite/src/node/__tests__/filterRegex.spec.ts",
+    "packages/vite/src/node/__tests__/html.spec.ts",
+    "packages/vite/src/node/__tests__/http.spec.ts"
+  ],
+  "isolation": "sandbox-exec",
+  "machine": {
+    "platform": "darwin",
+    "arch": "arm64",
+    "release": "27.3.0",
+    "cpus": 10,
+    "cpuModel": "Apple M1 Max",
+    "memoryBytes": 68719476736
+  },
+  "verifiedAt": "2026-12-16T21:53:27.429Z",
+  "toolCommit": "289c1acd227e79f7541e527711b637e8ff7bb1da"
+}

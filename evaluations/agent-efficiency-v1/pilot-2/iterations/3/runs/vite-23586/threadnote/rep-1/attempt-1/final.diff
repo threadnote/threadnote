@@ -1,0 +1,142 @@
+diff --git a/packages/vite/src/node/__tests__/build.spec.ts b/packages/vite/src/node/__tests__/build.spec.ts
+index c194760..8e67f2e 100644
+--- a/packages/vite/src/node/__tests__/build.spec.ts
++++ b/packages/vite/src/node/__tests__/build.spec.ts
+@@ -112,6 +112,48 @@ describe('build', () => {
+     assertOutputHashContentChange(result[0], result[1])
+   })
+ 
++  test('renderBuiltUrl receives the filename including query and hash', async () => {
++    const filenames: string[] = []
++    const result = (await build({
++      root: resolve(dirname, 'packages/build-project'),
++      logLevel: 'silent',
++      build: { write: false, assetsInlineLimit: 0 },
++      experimental: {
++        renderBuiltUrl(filename) {
++          filenames.push(filename)
++          return `/cdn/${filename}`
++        },
++      },
++      plugins: [
++        {
++          name: 'test',
++          resolveId(id) {
++            if (id === 'entry.js') return '\0' + id
++          },
++          load(id) {
++            if (id === '\0entry.js') {
++              return `
++                import assetUrl from '/asset.txt?url&marker=value#frag'
++                console.log(assetUrl)
++              `
++            }
++          },
++        },
++      ],
++    })) as RolldownOutput
++    const code = result.output
++      .filter((o) => o.type === 'chunk')
++      .map((o) => o.code)
++      .join('\n')
++    expect(
++      filenames.some((f) => /asset-.*\.txt\?.*marker=value#frag$/.test(f)),
++    ).toBe(true)
++    expect(code).toMatch(
++      /\/cdn\/assets\/asset-[^`?]*\.txt\?[^`]*marker=value#frag`/,
++    )
++    expect(code).not.toMatch(/\?[^`]*\?/)
++  })
++
+   test('top-level input is used as the default build entry', async () => {
+     const result = (await build({
+       root: resolve(dirname, 'packages/build-project'),
+diff --git a/packages/vite/src/node/plugins/asset.ts b/packages/vite/src/node/plugins/asset.ts
+index 85e12b8..5ee3966 100644
+--- a/packages/vite/src/node/plugins/asset.ts
++++ b/packages/vite/src/node/plugins/asset.ts
+@@ -55,6 +55,8 @@ function unescapeHashPlaceholders(uri: string): string {
+ 
+ interface FileUrlMetadata {
+   asFileUrl: boolean
++  /** query / hash to be included in the filename passed to `renderBuiltUrl` */
++  postfix?: string
+ }
+ 
+ const fileUrlMetadata = new WeakMap<Environment, Map<string, FileUrlMetadata>>()
+@@ -285,7 +287,7 @@ export function assetPlugin(config: ResolvedConfig): Plugin {
+         }
+ 
+         return {
+-          code: `export default ${formatBuiltAsset(resolved, 'js')}`,
++          code: `export default ${formatBuiltAssetWithMetadata(this.environment, resolved, 'js')}`,
+           // Force rollup to keep this module from being shared between other entry points if it's an entrypoint.
+           // If the resulting chunk is empty, it will be removed in generateBundle.
+           moduleSideEffects:
+@@ -327,7 +329,7 @@ export function assetPlugin(config: ResolvedConfig): Plugin {
+             }
+             const replacement = toOutputFilePathInJS(
+               environment,
+-              fileName,
++              fileName + (metadata?.postfix ?? ''),
+               'asset',
+               chunkId,
+               'js',
+@@ -555,11 +557,35 @@ async function fileToBuiltUrl(
+     skipPublicCheck,
+     forceInline,
+   )
+-  const urlId =
+-    resolved.type === 'reference' && format === 'js' && asFileUrl
+-      ? addFileUrlMetadata(pluginContext.environment, { asFileUrl })
+-      : undefined
+-  return formatBuiltAsset(resolved, format, urlId)
++  return formatBuiltAssetWithMetadata(
++    pluginContext.environment,
++    resolved,
++    format,
++    asFileUrl,
++  )
++}
++
++function formatBuiltAssetWithMetadata(
++  environment: Environment,
++  resolved: FileToBuiltUrlResult,
++  format: AssetUrlFormat,
++  asFileUrl = false,
++): string {
++  let urlId: string | undefined
++  let postfixInUrlId = false
++  if (resolved.type === 'reference' && format === 'js') {
++    if (asFileUrl) {
++      urlId = addFileUrlMetadata(environment, { asFileUrl })
++    } else if (resolved.postfix) {
++      // the postfix is passed to `renderBuiltUrl` as a part of the filename
++      urlId = addFileUrlMetadata(environment, {
++        asFileUrl,
++        postfix: resolved.postfix,
++      })
++      postfixInUrlId = true
++    }
++  }
++  return formatBuiltAsset(resolved, format, urlId, postfixInUrlId)
+ }
+ 
+ function addFileUrlMetadata(
+@@ -585,13 +611,15 @@ function formatBuiltAsset(
+   resolved: FileToBuiltUrlResult,
+   format: AssetUrlFormat,
+   urlId?: string,
++  postfixInUrlId = false,
+ ): string {
+   if (resolved.type === 'reference') {
+     if (format === 'js') {
+       const base = urlId
+         ? `import.meta.ROLLDOWN_FILE_URL_${resolved.referenceId}_${urlId}`
+         : `import.meta.ROLLDOWN_FILE_URL_${resolved.referenceId}`
+-      return resolved.postfix
++      // the postfix is handled in `resolveFileUrl` if it is stored in the metadata
++      return resolved.postfix && !postfixInUrlId
+         ? `${base} + ${JSON.stringify(resolved.postfix)}`
+         : base
+     }
