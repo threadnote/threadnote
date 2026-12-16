@@ -41,13 +41,13 @@ export function codeGraphCheckMcpResult(
     const read = yield* readPrefinishCheck(config, {
       cwd: input.callerCwd,
       output,
-      beforeRead: yield* readyReadGuard(config, input.callerCwd, project, 'the pre-finish check'),
+      beforeRead: yield* readyReadGuard(config, 'the pre-finish check'),
       ...(input.base === undefined ? {} : {base: input.base}),
       ...(input.budgetTokens === undefined ? {} : {maximumTokens: input.budgetTokens}),
       ...(project === undefined ? {} : {project}),
       ...(sessionId === undefined ? {} : {sessionId}),
     });
-    if ('unavailable' in read) return unavailableResult(read, project);
+    if ('unavailable' in read) return unavailableResult(read);
     return evidenceResult(output, read.text, read.report);
   }).pipe(
     withRequestDeadline(

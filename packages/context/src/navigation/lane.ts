@@ -10,7 +10,8 @@ import {
   withinReadDeadline,
   type ReadDeadline,
 } from '@threadnote/platform/read_deadline';
-import {CONTEXT_BRIEF_MAXIMUM_READ_MILLISECONDS, CONTEXT_BRIEF_READ_MILLISECONDS} from '../compiler.js';
+import {makeContextBriefDeadlines, type ContextBriefDeadlines} from '../compiler.js';
+import {renderCodeGraphScopeSelection, type CodeGraphScopeSelection} from '@threadnote/graph/scope/selection';
 import {renderProjectionChannels} from '../projector/selection.js';
 import {assembleNavigationAnswer} from './assemble.js';
 import {
@@ -54,7 +55,15 @@ export interface NavigationLaneDependencies<NavigationR = never, SemanticR = nev
   ) => Effect.Effect<NavigationReadResultV1, unknown, NavigationR>;
   /** Optional; absent means a structural-only answer. Implemented by the application. */
   readonly navigationSemantic?: NavigationSemanticDependency<SemanticR>;
+  /** Set when the application already spent time of this request, so the lane does not start the budget again. */
+  readonly deadlines?: ContextBriefDeadlines;
+  /** Set when the application chose the graph project from request evidence; the answer names the choice. */
+  readonly projectSelection?: CodeGraphScopeSelection;
 }
+
+type NavigationLaneRequest = ContextBriefNavigationRequestV1 & {
+  readonly projectSelection?: CodeGraphScopeSelection;
+};
 
 /** The read returned no memory step at all, for example a structural-only dependency. */
 const MEMORY_GAP = 'navigation-memory-not-read';
@@ -65,6 +74,8 @@ export interface ContextBriefNavigationV1 {
   readonly type: typeof CONTEXT_BRIEF_NAVIGATION_TYPE;
   readonly version: 1;
   readonly outcome: NavigationAnswerV1['outcome'] | 'unavailable' | 'follow-up';
+  /** Only when the working directory did not decide the graph project and request evidence did. */
+  readonly projectSelection?: CodeGraphScopeSelection;
   /** Lane-level limitations; the answer's own gaps stay in `navigation`. */
   readonly gaps: readonly string[];
   readonly navigation?: NavigationProjection;
@@ -246,10 +257,12 @@ export const compileContextBriefNavigationWith = Effect.fn('contextBrief.navigat
   NavigationR = never,
   SemanticR = never,
 >(dependencies: NavigationLaneDependencies<NavigationR, SemanticR>, input: unknown) {
-  const request = parseContextBriefNavigationRequestV1(input);
-  const readDeadline = yield* makeReadDeadline(CONTEXT_BRIEF_READ_MILLISECONDS);
+  const request: NavigationLaneRequest = {
+    ...parseContextBriefNavigationRequestV1(input),
+    ...(dependencies.projectSelection === undefined ? {} : {projectSelection: dependencies.projectSelection}),
+  };
   // As in a brief: only a large ready graph earns time after the base deadline, up to the brief maximum.
-  const maximumDeadline = yield* makeReadDeadline(CONTEXT_BRIEF_MAXIMUM_READ_MILLISECONDS);
+  const {readDeadline, maximumDeadline} = dependencies.deadlines ?? (yield* makeContextBriefDeadlines);
   const continuation =
     request.continuation === undefined ? undefined : decodeNavigationContinuation(request.continuation.token);
   const invalid = (reason: string) => finish(request, {gaps: [], followUp: invalidatedNavigationEffects(reason)});
@@ -347,7 +360,7 @@ function keeps(after: readonly {readonly id: string}[], before: readonly {readon
  * answer is, and an answer that cannot fit at all is reported as a gap.
  */
 function project(
-  request: ContextBriefNavigationRequestV1,
+  request: NavigationLaneRequest,
   answer: NavigationAnswerV1,
   evidence: NavigationReadEvidenceV1,
 ): ProjectedContextBriefNavigationV1 {
@@ -444,7 +457,7 @@ function navigationMemory(
 }
 
 function finish(
-  request: ContextBriefNavigationRequestV1,
+  request: NavigationLaneRequest,
   parts: {
     readonly gaps: readonly string[];
     readonly navigation?: NavigationProjection;
@@ -466,6 +479,7 @@ function finish(
     type: CONTEXT_BRIEF_NAVIGATION_TYPE,
     version: 1,
     outcome,
+    ...(request.projectSelection === undefined ? {} : {projectSelection: request.projectSelection}),
     gaps: [...new Set(parts.gaps)].sort(),
     ...(parts.navigation === undefined ? {} : {navigation: parts.navigation}),
     ...(followUp === undefined ? {} : {followUp}),
@@ -509,6 +523,7 @@ function renderFollowUp(delta: NavigationEffectsDelta): NonNullable<ContextBrief
 /** The projection's own text, then the lane lines it does not carry. Agent and dual share this frame. */
 function renderText(value: ContextBriefNavigationV1, navigationText: string | undefined): string {
   const lines = [`NAVIGATE/1 ${value.outcome}`];
+  if (value.projectSelection !== undefined) lines.push(renderCodeGraphScopeSelection(value.projectSelection));
   if (value.gaps.length > 0) lines.push(`gaps: ${EffectArray.join(value.gaps, ', ')}`);
   for (const cut of value.cuts ?? []) lines.push(renderCut(cut));
   if (navigationText !== undefined) lines.push(navigationText);
