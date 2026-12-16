@@ -130,7 +130,8 @@ const observeOutcomeRun = Effect.fn('testRuns.observeOutcomeRun')(function* (
   const recognized = recognizeTestRun(leading?.command ?? command, start.cwd, location.worktreeRoot);
   if (recognized === undefined) return 'the command is not a recognized test run';
   const runs = yield* listStoringSessionTestRuns(home, location.worktreeRoot);
-  if (runs === undefined) return 'the session could not be identified uniquely in this worktree';
+  if (runs === undefined)
+    return 'no single captured session was found in this worktree: test-run capture may not be installed, or another session is active';
   const scope = recognized.targets.length === 0 ? {} : (yield* readRunnerPatterns(location.worktreeRoot)).patterns;
   return Option.getOrElse(
     EffectArray.findLast(runs, run => testRunCoversOutcome(run, recognized, scope)),

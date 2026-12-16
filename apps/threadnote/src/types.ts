@@ -226,7 +226,6 @@ export interface EnrichMemoriesOptions {
 
 export interface RecallOptions {
   readonly callerCwd?: string;
-  readonly codeRefs?: readonly string[];
   readonly dryRun?: boolean;
   readonly inferScope?: boolean;
   readonly includeArchived?: boolean;

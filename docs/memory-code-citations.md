@@ -259,8 +259,9 @@ A durable memory can record what an agent attempted and how it ended. Pass `outc
 memory kinds refuse `outcome`. A replacement without `outcome` drops the old one, as it does with citations. Rewrites
 that keep the body, such as a deferred citation finalization or a share publish, keep the outcome.
 
-The memory stores one header line, `outcome: <JSON>`. Readers of an older version ignore it. A malformed, duplicate,
-oversized or non-durable line counts as no outcome.
+The memory stores one header line, `outcome: <JSON>`. Readers of an older version ignore it, but an older remote
+importer that accepts only known headers refuses the document. A malformed, duplicate, oversized or non-durable line
+counts as no outcome.
 
 ### Verified and reported
 
@@ -276,24 +277,29 @@ Threadnote compares the command with the runs that [test-run capture](test-run-c
 
 Otherwise the outcome is `reported`, and the receipt gives the reason. If the newest matching run contradicts the
 claim, the header keeps the observed exit status. A failure to read the captures never fails the write. The team memory
-server does not read the caller's checkout, so it always stores `reported`.
+server does not read the caller's checkout, so it always stores `reported`. Codex has no test-run capture, so a
+Codex run never verifies an outcome, and an outcome from Codex is `reported`. The limits below name the one exception.
 
 ### Retrieval
 
 `recall_context` accepts up to eight `codeRefs`: repository-relative paths or `cgs_` IDs, with an absolute `callerCwd`.
 Memories cited to that code come first: verified outcomes, then reported outcomes, then other notes. A path needs no
 ready graph; a `cgs_` ID does, and an unresolved reference gives a warning. Project, URI scope and lifecycle filters
-still apply. The CLI form is `threadnote recall --code-ref src/session.ts`. The edit hook and
+still apply. The edit hook and
 [`threadnote context prefinish`](prefinish-check.md) use the same order.
 
 ### Limits
 
-- Credentials in `attempted`, and the values of environment assignments and credential flags in the command, are
-  redacted before storage. Do not put secrets in either field.
+- Recognized credentials in `attempted` are redacted before storage. In the command, the value of every assignment and
+  of every option with a credential name is redacted. A command with an expansion, an escape, a subshell, a heredoc,
+  more than one line or an open quote is stored as `[REDACTED]`. This does not change the match, which uses the original
+  command. Do not put secrets in either field.
+- The header is not signed. A person or a tool that can edit the memory file can change it by hand.
 - `verified` is evidence from the author's machine. A recipient of a shared memory cannot check it again.
 - It proves that a matching test run ended as claimed. It does not prove that the memory text is correct, or that the
   code did not change after the run.
-- A session that Threadnote has not observed in the worktree cannot be detected. A Cursor-family conversation is
+- A session that Threadnote has not observed in the worktree cannot be detected. Codex sessions are never observed, so
+  an outcome from Codex can be verified by a run that another host captured in the same worktree. A Cursor-family conversation is
   observed at its first captured run, or at its start when the host runs the desktop `sessionStart` hook for that
   worktree. Grok Build desktop sessions and Cursor Cloud did not run that hook. There, a new conversation that stores
   an outcome before its first captured run can be verified by a run of the previous conversation.

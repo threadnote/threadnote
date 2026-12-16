@@ -19,12 +19,12 @@ describe('recall CLI explicit memory navigation', () => {
   it('documents the conditional query and rejects requests with neither input lane', async () => {
     const home = await temporaryHome();
     const help = await runCli(['recall', '--help'], home);
-    expect(help.stdout).toContain('optional with --memory-ref or --code-ref');
+    expect(help.stdout).toContain('optional when --memory-ref supplies an explicit navigation seed');
 
     const missingInput = await runCli(['recall'], home).catch(cliFailure);
     expect(missingInput).toMatchObject({code: 1});
     expect(missingInput.stderr).toContain(
-      'Threadnote recall needs a non-empty --query, a --memory-ref seed or a --code-ref path.',
+      'Threadnote recall needs either a non-empty --query or at least one --memory-ref seed.',
     );
 
     const missingPremise = await runCli(['recall', '--relation-type', 'depends_on'], home).catch(cliFailure);

@@ -1,4 +1,4 @@
-import {Array as EffectArray, Console, Effect, Option} from 'effect';
+import {Array as EffectArray, Effect, Option} from 'effect';
 import {captureMemoryCodeCitations, normalizeMemoryCodeRefs} from '@threadnote/context/citation/capture';
 import {resolveRepositoryIdentity} from '@threadnote/graph/repository';
 import {isReadCleanupUnconfirmed} from '@threadnote/platform/read_deadline';
@@ -7,8 +7,6 @@ import type {RecallEligibilityPolicy} from '@threadnote/recall/eligibility';
 import {readRecallCodeLinks} from '@threadnote/recall/index';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {uriSegment} from '@threadnote/workspace/manifest';
-import type {RecallOptions} from '../types.js';
-import {getInvocationCwd} from '../utils.js';
 
 /**
  * Code references of a recall: repository-relative paths and `cgs_` symbol IDs. They find the memories cited to that
@@ -99,23 +97,4 @@ export const readRecallCodeRefMemories = Effect.fn('recall.readCodeRefMemories')
     uris,
     warnings: uris.length > 0 ? warnings : [...warnings, 'No memory is cited to the requested code references.'],
   };
-});
-
-/** The cited memories for `threadnote recall --code-ref`. Warnings go to stderr. */
-export const readCliRecallCodeRefs = Effect.fn('recall.readCliCodeRefs')(function* (
-  config: RuntimeConfig,
-  options: RecallOptions & {readonly codeRefs: readonly string[]},
-  eligibility: RecallEligibilityPolicy,
-) {
-  if (options.codeRefs.length === 0 || options.dryRun === true) return undefined;
-  const linked = yield* readRecallCodeRefMemories(config, {
-    allowedUriScopes: options.uri ? [options.uri] : undefined,
-    callerCwd: options.callerCwd ?? (yield* getInvocationCwd()),
-    codeRefs: options.codeRefs,
-    eligibility,
-    includeInactive: options.includeArchived === true,
-    project: options.project,
-  });
-  yield* Effect.forEach(linked.warnings, warning => Console.warn(warning), {discard: true});
-  return linked.uris;
 });

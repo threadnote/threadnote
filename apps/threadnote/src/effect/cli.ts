@@ -1381,7 +1381,6 @@ const recall = Command.make(
   'recall',
   {
     callerCwd: callerCwdFlag('Caller workspace path for current repo/branch resolution'),
-    codeRefs: repeatedString('code-ref', 'Repository path or cgs_ ID; its cited memories come first; repeatable', 8),
     dryRun: boolean('dry-run', 'Print the native query without searching'),
     includeArchived: boolean('include-archived', 'Include archived memories in recall results'),
     inferScope: negatedBoolean('infer-scope', 'Disable implicit project, repository, URI and workset scope selection'),
@@ -1399,7 +1398,7 @@ const recall = Command.make(
       'project',
       'Exact project plus projectless guidance; default all configured projects in caller checkout',
     ),
-    query: optionalString('query', 'Search query; optional with --memory-ref or --code-ref'),
+    query: optionalString('query', 'Search query; optional when --memory-ref supplies an explicit navigation seed'),
     queryArgument: optionalPositional('query', 'Same as --query: search query'),
     relationTypes: repeatedString(
       'relation-type',
