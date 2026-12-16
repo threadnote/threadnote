@@ -10,7 +10,14 @@ import type {
   ContextBriefResponseFormat,
   ContextBriefV1,
 } from './types.js';
-import {CONTEXT_BRIEF_GRAPH_READ_INCOMPLETE_GAPS} from './types.js';
+import {
+  CONTEXT_BRIEF_GRAPH_READ_INCOMPLETE_GAPS,
+  CONTEXT_BRIEF_GRAPH_READY_SNAPSHOT_MISSING_GAP,
+  CONTEXT_BRIEF_GRAPH_STATUS_DEADLINE_GAP,
+  CONTEXT_BRIEF_GRAPH_WEAK_MATCH_GAP,
+  CONTEXT_BRIEF_OUTSIDE_PROJECT_GRAPH_GAP,
+} from './types.js';
+import {CONTEXT_BRIEF_NO_PROJECT_MEMORY_GAP} from './memory-evidence.js';
 import {CONTEXT_BRIEF_SOURCE_EXCERPT_BUDGET_GAP} from './source_projection.js';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
@@ -41,7 +48,34 @@ export function contextBriefResumeFocusUri(logical: ContextBriefLogicalResultV1)
   return handoff !== undefined && isContextBriefExactCurrentContinuation(handoff) ? handoff.uri : undefined;
 }
 
+/**
+ * Where a coverage gap stands when the output is bounded. A read that stopped early comes first, because a retry can
+ * help. Then come the gaps that say why evidence is missing or weak: a spent budget, no project memory, no ready graph
+ * (the other graph gaps follow from it), weak leads, a ref outside the scope. The rest keep their own order.
+ */
+export function contextBriefCoverageGapRank(gap: string, rank: number, count: number): number {
+  if (CONTEXT_BRIEF_GRAPH_READ_INCOMPLETE_GAPS.includes(gap)) return rank - 2 * count;
+  const leading =
+    EffectString.endsWith('-budget-exhausted')(gap) ||
+    gap === CONTEXT_BRIEF_NO_PROJECT_MEMORY_GAP ||
+    gap === CONTEXT_BRIEF_GRAPH_READY_SNAPSHOT_MISSING_GAP ||
+    gap === CONTEXT_BRIEF_GRAPH_WEAK_MATCH_GAP ||
+    gap === CONTEXT_BRIEF_OUTSIDE_PROJECT_GRAPH_GAP;
+  return leading ? rank - count : rank;
+}
+
+/** The one coverage gap that the minimum projection keeps. */
+export function firstContextBriefCoverageGap(gaps: readonly string[]): readonly string[] {
+  const ranked = EffectArray.map(gaps, (gap, rank) => ({
+    gap,
+    rank: contextBriefCoverageGapRank(gap, rank, gaps.length),
+  }));
+  return EffectArray.map(ranked.sort((left, right) => left.rank - right.rank).slice(0, 1), ({gap}) => gap);
+}
+
+/** A missed status deadline is not graph-only: it also says why the scope is not verified. */
 export function isContextBriefGraphOnlyGap(gap: string): boolean {
+  if (gap === CONTEXT_BRIEF_GRAPH_STATUS_DEADLINE_GAP) return false;
   return gap === 'no-graph-evidence' || Effect.pipe(gap, EffectString.startsWith('graph-'));
 }
 

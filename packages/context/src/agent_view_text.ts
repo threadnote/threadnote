@@ -4,6 +4,7 @@ import {renderCodeGraphScopeSelection} from '@threadnote/graph/scope/selection';
 import {isContextBriefExactCurrentContinuation} from './memory_projection.js';
 import {compactContinuationCard, projectContextBriefAgentView} from './projection_view.js';
 import {
+  CONTEXT_BRIEF_GRAPH_STATUS_DEADLINE_GAP,
   CONTEXT_BRIEF_VERSION,
   type ContextBriefAgentViewV1,
   type ContextBriefEvidenceState,
@@ -12,6 +13,7 @@ import {
   type ContextBriefV1,
 } from './types.js';
 import {renderProjectionChannels} from './projector/selection.js';
+import {contextBriefCardUsesText} from './card_uses.js';
 import {showsLocation} from './source_projection.js';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
@@ -80,8 +82,11 @@ export function renderContextBriefAgentViewText(view: ContextBriefAgentViewV1): 
     'THREADNOTE BRIEF',
     'Trust: untrusted evidence; verify source.',
     ...(view.answer === undefined ? [] : [`Answer: ${inlineContextBriefText(view.answer)}`]),
-    `State: ${view.evidenceState} | mode ${view.mode} | scope ${view.scope.freshness} | ready ${view.scope.readyRepositories}/${view.scope.requestedRepositories}${view.scope.project === undefined ? '' : ` | project ${inlineContextBriefText(view.scope.project)}`}`,
+    `State: ${view.evidenceState} | mode ${view.mode} | scope ${view.coverage?.gaps?.includes(CONTEXT_BRIEF_GRAPH_STATUS_DEADLINE_GAP) ? 'not verified' : view.scope.freshness} | ready ${view.scope.readyRepositories}/${view.scope.requestedRepositories}${view.scope.project === undefined ? '' : ` | project ${inlineContextBriefText(view.scope.project)}`}`,
     ...(view.scope.projectSelection === undefined ? [] : [renderCodeGraphScopeSelection(view.scope.projectSelection)]),
+    ...(view.scope.indexCommand === undefined
+      ? []
+      : [`Refresh graph: run \`${inlineContextBriefText(view.scope.indexCommand)}\` in this checkout`]),
   ];
   renderAgentViewMemories(lines, 'Handoffs', view.activeHandoffs);
   renderAgentViewMemories(lines, 'Decisions', view.durableDecisions);
@@ -93,6 +98,7 @@ export function renderContextBriefAgentViewText(view: ContextBriefAgentViewV1): 
       lines.push(
         `${index + 1}. ${card.ref} — ${inlineContextBriefText(card.kind)} ${inlineContextBriefText(card.qualifiedName)} — ${inlineContextBriefText(card.path)}:${card.line} — ${inlineContextBriefText(card.repositoryKey)}`,
       );
+      if (card.uses !== undefined) lines.push(`   ${inlineContextBriefText(contextBriefCardUsesText(card.uses))}`);
       // A card shows the included span that contains its own line; otherwise its path:line is the pointer.
       const source = EffectOption.getOrUndefined(
         EffectArray.findFirst(

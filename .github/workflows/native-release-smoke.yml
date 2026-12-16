@@ -68,7 +68,8 @@ jobs:
           const paths=["packages/platform/src/system.ts","packages/platform/src/writer-system/provider.ts","packages/platform/src/writer-system/provider-windows.ts","packages/platform/src/writer-system/windows-native.ts","packages/platform/src/writer-system/windows-files.ts","packages/platform/src/writer_system.ts","packages/platform/src/writer-system/windows-writer.ts","packages/platform/src/writer-system/writer-transaction.ts","packages/platform/test/writer-system/windows-writer.test.ts","packages/platform/test/writer-system/provider-process.test.ts","packages/platform/test/writer-system/windows-native.test.ts","apps/threadnote/test/unit/semantic-writer-process.test.ts","apps/threadnote/src/semantic/readiness_jobs.ts","apps/threadnote/test/unit/semantic-runtime.test.ts",".github/workflows/native-release-smoke.yml"];
           writeFileSync(".context/semantic-platform/windows-source.json",JSON.stringify({version:1,scope:"native-component-observation",sourceCommit:Bun.env.SEMANTIC_SOURCE_COMMIT,os:process.platform,osBuild:release(),architecture:process.arch,bun:Bun.version,productionQualified:false,sourceHashes:Object.fromEntries(paths.map(path=>[path,createHash("sha256").update(readFileSync(path)).digest("hex")]))}));'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          bun --bun vitest run packages/platform/test/writer-system/provider-process.test.ts packages/platform/test/writer-system/windows-native.test.ts packages/platform/test/writer-system/windows-writer.test.ts apps/threadnote/test/unit/semantic-writer-process.test.ts --reporter=default --reporter=json --outputFile=.context/semantic-platform/windows-components.json 2>&1 | Tee-Object -FilePath .context/semantic-platform/windows-components.log
+          # One file at a time: the cold setup test changes the account home, an ancestor that the writer test needs stable.
+          bun --bun vitest run --no-file-parallelism packages/platform/test/writer-system/provider-process.test.ts packages/platform/test/writer-system/windows-native.test.ts packages/platform/test/writer-system/windows-writer.test.ts apps/threadnote/test/unit/semantic-writer-process.test.ts --reporter=default --reporter=json --outputFile=.context/semantic-platform/windows-components.json 2>&1 | Tee-Object -FilePath .context/semantic-platform/windows-components.log
           $semanticComponentExit = $LASTEXITCODE
           bun --bun vitest run apps/threadnote/test/unit/semantic-runtime.test.ts -t 'keeps status and cancel responsive during real child hashing' --reporter=default --reporter=json --outputFile=.context/semantic-platform/windows-verifier.json 2>&1 | Tee-Object -FilePath .context/semantic-platform/windows-components.log -Append
           $verifierExit = $LASTEXITCODE
@@ -1646,7 +1647,7 @@ jobs:
           esac
           export THREADNOTE_BUILD_TARGET
           mkdir -p .context/semantic-platform
-          docker pull "$MUSL_IMAGE"
+          source tools/ci/pull-musl-image.sh
           docker image inspect "$MUSL_IMAGE" > .context/semantic-platform/image.json
           # A /tmp mount cannot repair an OverlayFS process root: native ownership
           # proof starts at literal /. Use the runner filesystem only after admission,

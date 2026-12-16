@@ -28,6 +28,8 @@ import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import {ReadyRecallReadWorkerAdmission} from '../../src/recall/ready_read_boundary.js';
 import {
   CONTEXT_BRIEF_NATIVE_READ_STATUS_PROGRESS,
+  CONTEXT_BRIEF_NATIVE_READ_STATUS_READY_PROGRESS,
+  CONTEXT_BRIEF_NATIVE_READ_STATUS_STALE_PROGRESS,
   contextBriefNativeReadBinding,
   contextBriefNativeReadRequestSchema,
   ContextBriefNativeReadFailed,
@@ -78,7 +80,10 @@ const fixture = Effect.gen(function* () {
   yield* fs.makeDirectory(home, {recursive: true});
   yield* fs.writeFileString(path.join(home, 'layout.json'), JSON.stringify({createdBy: 'threadnote', version: 2}));
   const file = path.join(repo, 'src', 'module.ts');
-  yield* fs.writeFileString(file, 'export function boundedAnswer() { return 42; }\n');
+  yield* fs.writeFileString(
+    file,
+    'export function boundedAnswer() { return 42; }\nexport function twice() { return 2 * boundedAnswer(); }\n',
+  );
   const git = (args: readonly string[]) => runCommandEffect('git', args, {cwd: repo});
   yield* git(['init', '-q']);
   yield* git(['add', '.']);
@@ -100,7 +105,7 @@ const fixture = Effect.gen(function* () {
   return {fs, path, root, repo, home, file, config};
 });
 
-/** Stale scoped graph evidence that the parent accepts as a returned preview. */
+/** Scoped graph evidence without a finished status check, that the parent accepts as a returned preview. */
 const scopedPreviewValue: ContextBriefGraphEvidenceV1 = {
   cards: [
     {
@@ -125,9 +130,9 @@ const scopedPreviewValue: ContextBriefGraphEvidenceV1 = {
     consideredRepositories: 1,
     readyRepositories: 1,
     requestedRepositories: 1,
-    states: {stale: 1},
+    states: {deferred: 1},
   },
-  gaps: ['graph-scoped-applicability-unverified'],
+  gaps: ['graph-scoped-applicability-unverified', 'graph-status-deadline-exceeded'],
   projectCoverage: {
     project: 'fixture',
     kind: 'project',
@@ -143,7 +148,7 @@ const scopedPreviewValue: ContextBriefGraphEvidenceV1 = {
     {
       commit: 'commit',
       dirty: false,
-      freshness: 'stale',
+      freshness: 'unknown',
       repositoryId: 'repo',
       repositoryKey: 'fixture',
       snapshotId: 'snapshot',
@@ -263,6 +268,11 @@ describe('whole native Context Brief read boundary', () => {
         };
         const graph = yield* native.graphEvidence(plan.graph, budget);
         expect(graph.cards.length).toBeGreaterThan(0);
+        const impactBudget = {...budget, deadline: yield* makeReadDeadline(15_000)};
+        const impact = yield* native.graphEvidence({...plan.graph, mode: 'impact'}, impactBudget);
+        expect(EffectArray.flatMap(impact.incomingUses ?? [], uses => uses.places)).toEqual([
+          {line: 2, path: 'src/module.ts', relation: 'calls'},
+        ]);
         expect(budget.statusObserved).toBe(true);
         // The worker reports a ready status, so a later deadline expiry keeps the scope known.
         expect(budget.statusReady).toBe(true);
@@ -444,7 +454,7 @@ describe('whole native Context Brief read boundary', () => {
   );
 
   native(effectIt.effect)(
-    'keeps compatible stale scoped graph cards when exact applicability stalls',
+    'keeps compatible scoped graph cards without a freshness claim when exact applicability stalls',
     () =>
       Effect.gen(function* () {
         const f = yield* fixture;
@@ -476,6 +486,12 @@ describe('whole native Context Brief read boundary', () => {
           ensureVectors: false,
           sourceOnly: true,
         });
+        const readBudget = (milliseconds: number) =>
+          Effect.map(makeReadDeadline(milliseconds), (deadline): ContextBriefGraphReadBudget => ({
+            remaining: 2,
+            primaryRemaining: 17,
+            deadline,
+          }));
         const readGraph = (
           native: ContextBriefRuntimeCompilerSources,
           selection: {project?: string} = {project: 'fixture'},
@@ -490,58 +506,66 @@ describe('whole native Context Brief read boundary', () => {
               mode: 'locate',
               task: anchored ? 'boundedAnswer' : 'Find boundedAnswer in the selected project',
             });
-            return yield* native.graphEvidence(
-              plan.graph,
-              budget ?? {remaining: 2, primaryRemaining: 17, deadline: yield* makeReadDeadline(3500)},
-            );
+            return yield* native.graphEvidence(plan.graph, budget ?? (yield* readBudget(3500)));
           });
-        const regular = yield* withNativeContextBriefReadSources(f.config, sources);
-        const current = yield* readGraph(regular);
-        expect(current.resolvedSnapshots[0]?.freshness).toBe('fresh');
-        expect(current.citationValidationFence).toBeDefined();
-        expect(current.sourceExcerpts?.[0]?.content).toContain('boundedAnswer');
-
         const bin = f.path.join(f.root, 'bin');
         yield* f.fs.makeDirectory(bin);
         const gitPath = f.path.join(bin, 'git');
         const realGit = EffectString.trim((yield* runCommandEffect('which', ['git'])).stdout);
+        // A kept committed scan needs no `ls-tree`. The exact check of a changed worktree still lists untracked files.
         yield* f.fs.writeFileString(
           gitPath,
-          `#!/bin/sh\nfor arg in "$@"; do\n  if [ "$arg" = "ls-tree" ]; then exec ${JSON.stringify(system.executablePath)} -e 'setInterval(() => {}, 1000)'; fi\ndone\nexec ${JSON.stringify(realGit)} "$@"\n`,
+          `#!/bin/sh\nfor arg in "$@"; do\n  if [ "$arg" = "ls-files" ]; then exec ${JSON.stringify(system.executablePath)} -e 'setInterval(() => {}, 1000)'; fi\ndone\nexec ${JSON.stringify(realGit)} "$@"\n`,
         );
         yield* f.fs.chmod(gitPath, 0o700);
-        const slow = yield* withNativeContextBriefReadSources(f.config, sources).pipe(
+        // The worker of the first stalled read loads here, so that its budget covers only the read.
+        const workers = yield* prestartContextBriefNativeReadWorkers(f.config.agentContextHome).pipe(
           Effect.provideService(SystemInfo, {
             ...system,
             environment: () => ({...system.environment(), PATH: `${bin}:${system.environment().PATH ?? ''}`}),
           }),
         );
+        const slow = yield* withNativeContextBriefReadSources(f.config, sources).pipe(
+          Effect.provideService(ContextBriefNativeReadWorkers, workers!),
+        );
+        const regular = yield* withNativeContextBriefReadSources(f.config, sources);
+        const current = yield* readGraph(regular, undefined, true, yield* readBudget(12_000));
+        expect(current.resolvedSnapshots[0]?.freshness).toBe('fresh');
+        expect(current.citationValidationFence).toBeDefined();
+        expect(current.sourceExcerpts?.[0]?.content).toContain('boundedAnswer');
         yield* f.fs.writeFileString(f.file, 'export function changedAnswer() { return 43; }\n');
-        const staleBudget: ContextBriefGraphReadBudget = {
-          remaining: 2,
-          primaryRemaining: 17,
-          deadline: yield* makeReadDeadline(3500),
-        };
-        const stale = yield* readGraph(slow, {project: 'fixture'}, true, staleBudget);
+        // A stalled read always uses its whole budget, and a slow host must send the preview in it.
+        const previewBudget = yield* readBudget(6000);
+        const preview = yield* readGraph(slow, {project: 'fixture'}, true, previewBudget);
+        // The stall is inside the status check, so nothing compared the stored graph with the changed file.
+        expect(previewBudget.statusObserved).toBeUndefined();
+        expect(preview.gaps).toContain('graph-status-deadline-exceeded');
         // The returned preview carries the previewed snapshot's size to the parent budget.
-        expect(staleBudget.readySymbolCount).toBeGreaterThan(0);
-        expect(stale.resolvedSnapshots[0]).toMatchObject({
-          freshness: 'stale',
+        expect(previewBudget.readySymbolCount).toBeGreaterThan(0);
+        expect(preview.resolvedSnapshots[0]).toMatchObject({
+          freshness: 'unknown',
           snapshotId: current.resolvedSnapshots[0]?.snapshotId,
         });
-        expect(EffectArray.some(stale.cards, card => card.symbol.path === 'src/module.ts')).toBe(true);
-        expect(stale.projectCoverage).toMatchObject({
+        expect(EffectArray.some(preview.cards, card => card.symbol.path === 'src/module.ts')).toBe(true);
+        expect(preview.projectCoverage).toMatchObject({
           project: 'fixture',
           completeness: 'partial',
           negativeProof: 'unavailable',
         });
-        expect(stale.coverage).toMatchObject({complete: false, readyRepositories: 1, states: {stale: 1}});
-        expect(stale.gaps).toContain('graph-source-snapshot-not-current');
-        expect(stale.citationValidationFence).toBeUndefined();
-        expect(stale.sourceExcerpts).toBeUndefined();
-        const unanchored = yield* readGraph(slow, {project: 'fixture'}, false);
-        expect(unanchored.resolvedSnapshots[0]?.freshness).toBe('stale');
+        expect(preview.coverage).toMatchObject({complete: false, readyRepositories: 1, states: {deferred: 1}});
+        expect(preview.gaps).toContain('graph-source-snapshot-not-current');
+        expect(preview.citationValidationFence).toBeUndefined();
+        expect(preview.sourceExcerpts).toBeUndefined();
+        const unanchored = yield* readGraph(slow, {project: 'fixture'}, false, yield* readBudget(6000));
+        expect(unanchored.resolvedSnapshots[0]?.freshness).toBe('unknown');
+        // Only the preview reports this gap, so it proves that the exact check stalled.
+        expect(unanchored.gaps).toContain('graph-scoped-applicability-unverified');
         expect(unanchored.cards[0]?.symbol.name).toBe('boundedAnswer');
+        // The same edit is stale as soon as the status check can finish.
+        const checkedBudget = yield* readBudget(12_000);
+        const checked = yield* readGraph(regular, {project: 'fixture'}, true, checkedBudget);
+        expect(checkedBudget).toMatchObject({statusObserved: true, statusStale: true});
+        expect(checked.resolvedSnapshots[0]?.freshness).toBe('stale');
 
         yield* writeProjects([{...project, graph: {...project.graph, roots: ['other']}}]);
         const changed = yield* readGraph(slow).pipe(Effect.flip);
@@ -550,14 +574,15 @@ describe('whole native Context Brief read boundary', () => {
           project,
           {...project, name: 'other', uri: 'threadnote://projects/other', graph: {...project.graph, roots: ['other']}},
         ]);
-        const ambiguous = yield* readGraph(slow, {}).pipe(Effect.flip);
+        const ambiguous = yield* readGraph(slow, {}, true, yield* readBudget(12_000)).pipe(Effect.flip);
         expect(ambiguous).toMatchObject({_tag: 'CodeGraphScopeRoutingError'});
       }).pipe(
         Effect.provideService(ReadyRecallReadWorkerAdmission, {enabled: true}),
         provideTestLayer(ApplicationLayer),
         TestClock.withLive,
       ),
-    {timeout: 15000},
+    // The read budgets add up to 51.5 s; the rest is for the fixture and its index run.
+    {timeout: 75000},
   );
 
   effectIt.effect(
@@ -653,7 +678,7 @@ describe('whole native Context Brief read boundary', () => {
       const f = yield* fixture;
       const command = yield* CommandExecutor;
       const progress = CONTEXT_BRIEF_NATIVE_READ_STATUS_PROGRESS;
-      const gapsFor = (lines: readonly string[]) =>
+      const briefFor = (lines: readonly string[]) =>
         Effect.gen(function* () {
           const native = yield* withNativeContextBriefReadSources(f.config, sources).pipe(
             Effect.provideService(CommandExecutor, {
@@ -675,9 +700,13 @@ describe('whole native Context Brief read boundary', () => {
             scope: {kind: 'repository', callerCwd: f.repo},
             task: 'answer',
           });
-          return brief.structuredContent.coverage.gaps;
+          return brief.structuredContent;
         });
+      const gapsFor = (lines: readonly string[]) => Effect.map(briefFor(lines), brief => brief.coverage.gaps);
       expect(yield* gapsFor([progress])).toContain('graph-read-budget-exhausted');
+      // Only a worker that found the graph stale makes the scope stale.
+      expect((yield* briefFor([CONTEXT_BRIEF_NATIVE_READ_STATUS_READY_PROGRESS])).scope.freshness).toBe('unknown');
+      expect((yield* briefFor([CONTEXT_BRIEF_NATIVE_READ_STATUS_STALE_PROGRESS])).scope.freshness).toBe('stale');
       for (const lines of [[], [''], ['{"protocol":1}'], [`${progress} `]]) {
         const gaps = yield* gapsFor(lines);
         expect(gaps).toContain('graph-status-deadline-exceeded');

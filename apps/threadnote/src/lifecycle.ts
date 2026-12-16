@@ -33,7 +33,7 @@ import {type AgentIntegrationRegistry, withAgentIntegrationLock} from './agent_i
 import {startProgress, withProgressLine} from './cli_ui.js';
 import {commandShimCheck, installCommandShim, removeCommandShim} from './command-shim.js';
 import {sha256FileHex} from '@threadnote/platform/digest';
-import {hasManagedClaudeHooks, runHooksInstall} from './hooks.js';
+import {hasManagedClaudeHooks, repairCodexAndCursorHooks, runHooksInstall} from './hooks.js';
 import {removeOwnedDevSkills, withDevSkillsRemovalLease} from './dev_skills/index.js';
 import type {DevSkillsMutationLease} from './dev_skills/index.js';
 import {hasManagedOmpHooks} from './omp_hooks.js';
@@ -852,6 +852,7 @@ export const runRepair = Effect.fn('lifecycle.repair')(function* (config: Runtim
     if (yield* hasManagedClaudeHooks()) {
       yield* runHooksInstall(config, 'claude', {apply: !dryRun, dryRun});
     }
+    yield* repairCodexAndCursorHooks(config, dryRun);
     const ompHostRoot = registry?.hosts.omp?.mcp.hostRoot;
     if (yield* hasManagedOmpHooks(ompHostRoot)) {
       yield* runHooksInstall(config, 'omp', {apply: !dryRun, dryRun, hostRoot: ompHostRoot});

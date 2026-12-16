@@ -959,6 +959,12 @@ export const runGnuBuildContainer = Effect.fn('nativeInference.gnuContainer')(fu
 
 export const MUSL_BUILD_IMAGE =
   'alpine:3.17.10@sha256:8fc3dacfb6d69da8d44e42390de777e48577085db99aa4e4af35f483eb08b989';
+/** Docker Hub refuses pulls from hosted runners at times. The digest makes the mirror serve the same image. */
+const pullMuslBuildImage = Effect.gen(function* () {
+  const pull = (image: string) =>
+    runCommandEffect('docker', ['pull', image], {timeoutMs: 5 * 60_000}).pipe(Effect.as(image));
+  return yield* pull(MUSL_BUILD_IMAGE).pipe(Effect.catch(() => pull(`mirror.gcr.io/library/${MUSL_BUILD_IMAGE}`)));
+});
 export const MUSL_PINS = {
   x64: {
     arch: 'x86_64',
@@ -1130,6 +1136,7 @@ ${
     ? `stage=typescript-package-ownership\nchown -hRP ${runnerOwner()} ${shellLiteral(path.join(checkoutRoot, 'dist', 'runtime', 'typescript'))}\n`
     : ''
 }`;
+  const image = yield* pullMuslBuildImage;
   yield* runCommandEffect(
     'docker',
     [
@@ -1148,7 +1155,7 @@ ${
       `THREADNOTE_NATIVE_BUILD_IMAGE=${MUSL_BUILD_IMAGE}`,
       '--env',
       'THREADNOTE_NATIVE_SYSROOT_IDENTITY=alpine3.17.10-musl1.2.3',
-      MUSL_BUILD_IMAGE,
+      image,
       'sh',
       '-ec',
       bootstrap,

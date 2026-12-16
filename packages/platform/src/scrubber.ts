@@ -22,6 +22,8 @@ export interface ScrubberOptions {
   readonly redact: boolean;
 }
 
+// Seeded files and the recall index store scrubbed text. A change to these patterns, or to the redaction below, must
+// increase SEED_REDACTION_VERSION (apps/threadnote/src/seeding.ts) and RECALL_CANDIDATE_TEXT_VERSION (packages/recall).
 export const SCRUBBER_PATTERNS: readonly ScrubberPattern[] = [
   {name: 'private key', regex: /-----BEGIN [A-Z ]*PRIVATE KEY-----/},
   {name: 'API key (sk-...)', regex: /\bsk-[A-Za-z0-9_-]{16,}/},

@@ -23,7 +23,7 @@ import {resolveRepositoryIdentity} from '@threadnote/graph/repository';
 import {runCodeGraphCompact} from '@threadnote/threadnote/code_graph/commands';
 import {CliOutput} from '@threadnote/threadnote/effect/cli/output';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
-import {join, mkdir, mkdtemp, rm, writeFile} from '../helpers/effect-filesystem.js';
+import {join, mkdir, mkdtemp, pathService, rm, writeFile} from '../helpers/effect-filesystem.js';
 import {runEffect} from '../helpers/effect-runtime.js';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
@@ -253,6 +253,7 @@ describe('active code graph storage', () => {
     ).catch((error: unknown) => error);
     expect(refused).toMatchObject({
       _tag: 'CodeGraphCompactionSpaceError',
+      directory: pathService.dirname(fixture.databasePath),
       requiredBytes: requirement.databaseVolumeBytes,
       volume: 'database',
     });
@@ -264,7 +265,11 @@ describe('active code graph storage', () => {
       available(requirement.databaseVolumeBytes, requirement.databaseVolumeBytes),
       {otherVolume: temporary},
     ).catch((error: unknown) => error);
-    expect(pooled).toMatchObject({_tag: 'CodeGraphCompactionSpaceError', volume: 'shared'});
+    expect(pooled).toMatchObject({
+      _tag: 'CodeGraphCompactionSpaceError',
+      directory: pathService.dirname(fixture.databasePath),
+      volume: 'shared',
+    });
 
     const compacted = await compactWithAvailableDisk(
       fixture,

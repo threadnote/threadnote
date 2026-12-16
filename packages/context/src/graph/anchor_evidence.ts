@@ -142,6 +142,7 @@ export function mergeContextBriefAnchoredRepositoryGraphResults(
     freshness,
     nodes: nodes.slice(0, plan.nodeLimit),
     operation: plan.mode === 'impact' ? 'impact' : 'query',
+    ...(first.projectCoverage === undefined ? {} : {projectCoverage: first.projectCoverage}),
     repository: first.repository,
     snapshot: first.snapshot,
     trust: first.trust,

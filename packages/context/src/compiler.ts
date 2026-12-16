@@ -35,6 +35,7 @@ import {
   CONTEXT_BRIEF_GRAPH_BASE_SYMBOLS,
   unavailableContextBriefGraphEvidence,
 } from './graph/evidence.js';
+import {contextBriefContractUses} from './card_uses.js';
 import {contextBriefLexicalTaskWords} from './lexical_evidence.js';
 import {
   contextBriefLexicalAnchorPaths,
@@ -45,6 +46,7 @@ import {
   withContextBriefLiteralCallers,
   withContextBriefWeakMatch,
 } from './lexical_fusion.js';
+import {CONTEXT_BRIEF_GRAPH_STATUS_DEADLINE_GAP} from './types.js';
 import type {
   ContextBriefGraphEvidenceV1,
   ContextBriefLexicalEvidenceV1,
@@ -113,6 +115,8 @@ export interface ContextBriefCompilerDependencies<
   readonly deadlines?: ContextBriefDeadlines;
   /** The graph project that the application chose from request evidence. `scope.project` of the request names it too. */
   readonly projectSelection?: ContextBriefPlanV1['projectSelection'];
+  /** The configured graph project that `scope.project` selects. Read only when the graph evidence has no project. */
+  readonly graphProject?: (requested: string) => Effect.Effect<string | undefined, never, GraphR>;
   readonly projection?: (
     logical: ContextBriefLogicalResultV1,
     maximumEstimatedTokens: number,
@@ -211,8 +215,11 @@ export const compileContextBriefWith = Effect.fn('contextBrief.compileWith')(fun
             plan.scope.kind !== 'repository'
               ? unavailableContextBriefGraphEvidence('graph-read-budget-exhausted', 0)
               : readBudget.statusObserved === true
-                ? budgetExhaustedContextBriefGraphEvidence(readBudget.statusReady === true)
-                : unavailableContextBriefGraphEvidence('graph-status-deadline-exceeded', 1),
+                ? budgetExhaustedContextBriefGraphEvidence(
+                    readBudget.statusReady === true,
+                    readBudget.statusStale === true,
+                  )
+                : unavailableContextBriefGraphEvidence(CONTEXT_BRIEF_GRAPH_STATUS_DEADLINE_GAP, 1),
           ),
         ),
       ),
@@ -491,16 +498,27 @@ export const compileContextBriefWith = Effect.fn('contextBrief.compileWith')(fun
     if (owner !== undefined) graph = withContextBriefLiteralCallers(fused, owner, calls);
     graph = {
       ...graph,
+      incomingUses: EffectArray.flatMap([uses, calls], read => read?.incomingUses ?? []),
       followUpExcerpts: EffectArray.flatMap([resolved, uses, calls], read => read?.sourceExcerpts ?? []),
     };
   }
+  // A weak match drops its relationships below; the uses that they show stay with the cards. A workset has no such
+  // line: it names no repository, and a relationship can come from another one than the card.
+  if (plan.graph.scope.kind === 'repository')
+    graph = {...graph, incomingUses: [...(graph.incomingUses ?? []), ...contextBriefContractUses(graph.contracts)]};
   graph = withContextBriefWeakMatch(graph, plan.mode === 'brief' || plan.mode === 'locate' ? lexical : undefined);
   if (lexical !== undefined) graph = withLexicalEvidence(graph, lexical);
+  const unresolvedProject =
+    plan.projectSelection === undefined && graph.projectCoverage === undefined ? plan.scope.project : undefined;
+  const graphProject =
+    unresolvedProject === undefined
+      ? undefined
+      : yield* dependencies.graphProject?.(unresolvedProject) ?? succeedUndefined;
   const logical = assembleContextBriefLogicalResult({
     graph,
     memory: withCitationBudgetGap(validatedMemory),
     observedAt,
-    plan,
+    plan: graphProject === undefined ? plan : {...plan, graphProject},
     verifiedProcedureGaps: procedureEvidence.gaps,
     verifiedProcedures: procedureEvidence.procedures,
   });

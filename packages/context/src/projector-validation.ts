@@ -6,6 +6,7 @@ import type {
   ContextBriefCodeRelationV3,
   ContextBriefContextIssueV1,
   ContextBriefFollowUpV1,
+  ContextBriefCardUsesV1,
   ContextBriefGraphCardV1,
   ContextBriefGraphContractV1,
   ContextBriefGraphCoverageV1,
@@ -74,6 +75,11 @@ const CodeAnchorCoverageSchema = Schema.Struct({
   resolved: NonNegative,
   unresolvedOrdinals: Schema.optionalKey(Schema.Array(NonNegative)),
 });
+const CardUsesSchema: Schema.Schema<ContextBriefCardUsesV1> = Schema.Struct({
+  atLeast: Schema.optionalKey(Schema.Literals([true])),
+  files: Schema.Array(Schema.Struct({lines: Schema.Array(NonNegative), path: Schema.String})),
+  omitted: Schema.optionalKey(NonNegative),
+});
 const ContextBriefGraphCardSchema: Schema.Schema<ContextBriefGraphCardV1> = Schema.Struct({
   id: Schema.String,
   rank: NonNegative,
@@ -89,6 +95,7 @@ const ContextBriefGraphCardSchema: Schema.Schema<ContextBriefGraphCardV1> = Sche
     path: Schema.String,
     qualifiedName: Schema.String,
   }),
+  uses: Schema.optionalKey(CardUsesSchema),
 });
 const ContextBriefGraphContractSchema: Schema.Schema<ContextBriefGraphContractV1> = Schema.Struct({
   authority: Schema.Literals(['authoritative', 'supporting']),
@@ -401,6 +408,7 @@ const GraphCardAgentSchema = Schema.Struct({
   qualifiedName: Schema.String,
   ref: Schema.String,
   repositoryKey: Schema.String,
+  uses: Schema.optionalKey(CardUsesSchema),
 });
 const GraphContractAgentSchema = Schema.Struct({
   authority: Schema.Literals(['authoritative', 'supporting']),
@@ -454,6 +462,7 @@ const ScopeAgentSchema = Schema.Struct({
   requestedRepositories: NonNegative,
   projectCoverage: Schema.optionalKey(CodeGraphProjectCoverageSchema),
   projectSelection: Schema.optionalKey(ProjectSelectionSchema),
+  indexCommand: Schema.optionalKey(Schema.String),
   project: Schema.optionalKey(Schema.String),
 });
 const AgentStalenessSchema = Schema.Array(ContextIssueSchema);
@@ -540,6 +549,7 @@ const ContextBriefScopeSchema = Schema.Struct({
   requestedRepositories: NonNegative,
   projectCoverage: Schema.optionalKey(CodeGraphProjectCoverageSchema),
   projectSelection: Schema.optionalKey(ProjectSelectionSchema),
+  indexCommand: Schema.optionalKey(Schema.String),
 });
 export const ContextBriefV1Schema: Schema.Schema<ContextBriefV1> = Schema.Struct({
   coverage: CoverageSchema,

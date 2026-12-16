@@ -1,6 +1,11 @@
 import {Cause, Clock, Effect, Option, Path, Schema} from 'effect';
 import {codeGraphLayout} from '../layout.js';
-import {CodeGraphCompactionSpaceError, compactCodeGraphStorage, type CodeGraphCompactionSummary} from '../storage.js';
+import {
+  CodeGraphCompactionSpaceError,
+  compactCodeGraphStorage,
+  describeCodeGraphCompactionSpace,
+  type CodeGraphCompactionSummary,
+} from '../storage.js';
 import {type CodeGraphRoutineMaintenanceResult} from '../store/models.js';
 import {classifyCodeGraphStoreFailure} from '../store/failure.js';
 import {type CodeGraphStoreFailureCode} from '../types.js';
@@ -88,6 +93,34 @@ export function describeCodeGraphIndexCloseoutNext(
   }
 }
 
+/** Figures of a compaction refused for lack of disk space; the volume and directory say where the space is missing. */
+export interface CodeGraphIndexCompactionSpace {
+  readonly availableBytes: number;
+  readonly databaseVolumeBytes: number;
+  readonly directory: string;
+  readonly requiredBytes: number;
+  readonly temporaryVolumeBytes: number;
+  readonly volume: CodeGraphCompactionSpaceError['volume'];
+}
+
+/** The complete human line for the compaction outcome of an index closeout; call it when `compactionReason` is set. */
+export function describeCodeGraphIndexCloseoutCompaction(
+  storage: Pick<
+    CodeGraphIndexStorageCloseout,
+    'compaction' | 'compactionNext' | 'compactionReason' | 'compactionSpace'
+  >,
+): string {
+  const space = storage.compactionSpace;
+  const next = describeCodeGraphIndexCloseoutNext(storage.compactionNext, 'compaction');
+  const head = `Storage compaction ${storage.compaction} (${storage.compactionReason})`;
+  if (space === undefined) return `${head}; next: ${next}.`;
+  const other =
+    storage.compactionNext === 'rerun-graph-compact-with-temp-dir-on-another-volume'
+      ? `, which needs ${space.temporaryVolumeBytes.toLocaleString()} bytes free on that volume`
+      : '';
+  return `${head}: it ${describeCodeGraphCompactionSpace(space)}; next: ${next}${other}.`;
+}
+
 export interface CodeGraphIndexStorageCloseout {
   readonly compaction: CodeGraphCompactionSummary['action'] | 'failed';
   /** Present when compaction was deferred or failed. */
@@ -95,6 +128,8 @@ export interface CodeGraphIndexStorageCloseout {
   /** Present when compaction was deferred or failed: the deferral reason or the classified failure. */
   readonly compactionReason?:
     NonNullable<CodeGraphCompactionSummary['reason']> | 'insufficient-disk-space' | CodeGraphStoreFailureCode;
+  /** Present when compaction failed for lack of disk space. */
+  readonly compactionSpace?: CodeGraphIndexCompactionSpace;
   /** Classified store failure when a maintenance page failed. */
   readonly maintenanceFailure?: CodeGraphStoreFailureCode;
   /** Present when maintenance work remains. */
@@ -279,6 +314,14 @@ export function codeGraphIndexCloseoutCompactionFailure(error: unknown) {
           ? ('rerun-graph-compact-with-temp-dir-on-another-volume' as const)
           : ('free-disk-space' as const),
       compactionReason: 'insufficient-disk-space' as const,
+      compactionSpace: {
+        availableBytes: error.availableBytes,
+        databaseVolumeBytes: error.databaseVolumeBytes,
+        directory: error.directory,
+        requiredBytes: error.requiredBytes,
+        temporaryVolumeBytes: error.temporaryVolumeBytes,
+        volume: error.volume,
+      } satisfies CodeGraphIndexCompactionSpace,
       reclaimedBytes: 0,
     };
   }

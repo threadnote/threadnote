@@ -53,10 +53,20 @@ describe('Context Brief exact-anchor graph evidence', () => {
       observedWorktreeCommit: COMMIT,
       reusedEquivalentSnapshot: false,
     };
-    const graph = fromRepositoryQuery({...queryResult({edges: [], nodes: [], operation: 'query'}), projectCoverage});
+    const result = {...queryResult({edges: [], nodes: [], operation: 'query'}), projectCoverage};
+    const graph = fromRepositoryQuery(result);
     expect(graph.coverage.complete).toBe(false);
     expect(graph.gaps).toContain('graph-project-scope-partial');
     expect(graph.projectCoverage).toEqual(projectCoverage);
+    const anchoredPlan = planContextBrief({
+      codeRefs: [PATH_ANCHOR],
+      scope: {callerCwd: '/workspace/effect', kind: 'repository'},
+      task: 'Find the client.',
+    });
+    const anchored = fromRepositoryQuery(mergeContextBriefAnchoredRepositoryGraphResults(anchoredPlan.graph, [result]));
+    expect(anchored.coverage.complete).toBe(false);
+    expect(anchored.gaps).toContain('graph-project-scope-partial');
+    expect(anchored.projectCoverage).toEqual(projectCoverage);
     const plan = planContextBrief({
       task: 'Find the selected app',
       scope: {kind: 'repository', callerCwd: '/workspace/fixture', project: 'app-a'},

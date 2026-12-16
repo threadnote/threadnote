@@ -13,6 +13,7 @@ on:
       - tools/semantic/typescript-native-*.patch
       - tools/ci/native-typescript-construction.ts
       - tools/ci/run-native-typescript-musl.sh
+      - tools/ci/pull-musl-image.sh
       - .github/actions/native-typescript-construct/**
       - packages/platform/src/**
       - packages/platform/package.json

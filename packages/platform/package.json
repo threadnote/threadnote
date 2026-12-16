@@ -10,6 +10,7 @@
     "./errors": "./src/errors.ts",
     "./file/durability": "./src/file/durability.ts",
     "./file/lock": "./src/file/lock.ts",
+    "./file/replace": "./src/file/replace.ts",
     "./glob": "./src/glob.ts",
     "./http": "./src/http.ts",
     "./hmac": "./src/hmac.ts",

@@ -113,6 +113,7 @@ export const openCodeGraphContractSnapshot = Effect.fn('codeGraph.contract.openS
     projectScope,
     store,
   });
+  const indexCommand = `${codeGraphIndexCommand(projectScope?.project.name)} --no-vectors`;
   if (snapshot === undefined)
     return contractSnapshot({
       unavailable: because(
@@ -120,7 +121,7 @@ export const openCodeGraphContractSnapshot = Effect.fn('codeGraph.contract.openS
           ? `The ready graph${forProject} has a different project definition or dependency closure. Rebuild the selected project graph.`
           : `No ready code graph snapshot exists${forProject}.`,
       ),
-      indexCommand: `${codeGraphIndexCommand(projectScope?.project.name)} --no-vectors`,
+      indexCommand,
       ...project,
     });
   const runtimeStaleReason = yield* codeGraphSnapshotRuntimeStaleReason(
@@ -134,12 +135,12 @@ export const openCodeGraphContractSnapshot = Effect.fn('codeGraph.contract.openS
     ...(snapshot.commit === identity.headCommit
       ? []
       : [
-          `Graph snapshot ${EffectString.slice(0, 12)(snapshot.commit)} is not HEAD ${EffectString.slice(0, 12)(identity.headCommit)}; sites in changed files are marked stale.`,
+          `Graph snapshot ${EffectString.slice(0, 12)(snapshot.commit)} is not HEAD ${EffectString.slice(0, 12)(identity.headCommit)}; sites in changed files are marked stale.${runtimeStaleReason === undefined ? ` If files of this graph changed, run \`${indexCommand}\`.` : ''}`,
         ]),
     ...(runtimeStaleReason === undefined
       ? []
       : [
-          `Graph snapshot is stale for this runtime (${runtimeStaleReason}); run \`${codeGraphIndexCommand(projectScope?.project.name)} --no-vectors\` for current evidence.`,
+          `Graph snapshot is stale for this runtime (${runtimeStaleReason}); run \`${indexCommand}\` for current evidence.`,
         ]),
   ];
   return contractSnapshot({
@@ -245,7 +246,11 @@ export const readCodeGraphContract = Effect.fn('codeGraph.contract.forCheckout')
           `Project "${projectScope.project.name}" does not cover ${file}; set project to one that does.`,
         ]
       : opened.notes,
-    ...(selection === undefined ? {} : {projectSelection: selection}),
+    ...(selection !== undefined
+      ? {projectSelection: selection}
+      : projectScope === undefined
+        ? {}
+        : {project: projectScope.project.name}),
     selector,
     snapshot: opened.snapshot,
     store: opened.store,
