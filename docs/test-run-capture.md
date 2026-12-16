@@ -115,9 +115,12 @@ working directory of the Shell call, or it can use the `cd` form.
 ### Session
 
 Every desktop payload carries `conversation_id`, and `session_id` equals it. A child agent has its own
-`conversation_id`. The recorded desktop sessions sent no `sessionStart`, and Cursor Cloud has no `sessionStart`. The
-capture is therefore the only boundary writer for Cursor-family hosts. It uses `conversation_id`, else `session_id`
-(Terminal UI: `sessionId`), as the host session and writes the boundary marker before it stores the record. The host
+`conversation_id`. The capture uses `conversation_id`, else `session_id` (Terminal UI: `sessionId`), as the host
+session and writes the boundary marker before it stores the record. On desktop, the managed `sessionStart` hook also
+writes a marker for each path in `workspace_roots`, so a new conversation does not inherit the runs of an earlier one.
+The hook does not see every Cursor call, so this marker has `captureUnproven` until the first capture, and the
+pre-finish check does not count it as active capture. The recorded desktop sessions sent no `sessionStart`, and Cursor
+Cloud has none. In those sessions the capture is the only boundary writer. The host
 sends the same id on every hook of one conversation. The id stays opaque in the store, like the Claude session id. A
 payload without a session id goes to the `unknown` partition.
 
@@ -222,14 +225,14 @@ which keeps any directory in use.
 `test-run-hook` runs after every shell call, so it writes no production log entry and no anonymous telemetry.
 
 The Claude SessionStart hook writes the session boundary marker, and each capture in that session refreshes it, so an
-active session does not expire. A Cursor-family capture writes its own marker, as described above. A capture goes to
+active session does not expire. A Cursor-family host writes its markers as described above. A capture goes to
 its session partition only when that marker exists. A payload without a session id, or a session without a marker, goes
 to the `unknown` partition. `listTestRuns(home, worktreeRoot, sessionId?)` returns the matched session's records and
 every `unknown` record, each marked with its session state. An `unknown` record can never verify an outcome.
 
 The marker holds `startedAt` and `lastSeenAt`; a refresh keeps `startedAt`. The MCP server receives no host session id,
 so `listStoringSessionTestRuns` takes the session with the latest `lastSeenAt`, and only when no other session was seen
-since that session started. A recorded outcome uses these runs. Exit 0 verifies `succeeded` and a nonzero exit verifies
+since that session started. A run in the `unknown` partition since that start counts as another session. A recorded outcome uses these runs. Exit 0 verifies `succeeded` and a nonzero exit verifies
 `failed`; see [recorded outcomes](memory-code-citations.md#recorded-outcomes).
 
 The [pre-finish check](prefinish-check.md) reads these records to show the run status of covering tests. It uses

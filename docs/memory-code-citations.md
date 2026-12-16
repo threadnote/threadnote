@@ -293,7 +293,10 @@ still apply. The CLI form is `threadnote recall --code-ref src/session.ts`. The 
 - `verified` is evidence from the author's machine. A recipient of a shared memory cannot check it again.
 - It proves that a matching test run ended as claimed. It does not prove that the memory text is correct, or that the
   code did not change after the run.
-- A parallel session in the same worktree that Threadnote has not observed cannot be detected.
+- A session that Threadnote has not observed in the worktree cannot be detected. A Cursor-family conversation is
+  observed at its first captured run, or at its start when the host runs the desktop `sessionStart` hook for that
+  worktree. Grok Build desktop sessions and Cursor Cloud did not run that hook. There, a new conversation that stores
+  an outcome before its first captured run can be verified by a run of the previous conversation.
 
 ## Freshness states
 

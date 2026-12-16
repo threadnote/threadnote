@@ -1,5 +1,5 @@
 import {it as effectIt} from '@effect/vitest';
-import {Array as EffectArray, Effect, FileSystem, Option, Path} from 'effect';
+import {Array as EffectArray, Effect, FileSystem, Option, Path, Stdio, Stream} from 'effect';
 import * as EffectString from 'effect/String';
 import {TestClock} from 'effect/testing';
 import {describe, expect} from 'vitest';
@@ -13,15 +13,20 @@ import {isJsonObject} from '@threadnote/platform/json';
 import {deriveRecallEligibilityPolicy} from '@threadnote/recall/eligibility';
 import {loadRecallIndexData} from '@threadnote/recall/index';
 import {ResourceStore} from '@threadnote/store/resource-store';
+import {SystemInfo} from '@threadnote/platform/system';
+import {runCursorHook} from '../../src/cursor/hook_runner.js';
+import {captureConsole} from '../../src/effect/console.js';
 import {EffectMcpServerRegistry} from '../../src/effect/ai/mcp.js';
 import {ApplicationLayer} from '../../src/effect/runtime.js';
 import {registerStoreTool} from '../../src/mcp/server/store.js';
 import {readRecallCodeRefMemories} from '../../src/recall/code_refs.js';
 import {stripPersonalProvenanceForSharedPublication} from '../../src/share/core.js';
+import {captureTestRunFromPayload, markTestRunSessionBoundary} from '../../src/test_runs/hook.js';
 import {recognizeTestRun} from '../../src/test_runs/recognizer.js';
 import {
   listStoringSessionTestRuns,
   recordTestRun,
+  testRunSessionActive,
   writeTestRunSessionBoundary,
   type TestRunExitStatus,
 } from '../../src/test_runs/store.js';
@@ -190,6 +195,80 @@ describe('outcome memory verification', () => {
       const {home, repo, resolve, run} = yield* fixture;
       yield* run('session-without-marker', 0);
       expect(yield* listStoringSessionTestRuns(home, repo)).toBeUndefined();
+      expect(statusOf(yield* resolve('succeeded'))).toBe('reported');
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('does not verify with the only marked session when another session captures without a marker', () =>
+    Effect.gen(function* () {
+      const {home, repo, resolve} = yield* fixture;
+      const capture = (session_id: string, event: Readonly<Record<string, unknown>>) =>
+        captureTestRunFromPayload(home, {
+          session_id,
+          cwd: repo,
+          tool_name: 'Bash',
+          tool_input: {command: `cd ${repo} && ${COMMAND}`},
+          ...event,
+        }).pipe(Effect.tap(() => TestClock.adjust('1 minute')));
+      const failed = {hook_event_name: 'PostToolUseFailure', error: 'Exit code 1', is_interrupt: false};
+      const passed = {hook_event_name: 'PostToolUse', tool_response: {stdout: '', stderr: '', interrupted: false}};
+
+      // A run without a marker before the session started does not make the session ambiguous.
+      expect(yield* capture('session-b', failed)).toBe(true);
+      yield* markTestRunSessionBoundary(home, {cwd: repo, sessionId: 'session-a'});
+      yield* TestClock.adjust('1 minute');
+      expect(yield* capture('session-a', passed)).toBe(true);
+      expect(statusOf(yield* resolve('succeeded'))).toBe('verified');
+
+      expect(yield* capture('session-b', failed)).toBe(true);
+      expect(yield* listStoringSessionTestRuns(home, repo)).toBeUndefined();
+      expect(statusOf(yield* resolve('succeeded'))).toBe('reported');
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('a new Cursor conversation does not inherit the run of the previous one', () =>
+    Effect.gen(function* () {
+      const {config, home, repo, resolve} = yield* fixture;
+      const system = yield* SystemInfo;
+      const startConversation = (conversation: string) =>
+        captureConsole(
+          runCursorHook(config, 'sessionStart').pipe(
+            Effect.provideService(SystemInfo, {...system, stdinIsTTY: false}),
+            provideTestLayer(
+              Stdio.layerTest({
+                stdin: Stream.make(
+                  new TextEncoder().encode(
+                    JSON.stringify({
+                      conversation_id: conversation,
+                      session_id: conversation,
+                      hook_event_name: 'sessionStart',
+                      workspace_roots: [repo],
+                    }),
+                  ),
+                ),
+              }),
+            ),
+          ),
+        ).pipe(Effect.tap(() => TestClock.adjust('1 minute')));
+      const capture = captureTestRunFromPayload(home, {
+        conversation_id: 'conversation-a',
+        hook_event_name: 'postToolUse',
+        tool_name: 'Shell',
+        tool_input: {command: COMMAND, cwd: repo},
+        tool_output: '{"output":"","exitCode":0}',
+      });
+
+      yield* startConversation('conversation-a');
+      // Cursor does not report the directory of every call, so a start alone cannot say that no test ran.
+      expect(yield* testRunSessionActive(home, repo, 'conversation-a')).toBe(false);
+      expect(yield* capture).toBe(true);
+      yield* TestClock.adjust('1 minute');
+      yield* startConversation('conversation-a');
+      expect(yield* testRunSessionActive(home, repo, 'conversation-a')).toBe(true);
+      expect(statusOf(yield* resolve('succeeded'))).toBe('verified');
+
+      yield* startConversation('conversation-b');
+      expect(yield* listStoringSessionTestRuns(home, repo)).toEqual([]);
       expect(statusOf(yield* resolve('succeeded'))).toBe('reported');
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
