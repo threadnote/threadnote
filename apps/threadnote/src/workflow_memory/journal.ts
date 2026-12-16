@@ -2,6 +2,7 @@ import {SecureRandom} from 'effect/crypto';
 import {Array as EffectArray} from 'effect';
 import {DateTime, Effect, FileSystem, Option, Path, Schema} from 'effect';
 import {withExclusiveFileLock} from '@threadnote/platform/file/lock';
+import {replaceFileWithReaders} from '@threadnote/platform/file/replace';
 import {fromPromiseInterruptible} from '@threadnote/platform/errors';
 import {ResourceStore} from '@threadnote/store/resource-store';
 import {trackPotentialWorkflowMutation, verifyWorkflowMutation} from './recall_refresh.js';
@@ -223,7 +224,9 @@ const writeSerializedJournalFile = Effect.fn('workflowMemory.writeSerializedJour
     return yield* workflowError('unsafe-journal', 'Workflow journals cannot be symbolic links.');
   const temporary = `${file}.${yield* (yield* SecureRandom.SecureRandom).uuidV4()}.tmp`;
   yield* fs.writeFileString(temporary, serialized, {mode: 0o600});
-  yield* fs.rename(temporary, file).pipe(Effect.ensuring(fs.remove(temporary, {force: true}).pipe(Effect.ignore)));
+  yield* replaceFileWithReaders(temporary, file).pipe(
+    Effect.ensuring(fs.remove(temporary, {force: true}).pipe(Effect.ignore)),
+  );
   if (compact) markPackedWorkflowScopes(state.binding);
   if (cache) cache.journal = {file, bytes: serialized, state: immutableWorkflowImage(state)};
 });
