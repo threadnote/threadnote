@@ -1191,16 +1191,17 @@ function legacyLexicalTermBranch(alias: string, placeholders: string, base: bool
       ${suppression}`;
 }
 
-export type CodeGraphSymbolPathClass = 'documentation' | 'implementation' | 'test';
+export type CodeGraphSymbolPathClass = 'documentation' | 'example' | 'implementation' | 'test';
 
 /**
- * Product names such as MCP tool identifiers appear verbatim in test fixtures
- * and agent-instruction documents as well as in the code that implements them.
- * Those copies match a bare symbol query just as strongly, so they are demoted
- * unless the query itself asks for a test or a document.
+ * Product names such as MCP tool identifiers appear verbatim in test fixtures,
+ * example projects and agent-instruction documents as well as in the code that
+ * implements them. Those copies match a bare symbol query just as strongly, so
+ * they are demoted unless the query itself asks for a test, an example or a document.
  */
 const SYMBOL_PATH_CLASS_SCORE_MULTIPLIERS: Readonly<Record<CodeGraphSymbolPathClass, number>> = {
   documentation: 0.55,
+  example: 0.55,
   implementation: 1,
   test: 0.7,
 };
@@ -1208,6 +1209,23 @@ const SYMBOL_PATH_CLASS_SCORE_MULTIPLIERS: Readonly<Record<CodeGraphSymbolPathCl
 const DOCUMENTATION_PATH_DIRECTORIES = new Set(['doc', 'docs', 'documentation']);
 
 const DOCUMENTATION_PATH_EXTENSIONS = new Set(['.adoc', '.markdown', '.md', '.mdx', '.rst', '.txt']);
+
+/** Directories of small projects that show how to use the product. A query that uses one of these words asks for them. */
+const EXAMPLE_PATH_DIRECTORIES = new Set([
+  'demo',
+  'demos',
+  'example',
+  'examples',
+  'playground',
+  'playgrounds',
+  'sample',
+  'samples',
+]);
+
+const EXAMPLE_QUERY_TERMS = EXAMPLE_PATH_DIRECTORIES;
+
+/** `com/example` is a reserved package name of ordinary source, not a directory of example projects. */
+const RESERVED_DOMAIN_PARENTS = new Set(['com', 'net', 'org']);
 
 const TEST_PATH_DIRECTORIES = new Set([
   '__fixtures__',
@@ -1307,13 +1325,26 @@ export function codeGraphSymbolPathClass(path: string): CodeGraphSymbolPathClass
   ) {
     return 'test';
   }
-  return 'implementation';
+  return EffectArray.some(
+    directories,
+    (segment, index) =>
+      EXAMPLE_PATH_DIRECTORIES.has(segment) &&
+      !(segment === 'example' && RESERVED_DOMAIN_PARENTS.has(directories[index - 1] ?? '')),
+  )
+    ? 'example'
+    : 'implementation';
 }
+
+const PATH_CLASS_QUERY_TERMS = {
+  documentation: DOCUMENTATION_QUERY_TERMS,
+  example: EXAMPLE_QUERY_TERMS,
+  test: TEST_QUERY_TERMS,
+} as const;
 
 export function codeGraphSymbolPathScoreMultiplier(path: string, queryTerms: readonly string[]): number {
   const pathClass = codeGraphSymbolPathClass(path);
   if (pathClass === 'implementation') return 1;
-  const requestedTerms = pathClass === 'test' ? TEST_QUERY_TERMS : DOCUMENTATION_QUERY_TERMS;
+  const requestedTerms: ReadonlySet<string> = PATH_CLASS_QUERY_TERMS[pathClass];
   if (EffectArray.some(queryTerms, term => requestedTerms.has(term))) return 1;
   return pathClass === 'test' && isCodeGraphFixturePath(path)
     ? FIXTURE_PATH_SCORE_MULTIPLIER

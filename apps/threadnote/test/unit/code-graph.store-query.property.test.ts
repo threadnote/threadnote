@@ -98,9 +98,11 @@ const symbolPathDirectory = FC.constantFrom(
   '__tests__',
   'app',
   'docs',
+  'examples',
   'fixtures',
   'integration',
   'lib',
+  'playground',
   'spec',
   'src',
   'test',
@@ -285,7 +287,7 @@ describe('code graph indexed query properties', () => {
 
   fcProp(
     it,
-    'never scores a test or documentation symbol path above an implementation path',
+    'never scores a test, example or documentation symbol path above an implementation path',
     {
       directories: FC.array(symbolPathDirectory, {maxLength: 3}),
       fileName: symbolFileName,
@@ -302,12 +304,23 @@ describe('code graph indexed query properties', () => {
       expect(codeGraphSymbolPathClass(Effect2.pipe(symbolPath, EffectString.toUpperCase))).toBe(pathClass);
       expect(codeGraphSymbolPathScoreMultiplier(symbolPath, [])).toBeLessThanOrEqual(multiplier);
       expect(
-        codeGraphSymbolPathScoreMultiplier(symbolPath, [...queryTerms, pathClass === 'test' ? 'test' : 'docs']),
+        codeGraphSymbolPathScoreMultiplier(symbolPath, [
+          ...queryTerms,
+          pathClass === 'test' ? 'test' : pathClass === 'example' ? 'playground' : 'docs',
+        ]),
       ).toBe(1);
       if (pathClass === 'implementation') expect(multiplier).toBe(1);
     },
     {fastCheck: {numRuns: 200}},
   );
+
+  it('classes example projects apart from source below a reserved example domain', () => {
+    expect(codeGraphSymbolPathClass('playground/assets/vite.config.js')).toBe('example');
+    expect(codeGraphSymbolPathClass('packages/demo/src/main.ts')).toBe('example');
+    expect(codeGraphSymbolPathClass('examples/app/app.test.ts')).toBe('test');
+    expect(codeGraphSymbolPathClass('src/main/java/com/example/App.java')).toBe('implementation');
+    expect(codeGraphSymbolPathClass('src/sampler/sample.ts')).toBe('implementation');
+  });
 
   fcProp(
     it,

@@ -1597,14 +1597,22 @@ export function codeGraphTermCandidateQueryStatement(
  * unless the query itself asks for a test or a document.
  */
 
+/**
+ * An example project can also be the whole product of a package (`examples/jsm`), so its demotion lowers the match
+ * score only. It never orders every example row after every implementation row, which would cut them from a page.
+ */
 function searchSymbolRowComparator(
   queryTerms: readonly string[],
 ): (left: SearchSymbolRow, right: SearchSymbolRow) => number {
+  const isExample = (row: SearchSymbolRow) => codeGraphSymbolPathClass(row.path) === 'example';
+  const multiplier = (row: SearchSymbolRow) =>
+    codeGraphSymbolSearchScoreMultiplier(row.path, row.kind, row.name, queryTerms);
+  const pathOrder = (row: SearchSymbolRow) => (isExample(row) ? 1 : multiplier(row));
+  const matchScore = (row: SearchSymbolRow) => (row.rankingScore ?? row.score) * (isExample(row) ? multiplier(row) : 1);
   return (left, right) =>
-    codeGraphSymbolSearchScoreMultiplier(right.path, right.kind, right.name, queryTerms) -
-      codeGraphSymbolSearchScoreMultiplier(left.path, left.kind, left.name, queryTerms) ||
+    pathOrder(right) - pathOrder(left) ||
     right.exact_rank - left.exact_rank ||
-    (right.rankingScore ?? right.score) - (left.rankingScore ?? left.score) ||
+    matchScore(right) - matchScore(left) ||
     right.exported - left.exported ||
     searchSymbolKindOrder(left.kind) - searchSymbolKindOrder(right.kind) ||
     compareCodeUnits(left.name, right.name) ||
