@@ -1,4 +1,5 @@
 import {Schema} from 'effect';
+import type {CodeGraphScopeSelection} from '@threadnote/graph/scope/selection';
 import {CodeGraphProjectCoverageSchema} from '@threadnote/graph/types';
 import type {
   ContextBriefAgentViewV1,
@@ -146,6 +147,7 @@ const FollowUpSchema: Schema.Schema<ContextBriefFollowUpV1> = Schema.Union([
       nodeId: Schema.String,
       nodeLimit: Schema.Literals([CONTEXT_BRIEF_FOLLOW_UP_NODE_LIMIT]),
       operation: Schema.Literals(['node']),
+      project: Schema.optionalKey(Schema.String),
     }),
     id: Schema.String,
     operation: Schema.Literals(['inspect-node']),
@@ -185,6 +187,7 @@ const FollowUpSchema: Schema.Schema<ContextBriefFollowUpV1> = Schema.Union([
         edgeLimit: Schema.Literals([CONTEXT_BRIEF_FOLLOW_UP_EDGE_LIMIT]),
         nodeLimit: Schema.Literals([CONTEXT_BRIEF_FOLLOW_UP_NODE_LIMIT]),
         operation: Schema.Literals(['query']),
+        project: Schema.optionalKey(Schema.String),
         query: Schema.String,
       }),
       id: Schema.String,
@@ -440,11 +443,17 @@ const AgentOutputSchema = Schema.Struct({
   }),
   truncated: Schema.Literals([true]),
 });
+const ProjectSelectionSchema: Schema.Schema<CodeGraphScopeSelection> = Schema.Struct({
+  path: Schema.String,
+  project: Schema.String,
+  selectedFrom: Schema.Literals(['changed-file', 'code-ref', 'selector', 'task-path', 'text-match']),
+});
 const ScopeAgentSchema = Schema.Struct({
   freshness: Freshness,
   readyRepositories: NonNegative,
   requestedRepositories: NonNegative,
   projectCoverage: Schema.optionalKey(CodeGraphProjectCoverageSchema),
+  projectSelection: Schema.optionalKey(ProjectSelectionSchema),
   project: Schema.optionalKey(Schema.String),
 });
 const AgentStalenessSchema = Schema.Array(ContextIssueSchema);
@@ -530,6 +539,7 @@ const ContextBriefScopeSchema = Schema.Struct({
   readyRepositories: NonNegative,
   requestedRepositories: NonNegative,
   projectCoverage: Schema.optionalKey(CodeGraphProjectCoverageSchema),
+  projectSelection: Schema.optionalKey(ProjectSelectionSchema),
 });
 export const ContextBriefV1Schema: Schema.Schema<ContextBriefV1> = Schema.Struct({
   coverage: CoverageSchema,

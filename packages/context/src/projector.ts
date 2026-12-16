@@ -477,7 +477,7 @@ export function parseContextBriefJsonText(text: string): ContextBriefAgentViewV1
   }
   assertAgentViewKeys(
     value.scope,
-    ['freshness', 'project', 'readyRepositories', 'requestedRepositories', 'projectCoverage'],
+    ['freshness', 'project', 'readyRepositories', 'requestedRepositories', 'projectCoverage', 'projectSelection'],
     'scope',
   );
   if (value.scope.project !== undefined && typeof value.scope.project !== 'string') {
@@ -649,7 +649,7 @@ function validateContextBriefFollowUp(value: unknown, label: string): void {
       assertAgentViewKeys(value, ['arguments', 'id', 'operation', 'rank', 'ref', 'tool'], label);
       assertAgentViewKeys(
         arguments_,
-        ['budgetTokens', 'callerCwd', 'edgeLimit', 'nodeId', 'nodeLimit', 'operation'],
+        ['budgetTokens', 'callerCwd', 'edgeLimit', 'nodeId', 'nodeLimit', 'operation', 'project'],
         `${label}.arguments`,
       );
       if (
@@ -707,7 +707,7 @@ function validateContextBriefFollowUp(value: unknown, label: string): void {
       if (value.scope === 'repository') {
         assertAgentViewKeys(
           arguments_,
-          ['budgetTokens', 'callerCwd', 'edgeLimit', 'nodeLimit', 'operation', 'query'],
+          ['budgetTokens', 'callerCwd', 'edgeLimit', 'nodeLimit', 'operation', 'project', 'query'],
           `${label}.arguments`,
         );
       } else {
@@ -733,7 +733,7 @@ function normalizeLegacyFollowUp(value: unknown, scopeCallerCwd?: string): unkno
       return typeof value.ref !== 'string' || typeof value.callerCwd !== 'string'
         ? value
         : {
-            ...withoutLegacyCallerCwd(value),
+            ...withoutLegacyScope(value),
             arguments: {
               budgetTokens: CONTEXT_BRIEF_FOLLOW_UP_BUDGET_TOKENS,
               callerCwd: value.callerCwd,
@@ -741,6 +741,7 @@ function normalizeLegacyFollowUp(value: unknown, scopeCallerCwd?: string): unkno
               nodeId: value.ref,
               nodeLimit: CONTEXT_BRIEF_FOLLOW_UP_NODE_LIMIT,
               operation: 'node',
+              ...(value.project === undefined ? {} : {project: value.project}),
             },
             tool: 'inspect_code_graph',
           };
@@ -766,7 +767,7 @@ function normalizeLegacyFollowUp(value: unknown, scopeCallerCwd?: string): unkno
         (value.scope === 'workset' && typeof value.workset !== 'string')
         ? value
         : {
-            ...withoutLegacyCallerCwd(value),
+            ...withoutLegacyScope(value),
             arguments:
               value.scope === 'repository'
                 ? {
@@ -775,6 +776,7 @@ function normalizeLegacyFollowUp(value: unknown, scopeCallerCwd?: string): unkno
                     edgeLimit: CONTEXT_BRIEF_FOLLOW_UP_EDGE_LIMIT,
                     nodeLimit: CONTEXT_BRIEF_FOLLOW_UP_NODE_LIMIT,
                     operation: 'query',
+                    ...(value.project === undefined ? {} : {project: value.project}),
                     query: 'code graph readiness',
                   }
                 : {
@@ -792,9 +794,9 @@ function normalizeLegacyFollowUp(value: unknown, scopeCallerCwd?: string): unkno
   }
 }
 
-function withoutLegacyCallerCwd(value: Record<string, unknown>): Record<string, unknown> {
-  const {callerCwd: _callerCwd, ...withoutCallerCwd} = value;
-  return withoutCallerCwd;
+function withoutLegacyScope(value: Record<string, unknown>): Record<string, unknown> {
+  const {callerCwd: _callerCwd, project: _project, ...withoutScope} = value;
+  return withoutScope;
 }
 
 function validateAgentViewGraphCard(value: unknown, index: number): void {

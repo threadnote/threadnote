@@ -3,11 +3,12 @@ import {
   CODE_GRAPH_SCOPE_ROUTING_EXIT_CODE,
   CODE_GRAPH_ISOLATED_BUILDER_ENV,
 } from '@threadnote/graph/scope/routing';
-import {Console, Effect, Schema} from 'effect';
+import {Array as EffectArray, Console, Effect, Schema} from 'effect';
 import {Command} from 'effect/cli';
 import {errorMessage} from '@threadnote/platform/errors';
 import {getThreadnoteVersion} from '@threadnote/workspace/runtime-version';
 import {ApplicationError} from '@threadnote/platform/errors';
+import {codeGraphProjectRetryCommands} from './code_graph/commands/project_retry.js';
 import {CliError, inspectCliInvocation, normalizeCliArguments, threadnoteCommand} from './effect/cli.js';
 import {initializeCliUi} from './cli_ui.js';
 import {SystemInfo} from '@threadnote/platform/system';
@@ -55,7 +56,20 @@ export const cliEffect = (arguments_: readonly string[]) => {
     Effect.tapError(error =>
       CliError.isCliError(error)
         ? Effect.void
-        : Console.error(errorMessage(Schema.is(ApplicationError)(error) ? error.cause : error)),
+        : Effect.gen(function* () {
+            const cause = Schema.is(ApplicationError)(error) ? error.cause : error;
+            yield* Console.error(errorMessage(cause));
+            const {operation} = inspectCliInvocation(arguments_);
+            const system = yield* SystemInfo;
+            // Only these commands read `--project` as a graph project. The parent of an isolated builder reads its output.
+            if (
+              (operation !== 'graph' && operation !== 'context') ||
+              system.environment()[CODE_GRAPH_ISOLATED_BUILDER_ENV] === '1'
+            )
+              return;
+            const commands = codeGraphProjectRetryCommands(cause, arguments_);
+            if (commands.length > 0) yield* Console.error(`Run one of:\n  ${EffectArray.join(commands, '\n  ')}`);
+          }),
     ),
     Effect.catch(error =>
       Effect.flatMap(SystemInfo, system =>

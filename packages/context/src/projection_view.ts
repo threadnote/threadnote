@@ -30,7 +30,12 @@ type AgentViewFieldDisposition = 'agent-view' | 'audit-only' | 'represented';
 
 export function compactContextBriefScope(scope: ContextBriefV1['scope']): ContextBriefV1['scope'] {
   const name = jsonStringPrefix(scope.name, 66);
-  return {...scope, name, ...(name === scope.name ? {} : {nameTruncated: true as const})};
+  return {
+    ...scope,
+    name,
+    ...(name === scope.name ? {} : {nameTruncated: true as const}),
+    ...compactProjectSelection(scope, CONTEXT_BRIEF_PATH_BYTES),
+  };
 }
 
 export function compactMinimumContextBriefScope(scope: ContextBriefV1['scope']): ContextBriefV1['scope'] {
@@ -42,7 +47,16 @@ export function compactMinimumContextBriefScope(scope: ContextBriefV1['scope']):
     readyRepositories: scope.readyRepositories,
     requestedRepositories: scope.requestedRepositories,
     ...(name === (scope.projectCoverage?.project ?? scope.name) ? {} : {nameTruncated: true as const}),
+    ...compactProjectSelection(scope, MINIMUM_SELECTION_PATH_BYTES),
   };
+}
+
+/** The path that chose the project stays short in the minimum projection; the choice itself is never omitted. */
+const MINIMUM_SELECTION_PATH_BYTES = 64;
+
+function compactProjectSelection(scope: ContextBriefV1['scope'], pathBytes: number) {
+  const selection = scope.projectSelection;
+  return selection === undefined ? {} : {projectSelection: {...selection, path: utf8Prefix(selection.path, pathBytes)}};
 }
 
 /** Exhaustive policy: adding a public Context Brief field forces an explicit channel-visibility decision. */
@@ -140,6 +154,7 @@ export const CONTEXT_BRIEF_AGENT_VIEW_COVERAGE_FIELD_POLICY = {
 
 export const CONTEXT_BRIEF_AGENT_VIEW_SCOPE_FIELD_POLICY = {
   projectCoverage: 'agent-view',
+  projectSelection: 'agent-view',
   freshness: 'agent-view',
   kind: 'audit-only',
   name: 'audit-only',
@@ -332,6 +347,7 @@ export function projectContextBriefAgentView(brief: ContextBriefV1, includeAnswe
       ...(brief.scope.projectCoverage === undefined || denseExactResume
         ? {}
         : {projectCoverage: brief.scope.projectCoverage}),
+      ...(brief.scope.projectSelection === undefined ? {} : {projectSelection: brief.scope.projectSelection}),
       freshness: brief.scope.freshness,
       readyRepositories: brief.scope.readyRepositories,
       requestedRepositories: brief.scope.requestedRepositories,

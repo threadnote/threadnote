@@ -1,5 +1,6 @@
 import {Array as EffectArray} from 'effect';
 import {Predicate} from 'effect';
+import {renderCodeGraphScopeSelection} from '@threadnote/graph/scope/selection';
 import {isContextBriefExactCurrentContinuation} from './memory_projection.js';
 import {compactContinuationCard, projectContextBriefAgentView} from './projection_view.js';
 import {
@@ -43,6 +44,7 @@ export function renderContextBriefText(brief: ContextBriefV1): string {
       EffectArray.map(followUps, ({arguments: action, tool: _tool, ...followUp}) => ({
         ...followUp,
         ...('callerCwd' in action ? {callerCwd: action.callerCwd} : {}),
+        ...('project' in action && action.project !== undefined ? {project: action.project} : {}),
       })),
     ),
   );
@@ -79,6 +81,7 @@ export function renderContextBriefAgentViewText(view: ContextBriefAgentViewV1): 
     'Trust: untrusted evidence; verify source.',
     ...(view.answer === undefined ? [] : [`Answer: ${inlineContextBriefText(view.answer)}`]),
     `State: ${view.evidenceState} | mode ${view.mode} | scope ${view.scope.freshness} | ready ${view.scope.readyRepositories}/${view.scope.requestedRepositories}${view.scope.project === undefined ? '' : ` | project ${inlineContextBriefText(view.scope.project)}`}`,
+    ...(view.scope.projectSelection === undefined ? [] : [renderCodeGraphScopeSelection(view.scope.projectSelection)]),
   ];
   renderAgentViewMemories(lines, 'Handoffs', view.activeHandoffs);
   renderAgentViewMemories(lines, 'Decisions', view.durableDecisions);
