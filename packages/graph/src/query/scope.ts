@@ -84,7 +84,7 @@ export function codeGraphOutsideScopeWarning(
   return `${OUTSIDE_SCOPE_WARNING_PREFIX}${project}: ${Effect2.pipe(paths, EffectArray.join(', '))}; ${codeGraphProjectWidenHint(project, roots)}.`;
 }
 
-/** Quotes a root for a copied shell command when it holds characters outside a plain path. */
+/** Quotes a word for a copied shell command when it holds characters outside a plain path. */
 function shellWord(value: string): string {
   return /^[A-Za-z0-9._/@+-]+$/u.test(value)
     ? value
@@ -105,7 +105,7 @@ export function codeGraphProjectWidenHint(project: string, roots: readonly strin
     EffectArray.map(roots, root => `--root ${shellWord(root)}`),
     EffectArray.join(' '),
   );
-  return `widen with \`threadnote graph scope set ${project} ${current === '' ? '' : `${current} `}--root <folder>\` and \`threadnote graph index --project ${project}\`, or select a full-repository project`;
+  return `widen with \`threadnote graph scope set ${shellWord(project)} ${current === '' ? '' : `${current} `}--root <folder>\` and \`threadnote graph index --project ${shellWord(project)}\`, or select a full-repository project`;
 }
 
 /** True for the warning of codeGraphProjectScopeDisclosure, also after a consumer shortens it. */

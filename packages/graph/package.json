@@ -229,6 +229,7 @@
     "./scope/preview": "./src/scope/preview.ts",
     "./scope/retirement": "./src/scope/retirement.ts",
     "./scope/routing": "./src/scope/routing.ts",
+    "./scope/selection": "./src/scope/selection.ts",
     "./sharing/action": "./src/sharing/action.ts",
     "./sharing/artifacts": "./src/sharing/artifacts.ts",
     "./sharing/atomic": "./src/sharing/atomic.ts",

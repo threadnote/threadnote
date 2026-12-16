@@ -34,15 +34,18 @@ class PersonalProjectReadError extends Schema.TaggedError<PersonalProjectReadErr
   },
 ) {}
 
-/** Read canonical active records for one project without synchronizing or mutating storage. */
+/** Read canonical active records of one or more projects without synchronizing or mutating storage. */
 export const readActiveProjectMemoryRecords = Effect.fn('memory.readActiveProjectRecords')(function* (
   config: RuntimeConfig,
-  project: string,
+  ...projects: readonly [string, ...string[]]
 ) {
   const records = yield* readMaintenanceMemoryRecords(config);
   return EffectArray.filter(
     records,
-    record => record.metadata.status === 'active' && record.metadata.project === project,
+    record =>
+      record.metadata.status === 'active' &&
+      record.metadata.project !== undefined &&
+      projects.includes(record.metadata.project),
   );
 });
 

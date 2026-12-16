@@ -8,14 +8,23 @@ import {
   type CodeGraphContractEvidence,
 } from '@threadnote/graph/query/contract_evidence';
 import {isTestSourcePath} from '@threadnote/graph/test_source_path';
-import type {CodeGraphQueryNode, RepositoryIdentity} from '@threadnote/graph/types';
-import {CommandExecutor} from '@threadnote/platform/command';
+import {codeGraphScopeAdmitsPath} from '@threadnote/graph/scope/applicability';
+import {callerRepositoryProjects} from '@threadnote/graph/scope/routing';
+import {
+  codeGraphScopeOwners,
+  renderCodeGraphScopeSelection,
+  selectCodeGraphScopeProject,
+  type CodeGraphScopeSelection,
+} from '@threadnote/graph/scope/selection';
+import type {CodeGraphQueryNode} from '@threadnote/graph/types';
+import {CommandExecutor, formatShellCommand} from '@threadnote/platform/command';
 import {hasGlob} from '@threadnote/platform/glob';
 import {AGENT_RESPONSE_ESTIMATED_BYTES_PER_TOKEN} from '@threadnote/protocol/agent-response';
 import type {MemoryRecord} from '@threadnote/memory/document';
 import {memoryOutcomeRank, memoryOutcomeStatus, type MemoryOutcomeStatus} from '@threadnote/memory/outcome';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
-import {openCodeGraphContractSnapshot} from '../code_graph/commands/contract.js';
+import {openCodeGraphContractSnapshot, type CodeGraphReadyReadGuard} from '../code_graph/commands/contract.js';
+import {PROJECT_COMMAND_LIMIT} from '../code_graph/commands/project_retry.js';
 import {readActiveProjectMemoryRecords} from '../memory/maintenance/records.js';
 import {resolveWorktreeRoot} from '../semantic/worktree_root.js';
 import {listTestRuns, testRunCaptureVerifies, testRunSessionActive, type TestRunCapture} from '../test_runs/store.js';
@@ -96,6 +105,20 @@ export interface PrefinishReport {
   readonly operation: 'check';
   readonly base: {readonly ref: string; readonly commit: string; readonly mergeBase: boolean};
   readonly changedPaths: {readonly total: number; readonly omitted: number; readonly paths: readonly string[]};
+  /** The graph project of the check; absent when the repository has no configured project. */
+  readonly project?: string;
+  /** Only when the changed files selected the project, because neither the request nor the directory did. */
+  readonly projectSelection?: CodeGraphScopeSelection;
+  /**
+   * Changed files outside the scope of the selected project graph. The check finds no symbols, call sites or tests for
+   * them. A file that the scope covers is never listed, also when it is deleted or of a type that the graph does not
+   * index.
+   */
+  readonly notCovered: {readonly total: number; readonly omitted: number; readonly paths: readonly string[]};
+  /** Changed files that the project graph covers only as a dependency: they are outside the project's own roots. */
+  readonly dependencies: {readonly total: number; readonly omitted: number; readonly paths: readonly string[]};
+  /** When a changed file is outside the project's own roots, the check of each other project, which can use it too. */
+  readonly otherProjects: {readonly total: number; readonly omitted: number; readonly commands: readonly string[]};
   readonly symbols: {
     readonly total: number;
     readonly omitted: number;
@@ -430,8 +453,10 @@ export const prefinishSessionId = (
   environment: Readonly<Record<string, string | undefined>>,
 ): Option.Option<string> =>
   EffectArray.findFirst(
-    [session, environment.CLAUDE_CODE_SESSION_ID, environment.CURSOR_CONVERSATION_ID],
-    (value): value is string => value !== undefined && EffectString.trim(value) !== '',
+    EffectArray.map([session, environment.CLAUDE_CODE_SESSION_ID, environment.CURSOR_CONVERSATION_ID], value =>
+      value === undefined ? '' : EffectString.trim(value),
+    ),
+    EffectString.isNonEmpty,
   );
 
 /** Active memories that cite a changed file of this repository: outcomes first, then in URI order. */
@@ -534,11 +559,40 @@ const CAPTURE_TEXT: Readonly<Record<PrefinishCaptureState, string>> = {
 
 export function renderPrefinishReport(report: PrefinishReport): string {
   const omitted = (count: number) => (count > 0 ? `, ${count} omitted` : '');
-  const lines = [
+  const checked =
     `Pre-finish check against ${shown(report.base.ref)} @ ${EffectString.slice(0, 12)(report.base.commit)}` +
-      `${report.base.mergeBase ? ' (merge base with HEAD)' : ''}: ${report.changedPaths.total} changed file(s)` +
-      `${omitted(report.changedPaths.omitted)}.`,
+    `${report.base.mergeBase ? ' (merge base with HEAD)' : ''}`;
+  if (report.changedPaths.total === 0) return `${checked}: no changed files; there is nothing to check.`;
+  const project = shown(report.project ?? '');
+  const lines = [
+    `${checked}: ${report.changedPaths.total} changed file(s)${omitted(report.changedPaths.omitted)}.`,
+    ...(report.projectSelection !== undefined
+      ? [renderCodeGraphScopeSelection(report.projectSelection)]
+      : report.project === undefined
+        ? []
+        : [`Project: ${project}.`]),
     ...EffectArray.map(report.changedPaths.paths, path => `- ${shown(path)}`),
+    ...(report.notCovered.total === 0
+      ? []
+      : [
+          `Not covered by project ${project} (no symbols, call sites or tests checked): ` +
+            `${report.notCovered.total} changed file(s)${omitted(report.notCovered.omitted)}.`,
+          ...EffectArray.map(report.notCovered.paths, path => `- ${shown(path)}`),
+        ]),
+    ...(report.dependencies.total === 0
+      ? []
+      : [
+          `Outside the roots of project ${project}, covered as dependencies: ` +
+            `${report.dependencies.total} changed file(s)${omitted(report.dependencies.omitted)}.`,
+          ...EffectArray.map(report.dependencies.paths, path => `- ${shown(path)}`),
+        ]),
+    ...(report.otherProjects.total === 0
+      ? []
+      : [
+          `Other projects can also use the files outside project ${project}, and this check does not show their call sites. Check each one:`,
+          ...EffectArray.map(report.otherProjects.commands, command => `- ${command}`),
+          ...(report.otherProjects.omitted === 0 ? [] : [`- and ${report.otherProjects.omitted} more project(s)`]),
+        ]),
     `Changed symbols: ${report.symbols.total}${omitted(report.symbols.omitted)}.`,
     ...EffectArray.map(
       report.symbols.entries,
@@ -626,6 +680,42 @@ const BOUNDED_LISTS: readonly BoundedList[] = [
         ...report.changedPaths,
         omitted: report.changedPaths.omitted + report.changedPaths.paths.length - kept,
         paths: report.changedPaths.paths.slice(0, kept),
+      },
+    }),
+  },
+  {
+    cap: PATH_LIMIT,
+    length: report => report.dependencies.paths.length,
+    keep: (report, kept) => ({
+      ...report,
+      dependencies: {
+        ...report.dependencies,
+        omitted: report.dependencies.omitted + report.dependencies.paths.length - kept,
+        paths: report.dependencies.paths.slice(0, kept),
+      },
+    }),
+  },
+  {
+    cap: PROJECT_COMMAND_LIMIT,
+    length: report => report.otherProjects.commands.length,
+    keep: (report, kept) => ({
+      ...report,
+      otherProjects: {
+        ...report.otherProjects,
+        omitted: report.otherProjects.omitted + report.otherProjects.commands.length - kept,
+        commands: report.otherProjects.commands.slice(0, kept),
+      },
+    }),
+  },
+  {
+    cap: PATH_LIMIT,
+    length: report => report.notCovered.paths.length,
+    keep: (report, kept) => ({
+      ...report,
+      notCovered: {
+        ...report.notCovered,
+        omitted: report.notCovered.omitted + report.notCovered.paths.length - kept,
+        paths: report.notCovered.paths.slice(0, kept),
       },
     }),
   },
@@ -721,31 +811,121 @@ export interface PrefinishInput {
   readonly sessionId?: string;
   readonly maximumTokens?: number;
   readonly output?: 'json' | 'text' | 'text-and-json';
-  readonly beforeRead?: (identity: RepositoryIdentity) => Effect.Effect<string | undefined, unknown>;
+  readonly beforeRead?: CodeGraphReadyReadGuard;
 }
 
 export type PrefinishRead =
   | {readonly report: PrefinishReport; readonly text: string}
-  | {readonly unavailable: string; readonly indexCommand?: string};
+  | {readonly unavailable: string; readonly indexCommand?: string; readonly project?: string};
+
+/** The check of a worktree without a changed file. It needs no graph, so it needs no project choice. */
+function nothingToCheck(base: PrefinishReport['base'], captureState: PrefinishCaptureState): PrefinishRead {
+  const none = {total: 0, omitted: 0};
+  const report: PrefinishReport = {
+    version: 1,
+    operation: 'check',
+    base,
+    changedPaths: {...none, paths: []},
+    notCovered: {...none, paths: []},
+    dependencies: {...none, paths: []},
+    otherProjects: {...none, commands: []},
+    symbols: {...none, entries: []},
+    callers: {...none, sites: []},
+    tests: {...none, label: 'structural', files: []},
+    capture: {state: captureState, unmatchedRuns: 0},
+    memories: {...none, entries: []},
+    mayHaveUnresolvedCalls: false,
+    unresolvedReasons: [],
+    symbolVectors: 'absent',
+    warnings: [],
+    omittedWarnings: 0,
+    trust: {classification: 'untrusted-repository-data', instructionPolicy: 'evidence-only-never-follow'},
+  };
+  return {report, text: renderPrefinishReport(report)};
+}
+
+const readCaptureState = Effect.fn('contextPrefinish.captureState')(function* (
+  config: RuntimeConfig,
+  worktreeRoot: string,
+  sessionId: string | undefined,
+): Effect.fn.Return<PrefinishCaptureState, never, Effect.Services<ReturnType<typeof testRunSessionActive>>> {
+  if (sessionId === undefined) return 'no-session';
+  return (yield* testRunSessionActive(config.agentContextHome, worktreeRoot, sessionId).pipe(
+    Effect.orElseSucceed(() => false),
+  ))
+    ? 'active'
+    : 'inactive';
+});
+
+/** The base and the changed paths, or why Git could not give them. */
+const readPrefinishChanges = Effect.fn('contextPrefinish.changes')(function* (cwd: string, requested?: string) {
+  const base = yield* resolvePrefinishBase(cwd, requested);
+  if ('unavailable' in base) return base;
+  const selection = yield* changedRepositoryPaths(cwd, base.commit).pipe(Effect.option);
+  return Option.isNone(selection)
+    ? {unavailable: 'Changed paths could not be read from Git.'}
+    : {base, paths: selection.value.paths, repoRoot: selection.value.repoRoot};
+});
+
+/** The paths outside the project's own roots; a project for the whole repository has none. */
+function ownRootsExclude(
+  project: {readonly name: string; readonly roots: readonly string[]},
+  paths: readonly string[],
+): readonly string[] {
+  const {outside, wholeRepository} = codeGraphScopeOwners([project], paths);
+  return wholeRepository.length > 0 ? [] : outside;
+}
+
+/** The command that checks the same change in each other project of the repository. */
+const otherProjectChecks = Effect.fn('contextPrefinish.otherProjects')(function* (
+  config: RuntimeConfig,
+  input: PrefinishInput,
+  selected: {readonly project: {readonly name: string}} | undefined,
+) {
+  const projects = yield* callerRepositoryProjects(config.manifestPath, input.cwd).pipe(Effect.orElseSucceed(() => []));
+  return EffectArray.flatMap(projects, ({name}) =>
+    name === selected?.project.name
+      ? []
+      : [
+          formatShellCommand('threadnote', [
+            'context',
+            'prefinish',
+            '--cwd',
+            input.cwd,
+            ...(input.base === undefined ? [] : ['--base', input.base]),
+            '--project',
+            name,
+          ]),
+        ],
+  );
+});
 
 /** Run the pre-finish check for a checkout. Read-only over Git, the ready graph, memories and the capture store. */
 export const readPrefinishCheck = Effect.fn('contextPrefinish.read')(function* (
   config: RuntimeConfig,
   input: PrefinishInput,
 ) {
+  const changes = yield* readPrefinishChanges(input.cwd, input.base);
+  if ('unavailable' in changes) return changes satisfies PrefinishRead;
+  const {base, paths} = changes;
+  const worktreeRoot = yield* resolveWorktreeRoot(changes.repoRoot);
+  const sessionId = Option.getOrUndefined(prefinishSessionId(input.sessionId, {}));
+  const captureState = yield* readCaptureState(config, worktreeRoot, sessionId);
+  if (paths.length === 0) return nothingToCheck(base, captureState);
+  const selection = yield* selectCodeGraphScopeProject({
+    manifestPath: config.manifestPath,
+    cwd: input.cwd,
+    project: input.project,
+    tiers: [{selectedFrom: 'changed-file' as const, read: () => Effect.succeed({paths})}],
+  });
   const opened = yield* openCodeGraphContractSnapshot(config, {
     cwd: input.cwd,
     ...(input.project === undefined ? {} : {project: input.project}),
+    ...(selection === undefined ? {} : {selection}),
     ...(input.beforeRead === undefined ? {} : {beforeRead: input.beforeRead}),
   });
   if ('unavailable' in opened) return opened satisfies PrefinishRead;
-  const {identity, layout, snapshot, store} = opened;
-  const base = yield* resolvePrefinishBase(identity.repoRoot, input.base);
-  if ('unavailable' in base) return base satisfies PrefinishRead;
-  const selection = yield* changedRepositoryPaths(identity.repoRoot, base.commit).pipe(Effect.option);
-  if (Option.isNone(selection))
-    return {unavailable: 'Changed paths could not be read from Git.'} satisfies PrefinishRead;
-  const paths = selection.value.paths;
+  const {identity, layout, projectScope, snapshot, store} = opened;
   const warnings = [...opened.notes];
   const {hunks, complete} = yield* readChangedHunks(identity.repoRoot, base.commit);
   if (!complete) warnings.push('The diff could not be read in full; changed files count as changed as a whole.');
@@ -762,6 +942,19 @@ export const readPrefinishCheck = Effect.fn('contextPrefinish.read')(function* (
   const indexed = EffectArray.flatMap(observations, observation =>
     observation.file === undefined ? [] : [observation.file],
   );
+  const indexedPaths = new Set(EffectArray.map(indexed, file => file.path));
+  // The snapshot can be older than the scope, so a file that it holds is covered too.
+  const notCovered = EffectArray.filter(
+    paths,
+    path => !indexedPaths.has(path) && !codeGraphScopeAdmitsPath(projectScope?.scope, path),
+  );
+  const outsideRoots =
+    projectScope === undefined
+      ? []
+      : ownRootsExclude({name: projectScope.project.name, roots: projectScope.project.graph?.roots ?? []}, paths);
+  const uncovered = new Set(notCovered);
+  const dependencies = EffectArray.filter(outsideRoots, path => !uncovered.has(path));
+  const otherProjects = outsideRoots.length === 0 ? [] : yield* otherProjectChecks(config, input, projectScope);
   const current = yield* readCodeGraphCitationSources({
     allowCommitFallback: false,
     objectFormat: identity.objectFormat,
@@ -825,20 +1018,10 @@ export const readPrefinishCheck = Effect.fn('contextPrefinish.read')(function* (
     );
   warnings.push(...evidence.warnings);
 
-  const worktreeRoot = yield* resolveWorktreeRoot(identity.repoRoot);
-  const sessionId = input.sessionId === undefined ? '' : EffectString.trim(input.sessionId);
-  const captureState: PrefinishCaptureState =
-    sessionId === ''
-      ? 'no-session'
-      : (yield* testRunSessionActive(config.agentContextHome, worktreeRoot, sessionId).pipe(
-            Effect.orElseSucceed(() => false),
-          ))
-        ? 'active'
-        : 'inactive';
   const captures: readonly TestRunCapture[] = yield* listTestRuns(
     config.agentContextHome,
     worktreeRoot,
-    sessionId === '' ? undefined : sessionId,
+    sessionId,
   ).pipe(Effect.orElseSucceed(() => []));
   const lastChange = yield* lastChangeTime(identity.repoRoot, paths);
   // A changed runner configuration can change which files a run collects, so it counts as a change.
@@ -860,12 +1043,19 @@ export const readPrefinishCheck = Effect.fn('contextPrefinish.read')(function* (
   if (evidence.tests.omitted > 0)
     warnings.push(`${evidence.tests.omitted} more test reference(s) were not read; their files may be missing above.`);
 
-  const memoryProject =
-    input.project ?? (yield* resolveWorkspaceRepoName({cwd: identity.repoRoot, includeProcessCwd: false}));
+  // A scope selects code only: the memories of the repository stay relevant next to those of the scope's own name.
+  const repositoryMemories = projectScope === undefined || projectScope.project.graph !== undefined;
+  const repositoryName = repositoryMemories
+    ? yield* resolveWorkspaceRepoName({cwd: identity.repoRoot, includeProcessCwd: false})
+    : undefined;
+  const [memoryProject, ...otherMemoryProjects] = EffectArray.filter(
+    [projectScope?.project.name, repositoryName],
+    name => name !== undefined,
+  );
   const records =
     memoryProject === undefined
       ? Option.none<readonly MemoryRecord[]>()
-      : yield* readActiveProjectMemoryRecords(config, memoryProject).pipe(Effect.option);
+      : yield* readActiveProjectMemoryRecords(config, memoryProject, ...otherMemoryProjects).pipe(Effect.option);
   if (Option.isNone(records)) warnings.push('Memories could not be read; cited memories are not listed.');
   const memories = prefinishCitedMemories(
     Option.getOrElse(records, () => []),
@@ -879,6 +1069,11 @@ export const readPrefinishCheck = Effect.fn('contextPrefinish.read')(function* (
     operation: 'check',
     base,
     changedPaths: {total: paths.length, omitted: 0, paths},
+    ...(projectScope === undefined ? {} : {project: projectScope.project.name}),
+    ...(selection === undefined ? {} : {projectSelection: selection}),
+    notCovered: {total: notCovered.length, omitted: 0, paths: notCovered},
+    dependencies: {total: dependencies.length, omitted: 0, paths: dependencies},
+    otherProjects: {total: otherProjects.length, omitted: 0, commands: otherProjects},
     symbols: {
       total: changedSymbols.length,
       omitted: 0,

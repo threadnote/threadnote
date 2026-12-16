@@ -19,6 +19,7 @@ import {
   contextBriefLexicalPatterns,
   contextBriefLexicalRevParseFailure,
   contextBriefLexicalTaskWords,
+  contextBriefTaskPaths,
   parseContextBriefLexicalGrepOutput,
   rankContextBriefLexicalHits,
   readContextBriefLexicalEvidence,
@@ -39,6 +40,16 @@ const request = {
   scope: {kind: 'repository', callerCwd: '/workspace/editor'},
   task: 'Add a setting that limits the number of editor tabs per group',
 } as const;
+
+describe('Context Brief task paths', () => {
+  it('reads path words without quotes, punctuation and line suffixes, and no URLs', () => {
+    expect(
+      contextBriefTaskPaths(
+        'Change `services/alpha/src/a.ts:12:3`, "./libs/b.ts#run" (see https://example.com/x/y) and services/beta/. Not a.ts.',
+      ),
+    ).toEqual(['services/alpha/src/a.ts', './libs/b.ts#run', 'services/beta/']);
+  });
+});
 
 describe('Context Brief lexical patterns', () => {
   it('joins nearby content words into camel and dotted patterns, never one common word alone', () => {

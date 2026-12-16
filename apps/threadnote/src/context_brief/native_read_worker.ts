@@ -306,7 +306,13 @@ export const serveContextBriefNativeRead = Effect.fn('contextBrief.serveNativeRe
     failure: expired ? ('budget-exhausted' as const) : ('worker-failed' as const),
     ...(routing === undefined
       ? {}
-      : {routing: {message: routing.message, ...(routing.projects === undefined ? {} : {projects: routing.projects})}}),
+      : {
+          routing: {
+            message: routing.message,
+            ...(routing.projects === undefined ? {} : {projects: routing.projects}),
+            ...(routing.reason === undefined ? {} : {reason: routing.reason}),
+          },
+        }),
   } satisfies ContextBriefNativeReadResponse;
 });
 

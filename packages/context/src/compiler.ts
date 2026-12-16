@@ -106,6 +106,10 @@ export interface ContextBriefCompilerDependencies<
     fence: ContextBriefCitationValidationFenceV2 | undefined,
     deadline?: ReadDeadline,
   ) => Effect.Effect<NonNullable<ContextBriefMemoryRetrievalV1['citationValidations']>, unknown, CitationR>;
+  /** Set when the application already spent time of this request, so the compiler does not start the budget again. */
+  readonly deadlines?: ContextBriefDeadlines;
+  /** The graph project that the application chose from request evidence. `scope.project` of the request names it too. */
+  readonly projectSelection?: ContextBriefPlanV1['projectSelection'];
   readonly projection?: (
     logical: ContextBriefLogicalResultV1,
     maximumEstimatedTokens: number,
@@ -128,6 +132,17 @@ export const CONTEXT_BRIEF_MAXIMUM_READ_MILLISECONDS = 15_000;
  */
 export const CONTEXT_BRIEF_CITATION_VALIDATION_RESERVE_MILLISECONDS = 2_100;
 
+export interface ContextBriefDeadlines {
+  readonly readDeadline: ReadDeadline;
+  readonly maximumDeadline: ReadDeadline;
+}
+
+/** The two deadlines of one request. The caller that starts the request makes them once and passes them on. */
+export const makeContextBriefDeadlines: Effect.Effect<ContextBriefDeadlines> = Effect.all({
+  readDeadline: makeReadDeadline(CONTEXT_BRIEF_READ_MILLISECONDS),
+  maximumDeadline: makeReadDeadline(CONTEXT_BRIEF_MAXIMUM_READ_MILLISECONDS),
+});
+
 /** Deterministic compiler core with injected read boundaries for focused tests and alternate clients. */
 export const compileContextBriefWith = Effect.fn('contextBrief.compileWith')(function* <
   GraphR = never,
@@ -138,17 +153,19 @@ export const compileContextBriefWith = Effect.fn('contextBrief.compileWith')(fun
   dependencies: ContextBriefCompilerDependencies<GraphR, MemoryR, CitationR, ProjectR>,
   input: ContextBriefRequestV1 | unknown,
 ) {
-  const plan = planContextBrief(input);
+  const plan: ContextBriefPlanV1 = {
+    ...planContextBrief(input),
+    ...(dependencies.projectSelection === undefined ? {} : {projectSelection: dependencies.projectSelection}),
+  };
   const ordinaryTaskAnchors =
     plan.scope.kind === 'repository' &&
     (plan.mode === 'brief' || plan.mode === 'explain') &&
     plan.graph.codeRefs.length === 0;
-  const readDeadline = yield* makeReadDeadline(CONTEXT_BRIEF_READ_MILLISECONDS);
+  const {readDeadline, maximumDeadline} = dependencies.deadlines ?? (yield* makeContextBriefDeadlines);
   const memoryReadDeadline: ReadDeadline = Object.freeze({
     expiresAtNanos:
       readDeadline.expiresAtNanos - BigInt(CONTEXT_BRIEF_CITATION_VALIDATION_RESERVE_MILLISECONDS) * 1_000_000n,
   });
-  const maximumDeadline = yield* makeReadDeadline(CONTEXT_BRIEF_MAXIMUM_READ_MILLISECONDS);
   const scaledGraph = dependencies.scaledGraphDeadline === true;
   const graphDeadline: ReadDeadline = scaledGraph
     ? Object.freeze({

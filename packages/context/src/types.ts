@@ -179,6 +179,8 @@ export interface ContextBriefRequestV1 {
 }
 
 export interface ContextBriefPlanV1 {
+  /** Set when the application chose the graph project from request evidence; the brief names the choice. */
+  readonly projectSelection?: import('@threadnote/graph/scope/selection').CodeGraphScopeSelection;
   readonly codeAnchors: {
     readonly candidateLimit: number;
     readonly codeRefs: readonly string[];
@@ -503,6 +505,8 @@ export type ContextBriefFollowUpV1 =
         readonly nodeId: string;
         readonly nodeLimit: typeof CONTEXT_BRIEF_FOLLOW_UP_NODE_LIMIT;
         readonly operation: 'node';
+        /** The graph project of the brief; callerCwd alone can leave it ambiguous. */
+        readonly project?: string;
       };
       readonly id: string;
       readonly operation: 'inspect-node';
@@ -542,6 +546,7 @@ export type ContextBriefFollowUpV1 =
             readonly edgeLimit: typeof CONTEXT_BRIEF_FOLLOW_UP_EDGE_LIMIT;
             readonly nodeLimit: typeof CONTEXT_BRIEF_FOLLOW_UP_NODE_LIMIT;
             readonly operation: 'query';
+            readonly project?: string;
             readonly query: string;
           }
         | {
@@ -585,6 +590,7 @@ export interface ContextBriefLogicalResultV1 {
   readonly sourceDetail?: true;
   readonly scope: {
     readonly projectCoverage?: import('@threadnote/graph/types').CodeGraphProjectCoverage;
+    readonly projectSelection?: import('@threadnote/graph/scope/selection').CodeGraphScopeSelection;
     readonly freshness: ContextBriefFreshness;
     readonly kind: ContextBriefScopeV1['kind'];
     readonly name: string;
@@ -767,7 +773,7 @@ export interface ContextBriefAgentViewV1 {
   readonly recommendedFollowUps?: readonly ContextBriefFollowUpV1[];
   readonly scope: Pick<
     ContextBriefLogicalResultV1['scope'],
-    'freshness' | 'readyRepositories' | 'requestedRepositories' | 'projectCoverage'
+    'freshness' | 'readyRepositories' | 'requestedRepositories' | 'projectCoverage' | 'projectSelection'
   > & {
     /** Canonical configured selector retained when the minimum projection omits coverage diagnostics. */
     readonly project?: string;

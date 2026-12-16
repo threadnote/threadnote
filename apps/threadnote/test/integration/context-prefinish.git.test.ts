@@ -194,4 +194,127 @@ describe('context prefinish over a real Git worktree and graph', () => {
       }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
     120_000,
   );
+
+  it.effect(
+    'selects the graph project from the changed files at the root of a repository with several scopes',
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const indexer = yield* CodeGraphIndexer;
+        const root = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-prefinish-scopes-'});
+        const repo = path.join(yield* fs.realPath(root), 'repo');
+        const home = path.join(root, 'home');
+        yield* fs.makeDirectory(home);
+        const manifestPath = path.join(home, 'manifest.yaml');
+        const config: RuntimeConfig = {
+          account: 'local',
+          agentContextHome: home,
+          agentId: 'threadnote',
+          manifestPath,
+          user: 'tester',
+        };
+        const write = (file: string, content: string) =>
+          fs
+            .makeDirectory(path.dirname(path.join(repo, file)), {recursive: true})
+            .pipe(Effect.andThen(fs.writeFileString(path.join(repo, file), content)));
+        const git = (args: readonly string[]) => runCommandEffect('git', ['-C', repo, ...args]);
+        for (const name of ['alpha', 'beta']) {
+          yield* write(`services/${name}/package.json`, JSON.stringify({name: `@fixture/${name}`}));
+          yield* write(`services/${name}/index.ts`, `export const ${name} = 1;\n`);
+        }
+        yield* write('services/alpha/notes.txt', 'one\n');
+        yield* write('tools/x.ts', 'export const x = 1;\n');
+        yield* write(
+          'services/alpha/package.json',
+          JSON.stringify({name: '@fixture/alpha', dependencies: {'@fixture/shared': '*'}}),
+        );
+        yield* write('packages/shared/package.json', JSON.stringify({name: '@fixture/shared'}));
+        yield* write('packages/shared/index.ts', 'export const shared = 1;\n');
+        yield* write('package.json', JSON.stringify({workspaces: ['services/*', 'packages/*']}));
+        yield* git(['init', '-q', '--initial-branch=main']);
+        yield* git(['add', '.']);
+        yield* git([
+          '-c',
+          'user.name=Fixture',
+          '-c',
+          'user.email=fixture@example.invalid',
+          '-c',
+          'commit.gpgsign=false',
+          'commit',
+          '-qm',
+          'base',
+        ]);
+        // YAML reads JSON.
+        yield* fs.writeFileString(
+          manifestPath,
+          JSON.stringify({
+            version: 1,
+            projects: EffectArray.map(['alpha', 'beta'], name => ({
+              name,
+              path: repo,
+              seed: [],
+              uri: `threadnote://resources/repos/${name}`,
+              graph: {roots: [`services/${name}`], closure: 'dependencies'},
+            })),
+          }),
+        );
+        const check = readPrefinishCheck(config, {cwd: repo});
+
+        // No graph exists yet, and none is needed.
+        const clean = yield* check;
+        expect(report(clean)).toMatchObject({changedPaths: {total: 0}});
+        expect(report(clean).project).toBeUndefined();
+        expect('text' in clean ? clean.text : '').toContain('there is nothing to check');
+
+        yield* write('tools/x.ts', 'export const x = 2;\n');
+        const none = yield* check.pipe(Effect.flip);
+        expect(none).toMatchObject({_tag: 'CodeGraphScopeRoutingError', projects: [{name: 'alpha'}, {name: 'beta'}]});
+        expect(String(none)).toContain('No project root contains the changed files: tools/x.ts.');
+
+        yield* write('services/alpha/index.ts', 'export const alpha = 2;\n');
+        yield* fs.remove(path.join(repo, 'services/alpha/notes.txt'));
+        yield* write('packages/shared/index.ts', 'export const shared = 2;\n');
+
+        // A check without a graph still names the project that it chose.
+        expect(yield* check).toMatchObject({
+          project: 'alpha',
+          unavailable: expect.stringContaining('Project: alpha — selected from changed file services/alpha/'),
+        });
+        yield* indexer.index({
+          cwd: repo,
+          threadnoteHome: home,
+          project: {
+            uri: 'threadnote://resources/repos/alpha',
+            graph: {roots: ['services/alpha'], closure: 'dependencies'},
+          },
+          sourceOnly: true,
+          vectorPolicy: 'off',
+        });
+        const one = yield* check;
+        expect(report(one)).toMatchObject({
+          project: 'alpha',
+          projectSelection: {project: 'alpha', selectedFrom: 'changed-file'},
+          changedPaths: {total: 4},
+          // The deleted text file is in the scope, so only the tool is not covered.
+          notCovered: {total: 1, omitted: 0, paths: ['tools/x.ts']},
+          // Beta can use the shared file too, so the check names the command for it.
+          dependencies: {total: 1, omitted: 0, paths: ['packages/shared/index.ts']},
+          otherProjects: {
+            total: 1,
+            omitted: 0,
+            commands: [`threadnote context prefinish --cwd ${repo} --project beta`],
+          },
+          symbols: {total: 2},
+        });
+        const nested = report(yield* readPrefinishCheck(config, {cwd: path.join(repo, 'services/alpha')}));
+        expect(nested).toMatchObject({project: 'alpha', notCovered: {total: 1}});
+        expect(nested.projectSelection).toBeUndefined();
+
+        yield* write('services/beta/index.ts', 'export const beta = 2;\n');
+        const several = yield* check.pipe(Effect.flip);
+        expect(several).toMatchObject({_tag: 'CodeGraphScopeRoutingError', candidates: ['alpha', 'beta']});
+      }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
+    120_000,
+  );
 });

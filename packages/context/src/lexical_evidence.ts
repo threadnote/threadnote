@@ -177,6 +177,21 @@ export function contextBriefLexicalTaskWords(
   return {explicit, words};
 }
 
+const TASK_PATHS_MAXIMUM = 32;
+
+/** The words of the task that are written as paths, without quotes, punctuation and a line suffix. URLs are not paths. */
+export function contextBriefTaskPaths(task: string): readonly string[] {
+  return EffectArray.take(
+    EffectArray.dedupe(
+      EffectArray.flatMap(EffectString.split(/[\s`'"()[\]{}<>,;|=]+/u)(task), word => {
+        const path = EffectString.replace(/(?::\d+(?:-\d+)?)*[.:!?]*$/u, '')(word);
+        return /[/\\]/u.test(path) && !EffectString.includes('://')(path) ? [path] : [];
+      }),
+    ),
+    TASK_PATHS_MAXIMUM,
+  );
+}
+
 function singular(word: string): string {
   if (word.length > 4 && /ies$/u.test(word)) return EffectString.replace(/ies$/u, 'y')(word);
   if (/sses$/u.test(word)) return EffectString.replace(/es$/u, '')(word);

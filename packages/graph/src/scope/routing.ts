@@ -29,7 +29,13 @@ export class CodeGraphScopeRoutingError extends Schema.TaggedError<
   message: Schema.String,
   reason: Schema.optionalKey(Schema.Literal('ambiguous')),
   projects: Schema.optionalKey(Schema.Array(Schema.Struct({name: Schema.String, roots: Schema.Array(Schema.String)}))),
+  /** The projects that the request's own paths are in. Absent means that every project is a possible choice. */
+  candidates: Schema.optionalKey(Schema.Array(Schema.String)),
 }) {}
+
+/** A route that needs a project choice and lists the projects to choose from. */
+export const isAmbiguousCodeGraphScope = (error: unknown): error is CodeGraphScopeRoutingError =>
+  Schema.is(CodeGraphScopeRoutingError)(error) && error.reason === 'ambiguous' && error.projects !== undefined;
 
 export type CodeGraphScopeRoute =
   | {readonly project: Pick<ProjectManifest, 'graph' | 'name' | 'uri'>; readonly state: 'selected'}
@@ -244,6 +250,39 @@ export const resolveCodeGraphScopeRoute = Effect.fn('codeGraph.resolveScopeRoute
 });
 
 /**
+ * The ambiguous route of a directory, or undefined when the directory selects a project or the full repository. Fewer
+ * than two configured graphs are never ambiguous, so most callers pay one manifest read. Every other routing failure
+ * belongs to the read that follows.
+ */
+export const ambiguousCodeGraphScope = Effect.fn('codeGraph.ambiguousScope')(function* (
+  manifestPath: string,
+  cwd: string,
+) {
+  return yield* Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    if (!(yield* fs.exists(manifestPath))) return undefined;
+    const raw = yield* fs.readFileString(manifestPath);
+    const manifest = yield* Effect.try(() => parseSeedManifest(raw, manifestPath));
+    if (EffectArray.filter(manifest.projects, project => project.graph !== undefined).length < 2) return undefined;
+    yield* resolveCodeGraphScopeRoute(manifestPath, cwd);
+    return undefined;
+  }).pipe(Effect.catch(error => Effect.succeed(isAmbiguousCodeGraphScope(error) ? error : undefined)));
+});
+
+/** The configured projects of the caller's repository, with no roots for a full-repository project. */
+export const callerRepositoryProjects = Effect.fn('codeGraph.callerRepositoryProjects')(function* (
+  manifestPath: string,
+  cwd: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const raw = yield* fs.readFileString(manifestPath);
+  const manifest = yield* Effect.try(() => parseSeedManifest(raw, manifestPath));
+  const projects = yield* projectsInCallerRepository(manifest.projects, path.resolve(cwd));
+  return EffectArray.map(projects, project => ({name: project.name, roots: project.graph?.roots ?? []}));
+});
+
+/**
  * True only when no configured project, with or without a graph block, belongs to the caller's repository.
  * Such a repository routes by cwd alone, so a memory project name there is only a label. Errors give false.
  */
@@ -375,7 +414,7 @@ const resolveCheckoutWorktreeRoots = Effect.fn('codeGraph.resolveCheckoutWorktre
   return roots;
 });
 
-const resolveGitWorktreeRoot = Effect.fn('codeGraph.resolveGitWorktreeRoot')(function* (cwd: string) {
+export const resolveGitWorktreeRoot = Effect.fn('codeGraph.resolveGitWorktreeRoot')(function* (cwd: string) {
   const path = yield* Path.Path;
   const result = yield* runBinaryCommandEffect(
     'git',

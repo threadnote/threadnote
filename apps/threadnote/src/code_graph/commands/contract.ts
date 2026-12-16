@@ -1,7 +1,8 @@
-import {Effect, Path} from 'effect';
+import {Effect, FileSystem, Path} from 'effect';
 import {Command} from 'effect/cli';
 import * as EffectString from 'effect/String';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {codeGraphScopeAdmitsPath} from '@threadnote/graph/scope/applicability';
 import {CodeGraphLanguagePackRegistry} from '@threadnote/graph/languages/registry';
 import {codeGraphLayout} from '@threadnote/graph/layout';
 import {
@@ -13,8 +14,16 @@ import {
 } from '@threadnote/graph/query/contract_evidence';
 import {codeGraphIndexCommand} from '@threadnote/graph/query/render';
 import {selectCompatibleReadyCodeGraphSnapshot} from '@threadnote/graph/query/ready_snapshot';
-import {observeCodeGraphQueryScope} from '@threadnote/graph/query/scope';
+import {observeCodeGraphQueryScope, type CodeGraphQueryScope} from '@threadnote/graph/query/scope';
 import {codeGraphSnapshotRuntimeStaleReason} from '@threadnote/graph/query/snapshot_runtime';
+import {parseCodeGraphEndpointSelector} from '@threadnote/graph/query/selector';
+import {
+  renderCodeGraphScopeSelection,
+  resolveCodeGraphScopeRepository,
+  selectCodeGraphScopeProject,
+  type CodeGraphScopeRepository,
+  type CodeGraphScopeSelection,
+} from '@threadnote/graph/scope/selection';
 import {resolveRepositoryIdentity} from '@threadnote/graph/repository';
 import {CodeGraphStore, type CodeGraphStoreShape} from '@threadnote/graph/store';
 import type {RepositoryIdentity} from '@threadnote/graph/types';
@@ -25,8 +34,20 @@ import type {CliRuntimeRunner} from '../../effect/cli_runtime_contract.js';
 import {CodeGraphCommandError} from './error.js';
 
 type CodeGraphContractRead =
-  | {readonly evidence: CodeGraphContractEvidence; readonly text: string}
-  | {readonly unavailable: string; readonly indexCommand?: string};
+  {readonly evidence: CodeGraphContractEvidence; readonly text: string} | CodeGraphContractUnavailable;
+
+interface CodeGraphContractUnavailable {
+  readonly unavailable: string;
+  readonly indexCommand?: string;
+  /** The selected graph project. `unavailable` names it and, for a project that the read chose itself, the reason. */
+  readonly project?: string;
+}
+
+/** Returns a reason to refuse the read, for example a refresh that must finish first. */
+export type CodeGraphReadyReadGuard = (
+  identity: RepositoryIdentity,
+  project: CodeGraphQueryScope['project'] | undefined,
+) => Effect.Effect<string | undefined, unknown>;
 
 const present = (value: string | undefined) => value !== undefined && EffectString.isNonEmpty(EffectString.trim(value));
 
@@ -35,10 +56,12 @@ type CodeGraphContractSnapshot =
       readonly identity: RepositoryIdentity;
       readonly layout: ReturnType<typeof codeGraphLayout>;
       readonly notes: readonly string[];
+      /** The selected project graph; absent for a repository without a configured project. */
+      readonly projectScope?: CodeGraphQueryScope;
       readonly snapshot: {readonly commit: string; readonly id: string};
       readonly store: CodeGraphStoreShape;
     }
-  | {readonly unavailable: string; readonly indexCommand?: string};
+  | CodeGraphContractUnavailable;
 
 const contractSnapshot = (value: CodeGraphContractSnapshot) => value;
 
@@ -52,19 +75,26 @@ export const openCodeGraphContractSnapshot = Effect.fn('codeGraph.contract.openS
   input: {
     readonly cwd: string;
     readonly project?: string;
-    /** Returns a reason to refuse the read, for example a refresh that must finish first. */
-    readonly beforeRead?: (identity: RepositoryIdentity) => Effect.Effect<string | undefined, unknown>;
+    /** Set when the caller chose the project from request evidence; it replaces `project`. */
+    readonly selection?: CodeGraphScopeSelection;
+    readonly beforeRead?: CodeGraphReadyReadGuard;
   },
 ) {
+  const {selection} = input;
+  const requested = selection?.project ?? input.project;
+  const because = (reason: string) =>
+    selection === undefined ? reason : `${renderCodeGraphScopeSelection(selection)}\n${reason}`;
   const path = yield* Path.Path;
   const identity = yield* resolveRepositoryIdentity(input.cwd);
   const languagePacks = yield* CodeGraphLanguagePackRegistry;
   const projectScope = yield* observeCodeGraphQueryScope(config.agentContextHome, input.cwd, identity, languagePacks, {
     manifestPath: config.manifestPath,
-    ...(input.project === undefined ? {} : {project: input.project}),
+    ...(requested === undefined ? {} : {project: requested}),
   });
-  const refused = input.beforeRead === undefined ? undefined : yield* input.beforeRead(identity);
-  if (refused !== undefined) return contractSnapshot({unavailable: refused});
+  const refused = input.beforeRead === undefined ? undefined : yield* input.beforeRead(identity, projectScope?.project);
+  const project = projectScope === undefined ? {} : {project: projectScope.project.name};
+  const forProject = projectScope === undefined ? '' : ` for project "${projectScope.project.name}"`;
+  if (refused !== undefined) return contractSnapshot({unavailable: because(refused), ...project});
   const layout = codeGraphLayout(
     path,
     config.agentContextHome,
@@ -81,10 +111,13 @@ export const openCodeGraphContractSnapshot = Effect.fn('codeGraph.contract.openS
   });
   if (snapshot === undefined)
     return contractSnapshot({
-      unavailable: incompatibleSnapshotObserved
-        ? 'The ready graph has a different project definition or dependency closure. Rebuild the selected project graph.'
-        : `No ready code graph snapshot exists${projectScope === undefined ? '' : ` for project "${projectScope.project.name}"`}.`,
+      unavailable: because(
+        incompatibleSnapshotObserved
+          ? `The ready graph${forProject} has a different project definition or dependency closure. Rebuild the selected project graph.`
+          : `No ready code graph snapshot exists${forProject}.`,
+      ),
       indexCommand: `${codeGraphIndexCommand(projectScope?.project.name)} --no-vectors`,
+      ...project,
     });
   const runtimeStaleReason = yield* codeGraphSnapshotRuntimeStaleReason(
     store,
@@ -105,7 +138,50 @@ export const openCodeGraphContractSnapshot = Effect.fn('codeGraph.contract.openS
           `Graph snapshot is stale for this runtime (${runtimeStaleReason}); run \`${codeGraphIndexCommand(projectScope?.project.name)} --no-vectors\` for current evidence.`,
         ]),
   ];
-  return contractSnapshot({identity, layout, notes, snapshot, store});
+  return contractSnapshot({
+    identity,
+    layout,
+    notes,
+    ...(projectScope === undefined ? {} : {projectScope}),
+    snapshot,
+    store,
+  });
+});
+
+interface NamedPath {
+  readonly path: string;
+  readonly symbol?: string;
+  /** A `query` without a folder can name a symbol; it is a path only when the checkout has that file. */
+  readonly unproven?: true;
+}
+
+/** The path that a selector names. A bare symbol names none, so it never selects a project. */
+function selectorPath({kind, value: raw}: CodeGraphContractSelector): NamedPath | undefined {
+  const value = EffectString.trim(raw);
+  if (kind === 'ids' || value === '') return undefined;
+  if (kind === 'file') return {path: value};
+  const {path, symbol} = parseCodeGraphEndpointSelector(value);
+  // The parser removes `./`, which is relative to the caller here.
+  if (path !== undefined) return {path: EffectString.slice(0, value.length - symbol.length - 1)(value), symbol};
+  if (kind === 'symbol') return undefined;
+  return /[/\\]/u.test(value) ? {path: value} : {path: value, unproven: true};
+}
+
+const selectorEvidence = Effect.fn('codeGraph.contract.selectorEvidence')(function* (
+  repository: CodeGraphScopeRepository,
+  named: NamedPath | undefined,
+) {
+  if (named === undefined) return {paths: []};
+  const relative = repository.relative(named.path);
+  if (relative === undefined) return {paths: [], unresolved: [named.path]};
+  if (named.unproven !== true) return {paths: [relative]};
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const isFile = yield* fs.stat(path.join(repository.root, relative)).pipe(
+    Effect.map(info => info.type === 'File'),
+    Effect.orElseSucceed(() => false),
+  );
+  return {paths: isFile ? [relative] : []};
 });
 
 /**
@@ -120,17 +196,52 @@ export const readCodeGraphContract = Effect.fn('codeGraph.contract.forCheckout')
     readonly output?: CodeGraphContractRequest['output'];
     readonly project?: string;
     readonly selector: CodeGraphContractSelector;
-    readonly beforeRead?: (identity: RepositoryIdentity) => Effect.Effect<string | undefined, unknown>;
+    readonly beforeRead?: CodeGraphReadyReadGuard;
   },
 ) {
-  const opened = yield* openCodeGraphContractSnapshot(config, input);
+  const path = yield* Path.Path;
+  const named = selectorPath(input.selector);
+  const selection = yield* selectCodeGraphScopeProject({
+    manifestPath: config.manifestPath,
+    cwd: input.cwd,
+    project: input.project,
+    tiers: [{selectedFrom: 'selector' as const, read: repository => selectorEvidence(repository, named)}],
+  });
+  // The graph stores repository-relative paths. Only a path in another form needs the repository root.
+  const located =
+    named === undefined || !(path.isAbsolute(named.path) || /^\.{1,2}[/\\]/u.test(named.path))
+      ? undefined
+      : (yield* resolveCodeGraphScopeRepository(input.cwd)).relative(named.path);
+  const selector: CodeGraphContractSelector =
+    named === undefined || located === undefined
+      ? input.selector
+      : {...input.selector, value: named.symbol === undefined ? located : `${located}#${named.symbol}`};
+  const opened = yield* openCodeGraphContractSnapshot(config, {
+    cwd: input.cwd,
+    ...(input.project === undefined ? {} : {project: input.project}),
+    ...(selection === undefined ? {} : {selection}),
+    ...(input.beforeRead === undefined ? {} : {beforeRead: input.beforeRead}),
+  });
   if ('unavailable' in opened) return opened satisfies CodeGraphContractRead;
+  const {projectScope} = opened;
+  const file = located ?? named?.path;
+  const uncovered =
+    projectScope !== undefined &&
+    file !== undefined &&
+    named?.unproven !== true &&
+    !codeGraphScopeAdmitsPath(projectScope.scope, file);
   const evidence = yield* readCodeGraphContractEvidence({
     databasePath: opened.layout.databasePath,
     identity: opened.identity,
     layout: opened.layout,
-    notes: opened.notes,
-    selector: input.selector,
+    notes: uncovered
+      ? [
+          ...opened.notes,
+          `Project "${projectScope.project.name}" does not cover ${file}; set project to one that does.`,
+        ]
+      : opened.notes,
+    ...(selection === undefined ? {} : {projectSelection: selection}),
+    selector,
     snapshot: opened.snapshot,
     store: opened.store,
     threadnoteHome: config.agentContextHome,

@@ -22,9 +22,16 @@ If no compatible ready graph exists, the MCP result is an error. It names `analy
 the message to stderr; with `--json` it writes no JSON to stdout. A symbol that matches no declaration is not a
 failure: the read exits 0 and returns a warning.
 
+At the root of a repository with [several scopes](code-graph-scopes.md#select-the-scope), the file in the selector
+selects the project. The output names that project. A path can be absolute, relative to the repository root, or, with a
+leading `./` or `../`, relative to the working directory.
+
 ## What it returns
 
 - **Targets**: the declarations that the selector matched.
+- **Declarations**: only when `path#symbol` names a symbol that the file does not declare. The list gives the kind, the
+  qualified name and the line of at most 10 declarations of that file, similar names first, and the omitted count.
+  Threadnote does not select one for you. The text output then has no callers and no tests.
 - **Callers**: resolved or declared `calls` and `constructs` relationships from non-test sources. Each site has the
   path, the start and end lines, the calling declaration, and the exact text of the whole call, with its arguments.
 - **Tests**: sites in test sources that call or reference a target, with the line, the enclosing test declaration when

@@ -273,6 +273,7 @@ export function assembleContextBriefLogicalResult(input: {
     ...(input.plan.detail === 'source' ? {sourceDetail: true as const} : {}),
     scope: {
       ...(input.graph.projectCoverage === undefined ? {} : {projectCoverage: input.graph.projectCoverage}),
+      ...(input.plan.projectSelection === undefined ? {} : {projectSelection: input.plan.projectSelection}),
       freshness,
       kind: input.plan.scope.kind,
       name: input.plan.scope.kind === 'workset' ? input.plan.scope.name : 'current-repository',
@@ -492,6 +493,11 @@ function exactFollowUps(
   plan: ContextBriefPlanV1,
 ): readonly ContextBriefFollowUpV1[] {
   const followUps: ContextBriefFollowUpV1[] = [];
+  // callerCwd did not select this graph, so a follow-up without the project could fail or read another graph. Only the
+  // selection or the coverage proves that the requested project is a graph project and not just a memory label.
+  const graphProject =
+    plan.projectSelection?.project ?? (plan.scope.project === undefined ? undefined : graph.projectCoverage?.project);
+  const project = graphProject === undefined ? {} : {project: graphProject};
   const staleReadyRepository =
     plan.scope.kind === 'repository' && graph.coverage.readyRepositories > 0 && scopeFreshness(graph) === 'stale';
   const graphStatusRequired =
@@ -511,6 +517,7 @@ function exactFollowUps(
               edgeLimit: CONTEXT_BRIEF_FOLLOW_UP_EDGE_LIMIT,
               nodeLimit: CONTEXT_BRIEF_FOLLOW_UP_NODE_LIMIT,
               operation: 'query',
+              ...project,
               query: graphStatusFollowUpQuery(plan.graph.query),
             }
           : {
@@ -555,6 +562,7 @@ function exactFollowUps(
           nodeId: card.ref,
           nodeLimit: CONTEXT_BRIEF_FOLLOW_UP_NODE_LIMIT,
           operation: 'node',
+          ...project,
         },
         id: followUpId('inspect-node', card.ref),
         operation: 'inspect-node',
@@ -583,6 +591,7 @@ function exactFollowUps(
           nodeId: observedNodeId,
           nodeLimit: CONTEXT_BRIEF_FOLLOW_UP_NODE_LIMIT,
           operation: 'node',
+          ...project,
         },
         id: followUpId('inspect-node', observedNodeId),
         operation: 'inspect-node',

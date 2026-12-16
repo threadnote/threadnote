@@ -25,6 +25,21 @@ names the ref and the commit, and says whether the commit is a merge base. A `ba
 The changed files are the tracked files that differ from the base, including uncommitted changes, plus untracked files
 that Git does not ignore. Rename detection is off, so a renamed file is a deleted file and an added file.
 
+## Graph project
+
+At the root of a repository with several scopes, the changed files select the project. The
+[selection rules](code-graph-scopes.md#select-from-the-request) apply. The output names the project and, when the
+changed files selected it, the file that decided. Without changed files the check succeeds and reads no graph.
+
+The check always lists every changed file of the worktree. Two more lists show the files outside the roots of the
+project:
+
+- `Not covered by project <name>` (`notCovered` in the JSON): the check found no symbols, call sites or tests for them.
+- `Outside the roots of project <name>, covered as dependencies` (`dependencies`): the check includes them, but only
+  with the call sites in this project.
+
+Other projects can use these files too. The output gives the command that checks each other project (`otherProjects`).
+
 ## Changed symbols
 
 A changed symbol is a graph declaration in a changed file whose span overlaps a changed line. A whole file counts as
@@ -193,12 +208,13 @@ scripts use any test source. Helpers and fixtures in a test directory are not co
 ## Cited memories
 
 The check lists active memories of the project whose code citations name a changed file of this repository. The
-project is `project`, else the repository name. The list shows at most 5 memories and the total. Memories with a
+project is the repository name and, when a scope is selected, also the scope name. A selected project without a scope
+limits the list to that project. The list shows at most 5 memories and the total. Memories with a
 [verified outcome](memory-code-citations.md#recorded-outcomes) come first, then reported outcomes, then other memories.
 
 ## Bounds
 
-The output keeps totals and counts what it omits. It shows at most 20 changed files, 20 changed symbols, 20 test files
-and 5 memories, and the call sites that contract evidence shows. Then it removes entries from the longest list until
-the output fits `budgetTokens`. It states whether symbol vectors are present, notes a graph snapshot that is not
-`HEAD` or is stale, and marks repository text as untrusted evidence.
+The output keeps totals and counts what it omits. It shows at most 20 entries of each file list, 20 changed symbols, 5
+commands for other projects and 5 memories, and the call sites that contract evidence shows. Then it removes entries
+from the longest list until the output fits `budgetTokens`. It states whether symbol vectors are present, notes a graph
+snapshot that is not `HEAD` or is stale, and marks repository text as untrusted evidence.
