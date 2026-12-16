@@ -1,4 +1,4 @@
-import {matchesAny, sha256Hex, type Arm, type Category, type RepositoryConfig} from './common.ts';
+import {fail, matchesAny, sha256Hex, type Arm, type Category, type RepositoryConfig, type Study} from './common.ts';
 
 export type FileClass = 'test' | 'excluded' | 'source';
 
@@ -78,11 +78,13 @@ export function sampledOrder(seed: string, taskIds: readonly string[]): string[]
     .map(entry => entry.id);
 }
 
-/** Per-repository quotas: the totals split by the same ratio for each repository. */
-export function quotas(sampling: {crossFileTasks: number; localTasks: number; tasksPerRepository: number}): {
-  'cross-file': number;
-  local: number;
-} {
+/** The quota of one repository (protocol section 4.4): its own entry, else an equal share split by the totals. */
+export function quotas(sampling: Study['sampling'], repositoryId: string): Record<Category, number> {
+  if (sampling.quotas !== undefined) {
+    const own = sampling.quotas[repositoryId] ?? fail(`sampling.quotas has no entry for ${repositoryId}`);
+    return {'cross-file': own.crossFile, local: own.local};
+  }
+  if (sampling.tasksPerRepository === undefined) fail('sampling needs quotas or tasksPerRepository');
   const total = sampling.crossFileTasks + sampling.localTasks;
   const cross = Math.round((sampling.tasksPerRepository * sampling.crossFileTasks) / total);
   return {'cross-file': cross, local: sampling.tasksPerRepository - cross};

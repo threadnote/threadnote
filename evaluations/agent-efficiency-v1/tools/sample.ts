@@ -24,7 +24,6 @@ const seed = values['protocol-commit']
   : (values.seed ?? fail('--protocol-commit or --seed is required'));
 const study = loadStudy(studyDir);
 const pool = loadPool(studyDir);
-const quota = quotas(study.sampling);
 const categories = ['cross-file', 'local'] as const;
 
 /** Protocol section 4.2, rule 7: the recorded comparison of the issue with the hidden tests, made before any run. */
@@ -45,6 +44,7 @@ const orderPath = join(studyDir, 'tasks', 'order.json');
 if (!values.finalize) {
   const strata = study.repositories.flatMap(repo =>
     categories.map(category => {
+      const quota = quotas(study.sampling, repo.id);
       const ids = pool.tasks.filter(t => t.repository === repo.id && t.category === category).map(t => t.id);
       if (ids.length < quota[category]) {
         console.warn(`warning: ${repo.id} ${category} has ${ids.length} candidates, quota ${quota[category]}`);

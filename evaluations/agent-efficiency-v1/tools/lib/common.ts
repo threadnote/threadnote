@@ -57,7 +57,10 @@ export interface Study {
   readonly sampling: {
     readonly crossFileTasks: number;
     readonly localTasks: number;
-    readonly tasksPerRepository: number;
+    /** The same number of tasks for each repository, split by the ratio of the totals. */
+    readonly tasksPerRepository?: number;
+    /** Or the quota of each repository ID; the quotas add up to the totals. */
+    readonly quotas?: Readonly<Record<string, {readonly crossFile: number; readonly local: number}>>;
   };
   readonly repetitions: number;
   readonly budgets: {

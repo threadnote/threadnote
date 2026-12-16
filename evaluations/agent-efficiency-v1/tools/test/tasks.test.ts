@@ -1,5 +1,6 @@
 import {describe, expect, test} from 'bun:test';
-import {ARMS} from '../lib/common.ts';
+import {ARMS, type RepositoryConfig} from '../lib/common.ts';
+import {passToPassCandidates} from '../lib/workspace.ts';
 import {
   categorize,
   classifyFile,
@@ -55,8 +56,10 @@ describe('sampling (protocol 4.4 and 5)', () => {
   });
 
   test('the repository quota keeps the ratio of the totals', () => {
-    expect(quotas({crossFileTasks: 12, localTasks: 6, tasksPerRepository: 18})).toEqual({'cross-file': 12, local: 6});
-    expect(quotas({crossFileTasks: 12, localTasks: 6, tasksPerRepository: 9})).toEqual({'cross-file': 6, local: 3});
+    const totals = {crossFileTasks: 12, localTasks: 6};
+    expect(quotas({...totals, tasksPerRepository: 18}, 'a')).toEqual({'cross-file': 12, local: 6});
+    expect(quotas({...totals, tasksPerRepository: 9}, 'a')).toEqual({'cross-file': 6, local: 3});
+    expect(quotas({...totals, quotas: {a: {crossFile: 4, local: 2}}}, 'a')).toEqual({'cross-file': 4, local: 2});
   });
 
   test('the schedule keeps the arms of a block next to each other, in a varied order', () => {
@@ -71,6 +74,29 @@ describe('sampling (protocol 4.4 and 5)', () => {
       firstArms.add(block[0].arm);
     }
     expect(firstArms.size).toBe(ARMS.length);
+  });
+});
+
+describe('pass-to-pass candidates (protocol 6.4)', () => {
+  const repo = {runnableTests: ['**/*.spec.ts', '**/*.test.ts']} as unknown as RepositoryConfig;
+  const tree = [
+    'p/core/__tests__/a.spec.ts',
+    'p/core/src/parts/b.test.ts',
+    'p/core/src/parts/b.ts',
+    'p/core/src/other/c.test.ts',
+    'p/shared/__tests__/d.spec.ts',
+    'p/core/src/parts/test/node/e.test.ts',
+  ];
+
+  test('finds tests beside the file and in test folders above it, nearest first', () => {
+    expect(passToPassCandidates(repo, ['p/core/src/parts/b.ts'], tree, [])).toEqual([
+      'p/core/src/parts/b.test.ts',
+      'p/core/src/parts/test/node/e.test.ts',
+      'p/core/__tests__/a.spec.ts',
+    ]);
+    expect(passToPassCandidates(repo, ['p/core/src/parts/b.ts'], tree, ['p/core/src/parts/b.test.ts'], 1)).toEqual([
+      'p/core/src/parts/test/node/e.test.ts',
+    ]);
   });
 });
 

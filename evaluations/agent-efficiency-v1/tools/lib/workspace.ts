@@ -165,8 +165,8 @@ export function testUnits(repo: RepositoryConfig, testFiles: readonly string[]):
 }
 
 /**
- * Pass-to-pass candidates: existing runnable test files in `test/` folders in the directory of a changed source file
- * or up to two levels above it.
+ * Pass-to-pass candidates (protocol section 6.4): existing runnable test files beside a changed source file, or in a
+ * `test/` or `__tests__/` folder in its directory or up to two levels above it. The nearest files come first.
  */
 export function passToPassCandidates(
   repo: RepositoryConfig,
@@ -177,16 +177,21 @@ export function passToPassCandidates(
 ): string[] {
   const runnable = parentTree.filter(f => matchesAny(repo.runnableTests, f));
   const candidates = new Set<string>();
-  for (const file of sourceFiles) {
-    let dir = posix.dirname(file);
-    for (let level = 0; level < 3 && dir !== '.'; level += 1, dir = posix.dirname(dir)) {
-      for (const test of runnable) if (test.startsWith(`${dir}/test/`)) candidates.add(test);
-    }
+  let directories = [...new Set(sourceFiles.map(file => posix.dirname(file)))];
+  for (let level = 0; level < 3; level += 1) {
+    directories = directories.filter(dir => dir !== '.');
+    const near = runnable.filter(test =>
+      directories.some(
+        dir =>
+          test.startsWith(`${dir}/test/`) ||
+          test.startsWith(`${dir}/__tests__/`) ||
+          (level === 0 && posix.dirname(test) === dir),
+      ),
+    );
+    for (const test of near.sort()) candidates.add(test);
+    directories = [...new Set(directories.map(dir => posix.dirname(dir)))];
   }
-  return [...candidates]
-    .filter(u => !exclude.includes(u))
-    .sort()
-    .slice(0, limit);
+  return [...candidates].filter(u => !exclude.includes(u)).slice(0, limit);
 }
 
 export function resolveIsolation(requested: string | undefined): Isolation {

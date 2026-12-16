@@ -104,3 +104,28 @@ The protocol is not frozen yet. The entries below are pilot changes.
   in qualification (H13). `tools/report.ts` already reports price-weighted tokens and the new hypothesis numbers.
 - Risk: a superiority test on the completion rate needs more tasks than a token ratio. Section 9 and the sample size
   must be checked before the freeze.
+
+## 2026-12-16, all sections (before the freeze): the study is revised for Threadnote 6.0.0
+
+- Change, repositories (4.1): `storybookjs/storybook`, `vitejs/vite` and `vuejs/core` replace `microsoft/vscode`.
+  Reason: test-run capture does not recognize `pnpm run test-node`, so the pre-finish check could not see a test run in
+  vscode. vscode also cost about 26 minutes and 35 GB for each index, and most of its sampled issues did not match
+  their hidden tests.
+- Change, arms (3): a third arm, `threadnote-structural`, has Threadnote without symbol vectors. Reason: vectors are
+  optional in 6.0.0, so a user needs to know what they add. Both Threadnote arms now have the agent hooks, because
+  test-run capture needs them.
+- Change, tasks (4.2, rule 7): the review that compares the hidden tests with the issue is now a rule with a committed
+  record, and `sample --finalize` enforces it. Reason: no run of vscode#348805 passed, partly because hidden tests
+  checked behavior that the issue does not describe (pilot H13). The pilot rule that an issue must not name code is not
+  a rule of the study: the review records it. Reason: the pool is too small to reject these tasks.
+- Change, sample (4.4): 36 cross-file and 12 local tasks with a quota for each repository, in place of 12 and 6. Reason:
+  H1 is a completion-rate hypothesis. With 12 tasks, the simulated chance to show a real effect of 15 points is 0.35.
+- Change, measurements (6.2): the report counts the runs that used contract evidence, the pre-finish check and
+  test-run capture. Reason: a result without use of these features says nothing about them.
+- Change, verification (6.4): the pass-to-pass tests also come from `__tests__/` folders and from files beside the changed
+  file. Reason: the new repositories keep their tests there.
+- Change, pilot (5.1): a new pilot of 18 runs comes before the freeze. The earlier pilot results do not apply to the new
+  arms, repositories and release.
+- Change, memory (11): memory is a separate study with a follow-up session. Reason: memory starts empty here, so this
+  study cannot measure it.
+- Not changed: H1 to H4, their pass rules, the budgets and the number of repetitions.
