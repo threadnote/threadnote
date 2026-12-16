@@ -1,4 +1,5 @@
 import {dlopen, type FFIFunction} from 'bun:ffi';
+import {execFileSync} from 'node:child_process';
 import {expect, it, vi} from 'vitest';
 import fc from 'fast-check';
 import {Array as EffectArray, Record as EffectRecord, Schema, String as EffectString} from 'effect';
@@ -474,12 +475,14 @@ const fs = process.getBuiltinModule('fs'),
   os = process.getBuiltinModule('os');
 /**
  * The writer requires stable timestamps on every ancestor while it compares one sample. Test files that run at the same
- * time create entries in the shared temporary directory, so this fixture must not have that directory as an ancestor.
+ * time create entries in the shared temporary directory and in the account home, so the only ancestor of this fixture is
+ * the drive root, which no test changes. A drive root gives its children a modify right for other accounts, which the
+ * writer refuses, so the fixture grants its directory to the current user only.
  */
 function ownedFixture<A>(use: (directory: string) => A): A {
-  const parent = process.env.LOCALAPPDATA ?? os.tmpdir();
-  const directory = fs.realpathSync(fs.mkdtempSync(path.join(parent, 'tn-windows-writer-')));
+  const directory = fs.realpathSync(fs.mkdtempSync(path.join(path.parse(os.tmpdir()).root, 'tn-windows-writer-')));
   try {
+    execFileSync('icacls.exe', [directory, '/inheritance:r', '/grant:r', `*${windowsTokenPrincipal().sid}:(OI)(CI)F`]);
     return use(directory);
   } catch (error) {
     if (Schema.is(RuntimeWriterFault)(error)) {
