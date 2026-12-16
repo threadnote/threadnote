@@ -134,18 +134,21 @@ describe('Context Brief source evidence', () => {
     expect(selected[0]).toMatchObject({coveredGraphRefs: ['cgs_a', 'cgs_c'], endLine: 30, path: 'src/a.ts'});
   });
 
-  it('reads the located callable first, and example files that the task does not ask for last', () => {
+  it('reads the located callable first, and later example files that the task does not ask for last', () => {
     const base = sourceQueryResult('hash');
-    const node = (id: string, path: string, line: number, endLine: number) => ({
+    const node = (id: string, path: string, line: number, endLine: number, kind = 'function') => ({
       ...base.nodes[0],
       id: `cgs_${id}`,
+      kind,
       path,
       span: {column: 1, endColumn: 1, endLine, line},
     });
     const nodes = [
-      node('demo', 'playground/a/config.js', 1, 2),
       node('caller', 'src/caller.ts', 1, 20),
-      node('build', 'src/build.ts', 10, 30),
+      node('demo', 'playground/a/config.js', 1, 2),
+      node('module', 'src/build.ts', 1, 300, 'module'),
+      node('outer', 'src/build.ts', 50, 200),
+      node('build', 'src/build.ts', 100, 110),
     ];
     const edge = (id: string, sourceId: string, path: string) => ({
       authority: 'authoritative' as const,
@@ -160,24 +163,27 @@ describe('Context Brief source evidence', () => {
       targetId: 'cgs_build',
       targetName: 'build',
     });
-    const paths = (operation: 'impact' | 'query', codeRefs: readonly string[], query: string) =>
+    const ranges = (operation: 'impact' | 'query', codeRefs: readonly string[], query: string, read = nodes) =>
       EffectArray.map(
         selectContextBriefSourceRanges(
           contextBriefSourceRangeCandidates(
             {
               ...base,
               edges: operation === 'impact' ? [edge('1', 'cgs_caller', 'src/caller.ts')] : [],
-              nodes,
+              nodes: read,
               operation,
             },
             {codeRefs, query},
           ),
         ),
-        range => range.path,
+        range => `${range.path}:${range.startLine}`,
       );
-    expect(paths('impact', ['src/build.ts#L12'], 'Change build')[0]).toBe('src/build.ts');
-    expect(paths('query', [], 'Change build')).toEqual(['src/caller.ts', 'src/build.ts', 'playground/a/config.js']);
-    expect(paths('query', [], 'Fix the playground')[0]).toBe('playground/a/config.js');
+    // The smallest callable around the line, not the module or the outer function.
+    expect(ranges('impact', ['src/build.ts#L105'], 'Change build')[0]).toBe('src/build.ts:100');
+    expect(ranges('query', [], 'Change build').at(-1)).toBe('playground/a/config.js:1');
+    expect(ranges('query', [], 'Fix the playground')[1]).toBe('playground/a/config.js:1');
+    // The file of the first node keeps its place: it is the source of the best card.
+    expect(ranges('query', [], 'Change build', [nodes[1], nodes[0]])[0]).toBe('playground/a/config.js:1');
   });
 
   it('merges in source order before ranking disjoint ranges', () => {

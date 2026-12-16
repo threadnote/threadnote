@@ -92,8 +92,9 @@ export function withContextBriefCardSources(
   const read = [...(graph.sourceExcerpts ?? []), ...graph.followUpExcerpts];
   const withSources = (sources: readonly ContextBriefSourceExcerptV1[]): ContextBriefV1 => {
     const {sourceExcerpts: before = 0, ...others} = brief.coverage.omissions;
+    // An unused excerpt of a follow-up read is no loss, so only those of the task read count.
     const omitted = EffectArray.filter(
-      read,
+      graph.sourceExcerpts ?? [],
       source => !EffectArray.some(sources, shown => showsLocation(shown, {...source, line: source.startLine})),
     ).length;
     const omittedItems = brief.output.omittedItems - before + omitted;

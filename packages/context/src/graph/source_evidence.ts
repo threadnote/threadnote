@@ -3,7 +3,7 @@ import {Effect} from 'effect';
 import {codeGraphCitationSourceKey, readCodeGraphCitationSources} from '@threadnote/graph/citation/source';
 import type {CodeGraphQueryResult, CodeGraphStatus, RepositoryIdentity} from '@threadnote/graph/types';
 import {sha256HexSync} from '@threadnote/platform/sha256';
-import {parseCodeGraphSeedPath} from '@threadnote/graph/query/selector';
+import {codeGraphCallableAtLines, parseCodeGraphSeedPath} from '@threadnote/graph/query/selector';
 import {codeGraphSymbolPathClass, codeGraphSymbolPathScoreMultiplier} from '@threadnote/graph/store/query/core';
 import {contextBriefLexicalTaskWords} from '../lexical_evidence.js';
 import {
@@ -36,7 +36,7 @@ export interface ContextBriefSelectedSourceRangeV1 extends ContextBriefSourceRan
 /**
  * Declarations and relationship lines of a graph result, best first. With the plan of a brief, the callable around the
  * lines of a `path#L…` ref comes before every other range, and an example file that the task does not ask for comes
- * after product files.
+ * after product files, unless it is the file of the best node.
  */
 export function contextBriefSourceRangeCandidates(
   result: CodeGraphQueryResult,
@@ -50,6 +50,22 @@ export function contextBriefSourceRangeCandidates(
       byPath.set(node.path, node);
     }
   }
+  const located = EffectArray.flatMap(EffectArray.map(plan?.codeRefs ?? [], parseCodeGraphSeedPath), ({lines, path}) =>
+    codeGraphCallableAtLines(
+      EffectArray.filter(result.nodes, node => node.path === path),
+      lines,
+    ),
+  );
+  const terms = plan?.codeRefs.length === 0 ? contextBriefLexicalTaskWords(plan.query).terms : undefined;
+  const rankAfterLocated = (path: string, rank: number) =>
+    located.length +
+    rank +
+    (terms !== undefined &&
+    path !== result.nodes[0]?.path &&
+    codeGraphSymbolPathClass(path) === 'example' &&
+    codeGraphSymbolPathScoreMultiplier(path, terms) < 1
+      ? 2 * (result.nodes.length + result.edges.length)
+      : 0);
   const relationshipFirst = result.operation === 'impact' || result.operation === 'neighbors';
   const relationships = EffectArray.flatMap(result.edges, (edge, rank): ContextBriefSourceRangeCandidateV1[] => {
     if (edge.sourceId === undefined || edge.targetId === undefined) return [];
@@ -61,7 +77,7 @@ export function contextBriefSourceRangeCandidates(
         coveredGraphRefs: [edge.sourceId, edge.targetId],
         endLine: edge.evidenceSpan.endLine,
         path: edge.evidencePath,
-        rank: relationshipFirst ? rank * 2 : result.nodes.length * 2 + rank,
+        rank: rankAfterLocated(edge.evidencePath, relationshipFirst ? rank * 2 : result.nodes.length * 2 + rank),
         startLine: edge.evidenceSpan.line,
       },
     ];
@@ -71,33 +87,12 @@ export function contextBriefSourceRangeCandidates(
     coveredGraphRefs: [node.id],
     endLine: node.span.endLine,
     path: node.path,
-    rank: relationshipFirst ? rank * 2 + 1 : rank * 2,
+    rank: EffectArray.findFirstIndex(located, ({id}) => id === node.id).pipe(
+      EffectOption.getOrElse(() => rankAfterLocated(node.path, relationshipFirst ? rank * 2 + 1 : rank * 2)),
+    ),
     startLine: node.span.line,
   }));
-  const candidates = [...relationships, ...declarations];
-  if (plan === undefined) return candidates;
-  const sites = EffectArray.map(plan.codeRefs, parseCodeGraphSeedPath);
-  const located = new Map(
-    EffectArray.flatMap(result.nodes, ({id, path, span}) =>
-      EffectArray.findFirstIndex(
-        sites,
-        site => site.path === path && EffectArray.some(site.lines, line => span.line <= line && line <= span.endLine),
-      ).pipe(
-        EffectOption.match({onNone: () => [], onSome: site => [[id, site] as const]}),
-      ),
-    ),
-  );
-  const {terms} = contextBriefLexicalTaskWords(plan.query);
-  const examplesAfter = 2 * candidates.length;
-  return EffectArray.map(candidates, candidate => {
-    const site = candidate.coveredGraphRefs.length === 1 ? located.get(candidate.coveredGraphRefs[0]) : undefined;
-    if (site !== undefined) return {...candidate, rank: site};
-    const example =
-      plan.codeRefs.length === 0 &&
-      codeGraphSymbolPathClass(candidate.path) === 'example' &&
-      codeGraphSymbolPathScoreMultiplier(candidate.path, terms) < 1;
-    return {...candidate, rank: candidate.rank + sites.length + (example ? examplesAfter : 0)};
-  });
+  return [...relationships, ...declarations];
 }
 
 export function selectContextBriefSourceRanges(

@@ -379,6 +379,10 @@ describe('Context Brief lexical fusion', () => {
       expect(spans(result.structuredContent)).toEqual(['playground/config.ts:1', 'src/build.ts:8', 'src/caller.ts:2']);
       expect(result.text).toContain('Source of each location is included in full.');
       expect(result.structuredContent.coverage.omissions.sourceExcerpts).toBeUndefined();
+      // An unused excerpt of a follow-up read is not evidence that the brief lost.
+      const unused = yield* briefWithSources([], [excerpt(owner, 8), excerpt(card('ff', 'src/unused.ts'), 4)]);
+      expect(spans(unused.structuredContent)).toEqual(['src/build.ts:8']);
+      expect(unused.structuredContent.coverage.omissions.sourceExcerpts).toBeUndefined();
     }),
   );
 
