@@ -446,7 +446,7 @@ describe('whole native Context Brief read boundary', () => {
   );
 
   native(effectIt.effect)(
-    'keeps compatible stale scoped graph cards when exact applicability stalls',
+    'keeps compatible scoped graph cards without a freshness claim when exact applicability stalls',
     () =>
       Effect.gen(function* () {
         const f = yield* fixture;
@@ -527,29 +527,37 @@ describe('whole native Context Brief read boundary', () => {
         expect(current.sourceExcerpts?.[0]?.content).toContain('boundedAnswer');
         yield* f.fs.writeFileString(f.file, 'export function changedAnswer() { return 43; }\n');
         // A stalled read always uses its whole budget, and a slow host must send the preview in it.
-        const staleBudget = yield* readBudget(6000);
-        const stale = yield* readGraph(slow, {project: 'fixture'}, true, staleBudget);
+        const previewBudget = yield* readBudget(6000);
+        const preview = yield* readGraph(slow, {project: 'fixture'}, true, previewBudget);
+        // The stall is inside the status check, so nothing compared the stored graph with the changed file.
+        expect(previewBudget.statusObserved).toBeUndefined();
+        expect(preview.gaps).toContain('graph-status-deadline-exceeded');
         // The returned preview carries the previewed snapshot's size to the parent budget.
-        expect(staleBudget.readySymbolCount).toBeGreaterThan(0);
-        expect(stale.resolvedSnapshots[0]).toMatchObject({
-          freshness: 'stale',
+        expect(previewBudget.readySymbolCount).toBeGreaterThan(0);
+        expect(preview.resolvedSnapshots[0]).toMatchObject({
+          freshness: 'unknown',
           snapshotId: current.resolvedSnapshots[0]?.snapshotId,
         });
-        expect(EffectArray.some(stale.cards, card => card.symbol.path === 'src/module.ts')).toBe(true);
-        expect(stale.projectCoverage).toMatchObject({
+        expect(EffectArray.some(preview.cards, card => card.symbol.path === 'src/module.ts')).toBe(true);
+        expect(preview.projectCoverage).toMatchObject({
           project: 'fixture',
           completeness: 'partial',
           negativeProof: 'unavailable',
         });
-        expect(stale.coverage).toMatchObject({complete: false, readyRepositories: 1, states: {stale: 1}});
-        expect(stale.gaps).toContain('graph-source-snapshot-not-current');
-        expect(stale.citationValidationFence).toBeUndefined();
-        expect(stale.sourceExcerpts).toBeUndefined();
+        expect(preview.coverage).toMatchObject({complete: false, readyRepositories: 1, states: {deferred: 1}});
+        expect(preview.gaps).toContain('graph-source-snapshot-not-current');
+        expect(preview.citationValidationFence).toBeUndefined();
+        expect(preview.sourceExcerpts).toBeUndefined();
         const unanchored = yield* readGraph(slow, {project: 'fixture'}, false, yield* readBudget(6000));
-        expect(unanchored.resolvedSnapshots[0]?.freshness).toBe('stale');
+        expect(unanchored.resolvedSnapshots[0]?.freshness).toBe('unknown');
         // Only the preview reports this gap, so it proves that the exact check stalled.
         expect(unanchored.gaps).toContain('graph-scoped-applicability-unverified');
         expect(unanchored.cards[0]?.symbol.name).toBe('boundedAnswer');
+        // The same edit is stale as soon as the status check can finish.
+        const checkedBudget = yield* readBudget(12_000);
+        const checked = yield* readGraph(regular, {project: 'fixture'}, true, checkedBudget);
+        expect(checkedBudget).toMatchObject({statusObserved: true, statusStale: true});
+        expect(checked.resolvedSnapshots[0]?.freshness).toBe('stale');
 
         yield* writeProjects([{...project, graph: {...project.graph, roots: ['other']}}]);
         const changed = yield* readGraph(slow).pipe(Effect.flip);
@@ -565,8 +573,8 @@ describe('whole native Context Brief read boundary', () => {
         provideTestLayer(ApplicationLayer),
         TestClock.withLive,
       ),
-    // The read budgets add up to 39.5 s; the rest is for the fixture and its index run.
-    {timeout: 60000},
+    // The read budgets add up to 51.5 s; the rest is for the fixture and its index run.
+    {timeout: 75000},
   );
 
   effectIt.effect(
