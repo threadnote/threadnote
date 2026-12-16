@@ -651,7 +651,7 @@ describe('runSeed', () => {
         'orphan.md': blocked,
         // Blocked and unchanged since its entry.
         'recorded.md': blocked,
-        // Allowed. The store cuts the URI of `C#.md` at `#`, which names the copy of `C`.
+        // Allowed. The store cuts the URI of the blocked `C#.md` at `#`, so the copy can belong to either file.
         C: 'Clean\n',
         'C#.md': blocked,
         // Blocked, with a name that the store cannot hold.
@@ -712,8 +712,9 @@ describe('runSeed', () => {
 
       const output = yield* captureConsole(runSeed(config, options));
       expect(output).toContain(summary);
-      expect(EffectArray.filter(EffectString.split(output, '\n'), EffectString.startsWith('WARN'))).toEqual([
+      expect(EffectArray.filter(EffectString.split(output, '\n'), EffectString.startsWith('WARN')).sort()).toEqual([
         expect.stringContaining(`${uri}/folder.md`),
+        expect.stringContaining(`${uri}/C#.md shares the stored copy ${uri}/C `),
       ]);
       expect(yield* copies).toEqual(['C', 'clean.md', 'folder.md']);
       expect(yield* Effect.promise(() => readFile(join(stored, 'sample-repo', 'clean.md'), 'utf8'))).toBe(
@@ -726,6 +727,7 @@ describe('runSeed', () => {
       expect(EffectRecord.keys(state.files).sort()).toEqual([
         'threadnote://resources/repos/other/kept.md',
         `${uri}/C`,
+        `${uri}/C#.md`,
         `${uri}/clean.md`,
       ]);
 

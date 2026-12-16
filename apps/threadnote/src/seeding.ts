@@ -8,7 +8,7 @@ import {
 import {DEFAULT_SEED_PATTERNS, SEED_STATE_FILE, USER_MANIFEST_NAME} from './constants.js';
 import {buildGraphDocument, type DependencyFacts, extractDependencyFacts, resolveGraphEdges} from './graph.js';
 import {applicationError} from '@threadnote/platform/errors';
-import {parseResourceId} from '@threadnote/store/resource-id';
+import {parseResourceId, resourceIdWithoutAnchor} from '@threadnote/store/resource-id';
 import {ResourceStore, type ResourceStoreMutation, type ResourceStoreShape} from '@threadnote/store/resource-store';
 import {SystemInfo} from '@threadnote/platform/system';
 import {readSeedManifest, uriSegment} from '@threadnote/workspace/manifest';
@@ -1020,17 +1020,24 @@ const prepareSeedContent = Effect.fn('seeding.prepareSeedContent')(function* (
   return scrubbed.cleaned;
 });
 
-/** Reports whether this file has a stored copy; undefined, after a warning, when the copy cannot be read. */
+/** Reports whether this file has a stored copy; undefined, after a warning, when that is not certain. */
 const hasStoredSeedCopy = Effect.fn('seeding.hasStoredSeedCopy')(function* (
   store: ResourceStoreShape,
   config: RuntimeConfig,
   project: ProjectManifest,
   uri: string,
 ) {
-  if (!seedUriNamesOwnFile(project, uri)) return false;
+  const target = seedCopyTarget(project, uri);
+  if (target === undefined) return false;
   // `stat` creates missing storage roots; a dry run must not.
-  return yield* store.read(resourceStoreLocation(config), uri, {existingOnly: true}).pipe(
-    Effect.as(true),
+  return yield* store.read(resourceStoreLocation(config), target.storedUri, {existingOnly: true}).pipe(
+    Effect.flatMap(() =>
+      target.ownFile
+        ? Effect.succeed(true)
+        : log(
+            `WARN ${uri} shares the stored copy ${target.storedUri} with a different file name. It can belong to either file, so it was not removed. Check it with \`threadnote read\`; remove it with \`threadnote forget\`.`,
+          ).pipe(Effect.as(undefined)),
+    ),
     Effect.catch(error =>
       error._tag === 'ResourceNotFound'
         ? Effect.succeed(false)
@@ -1043,16 +1050,22 @@ const hasStoredSeedCopy = Effect.fn('seeding.hasStoredSeedCopy')(function* (
 
 /**
  * Seed URIs hold raw file names, but the store cuts them at `#` and decodes `%20`. Such a URI names the copy of a
- * different file, or nothing that the store can hold.
+ * different file, or nothing that the store can hold (undefined).
  */
-function seedUriNamesOwnFile(project: ProjectManifest, uri: string): boolean {
+function seedCopyTarget(project: ProjectManifest, uri: string) {
   const root = trimTrailingSlash(project.uri);
-  const parsed = Result.try(() => ({root: parseResourceId(root).segments, uri: parseResourceId(uri).segments}));
-  if (Result.isFailure(parsed)) return false;
-  // An entry from before a change of the project URI is not below the root; nothing else uses its old URI.
-  if (!Effect2.pipe(uri, EffectString.startsWith(`${root}/`))) return true;
+  const parsed = Result.try(() => ({
+    root: parseResourceId(root).segments,
+    stored: resourceIdWithoutAnchor(parseResourceId(uri)),
+  }));
+  if (Result.isFailure(parsed)) return undefined;
+  const {canonicalUri: storedUri, segments} = parsed.success.stored;
+  // An entry from before a change of the project URI is not below the root. Its file name is unknown, so trust the URI;
+  // another project can use the old root by now.
+  if (!Effect2.pipe(uri, EffectString.startsWith(`${root}/`))) return {ownFile: true, storedUri};
   const relativePath = Effect2.pipe(uri, EffectString.slice(root.length + 1));
-  return EffectArray.join([...parsed.success.root, relativePath], '/') === EffectArray.join(parsed.success.uri, '/');
+  const ownFile = EffectArray.join([...parsed.success.root, relativePath], '/') === EffectArray.join(segments, '/');
+  return {ownFile, storedUri};
 }
 
 function resourceStoreLocation(config: RuntimeConfig) {
