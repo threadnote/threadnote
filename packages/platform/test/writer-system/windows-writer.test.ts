@@ -1,5 +1,4 @@
 import {dlopen, type FFIFunction} from 'bun:ffi';
-import {execFileSync} from 'node:child_process';
 import {expect, it, vi} from 'vitest';
 import fc from 'fast-check';
 import {Array as EffectArray, Record as EffectRecord, Schema, String as EffectString} from 'effect';
@@ -471,18 +470,19 @@ function changedNativeWitness(
 }
 
 const fs = process.getBuiltinModule('fs'),
-  path = process.getBuiltinModule('path'),
-  os = process.getBuiltinModule('os');
+  path = process.getBuiltinModule('path');
 /**
- * The writer requires stable timestamps on every ancestor while it compares one sample. Test files that run at the same
- * time create entries in the shared temporary directory and in the account home, so the only ancestor of this fixture is
- * the drive root, which no test changes. A drive root gives its children a modify right for other accounts, which the
- * writer refuses, so the fixture grants its directory to the current user only.
+ * The writer requires stable timestamps on every ancestor while it compares one sample, and each ancestor may give
+ * dangerous rights only to the current user, SYSTEM and administrators. The local application data directory passes the
+ * rights check, and a new child inherits its access list. The shared temporary directory passes too, but other tests
+ * change it. The account home is an ancestor here, and the cold setup test of
+ * `semantic-writer-process.test.ts` changes it, so CI does not run these files at the same time.
  */
 function ownedFixture<A>(use: (directory: string) => A): A {
-  const directory = fs.realpathSync(fs.mkdtempSync(path.join(path.parse(os.tmpdir()).root, 'tn-windows-writer-')));
+  const parent = process.env.LOCALAPPDATA;
+  if (!parent) throw new Error('LOCALAPPDATA is required for the Windows writer fixture.');
+  const directory = fs.realpathSync(fs.mkdtempSync(path.join(parent, 'tn-windows-writer-')));
   try {
-    execFileSync('icacls.exe', [directory, '/inheritance:r', '/grant:r', `*${windowsTokenPrincipal().sid}:(OI)(CI)F`]);
     return use(directory);
   } catch (error) {
     if (Schema.is(RuntimeWriterFault)(error)) {

@@ -41,11 +41,27 @@ export class CodeGraphCompactionSpaceError extends Schema.TaggedError<
   availableBytes: Schema.Finite,
   /** Database-volume need when the temporary copy is placed on another volume. */
   databaseVolumeBytes: Schema.Finite,
+  /** The directory whose volume lacks the space. */
+  directory: Schema.String,
   message: Schema.String,
   requiredBytes: Schema.Finite,
   temporaryVolumeBytes: Schema.Finite,
   volume: Schema.Literals(['shared', 'database', 'temporary']),
 }) {}
+
+/** Describes the volume, directory and byte figures of one compaction space refusal. */
+export function describeCodeGraphCompactionSpace(input: {
+  readonly availableBytes: number;
+  readonly directory: string;
+  readonly requiredBytes: number;
+  readonly volume: CodeGraphCompactionSpaceError['volume'];
+}): string {
+  const place = input.volume === 'temporary' ? 'temporary-directory volume' : 'database volume';
+  return (
+    `needs ${input.requiredBytes.toLocaleString()} bytes free on the ${place} (${input.directory}), ` +
+    `but only ${input.availableBytes.toLocaleString()} bytes are available`
+  );
+}
 
 export const CODE_GRAPH_COMPACTION_MIN_SAFETY_MARGIN_BYTES = 512 * 1024 * 1024;
 export const CODE_GRAPH_COMPACTION_SAFETY_MARGIN_RATIO = 0.1;
@@ -661,12 +677,6 @@ const verifyCompactionDiskHeadroom = Effect.fn('codeGraph.verifyCompactionDiskHe
       });
     }
     if (availableBytes >= check.requiredBytes) continue;
-    const place =
-      check.volume === 'temporary'
-        ? 'on the temporary-directory volume'
-        : check.volume === 'database'
-          ? 'on the database volume'
-          : '';
     const alternative =
       check.volume === 'shared' && availableBytes >= requirement.databaseVolumeBytes
         ? ` Or rerun with --temp-dir on another volume that has ${requirement.temporaryVolumeBytes.toLocaleString()} bytes free; this volume then needs only ${requirement.databaseVolumeBytes.toLocaleString()} bytes.`
@@ -674,9 +684,10 @@ const verifyCompactionDiskHeadroom = Effect.fn('codeGraph.verifyCompactionDiskHe
     return yield* CodeGraphCompactionSpaceError.make({
       availableBytes,
       databaseVolumeBytes: requirement.databaseVolumeBytes,
+      directory: check.directory,
       message:
-        `Code graph compaction needs ${check.requiredBytes.toLocaleString()} bytes free${place ? ` ${place}` : ''}, but only ` +
-        `${availableBytes.toLocaleString()} bytes are available. Free disk space and retry.${alternative} The database was not modified.`,
+        `Code graph compaction ${describeCodeGraphCompactionSpace({availableBytes, directory: check.directory, requiredBytes: check.requiredBytes, volume: check.volume})}. ` +
+        `Free disk space and retry.${alternative} The database was not modified.`,
       requiredBytes: check.requiredBytes,
       temporaryVolumeBytes: requirement.temporaryVolumeBytes,
       volume: check.volume,
