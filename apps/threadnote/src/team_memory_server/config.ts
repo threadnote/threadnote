@@ -20,6 +20,7 @@ import {sha256HexSync} from '@threadnote/platform/sha256';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {cursorCloudMemoryRoot, type CursorCloudMemoryScope, type CursorCloudShareScope} from '../cursor/cloud.js';
 import {readTeamsFile, shareTeamAccess} from '../share/index.js';
+import {CurrentShareIngestRefusal, type ShareIngestRefusal} from '../share/purge_tombstone.js';
 import {catchLogged} from './lane.js';
 import type {TeamMemoryS3Config} from './object_store.js';
 import type {TeamMemoryWriteRate} from './write_rate.js';
@@ -745,6 +746,8 @@ export interface TeamMemoryOnboardingTarget {
   readonly hasShare: (share: string) => boolean;
   readonly addShare: (share: {readonly id: string; readonly worktree: string}) => Effect.Effect<void>;
   readonly retainRefreshes: (configured: ReadonlySet<string>) => Effect.Effect<void>;
+  /** The files of a new share clone that must not enter the store, because a purge removed them. */
+  readonly refuseIngest?: (share: string) => ShareIngestRefusal;
 }
 
 /**
@@ -783,7 +786,9 @@ export const onboardTeamMemoryShare = Effect.fnUntraced(function* (
         setDefault: false,
         team: share.id,
       };
-      if (!(yield* recoverShareInit(runtime, remote, options))) yield* runShareInit(runtime, remote, options);
+      yield* Effect.gen(function* () {
+        if (!(yield* recoverShareInit(runtime, remote, options))) yield* runShareInit(runtime, remote, options);
+      }).pipe(Effect.provideService(CurrentShareIngestRefusal, writer.refuseIngest?.(share.id)));
       yield* finishShareOnboarding(runtime.agentContextHome, share.id);
       return true;
     }).pipe(catchLogged(`Team memory share ${share.id}: the clone of its remote failed.`, false));

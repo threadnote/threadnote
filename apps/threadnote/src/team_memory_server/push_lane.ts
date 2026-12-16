@@ -1,6 +1,13 @@
 import {Array as EffectArray, Cause, Clock, Effect, Queue, Semaphore} from 'effect';
 import type {TeamMemoryPushResult} from './metrics.js';
-import {classifyPushFailure, type Lane, type LaneDependencies, parseGitSha, recordPushResult} from './lane.js';
+import {
+  classifyPushFailure,
+  isHeldByPurge,
+  type Lane,
+  type LaneDependencies,
+  parseGitSha,
+  recordPushResult,
+} from './lane.js';
 import {type LaneReconciler, wakeLane} from './reconcile.js';
 
 export {classifyPushFailure, type PushFailureClass} from './lane.js';
@@ -81,7 +88,8 @@ export function makePushLane(dependencies: LaneDependencies, reconciler: LaneRec
         Effect.gen(function* () {
           // A HEAD in the middle of a rebase that could not be aborted is never pushed.
           const sha =
-            lane.permanentFailure === 'rebase-stuck'
+            // During a purge, HEAD can be a rewrite that only the purge pushes, with a lease.
+            lane.permanentFailure === 'rebase-stuck' || isHeldByPurge(lane)
               ? undefined
               : parseGitSha(yield* git.run(lane.worktree, ['rev-parse', 'HEAD']));
           return {covered: new Set(lane.pending), sha, through: journal.lastSequence(lane.share)};
@@ -126,7 +134,11 @@ export function makePushLane(dependencies: LaneDependencies, reconciler: LaneRec
       let rebases = 0;
       // After a rebase, the rebased HEAD is pushed before the store follows Git.
       let pushFirst = false;
-      while ((lane.pending.length > 0 || lane.storeSync !== undefined) && lane.permanentFailure === undefined) {
+      while (
+        (lane.pending.length > 0 || lane.storeSync !== undefined) &&
+        lane.permanentFailure === undefined &&
+        !isHeldByPurge(lane)
+      ) {
         if (lane.storeSync !== undefined && !pushFirst) {
           if (!(yield* reconciler.storeFollowsGit(lane))) yield* waitAfterFailure(lane);
           continue;
@@ -175,7 +187,10 @@ export function makePushLane(dependencies: LaneDependencies, reconciler: LaneRec
         lane.retrying = false;
         lane.recovering = false;
       }
-    });
+    }).pipe(
+      // A purge that drains the share takes it over as soon as the backlog is in Git.
+      Effect.ensuring(Queue.offer(lane.idle, undefined)),
+    );
 
   const runLane = (lane: Lane) =>
     Effect.forever(

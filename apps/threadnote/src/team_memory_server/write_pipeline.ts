@@ -66,6 +66,11 @@ import {
   type PushBackoffSleep,
 } from './push_lane.js';
 import {makeTeamMemoryHandoffJournal} from './handoffs.js';
+import {
+  makeTeamMemoryPurgeRegistry,
+  type TeamMemoryPurgeRegistry,
+  type TeamMemorySharePurgeStatus,
+} from './purge_registry.js';
 import {makeTeamMemoryReadConsistency} from './read_consistency.js';
 import {makeLane, makeLaneReconciler, pendingCommit, type TeamMemoryRetryFailureCause, wakeLane} from './reconcile.js';
 import {TEAM_MEMORY_INDEX_PENDING_GUIDANCE} from './recall_gate.js';
@@ -101,6 +106,9 @@ export type {TeamMemoryRetryFailureCause} from './reconcile.js';
 /** The retry hint of a `share-refreshing` refusal: the store follow is local work. */
 const SHARE_REFRESHING_RETRY_AFTER_MILLISECONDS = 2000;
 
+/** The retry hint of a `share-purging` refusal: the purge drains the backlog, rewrites the history and pushes it. */
+const SHARE_PURGING_RETRY_AFTER_MILLISECONDS = 15_000;
+
 /** The retry hint of a `share-starting` refusal: config onboarding runs every 15 seconds. */
 const SHARE_STARTING_RETRY_AFTER_MILLISECONDS = 15_000;
 
@@ -127,6 +135,7 @@ export interface TeamMemoryWriterOptions {
   readonly metrics: Pick<
     TeamMemoryMetrics,
     | 'memoryConflict'
+    | 'purgeTombstoneHit'
     | 'sharePush'
     | 'shareRebaseConflict'
     | 'shareTokenFailure'
@@ -153,6 +162,8 @@ export interface TeamMemoryWriterOptions {
   readonly restoredDropped?: (sequence: number) => boolean;
   /** True when volume recovery still waits to bring this memory file of a share into Git. */
   readonly restoredPendingPath?: (share: string, path: string) => boolean;
+  /** The purges that the writer role loaded (see `purge.ts`); without it, the writer starts with none. */
+  readonly purges?: TeamMemoryPurgeRegistry;
   /**
    * The recall index update after a server write. Production refreshes the derived recall indexes for the changed
    * URIs; tests can control it.
@@ -160,7 +171,7 @@ export interface TeamMemoryWriterOptions {
   readonly indexUpdate?: (uris: readonly string[]) => Effect.Effect<DerivedIndexRefreshOutcome>;
 }
 
-export interface TeamMemoryShareStatus {
+export interface TeamMemoryShareStatus extends TeamMemorySharePurgeStatus {
   readonly share: string;
   readonly state: ShareHealthState;
   readonly reason?: ShareHealth['reason'];
@@ -218,6 +229,10 @@ interface WriteCall {
   unresolvedRemote?: {readonly memoryUri: string; readonly reason: UnresolvedRemoteReason};
   /** The write rate limit of the share refused the write; nothing was written. */
   rateLimited?: {readonly retryAfterMs: number};
+  /** A purge holds the share; nothing was written. */
+  purging?: boolean;
+  /** The content is a purged version; nothing was written. */
+  contentPurged?: boolean;
 }
 
 const structuredOf = (result: CallToolResult): Readonly<Record<string, unknown>> =>
@@ -266,11 +281,13 @@ export const makeTeamMemoryWriter = Effect.fnUntraced(function* (options: TeamMe
     home: options.runtime.agentContextHome,
     user: options.runtime.user,
   };
+  const purges = options.purges ?? (yield* makeTeamMemoryPurgeRegistry);
   const dependencies = {
     conflicts,
     git,
     journal,
     metrics: options.metrics,
+    purges,
     runtime: options.runtime,
     services,
     ...(options.restoredPendingPath === undefined ? {} : {restoredPendingPath: options.restoredPendingPath}),
@@ -338,6 +355,8 @@ export const makeTeamMemoryWriter = Effect.fnUntraced(function* (options: TeamMe
         oldestPendingAt: lane.pending[0]?.at,
         pendingCommits: lane.pending.length,
         permanentFailure: lane.permanentFailure,
+        purgeRewritePending: (purges.shareStatus(lane.share).pendingRewrites ?? 0) > 0,
+        purging: purges.unfinished(lane.share) !== undefined,
         recovering: lane.recovering,
         retrying: lane.retrying,
         storeSync: lane.storeSync === undefined ? undefined : {since: lane.storeSync.since},
@@ -465,34 +484,42 @@ export const makeTeamMemoryWriter = Effect.fnUntraced(function* (options: TeamMe
           ShareWriteRefused.make({message: `Git holds a version of ${memoryUri} that the store cannot load.`}),
         );
       }),
-    // The write rate limit. A write that committed keeps its token, also when its journal record failed.
-    admitWrite: () =>
-      Effect.flatMap(writeRate.take(lane.share), token => {
-        if (token._tag === 'taken')
-          return Effect.succeed({
-            release: Effect.suspend(() => (call.committedWithoutRecord ? Effect.void : token.release)),
-          });
-        call.rateLimited = {retryAfterMs: token.retryAfterMs};
-        return Effect.fail(
-          ShareWriteRefused.make({message: `Share ${lane.share} reached its durable write rate limit.`}),
-        );
-      }),
+    // The purged content check comes before the write rate limit, so a refused write takes no token. A write that
+    // committed keeps its token, also when its journal record failed.
+    admitWrite: ({contentHash}) =>
+      Effect.flatMap(
+        Effect.suspend(() => {
+          if (contentHash === undefined || !purges.isPurgedContent(lane.share, contentHash))
+            return writeRate.take(lane.share);
+          call.contentPurged = true;
+          return Effect.fail(ShareWriteRefused.make({message: `The content was purged from share ${lane.share}.`}));
+        }),
+        token => {
+          if (token._tag === 'taken')
+            return Effect.succeed({
+              release: Effect.suspend(() => (call.committedWithoutRecord ? Effect.void : token.release)),
+            });
+          call.rateLimited = {retryAfterMs: token.retryAfterMs};
+          return Effect.fail(
+            ShareWriteRefused.make({message: `Share ${lane.share} reached its durable write rate limit.`}),
+          );
+        },
+      ),
     impliedExpectedHash: (expected, existing) =>
       expected ?? (existing === undefined ? undefined : memoryRecordCallerContentHash(existing)),
     // An unchanged write settles before the share lock is released, so no other write can come between. A write that
     // waited for the lock while a rebase set the store sync marker is refused before it reads the store.
     lock: criticalSection =>
       lane.lock(
-        Effect.suspend(() =>
-          lane.storeSync === undefined
-            ? Effect.void
-            : Effect.andThen(
-                Effect.sync(() => {
-                  call.refreshing = true;
-                }),
-                Effect.fail(ShareWriteRefused.make({message: `Share ${lane.share} refreshes its store from Git.`})),
-              ),
-        ).pipe(
+        Effect.suspend(() => {
+          if (lane.purge !== undefined) {
+            call.purging = true;
+            return Effect.fail(ShareWriteRefused.make({message: `A purge holds share ${lane.share}.`}));
+          }
+          if (lane.storeSync === undefined) return Effect.void;
+          call.refreshing = true;
+          return Effect.fail(ShareWriteRefused.make({message: `Share ${lane.share} refreshes its store from Git.`}));
+        }).pipe(
           Effect.andThen(criticalSection),
           Effect.tapError(error =>
             Effect.sync(() => {
@@ -534,6 +561,28 @@ export const makeTeamMemoryWriter = Effect.fnUntraced(function* (options: TeamMe
       'share-refreshing',
       `Share ${lane.share} is bringing the server store in line with changes that reached Git. Nothing was written. It is safe to send the same write again after retryAfterMs.`,
       {retryAfterMs: SHARE_REFRESHING_RETRY_AFTER_MILLISECONDS, retrySafe: true, share: lane.share, state: 'failed'},
+    );
+
+  /** The write was refused, not applied: a purge rewrites the share history. */
+  const sharePurging = (lane: Lane) =>
+    Effect.as(
+      options.metrics.writeRefusal(lane.share, 'share-purging'),
+      teamMemoryWriteFailure(
+        'share-purging',
+        `An operator purges a memory from share ${lane.share}, so the share accepts no durable writes now. Nothing was written. Reads still work. It is safe to send the same write again after retryAfterMs.`,
+        {retryAfterMs: SHARE_PURGING_RETRY_AFTER_MILLISECONDS, retrySafe: true, share: lane.share, state: 'failed'},
+      ),
+    );
+
+  /** The write was refused, not applied: an operator purged this content from the share. */
+  const contentPurged = (lane: Lane) =>
+    Effect.as(
+      options.metrics.writeRefusal(lane.share, 'content-purged'),
+      teamMemoryWriteFailure(
+        'content-purged',
+        `An operator purged this content from share ${lane.share}. Nothing was written. Do not write it again.`,
+        {retrySafe: false, share: lane.share, state: 'failed'},
+      ),
     );
 
   /** The write was refused, not applied: the share has no write token left. */
@@ -610,6 +659,8 @@ export const makeTeamMemoryWriter = Effect.fnUntraced(function* (options: TeamMe
     Effect.gen(function* () {
       const structured = structuredOf(result);
       const memoryUri = typeof structured.memoryUri === 'string' ? structured.memoryUri : undefined;
+      if (call.purging === true) return yield* sharePurging(lane);
+      if (call.contentPurged === true) return yield* contentPurged(lane);
       if (call.refreshing) return shareRefreshing(lane);
       if (call.unresolvedRemote !== undefined) return remoteFileUnresolved(lane, call.unresolvedRemote);
       if (call.rateLimited !== undefined) {
@@ -679,6 +730,7 @@ export const makeTeamMemoryWriter = Effect.fnUntraced(function* (options: TeamMe
           `Share ${share} is starting on the server: it is cloned or prepared now. Nothing was written. It is safe to send the same write again after retryAfterMs.`,
           {retryAfterMs: SHARE_STARTING_RETRY_AFTER_MILLISECONDS, retrySafe: true, share, state: 'failed'},
         );
+      if (lane.purge !== undefined) return yield* sharePurging(lane);
       const health = healthOf(lane, yield* Clock.currentTimeMillis);
       if (health.state === 'stuck') return shareStuck(lane, health);
       if (lane.storeSync !== undefined) return shareRefreshing(lane);
@@ -884,6 +936,8 @@ export const makeTeamMemoryWriter = Effect.fnUntraced(function* (options: TeamMe
         return `The server store does not follow Git. Check the writer log for the files that fail, fix them, then run: threadnote serve admin retry-share ${lane.share}`;
       case 'unresolved-remote-files':
         return `Fix or remove the listed files in Git, which the server cannot load, then run: threadnote serve admin retry-share ${lane.share}`;
+      case 'purge-rewrite-pending':
+        return `The remote rejected the forced push of a purge, so its Git history still holds a purged memory. Allow the server to force-push the share branch, then run the purge again with its purge ID: threadnote serve admin purge <purge-id> --reason <text>`;
       default:
         return undefined;
     }
@@ -917,6 +971,7 @@ export const makeTeamMemoryWriter = Effect.fnUntraced(function* (options: TeamMe
               unresolvedRemoteFilesTotal: lane.unresolvedRemote.size,
             }),
         ...(hint === undefined ? {} : {operatorHint: hint}),
+        ...purges.shareStatus(lane.share),
       };
     });
   });
@@ -1027,6 +1082,8 @@ export const makeTeamMemoryWriter = Effect.fnUntraced(function* (options: TeamMe
       if (lane === undefined) return 'not-served' as const;
       const content = versions.at(-1);
       if (!OWNED_MEMORY_PATH.test(relativePath)) return 'in-git' as const;
+      // A purge removed this version: nothing restores it.
+      if (content !== undefined && purges.isPurged(share, relativePath, content)) return 'in-git' as const;
       const call: WriteCall = {
         committedWithoutRecord: false,
         diverged: false,
@@ -1039,7 +1096,8 @@ export const makeTeamMemoryWriter = Effect.fnUntraced(function* (options: TeamMe
       const outcome = yield* lane
         .lock(
           Effect.gen(function* () {
-            if (lane.storeSync !== undefined || lane.permanentFailure !== undefined) return 'retry' as const;
+            if (lane.storeSync !== undefined || lane.permanentFailure !== undefined || lane.purge !== undefined)
+              return 'retry' as const;
             const head = yield* reconciler.showAt(lane, 'HEAD', relativePath);
             if (sameContent(head, content)) return 'in-git' as const;
             // Readers that follow the change feed hold `content`, the restored version of the lost volume, but the
@@ -1170,7 +1228,8 @@ export const makeTeamMemoryWriter = Effect.fnUntraced(function* (options: TeamMe
       const lane = lanes.get(share);
       if (lane === undefined) return;
       const branch = lane.branch;
-      if (branch === undefined || lane.permanentFailure !== undefined) return;
+      // A purge pauses the refreshes, and requests one when it releases the share.
+      if (branch === undefined || lane.permanentFailure !== undefined || lane.purge !== undefined) return;
       const integrated = yield* reconciler
         .integrateRemote(lane, branch, {skipWhenContained: true})
         .pipe(Effect.orElseSucceed(() => 'transient' as const));
@@ -1184,7 +1243,16 @@ export const makeTeamMemoryWriter = Effect.fnUntraced(function* (options: TeamMe
       }
       yield* reconciler.storeFollowsGit(lane);
       if (lane.pending.length > 0 || lane.storeSync !== undefined) yield* wakeLane(lane);
-    });
+      // A purged version that came back less than an hour after the last purge of its path may be due now.
+      yield* Queue.offer(purges.signal, undefined);
+    }).pipe(
+      Effect.ensuring(
+        Effect.suspend(() => {
+          const lane = lanes.get(share);
+          return lane === undefined ? Effect.void : Queue.offer(lane.idle, undefined);
+        }),
+      ),
+    );
 
   const refreshes = yield* makeShareRefreshQueue(
     refreshShare,
@@ -1206,6 +1274,10 @@ export const makeTeamMemoryWriter = Effect.fnUntraced(function* (options: TeamMe
     Effect.gen(function* () {
       if (lanes.has(share.id)) return;
       const lane = yield* makeLane(share, options.runtime.user, locks.forShare(share.id), backoff.initialMilliseconds);
+      // A purge that stopped before its Git step was done holds the share before the first write reaches it.
+      const purge = purges.openGit(share.id);
+      if (purge !== undefined)
+        lane.purge = {id: purge.id, phase: purge.done.includes('drained') ? 'holding' : 'draining'};
       yield* reconciler.prepareLane(lane, true).pipe(
         Effect.provideContext(services),
         Effect.catchCause(cause =>
@@ -1238,6 +1310,18 @@ export const makeTeamMemoryWriter = Effect.fnUntraced(function* (options: TeamMe
       Effect.asVoid(journalBatch(EffectArray.map(uris, uri => ({committed: false, kind: 'handoff' as const, uri})))),
     /** Makes handoff URIs pending before a store change, so a failure before their journal batch loses no change. */
     markHandoffsPending: handoffJournal.markPending,
+    /** The parts of the writer that only the purge uses; see `purge.ts`. */
+    purgeAccess: {
+      conflicts,
+      git,
+      indexBatch,
+      indexUpdate,
+      lane: (share: string) => lanes.get(share),
+      lanes: () => [...lanes.values()],
+      reconciler,
+      refresh: (share: string) => refreshes.request(share, {urgent: true}),
+    },
+    purges,
     readConsistency,
     /** Counts a policy refusal by share. The share is a configured share id, or `_none` when the call has no share. */
     recordWriteRefusal,

@@ -167,6 +167,8 @@ export interface TeamMemorySnapshotShare {
   readonly lock?: ShareWriteLock;
   /** The unpushed files among the given paths, read in the share lock; see `TeamMemoryWriter.unpushedBases`. */
   readonly unpushed?: (paths: readonly string[]) => Effect.Effect<ReadonlyMap<string, TeamMemoryUnpushedBase>, unknown>;
+  /** True for a version that a purge removed: neither the archive nor the base of an unpushed file holds it. */
+  readonly purged?: (relativePath: string, content: string) => boolean;
 }
 
 /**
@@ -267,7 +269,8 @@ export const collectTeamMemorySnapshotParts = Effect.fnUntraced(function* (
         const relativePath = `${OWNED_MEMORY_DIRECTORY}/${EffectArray.join(EffectString.split(path.sep)(relative), '/')}`;
         if (!OWNED_MEMORY_PATH.test(relativePath)) continue;
         const content = yield* readWorktreeMemoryFile(share.worktree, relativePath);
-        if (typeof content === 'string') read.push({content, path: relativePath});
+        if (typeof content === 'string' && share.purged?.(relativePath, content) !== true)
+          read.push({content, path: relativePath});
       }
       // When Git cannot tell what is pushed, every file counts as unpushed without a base: recovery then checks each
       // one against Git and keeps a version that Git changed as a share conflict.
@@ -293,7 +296,7 @@ export const collectTeamMemorySnapshotParts = Effect.fnUntraced(function* (
           : {
               ...entry,
               unpushed: true,
-              ...(known.base === undefined ? {} : {base: known.base}),
+              ...(known.base === undefined || share.purged?.(file.path, known.base) === true ? {} : {base: known.base}),
               ...(known.sequence === undefined ? {} : {sequence: known.sequence}),
             };
       });
@@ -433,37 +436,77 @@ export const makeTeamMemorySnapshots = Effect.fnUntraced(function* (options: Tea
   /** Runs an effect in the publish lock: no snapshot publishes while it runs. */
   const exclusive = <A, E, R>(effect: Effect.Effect<A, E, R>) => Semaphore.withPermits(lock, 1)(effect);
 
+  /** Publishes one snapshot, in the publish lock; returns its manifest, the uploaded part count and every part. */
+  const publishNow = Effect.gen(function* () {
+    const sequence = yield* options.flush;
+    const parts = yield* options.collect;
+    const stored = new Set(EffectArray.map(yield* options.objectStore.list(SNAPSHOT_PART_PREFIX), partHash));
+    let uploaded = 0;
+    const manifestParts: (typeof ManifestPart.Type)[] = [];
+    for (const part of parts) {
+      const hash = sha256HexSync(part.bytes);
+      if (!stored.has(hash)) {
+        yield* options.objectStore.put(snapshotPartKey(hash), part.bytes);
+        stored.add(hash);
+        uploaded += 1;
+      }
+      manifestParts.push({hash, name: part.name, size: part.bytes.length});
+    }
+    const manifest: TeamMemorySnapshotManifest = {
+      createdAt: yield* Clock.currentTimeMillis,
+      format: SNAPSHOT_FORMAT,
+      parts: manifestParts,
+      sequence,
+      ...(options.epoch === undefined ? {} : {epoch: options.epoch}),
+    };
+    yield* options.objectStore.put(snapshotKey(sequence), new TextEncoder().encode(JSON.stringify(manifest)));
+    covered = Math.max(covered, sequence);
+    passes = EffectArray.filter(passes, upload => upload.through > covered);
+    return {manifest, stored, uploaded};
+  });
+
   /** Publishes one snapshot now; returns its manifest and the number of parts that uploaded. */
   const publish = exclusive(
     Effect.gen(function* () {
-      const sequence = yield* options.flush;
-      const parts = yield* options.collect;
-      const stored = new Set(EffectArray.map(yield* options.objectStore.list(SNAPSHOT_PART_PREFIX), partHash));
-      let uploaded = 0;
-      const manifestParts: (typeof ManifestPart.Type)[] = [];
-      for (const part of parts) {
-        const hash = sha256HexSync(part.bytes);
-        if (!stored.has(hash)) {
-          yield* options.objectStore.put(snapshotPartKey(hash), part.bytes);
-          stored.add(hash);
-          uploaded += 1;
-        }
-        manifestParts.push({hash, name: part.name, size: part.bytes.length});
-      }
-      const manifest: TeamMemorySnapshotManifest = {
-        createdAt: yield* Clock.currentTimeMillis,
-        format: SNAPSHOT_FORMAT,
-        parts: manifestParts,
-        sequence,
-        ...(options.epoch === undefined ? {} : {epoch: options.epoch}),
-      };
-      yield* options.objectStore.put(snapshotKey(sequence), new TextEncoder().encode(JSON.stringify(manifest)));
-      covered = Math.max(covered, sequence);
-      passes = EffectArray.filter(passes, upload => upload.through > covered);
+      const {manifest, stored, uploaded} = yield* publishNow;
       yield* retain(stored);
       return {manifest, uploaded};
     }),
   );
+
+  /**
+   * The object store step of a purge, in the publish lock. It runs `compact`, so no index copy holds the purged text,
+   * and publishes snapshot S. S holds the state at or after the purge, because it uploads the pending feed records
+   * first and fails below `through`, the sequence of the purge. Then it deletes every older manifest, every feed
+   * record at or below S, and every part that S does not name. It never deletes a feed record above S or a newer
+   * manifest with its parts, so the feed has no gap. A failure before the manifest of S is in the store deletes
+   * nothing, and a run after any failure completes the cleanup. Returns the sequence of S.
+   */
+  const publishAndForget = <E, R>(through: number, compact: Effect.Effect<void, E, R>) =>
+    exclusive(
+      Effect.gen(function* () {
+        yield* compact;
+        const {manifest} = yield* publishNow;
+        if (manifest.sequence < through) return yield* Effect.fail('snapshot-before-purge' as const);
+        const current = snapshotKey(manifest.sequence);
+        const named = new Set(EffectArray.map(manifest.parts, part => part.hash));
+        const keys = yield* listSnapshotKeys(options.objectStore);
+        for (const key of keys) {
+          if (key <= current) continue;
+          const newer = yield* readSnapshotManifest(options.objectStore, key);
+          if (newer === undefined) return yield* Effect.fail('snapshot-unreadable' as const);
+          for (const part of newer.parts) named.add(part.hash);
+        }
+        for (const key of keys) if (key < current) yield* options.objectStore.delete(key);
+        for (const key of yield* options.objectStore.list(CHANGE_FEED_PREFIX)) {
+          const sequence = changeFeedKeySequence(key);
+          if (sequence !== undefined && sequence <= manifest.sequence) yield* options.objectStore.delete(key);
+        }
+        for (const key of yield* options.objectStore.list(SNAPSHOT_PART_PREFIX))
+          if (!named.has(partHash(key))) yield* options.objectStore.delete(key);
+        return manifest.sequence;
+      }),
+    );
 
   const run = Effect.gen(function* () {
     let lastAt = yield* Clock.currentTimeMillis;
@@ -494,5 +537,5 @@ export const makeTeamMemorySnapshots = Effect.fnUntraced(function* (options: Tea
   });
   yield* Effect.forkScoped(run);
 
-  return {exclusive, publish};
+  return {exclusive, publish, publishAndForget};
 });

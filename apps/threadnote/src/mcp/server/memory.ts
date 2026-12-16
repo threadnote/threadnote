@@ -1053,7 +1053,10 @@ export function writeCursorCloudSharedMemory(
             );
           else yield* assertSharedWorktreeFileReady(resolved.config.worktree, relativePath, existingTarget?.content);
           if (server?.admitWrite !== undefined)
-            releaseAdmission = (yield* server.admitWrite({memoryUri: targetUri})).release;
+            releaseAdmission = (yield* server.admitWrite({
+              contentHash: documentCallerContentHash(targetUri, scrub.cleaned),
+              memoryUri: targetUri,
+            })).release;
           yield* ensureSharedDirectoryChain(config, 'threadnote-native', targetUri, false, {quiet: true});
           if (!resumed) {
             const store = yield* ResourceStore;

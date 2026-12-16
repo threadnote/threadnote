@@ -77,7 +77,7 @@ const memoryConflicts = Metric.counter('threadnote_memory_conflict_total', {
   incremental: true,
 });
 const writeRefusals = Metric.counter('threadnote_write_refusals_total', {
-  description: 'Writes refused because the share or the token does not allow them, by share.',
+  description: 'Writes refused by a share or token policy, a running purge, or purged content, by share.',
   incremental: true,
 });
 const writesRateLimited = Metric.counter('threadnote_write_rate_limited_total', {
@@ -91,7 +91,17 @@ const writesRateLimited = Metric.counter('threadnote_write_rate_limited_total', 
  */
 export const TEAM_MEMORY_REFUSAL_SHARE_NONE = '_none';
 
-export type TeamMemoryWriteRefusal = 'share-read-only' | 'token-read-only';
+export type TeamMemoryWriteRefusal = 'content-purged' | 'share-purging' | 'share-read-only' | 'token-read-only';
+/** How a purge ended; see `purge.ts`. */
+export type TeamMemoryPurgeOutcome = 'failed' | 'partial' | 'success';
+const purges = Metric.counter('threadnote_purges_total', {
+  description: 'Finished purges by outcome: success, partial (Git history still holds the memory), or failed.',
+  incremental: true,
+});
+const purgeTombstoneHits = Metric.counter('threadnote_purge_tombstone_hits_total', {
+  description: 'Purged memory versions that Git brought back to a share. The writer does not serve them.',
+  incremental: true,
+});
 const sharePushes = Metric.counter('threadnote_share_push_total', {
   description: 'Share push attempts by share and result class.',
   incremental: true,
@@ -154,6 +164,10 @@ export interface TeamMemoryMetrics {
   readonly writeRefusal: (share: string, reason: TeamMemoryWriteRefusal) => Effect.Effect<void>;
   /** Counts a durable write that the write rate limit of its share refused. */
   readonly writeRateLimited: (share: string) => Effect.Effect<void>;
+  /** Counts a finished purge by outcome. */
+  readonly purge: (result: TeamMemoryPurgeOutcome) => Effect.Effect<void>;
+  /** Counts a purged version that came back to a share through Git. */
+  readonly purgeTombstoneHit: (share: string) => Effect.Effect<void>;
   readonly sharePush: (share: string, result: TeamMemoryPushResult) => Effect.Effect<void>;
   readonly shareTokenFailure: (share: string) => Effect.Effect<void>;
   readonly shareRebaseConflict: (share: string) => Effect.Effect<void>;
@@ -191,6 +205,8 @@ export function makeTeamMemoryMetrics(): TeamMemoryMetrics {
     writeRefusal: (share, reason) =>
       inRegistry(Metric.update(Metric.withAttributes(writeRefusals, {reason, share}), 1)),
     writeRateLimited: share => inRegistry(Metric.update(Metric.withAttributes(writesRateLimited, {share}), 1)),
+    purge: result => inRegistry(Metric.update(Metric.withAttributes(purges, {result}), 1)),
+    purgeTombstoneHit: share => inRegistry(Metric.update(Metric.withAttributes(purgeTombstoneHits, {share}), 1)),
     sharePush: (share, result) =>
       inRegistry(Metric.update(Metric.withAttributes(sharePushes, {push_result: result, share}), 1)),
     shareTokenFailure: share => inRegistry(Metric.update(Metric.withAttributes(shareTokenFailures, {share}), 1)),
@@ -218,6 +234,7 @@ export function makeTeamMemoryMetrics(): TeamMemoryMetrics {
           yield* Metric.update(Metric.withAttributes(shareTokenFailures, attributes), 0);
           yield* Metric.update(Metric.withAttributes(shareRebaseConflicts, attributes), 0);
           yield* Metric.update(Metric.withAttributes(writesRateLimited, attributes), 0);
+          yield* Metric.update(Metric.withAttributes(purgeTombstoneHits, attributes), 0);
         }
         return yield* PrometheusMetrics.format();
       }).pipe(inRegistry),

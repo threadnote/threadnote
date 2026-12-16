@@ -1,12 +1,20 @@
 import {Array as EffectArray, Effect, FileSystem, Option, Path, Predicate, Queue, Schema, Semaphore} from 'effect';
 import {ResourceStore} from '@threadnote/store/resource-store';
 import {cursorCloudMemoryRoot} from '../cursor/cloud.js';
+import {readSharePurgeTombstones} from '../share/purge_tombstone.js';
 import {foldChangeFeedAfter, makeTeamMemoryChangeFeed, type TeamMemoryChangeFeedRecord} from './change_feed.js';
 import {runTeamMemoryHandoffCleanup, scheduleTeamMemoryHandoffCleanup} from './handoff_cleanup.js';
 import {catchLogged, writeJsonFileDurably} from './lane.js';
 import {requireShareJournal} from './reconcile.js';
 import type {TeamMemoryMetrics} from './metrics.js';
 import type {TeamMemoryObjectStore} from './object_store.js';
+import {
+  loadTeamMemoryPurges,
+  makeTeamMemoryPurges,
+  type TeamMemoryPurgeCandidate,
+  type TeamMemoryPurgeTuning,
+} from './purge.js';
+import type {TeamMemoryPurgeRegistry} from './purge_registry.js';
 import {
   collectTeamMemorySnapshotParts,
   decodeSnapshotArchive,
@@ -22,7 +30,11 @@ import {
   type TeamMemoryFeedUpload,
   type TeamMemorySnapshotArchiveEntry,
 } from './snapshots.js';
-import {makeTeamMemoryWriteJournal, TEAM_MEMORY_WRITE_JOURNAL_PATH} from './write_journal.js';
+import {
+  makeTeamMemoryWriteJournal,
+  TEAM_MEMORY_WRITE_JOURNAL_PATH,
+  type TeamMemoryWriteJournal,
+} from './write_journal.js';
 import {makeTeamMemoryWriter, type TeamMemoryWriter, type TeamMemoryWriterOptions} from './write_pipeline.js';
 
 /**
@@ -90,10 +102,16 @@ interface Replay {
  * missing. A missing or damaged feed record fails the start: the writer never serves a partial restore. Only a
  * handoff under the handoff root and a durable memory whose URI is its share root and owned path are restored; any
  * other entry is refused and counted.
+ *
+ * A version that a purge removed is never restored, also when the purge did not finish: the replay leaves it out, and
+ * the recovery file and the dropped file lose it. `importPurges` puts the purge records of the object store in the new
+ * journal; it runs while the recovery file still makes a crash repeat it.
  */
 const restoreTeamMemoryVolume = Effect.fnUntraced(function* (
   runtime: TeamMemoryWriterOptions['runtime'],
   objectStore: TeamMemoryObjectStore,
+  purges: TeamMemoryPurgeRegistry,
+  importPurges: (journal: TeamMemoryWriteJournal) => Effect.Effect<void, unknown>,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -124,6 +142,22 @@ const restoreTeamMemoryVolume = Effect.fnUntraced(function* (
       ),
     );
 
+  /** The purged memories that the snapshot and the feed named; a resumed purge journals their delete. */
+  const purged = new Map<string, TeamMemoryPurgeCandidate>();
+  /** A restore entry without its purged versions, or `undefined` when its latest version is purged. */
+  const withoutPurged = (entry: RestoredDurableEntry): RestoredDurableEntry | undefined => {
+    const isPurged = (version: string | null) => version !== null && purges.isPurged(entry.share, entry.path, version);
+    if (!EffectArray.some(entry.versions, isPurged)) return entry;
+    purged.set(entry.uri, {path: entry.path, share: entry.share, uri: entry.uri});
+    if (isPurged(entry.versions.at(-1) ?? null)) return undefined;
+    return {...entry, versions: EffectArray.map(entry.versions, version => (isPurged(version) ? null : version))};
+  };
+  const allWithoutPurged = (entries: readonly RestoredDurableEntry[]) =>
+    EffectArray.flatMap(entries, entry => {
+      const kept = withoutPurged(entry);
+      return kept === undefined ? [] : [kept];
+    });
+
   const isHandoff = (uri: string) => isTeamMemoryHandoffUri(runtime.user, uri);
   const isDurable = (share: string, relativePath: string, uri: string) =>
     isTeamMemoryDurableUri(runtime.user, share, relativePath, uri);
@@ -152,10 +186,21 @@ const restoreTeamMemoryVolume = Effect.fnUntraced(function* (
     replay.durables.set(change.uri, entry);
   };
 
+  const setHandoff = (replay: Replay, uri: string, body: string | undefined, sequence: number) => {
+    const isPurged = body !== undefined && purges.isPurgedHandoff(uri, body, sequence);
+    if (isPurged) purged.set(uri, {uri});
+    replay.handoffs.set(uri, isPurged ? undefined : body);
+  };
+
   /** Applies one archive entry of a snapshot part. */
-  const applyArchiveEntry = (replay: Replay, partName: string, entry: TeamMemorySnapshotArchiveEntry) => {
+  const applyArchiveEntry = (
+    replay: Replay,
+    partName: string,
+    entry: TeamMemorySnapshotArchiveEntry,
+    sequence: number,
+  ) => {
     if (partName === 'handoffs') {
-      if (isHandoff(entry.uri)) replay.handoffs.set(entry.uri, entry.content);
+      if (isHandoff(entry.uri)) setHandoff(replay, entry.uri, entry.content, sequence);
       else replay.rejected += 1;
       return;
     }
@@ -176,7 +221,7 @@ const restoreTeamMemoryVolume = Effect.fnUntraced(function* (
     for (const change of record.changes) {
       const body = change.op === 'delete' ? undefined : change.body;
       if (record.kind === 'handoff') {
-        if (isHandoff(change.uri)) replay.handoffs.set(change.uri, body);
+        if (isHandoff(change.uri)) setHandoff(replay, change.uri, body, record.sequence);
         else replay.rejected += 1;
       } else if (change.share === undefined || change.path === undefined) replay.rejected += 1;
       else if (!isDurable(change.share, change.path, change.uri)) replay.rejected += 1;
@@ -203,7 +248,7 @@ const restoreTeamMemoryVolume = Effect.fnUntraced(function* (
       for (const part of yield* readSnapshotParts(objectStore, manifest, isSnapshotArchivePart)) {
         const entries = decodeSnapshotArchive(part.bytes);
         if (entries === undefined) return yield* Effect.fail(`part ${part.name} does not decode`);
-        for (const entry of entries) applyArchiveEntry(replay, part.name, entry);
+        for (const entry of entries) applyArchiveEntry(replay, part.name, entry, manifest.sequence);
       }
       return {manifest, replay};
     });
@@ -268,19 +313,21 @@ const restoreTeamMemoryVolume = Effect.fnUntraced(function* (
           ? Effect.ignore(store.remove(location, uri))
           : Effect.asVoid(store.write(location, uri, content, {mode: 'upsert'}));
       state = {
-        durables: EffectArray.flatMap([...replay.durables], ([uri, entry]) =>
-          !entry.restore || entry.versions.length === 0 || entry.versions.at(-1) === null
+        durables: EffectArray.flatMap([...replay.durables], ([uri, replayed]) => {
+          const entry = withoutPurged({
+            path: replayed.path,
+            share: replayed.share,
+            uri,
+            versions: replayed.versions,
+            ...(replayed.sequence === undefined ? {} : {sequence: replayed.sequence}),
+          });
+          return entry === undefined ||
+            !replayed.restore ||
+            entry.versions.length === 0 ||
+            entry.versions.at(-1) === null
             ? []
-            : [
-                {
-                  path: entry.path,
-                  share: entry.share,
-                  uri,
-                  versions: entry.versions,
-                  ...(entry.sequence === undefined ? {} : {sequence: entry.sequence}),
-                },
-              ],
-        ),
+            : [entry];
+        }),
         floor: last,
         ...(previousEpoch === undefined ? {} : {previousEpoch}),
       };
@@ -291,9 +338,18 @@ const restoreTeamMemoryVolume = Effect.fnUntraced(function* (
     }
   }
   if (state !== undefined) {
+    const kept = allWithoutPurged(state.durables);
+    if (
+      kept.length !== state.durables.length ||
+      EffectArray.some(kept, (entry, index) => entry !== state?.durables[index])
+    ) {
+      state = {...state, durables: kept};
+      yield* writeJsonFileDurably(fs, path.dirname(recoveryFile), recoveryFile, state);
+    }
     // The journal continues after the restored sequence in a new epoch; a resumed recovery keeps both.
     const journal = yield* makeTeamMemoryWriteJournal(home);
     yield* journal.raiseFloor(state.floor, state.previousEpoch);
+    yield* importPurges(journal);
     if (state.durables.length === 0) yield* fs.remove(recoveryFile, {force: true});
   }
   const restored = state;
@@ -302,6 +358,24 @@ const restoreTeamMemoryVolume = Effect.fnUntraced(function* (
   const readDropped = Effect.map(fs.readFileString(droppedFile).pipe(Effect.option), text =>
     Option.getOrElse(Option.flatMap(text, decodeDroppedFile), () => [] as readonly RestoredDurableEntry[]),
   );
+  /** Removes the purged versions from the memories that wait for a restore, and from the dropped file. */
+  const forgetPurged = Effect.gen(function* () {
+    const waiting = allWithoutPurged(durables);
+    if (
+      restored !== undefined &&
+      (waiting.length !== durables.length || JSON.stringify(waiting) !== JSON.stringify(durables))
+    ) {
+      durables = waiting;
+      yield* persist(restored);
+    }
+    const dropped = yield* readDropped;
+    const left = allWithoutPurged(dropped);
+    if (JSON.stringify(left) === JSON.stringify(dropped)) return;
+    yield* left.length === 0
+      ? fs.remove(droppedFile, {force: true})
+      : writeJsonFileDurably(fs, path.dirname(droppedFile), droppedFile, left);
+  });
+  yield* forgetPurged;
   /** The writes of the lost volume that recovery gave up; their status is `lost`. */
   const droppedSequences = new Set(
     EffectArray.flatMap(yield* readDropped, entry => (entry.sequence === undefined ? [] : [entry.sequence])),
@@ -388,6 +462,9 @@ const restoreTeamMemoryVolume = Effect.fnUntraced(function* (
 
   return {
     dropUnconfigured,
+    forgetPurged,
+    /** The purged memories that the replay left out. */
+    purged: (): readonly TeamMemoryPurgeCandidate[] => [...purged.values()],
     /** True when recovery gave up this write of the lost volume because its share left the config. */
     droppedSequence: (sequence: number) => droppedSequences.has(sequence),
     /** The number of restored durable memories that wait for their share. */
@@ -410,11 +487,11 @@ export interface TeamMemoryWriterRoleTuning {
   readonly snapshotKeep: number;
 }
 
-export interface TeamMemoryWriterRoleOptions extends Omit<TeamMemoryWriterOptions, 'metrics' | 'shares'> {
+export interface TeamMemoryWriterRoleOptions extends Omit<TeamMemoryWriterOptions, 'metrics' | 'purges' | 'shares'> {
   readonly metrics: TeamMemoryMetrics;
   readonly objectStore: TeamMemoryObjectStore;
   readonly shares?: TeamMemoryWriterOptions['shares'];
-  readonly tuning?: Partial<TeamMemoryWriterRoleTuning>;
+  readonly tuning?: Partial<TeamMemoryWriterRoleTuning & TeamMemoryPurgeTuning>;
 }
 
 /**
@@ -424,12 +501,26 @@ export interface TeamMemoryWriterRoleOptions extends Omit<TeamMemoryWriterOption
  * are restored, no scheduled snapshot publishes, so the restored snapshot and feed records stay.
  */
 export const startTeamMemoryWriterRole = Effect.fnUntraced(function* (options: TeamMemoryWriterRoleOptions) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
   const store = yield* ResourceStore;
   const runtime = options.runtime;
   const tuning = options.tuning ?? {};
-  const recovery = yield* restoreTeamMemoryVolume(runtime, options.objectStore);
+  // The purges come first: volume recovery and the writer leave out what they removed.
+  const loadedPurges = yield* loadTeamMemoryPurges(
+    runtime.agentContextHome,
+    options.objectStore,
+    TEAM_MEMORY_RECOVERY_PATH,
+  );
+  const recovery = yield* restoreTeamMemoryVolume(
+    runtime,
+    options.objectStore,
+    loadedPurges.registry,
+    loadedPurges.importInto,
+  );
   const writer = yield* makeTeamMemoryWriter({
     ...options,
+    purges: loadedPurges.registry,
     restoredDropped: recovery.droppedSequence,
     restoredPending: recovery.pendingSequence,
     restoredPendingPath: recovery.pendingPath,
@@ -454,9 +545,19 @@ export const startTeamMemoryWriterRole = Effect.fnUntraced(function* (options: T
         const share = record.share;
         const worktree = share === undefined ? undefined : writer.shareWorktree(share);
         const lock = share === undefined ? undefined : writer.lockFor(share);
-        if (worktree !== undefined && lock !== undefined && record.path !== undefined)
-          return yield* lock(readWorktreeMemoryFile(worktree, record.path));
-        return Option.getOrUndefined(yield* store.read(location, record.uri).pipe(Effect.option));
+        const relativePath = record.path;
+        const stored = Effect.map(store.read(location, record.uri).pipe(Effect.option), Option.getOrUndefined);
+        if (share === undefined || relativePath === undefined) return yield* stored;
+        // A purged version never enters the feed: the record carries the good copy of the store, or a delete.
+        const isPurged = (body: string | null | undefined) =>
+          typeof body === 'string' && writer.purges.isPurged(share, relativePath, body);
+        const body =
+          worktree !== undefined && lock !== undefined
+            ? yield* lock(readWorktreeMemoryFile(worktree, relativePath))
+            : yield* stored;
+        if (!isPurged(body)) return body;
+        const copy = yield* stored;
+        return isPurged(copy) ? undefined : copy;
       }).pipe(Effect.provideContext(services)),
     ...(tuning.feedUploadDelayMilliseconds === undefined
       ? {}
@@ -477,6 +578,8 @@ export const startTeamMemoryWriterRole = Effect.fnUntraced(function* (options: T
             : [
                 {
                   id: status.share,
+                  purged: (relativePath: string, content: string) =>
+                    writer.purges.isPurged(status.share, relativePath, content),
                   root: cursorCloudMemoryRoot(runtime.user, status.share),
                   unpushed: (paths: readonly string[]) => writer.unpushedBases(status.share, paths),
                   worktree,
@@ -536,6 +639,22 @@ export const startTeamMemoryWriterRole = Effect.fnUntraced(function* (options: T
       ),
     );
 
+  /** The configured shares of the last onboarding pass; without config onboarding, the shares of the options. */
+  let configuredShares: ReadonlySet<string> | undefined =
+    options.shares === undefined ? undefined : new Set(EffectArray.map(options.shares, share => share.id));
+  yield* loadedPurges.importInto(writer.journal);
+  const purges = yield* makeTeamMemoryPurges({
+    configured: () => configuredShares,
+    metrics: options.metrics,
+    objectStore: options.objectStore,
+    recovery,
+    runtime,
+    snapshots,
+    tuning,
+    writer,
+  });
+  yield* purges.resume;
+
   /**
    * Serves a share. When readers at the feed head may lack its memories (see `feedMayLackShare`), the store sync
    * marker first makes the writer journal its tracked memory files as one `remote` batch before it serves the share
@@ -572,9 +691,13 @@ export const startTeamMemoryWriterRole = Effect.fnUntraced(function* (options: T
         yield* Effect.forkIn(
           recovery
             .restoreShare(writer, share.id)
-            .pipe(catchLogged(`Team memory volume recovery of share ${share.id} failed.`, undefined)),
+            .pipe(
+              catchLogged(`Team memory volume recovery of share ${share.id} failed.`, undefined),
+              Effect.andThen(purges.wake),
+            ),
           scope,
         );
+      yield* purges.wake;
     });
   for (const share of options.shares ?? []) yield* addShare(share);
   // Handoff changes that the last run left out of the journal.
@@ -630,9 +753,27 @@ export const startTeamMemoryWriterRole = Effect.fnUntraced(function* (options: T
       hasShare: writer.hasShare,
       // Each config pass also gives up the restored memories of shares that left the config.
       retainRefreshes: (configured: ReadonlySet<string>) =>
-        Effect.andThen(writer.retainRefreshes(configured), recovery.dropUnconfigured(configured)),
+        Effect.gen(function* () {
+          configuredShares = configured;
+          yield* writer.retainRefreshes(configured);
+          yield* recovery.dropUnconfigured(configured);
+          yield* purges.wake;
+        }),
+      // The first ingest of a share clone leaves out what a purge removed and Git still holds or holds again.
+      refuseIngest: (share: string) => {
+        let read = false;
+        return (worktree: string, relativePath: string) =>
+          Effect.gen(function* () {
+            if (!read) writer.purges.setTombstones(share, yield* readSharePurgeTombstones(worktree));
+            read = true;
+            if (!writer.purges.guards(share)) return false;
+            const content = yield* fs.readFile(path.join(worktree, relativePath));
+            return writer.purges.isPurged(share, relativePath, content);
+          }).pipe(Effect.provideContext(services), Effect.orDie);
+      },
     },
     publishStartSnapshot,
+    purges,
     recovery,
     snapshots,
     writer,

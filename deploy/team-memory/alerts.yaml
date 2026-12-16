@@ -75,3 +75,13 @@ groups:
         annotations:
           summary: 'Team memory reader {{ $labels.instance }} cannot follow the change feed.'
           description: 'The reader serves an older sequence. Read its log: a feed gap that no snapshot covers, a record of an unknown format (roll out readers before the writer), or object store access.'
+
+      - alert: ThreadnoteTeamMemoryPurgedMemoryReturned
+        expr: sum by (share) (increase(threadnote_purge_tombstone_hits_total[1h])) > 0
+        for: 0m
+        labels:
+          severity: ticket
+          team: threadnote-maintainers
+        annotations:
+          summary: 'A purged memory came back to the share {{ $labels.share }} through Git.'
+          description: 'The writer does not serve it, and purges it again at most once an hour. Find the client that pushes it, and upgrade its Threadnote or remove its old clone.'

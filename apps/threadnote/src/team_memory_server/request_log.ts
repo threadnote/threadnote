@@ -1,4 +1,4 @@
-import {Array as EffectArray, Console, Context, DateTime, Effect, Predicate} from 'effect';
+import {Array as EffectArray, Clock, Console, Context, DateTime, Effect, Predicate} from 'effect';
 import type {McpToolResult} from '../effect/ai/mcp.js';
 import {teamMemorySourceAgentClient} from './config.js';
 import {teamMemoryToolLabel} from './metrics.js';
@@ -139,3 +139,38 @@ const principalOf = (identity: unknown) =>
 /** Writes one request log line to stdout. */
 export const writeTeamMemoryRequestLog = (input: TeamMemoryRequestLogInput) =>
   Console.log(teamMemoryRequestLogLine(input));
+
+export interface TeamMemoryPurgeLogInput {
+  readonly kind: 'durable' | 'handoff';
+  readonly outcome: 'failed' | 'partial' | 'success';
+  readonly purgeId: string;
+  /** The reason that the operator gave. */
+  readonly reason: string;
+  readonly share: string | undefined;
+  readonly steps: Readonly<Record<string, string>>;
+  readonly trigger: string;
+  readonly uriHash: string;
+}
+
+/**
+ * Writes the one structured line of a finished purge to stdout. It names the memory by the hash of its URI, and holds
+ * no memory text, no URI and no path.
+ */
+export const writeTeamMemoryPurgeLog = (input: TeamMemoryPurgeLogInput) =>
+  Effect.gen(function* () {
+    const at = yield* Clock.currentTimeMillis;
+    yield* Console.log(
+      JSON.stringify({
+        event: 'purge',
+        kind: input.kind,
+        outcome: input.outcome,
+        purgeId: input.purgeId,
+        reason: input.reason,
+        steps: input.steps,
+        timestamp: DateTime.formatIso(DateTime.makeUnsafe(at)),
+        trigger: input.trigger,
+        uriHash: input.uriHash,
+        ...(input.share === undefined ? {} : {share: input.share}),
+      }),
+    );
+  });

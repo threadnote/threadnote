@@ -392,6 +392,8 @@
     "./team_memory_server/http": "./src/team_memory_server/http.ts",
     "./team_memory_server/metrics": "./src/team_memory_server/metrics.ts",
     "./team_memory_server/object_store": "./src/team_memory_server/object_store.ts",
+    "./team_memory_server/purge": "./src/team_memory_server/purge.ts",
+    "./team_memory_server/purge_git": "./src/team_memory_server/purge_git.ts",
     "./team_memory_server/reader": "./src/team_memory_server/reader.ts",
     "./team_memory_server/recall_gate": "./src/team_memory_server/recall_gate.ts",
     "./team_memory_server/read_consistency": "./src/team_memory_server/read_consistency.ts",

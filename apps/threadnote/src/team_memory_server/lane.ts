@@ -22,6 +22,7 @@ import type {ShareRuntime} from '../types.js';
 import {runCommand} from '../utils.js';
 import type {TeamMemoryConflictStore} from './conflicts.js';
 import type {TeamMemoryMetrics, TeamMemoryPushResult} from './metrics.js';
+import type {TeamMemoryPurgeRegistry} from './purge_registry.js';
 import type {SharePermanentFailure} from './share_health.js';
 import type {TeamMemoryWriteJournal} from './write_journal.js';
 
@@ -34,12 +35,14 @@ export interface ShareGitRunner {
   readonly run: (worktree: string, args: readonly string[], input?: string) => Effect.Effect<CommandResult, unknown>;
   /**
    * Like `run`, with the standard output as bytes, for output that carries byte lengths such as `cat-file --batch`.
-   * A runner without it makes those reads fall back to one `run` per object.
+   * A runner without it makes those reads fall back to one `run` per object. `maxOutputBytes` raises the output limit
+   * of the platform for one call; a history rewrite reads a stream over every rewritten commit.
    */
   readonly runBytes?: (
     worktree: string,
     args: readonly string[],
-    input?: string,
+    input?: string | Uint8Array,
+    options?: {readonly maxOutputBytes?: number},
   ) => Effect.Effect<BinaryCommandResult, unknown>;
   /** Stages and commits one path without a push. */
   readonly commit: (
@@ -79,11 +82,12 @@ export const makeDefaultShareGitRunner = Effect.fnUntraced(function* () {
         }),
       ),
     // A non-zero exit fails here; the callers fall back to `run`.
-    runBytes: (worktree, args, input) =>
+    runBytes: (worktree, args, input, options) =>
       withEnvironment(env =>
         runBinaryCommandEffect('git', [...SHARE_GIT_FSYNC_CONFIG, '-C', worktree, ...args], {
           env,
-          ...(input === undefined ? {} : {input: new TextEncoder().encode(input)}),
+          ...(input === undefined ? {} : {input: typeof input === 'string' ? new TextEncoder().encode(input) : input}),
+          ...(options?.maxOutputBytes === undefined ? {} : {maxOutputBytes: options.maxOutputBytes}),
         }),
       ),
   } satisfies ShareGitRunner;
@@ -164,9 +168,9 @@ export interface Lane {
   readonly lock: ShareWriteLock;
   /**
    * Serializes the network Git commands of the share, `git fetch` and `git push`, which both update
-   * `refs/remotes/origin/<branch>`. It is apart from `lock`, so writes never wait for the network. Lock order: it is a
-   * leaf lock. It is held only around one network Git command, never while `lock` is held, and nothing takes `lock`
-   * while holding it, so the two locks cannot deadlock.
+   * `refs/remotes/origin/<branch>`. It is apart from `lock`, so writes never wait for the network. Lock order: it
+   * comes before `lock`, so it is never taken while `lock` is held. It is held around one network Git command, or
+   * around the local cleanup of a purge, which takes `lock` after it.
    */
   readonly network: Semaphore.Semaphore;
   readonly wake: Queue.Queue<void>;
@@ -196,7 +200,21 @@ export interface Lane {
    * serve it, and writes to such a memory fail; the share follows Git for every other file.
    */
   unresolvedRemote: Map<string, UnresolvedRemoteReason>;
+  /**
+   * Set while a purge rewrites the share history: the share refuses durable writes and its refreshes pause. While it
+   * is `draining`, the push lane still pushes the backlog. While it is `holding`, nothing but the purge changes HEAD
+   * or the remote branch, and HEAD may be a rewrite that the remote does not have, so no rebase and no normal push may
+   * run on it.
+   */
+  purge: {readonly id: string; readonly phase: 'draining' | 'holding'} | undefined;
+  /** Signals that the backlog or the store sync marker may have cleared, for a purge that waits for it. */
+  readonly idle: Queue.Queue<void>;
+  /** HEAD up to which the history was checked for purged versions; `undefined` before the first check. */
+  purgeCheckedThrough: string | undefined;
 }
+
+/** True while only the purge may move HEAD of the share or push it. */
+export const isHeldByPurge = (lane: Lane) => lane.purge?.phase === 'holding';
 
 /** The services that the lane modules provide to their store and worktree steps. */
 export type LaneServices =
@@ -211,8 +229,13 @@ export interface LaneDependencies {
   readonly git: ShareGitRunner;
   readonly journal: TeamMemoryWriteJournal;
   readonly conflicts: TeamMemoryConflictStore;
-  readonly metrics: Pick<TeamMemoryMetrics, 'sharePush' | 'shareRebaseConflict' | 'shareTokenFailure'>;
+  readonly metrics: Pick<
+    TeamMemoryMetrics,
+    'purgeTombstoneHit' | 'sharePush' | 'shareRebaseConflict' | 'shareTokenFailure'
+  >;
   readonly runtime: ShareRuntime;
+  /** What the purges and the share tombstones keep out of the store. */
+  readonly purges: TeamMemoryPurgeRegistry;
   readonly services: Context.Context<LaneServices>;
   /**
    * True while volume recovery still brings this memory file of a lost volume into Git (see
