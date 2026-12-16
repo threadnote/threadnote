@@ -654,10 +654,11 @@ export function rankCodeGraphDiagramTopicFallback(
   node: CodeGraphQueryNode,
   question: CodeGraphDiagramQuestion,
 ): readonly [number, number, number] | undefined {
-  const pathClass = Arr.some(question.topic, term => TEST_TOPIC.test(term)) ? 'test' : 'implementation';
+  const wantsTest = Arr.some(question.topic, term => TEST_TOPIC.test(term));
+  const pathClass = codeGraphSymbolPathClass(node.path);
   return isDiagramCallable(node) &&
     namedMatch(node, question.named) === 2 &&
-    codeGraphSymbolPathClass(node.path) === pathClass
+    (wantsTest ? pathClass === 'test' : pathClass === 'implementation' || pathClass === 'example')
     ? [3, 0, 0]
     : undefined;
 }

@@ -1595,16 +1595,32 @@ export function codeGraphTermCandidateQueryStatement(
  * and agent-instruction documents as well as in the code that implements them.
  * Those copies match a bare symbol query just as strongly, so they are demoted
  * unless the query itself asks for a test or a document.
+ *
+ * An example project can also be the whole product of a package (`examples/jsm`),
+ * so its demotion lowers the match score only. It never orders every example row
+ * after every implementation row, which would cut them from a page.
  */
-
 function searchSymbolRowComparator(
   queryTerms: readonly string[],
 ): (left: SearchSymbolRow, right: SearchSymbolRow) => number {
+  const orders = new Map<SearchSymbolRow, {readonly match: number; readonly path: number}>();
+  const orderOf = (row: SearchSymbolRow) => {
+    let order = orders.get(row);
+    if (order === undefined) {
+      const multiplier = codeGraphSymbolSearchScoreMultiplier(row.path, row.kind, row.name, queryTerms);
+      const match = row.rankingScore ?? row.score;
+      order =
+        codeGraphSymbolPathClass(row.path) === 'example'
+          ? {match: match * multiplier, path: 1}
+          : {match, path: multiplier};
+      orders.set(row, order);
+    }
+    return order;
+  };
   return (left, right) =>
-    codeGraphSymbolSearchScoreMultiplier(right.path, right.kind, right.name, queryTerms) -
-      codeGraphSymbolSearchScoreMultiplier(left.path, left.kind, left.name, queryTerms) ||
+    orderOf(right).path - orderOf(left).path ||
     right.exact_rank - left.exact_rank ||
-    (right.rankingScore ?? right.score) - (left.rankingScore ?? left.score) ||
+    orderOf(right).match - orderOf(left).match ||
     right.exported - left.exported ||
     searchSymbolKindOrder(left.kind) - searchSymbolKindOrder(right.kind) ||
     compareCodeUnits(left.name, right.name) ||

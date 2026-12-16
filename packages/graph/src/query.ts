@@ -70,6 +70,7 @@ import {
   exactCodeGraphImpactSelectorMatches,
   isStableCodeGraphNodeId,
   parseCodeGraphEndpointSelector,
+  searchCodeGraphSeedPaths,
 } from './query/selector.js';
 import {
   codeGraphLanguagePackStatuses,
@@ -1076,7 +1077,7 @@ export const traversalQuery = Effect.fn('codeGraph.traversalQuery')(function* (
           })),
         ]
       : impact && seedQueries?.length
-        ? yield* store.searchSymbolsByPaths(databasePath, snapshotId, requestedSeedQueries, lexicalCandidateLimit)
+        ? yield* searchCodeGraphSeedPaths(store, databasePath, snapshotId, requestedSeedQueries, lexicalCandidateLimit)
         : yield* store.searchSymbolsMany(databasePath, snapshotId, requestedSeedQueries, lexicalCandidateLimit, docs);
   const wideSearch = (limit: number) => store.searchSymbolsMany(databasePath, snapshotId, requestedSeedQueries, limit);
   const lexicalCandidateGroups = yield* queryFocusPages(searchedCandidateGroups, docs, focusFolder, wideSearch);

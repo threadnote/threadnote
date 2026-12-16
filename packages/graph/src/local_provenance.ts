@@ -582,6 +582,21 @@ export const readPersistedCodeGraphLocalAssociation = Effect.fn('codeGraph.readP
 });
 
 /**
+ * Read the folder state of one view from its private record and the canonical path only. It has the same
+ * record validation and `missing`, `invalid`, `stale` and `legacy-unknown` results as the persisted read, but a
+ * present directory returns at once: no age check, no Git, no record write. Use it only to ask whether the
+ * folder exists; `verified` here does not prove the Git identity.
+ */
+export const readCodeGraphLocalFolderAssociation = Effect.fn('codeGraph.readLocalFolderAssociation')(function* (
+  threadnoteHome: string,
+  target: CodeGraphLocalAssociationTarget,
+) {
+  return yield* readPersistedCodeGraphLocalAssociationUnchecked(threadnoteHome, target, true).pipe(
+    Effect.orElseSucceed(() => unavailableAssociation('invalid')),
+  );
+});
+
+/**
  * Read private registration evidence without probing the remembered worktree path. Legacy records
  * remain valid for trusted display, but are deliberately unusable as automatic deletion evidence.
  */
@@ -1072,7 +1087,7 @@ const readCodeGraphLocalReconciliationEvidenceUnchecked = Effect.fn(
 });
 
 const readPersistedCodeGraphLocalAssociationUnchecked = Effect.fn('codeGraph.readPersistedLocalAssociationUnchecked')(
-  function* (threadnoteHome: string, target: CodeGraphLocalAssociationTarget) {
+  function* (threadnoteHome: string, target: CodeGraphLocalAssociationTarget, folderOnly = false) {
     if (!validTarget(target)) return unavailableAssociation('invalid');
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -1131,6 +1146,8 @@ const readPersistedCodeGraphLocalAssociationUnchecked = Effect.fn('codeGraph.rea
     const canonicalWorktreePath = yield* optionOnNotFound(fs.realPath(parsed.canonicalWorktreePath));
     if (Option.isNone(canonicalWorktreePath)) return yield* associationForRecord(path, parsed, 'missing');
     if (canonicalWorktreePath.value !== parsed.canonicalWorktreePath) return unavailableAssociation('stale');
+    // The folder-only read stops here: no age check, no Git, no record write.
+    if (folderOnly) return yield* associationForRecord(path, parsed, 'verified');
     const now = yield* Clock.currentTimeMillis;
     const age = now - Date.parse(parsed.observedAt);
     if (age >= 0 && age < LOCAL_PROVENANCE_REFRESH_MILLISECONDS) {
