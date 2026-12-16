@@ -43,14 +43,22 @@ Cursor-family captures write their own session boundary. For those hosts, a `mat
 session id, not that Threadnote observed a session start. See [Test-run capture](./test-run-capture.md).
 
 For the stop hooks of Claude Code, Codex and Cursor desktop (`threadnote prefinish-hook`), the session partition also
-holds the HEAD commit and the time of the session start (for Codex and Cursor, of the first prompt), and HMAC digests,
-keyed by the same secret, of the paths that were dirty at that time and of the last checked state. It holds no path and
-no file content in clear text, and it expires seven days after the last activity of the session. The hook can give the
-agent one message per session with repository paths, symbol names and one shared literal. Each is bounded, control
-characters are escaped, and the message calls them untrusted. The message holds no source lines. The hook fails open.
-The prompt hooks of Codex and Cursor do not store the prompt for this check. See [Claude Code Stop
-hook](./prefinish-check.md#claude-code-stop-hook) and [Codex and Cursor stop
-hooks](./prefinish-check.md#codex-and-cursor-stop-hooks).
+holds the HEAD commit and the time of the session start (for Codex and Cursor, of the first prompt), HMAC digests, keyed
+by the same secret, of the paths that were dirty at that time and of the last checked state, and markers for a given
+message and for a Git timeout. It holds no path and no file content in clear text, and it expires seven days after the
+last activity of the session. The hook can give the agent one message per session with repository paths, symbol names
+and one shared literal. Each is bounded, control characters are escaped, paths are quoted, and the message first calls
+them untrusted. The message holds no source lines. The hook fails open. The prompt hooks of Codex and Cursor do not
+store the prompt for this check. See [Claude Code Stop hook](./prefinish-check.md#claude-code-stop-hook) and [Codex and
+Cursor stop hooks](./prefinish-check.md#codex-and-cursor-stop-hooks).
+
+The managed hooks of Claude Code, Codex and Cursor desktop run Git automatically, at the session start or at a prompt,
+and after turns, in the directory of the session and under the configuration of that repository. The baseline and the
+stop check take no index lock and turn off the file system monitor command, external diff and text conversion commands,
+the check inside submodules, and the fetch of missing objects. Content filters stay active, because Git LFS needs them:
+when Git compares a changed file, it can run a `clean` or `process` filter that the Git configuration defines. A cloned
+repository cannot define such a command by itself, but an unpacked archive with its own `.git` directory can. Do not
+start a session in a repository whose Git configuration you do not trust.
 
 The manager binds to loopback, uses a per-process bearer token, and never exposes a model or memory server. MCP uses
 stdio. Threadnote has no background daemon, listening storage port, or native HTTP MCP endpoint.

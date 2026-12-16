@@ -317,18 +317,21 @@ export function runPreCompactHook(
 
 /**
  * The Claude-installed SessionStart entry: it reads Claude's stdin payload within the hook read bounds, writes the
- * test-run session boundary and the pre-finish baseline silently, then prints exactly the shared SessionStart output.
+ * test-run session boundary and the pre-finish baseline silently, and prints exactly the shared SessionStart output. The
+ * baseline runs beside the output, so it adds little time.
  */
 export function runClaudeSessionStartHook(config: RuntimeConfig, options: HookRunnerOptions = {}) {
   return Effect.gen(function* () {
-    if (options.dryRun !== true) {
-      const payload = yield* readHookPayload().pipe(Effect.orElseSucceed(() => undefined));
-      if (payload !== undefined) {
-        yield* markTestRunSessionBoundary(config.agentContextHome, payload);
-        yield* markSessionBaseline(config.agentContextHome, payload);
-      }
-    }
-    yield* runSessionStartHook(config, options);
+    const payload =
+      options.dryRun === true ? undefined : yield* readHookPayload().pipe(Effect.orElseSucceed(() => undefined));
+    if (payload !== undefined) yield* markTestRunSessionBoundary(config.agentContextHome, payload);
+    yield* Effect.all(
+      [
+        runSessionStartHook(config, options),
+        payload === undefined ? Effect.void : markSessionBaseline(config.agentContextHome, payload),
+      ],
+      {concurrency: 2, discard: true},
+    );
   });
 }
 

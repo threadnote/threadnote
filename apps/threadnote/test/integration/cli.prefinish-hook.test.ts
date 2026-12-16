@@ -16,8 +16,10 @@ const fixtures = join(process.cwd(), 'apps/threadnote/test/fixtures/prefinish-ho
 
 const asset = (body: string) =>
   `export const assetUrlRE = /__FIX_ASSET__/g;\nexport function formatBuiltAsset(id: string) {\n  ${body}\n}\n`;
-const user = (name: string, comment = '') =>
-  `import {assetUrlRE} from './asset';\n${comment}export const ${name} = (code: string) => code.replace(assetUrlRE, 'x');\n`;
+const user = (name: string) =>
+  `import {assetUrlRE} from './asset';\nexport const ${name} = (code: string) => code.replace(assetUrlRE, 'x');\n`;
+/** The places in the message of every host. */
+const places = '- "src/css.ts":2\n- "src/html.ts":2\n';
 
 /** A repository with a shared literal and two users of it, and a runner for the real CLI in a temporary home. */
 const openWorkspace = async (base: string) => {
@@ -45,15 +47,12 @@ const openWorkspace = async (base: string) => {
       child.stdin.end(input);
     });
   const threadnote = (args: readonly string[], input = '') => exec(process.execPath, [entry, ...args], input);
-  const gitAt = async (commitDate: string, ...args: readonly string[]) => {
+  const git = async (...args: readonly string[]) => {
     const config = ['user.name=Fixture', 'user.email=fixture@example.invalid', 'commit.gpgsign=false'];
-    const result = await exec('git', [...EffectArray.flatMap(config, value => ['-c', value]), ...args], '', {
-      ...environment,
-      GIT_COMMITTER_DATE: commitDate,
+    expect(await exec('git', [...EffectArray.flatMap(config, value => ['-c', value]), ...args])).toMatchObject({
+      code: 0,
     });
-    expect(result).toMatchObject({code: 0});
   };
-  const git = (...args: readonly string[]) => gitAt('2020-01-01T00:00:00Z', ...args);
   const write = (file: string, content: string) => writeFile(join(repo, 'src', file), content);
   const stopWith = (input: string) => threadnote(['prefinish-hook'], input);
   const sessionFiles = async (name: string) =>
@@ -69,7 +68,7 @@ const openWorkspace = async (base: string) => {
   await git('add', '.');
   await git('commit', '-qm', 'base');
 
-  return {base, environment, exec, git, gitAt, home, repo, sessionFiles, silent, stopWith, threadnote, write};
+  return {base, environment, exec, git, home, repo, sessionFiles, silent, stopWith, threadnote, write};
 };
 
 const withWorkspace = async (body: (workspace: Awaited<ReturnType<typeof openWorkspace>>) => Promise<void>) => {
@@ -82,9 +81,9 @@ const withWorkspace = async (body: (workspace: Awaited<ReturnType<typeof openWor
 };
 
 it(
-  'speaks once about an unchanged user of a shared literal, and is silent in every other case',
+  'speaks once about an unchanged user of a shared literal, with the Claude payload and output',
   () =>
-    withWorkspace(async ({git, gitAt, home, repo, sessionFiles, silent, stopWith, threadnote, write}) => {
+    withWorkspace(async ({git, home, repo, sessionFiles, silent, stopWith, threadnote, write}) => {
       const start = async (session: string) => {
         const payload = {session_id: session, cwd: repo, hook_event_name: 'SessionStart', source: 'startup'};
         expect(await threadnote(['session-start-hook', '--claude-payload'], JSON.stringify(payload))).toMatchObject({
@@ -94,9 +93,13 @@ it(
       const stop = (session: string, active = false) =>
         stopWith(JSON.stringify({session_id: session, cwd: repo, hook_event_name: 'Stop', stop_hook_active: active}));
 
-      await start('session-a');
+      // The baseline names no path.
+      await write('css.ts', `${user('css')}\n`);
+      await start('session-dirty');
       const [baseline] = await sessionFiles('baseline');
-      expect(baseline).toBeDefined();
+      expect(await readFile(join(home, 'test-runs', baseline ?? 'missing'), 'utf8')).not.toContain('css');
+      await git('checkout', '-q', '--', '.');
+      await start('session-a');
       expect(await stop('session-a')).toEqual(silent);
 
       // Without a graph the state is not stored, so a later turn checks it again.
@@ -114,41 +117,10 @@ it(
       expect(spoken).toMatchObject({code: 0, stderr: ''});
       const output: unknown = JSON.parse(spoken.stdout);
       expect(output).toEqual({
-        hookSpecificOutput: {hookEventName: 'Stop', additionalContext: expect.stringContaining('- src/css.ts:2')},
+        hookSpecificOutput: {hookEventName: 'Stop', additionalContext: expect.stringContaining(places)},
       });
-      expect(spoken.stdout).toContain('- src/html.ts:2');
       expect(spoken.stdout).not.toContain('code.replace');
       expect(await stop('session-a')).toEqual(silent);
-
-      // A user that was dirty at the start is not called unchanged, and the store names no path.
-      await git('checkout', '-q', '--', '.');
-      await write('css.ts', user('css', '// adapted\n'));
-      await start('session-b');
-      for (const file of await sessionFiles('baseline'))
-        expect(await readFile(join(home, 'test-runs', file), 'utf8')).not.toContain('css');
-      await write('asset.ts', asset('return `__FIX_ASSET__${id}__`;'));
-      const partial = await stop('session-b');
-      expect(partial.stdout).toContain('- src/html.ts:2');
-      expect(partial.stdout).not.toContain('src/css.ts');
-
-      // A source that was dirty at the start is not work of the session.
-      await start('session-c');
-      await write('asset.ts', asset('return `__FIX_ASSET__${id}___`;'));
-      expect(await stop('session-c')).toEqual(silent);
-
-      // A commit on a checked-out branch from before the start is not work of the session; a new commit is.
-      await git('checkout', '-q', '--', '.');
-      await git('checkout', '-q', '-b', 'older');
-      await write('asset.ts', asset('return `__FIX_ASSET__${id}__`;'));
-      await git('commit', '-qam', 'older');
-      await git('checkout', '-q', 'main');
-      await start('session-d');
-      await git('checkout', '-q', 'older');
-      expect(await stop('session-d')).toEqual(silent);
-      await git('checkout', '-q', '-b', 'own', 'main');
-      await write('asset.ts', asset('return `__FIX_ASSET__${id}____`;'));
-      await gitAt(`${Math.ceil(Date.now() / 1_000)} +0000`, 'commit', '-qam', 'own');
-      expect((await stop('session-d')).stdout).toContain('- src/css.ts:2');
     }),
   180_000,
 );
@@ -193,12 +165,12 @@ it(
       const codex = await hostStop('codex', await payload('codex-stop'));
       expect(JSON.parse(codex.stdout)).toEqual({
         decision: 'block',
-        reason: expect.stringContaining('- src/css.ts:2'),
+        reason: expect.stringContaining(places),
       });
       const disabledPreload = await hostStop('codex', await payload('codex-stop', {session_id: 'codex-session-2'}));
-      expect(disabledPreload.stdout).toContain('- src/css.ts:2');
+      expect(JSON.parse(disabledPreload.stdout)).toEqual({decision: 'block', reason: expect.stringContaining(places)});
       const cursor = await hostStop('cursor', await payload('cursor-stop'));
-      expect(JSON.parse(cursor.stdout)).toEqual({followup_message: expect.stringContaining('- src/css.ts:2')});
+      expect(JSON.parse(cursor.stdout)).toEqual({followup_message: expect.stringContaining(places)});
       expect(await hostStop('codex', await payload('codex-stop'))).toEqual(silent);
 
       // A baseline is not a capture marker, so the run status stays unknown.

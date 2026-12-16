@@ -191,15 +191,23 @@ function redactCredentialAssignments(content: string): string {
       if (content[valueStart] === '\n') onLaterLine = true;
       valueStart += 1;
     }
+    const quoting = Effect.pipe(content, EffectString.slice(nameEnd, keyEnd));
+    if (
+      TOKEN_COUNT_KEY.test(key) &&
+      // A number on a later line than its key can be unrelated.
+      !Effect.pipe(content, EffectString.slice(keyEnd, valueStart), EffectString.includes('\n')) &&
+      visibleTokenCount(content, cursor, keyStart, quoting, valueStart)
+    )
+      continue;
     let valueEnd: number | undefined;
     let delimiter = '';
-    if (nameEnd === keyEnd) {
+    if (quoting === '') {
       valueEnd = credentialValueEnd(content, valueStart);
     } else {
       JSON_NUMBER.lastIndex = valueStart;
       if (JSON_NUMBER.test(content)) {
         valueEnd = JSON_NUMBER.lastIndex;
-        delimiter = Effect.pipe(content, EffectString.slice(nameEnd, keyEnd));
+        delimiter = quoting;
       } else {
         let quote = valueStart;
         while (content[quote] === '\\') quote += 1;
@@ -223,6 +231,45 @@ function redactCredentialAssignments(content: string): string {
 
 function isQuote(value: string | undefined): boolean {
   return value === '"' || value === "'";
+}
+
+// The complete key, in lower case, with one separator style. `new_tokens` alone is not a count.
+const TOKEN_COUNT_KEY =
+  /^-{0,2}(?:(?:max|min)([_-]?)(?:(?:input|output|prompt|completion|total|context|reasoning|thinking|new)\1)?tokens|(?:budget|input|output|prompt|completion|total|context|reasoning|thinking)[_-]?tokens|token[_-]?(?:count|limit|budget))$/;
+const TOKEN_COUNT_KEY_BOUNDARY = /[ \t\r\n\v\f([{,;`]/;
+// An unquoted value reads to the next whitespace, so only closing punctuation can follow the number.
+const UNQUOTED_TOKEN_COUNT = /\d{1,9}[,;.)\]}`"'\\]*(?![^ \t\r\n\v\f])/y;
+// The same end as JSON_NUMBER: the text after it is not part of the value.
+const QUOTED_TOKEN_COUNT = /\d{1,9}(?=[\s,}\]\\"']|$)/y;
+
+/** The same rule for a parsed value: a whole number of at most nine digits under a complete token-count key. */
+export function isVisibleTokenCount(key: string, value: unknown): boolean {
+  return (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= 0 &&
+    value <= 999_999_999 &&
+    TOKEN_COUNT_KEY.test(Effect.pipe(key, EffectString.toLowerCase))
+  );
+}
+
+/** A short plain number under a token-count key stays visible when the key is complete and not part of a redacted value. */
+function visibleTokenCount(
+  content: string,
+  cursor: number,
+  keyStart: number,
+  quoting: string,
+  valueStart: number,
+): boolean {
+  const opening = keyStart - quoting.length;
+  if (opening !== 0 && opening <= cursor) return false;
+  const completeKey =
+    quoting === ''
+      ? opening === 0 || TOKEN_COUNT_KEY_BOUNDARY.test(content[opening - 1])
+      : Effect.pipe(content, EffectString.slice(opening, keyStart)) === quoting && content[opening - 1] !== '\\';
+  const count = quoting === '' ? UNQUOTED_TOKEN_COUNT : QUOTED_TOKEN_COUNT;
+  count.lastIndex = valueStart;
+  return completeKey && count.test(content);
 }
 
 const JSON_NUMBER = /-?\d+(?:\.\d+)?(?:e[+-]?\d+)?(?=[\s,}\]\\"']|$)/iy;

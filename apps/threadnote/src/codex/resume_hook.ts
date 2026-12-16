@@ -1,6 +1,6 @@
 import {SecureRandom} from 'effect/crypto';
 import {Array as EffectArray} from 'effect';
-import {Clock, Console, DateTime, Duration, Effect, FileSystem, Option, Path, Result} from 'effect';
+import {Clock, Console, DateTime, Effect, FileSystem, Option, Path, Result} from 'effect';
 import {compileContextBriefRuntimeProjection} from '../context_brief/index.js';
 import {CODEX_RESUME_ADDITIONAL_CONTEXT_LIMIT} from './hooks.js';
 import {THREADNOTE_CODEX_RESUME_PRELOAD_ENV} from '../constants.js';
@@ -282,56 +282,59 @@ export function renderCodexResumeHookOutput(context: string): string {
 export function runCodexResumeHook(config: RuntimeConfig, options: {readonly diagnostic?: boolean} = {}) {
   // UserPromptSubmit must fail open. Every lookup and local receipt operation is
   // bounded; an unavailable preload yields no stdout and never blocks the turn.
+  const failOpen = Effect.catchCause(() =>
+    options.diagnostic ? Console.error('threadnote codex-resume-hook: lookup-unavailable') : Effect.void,
+  );
+  const preload = (startedAt: number, payload: Effect.Success<ReturnType<typeof readHookPayload>>) =>
+    Effect.gen(function* () {
+      const system = yield* SystemInfo;
+      const event = parseCodexResumeHookEvent(payload);
+      let result: CodexResumeHookResult;
+
+      if (codexResumePreloadDisabled(system.environment())) {
+        result = emptyResult('disabled');
+      } else if (event === undefined) {
+        result = emptyResult('invalid-input');
+      } else if (promptCarriesActiveHandoff(event.prompt) || promptCarriesNativeWatchNotice(event.prompt)) {
+        result = emptyResult('manual-context');
+      } else {
+        result = yield* runEligibleCodexResumeHook(config, event).pipe(
+          Effect.timeoutOrElse({
+            duration: CODEX_RESUME_HOOK_TIMEOUT,
+            orElse: () => Effect.succeed(emptyResult('lookup-unavailable')),
+          }),
+          Effect.orElseSucceed(() => emptyResult('lookup-unavailable')),
+        );
+      }
+
+      const completedAt = yield* Clock.currentTimeMillis;
+      yield* recordCodexResumePreloadValueEvent(config.agentContextHome, {
+        durationMilliseconds: Math.max(0, completedAt - startedAt),
+        estimatedTokens: result.estimatedTokens,
+        ...(result.continuationEvidenceState === undefined
+          ? {}
+          : {continuationEvidenceState: result.continuationEvidenceState}),
+        ...(result.evidenceState === undefined ? {} : {evidenceState: result.evidenceState}),
+        outcome: result.outcome,
+        outputBytes: result.outputBytes,
+        timestamp: DateTime.formatIso(DateTime.makeUnsafe(completedAt)),
+      }).pipe(Effect.timeoutOrElse({duration: '250 millis', orElse: () => Effect.void}), Effect.ignore);
+      if (options.diagnostic) {
+        const detail = result.outcome === 'ineligible-evidence' ? `:${result.diagnosticReason ?? 'unspecified'}` : '';
+        yield* Console.error(`threadnote codex-resume-hook: ${result.outcome}${detail}`);
+      }
+    }).pipe(failOpen);
   return Effect.gen(function* () {
     const startedAt = yield* Clock.currentTimeMillis;
-    const system = yield* SystemInfo;
     const payload = yield* readHookPayload();
-    // The pre-finish baseline needs every first prompt, also one that the preload rejects or when it is disabled.
-    const [baselineDuration] =
+    // The pre-finish baseline needs every first prompt, also one that the preload rejects or when it is disabled. It
+    // runs beside the preload, so that both stay within the host limit.
+    const baseline =
       payload?.hookEventName === 'UserPromptSubmit'
-        ? yield* Effect.timed(markSessionBaseline(config.agentContextHome, payload))
-        : [Duration.zero];
-    const event = parseCodexResumeHookEvent(payload);
-    let result: CodexResumeHookResult;
-
-    if (codexResumePreloadDisabled(system.environment())) {
-      result = emptyResult('disabled');
-    } else if (event === undefined) {
-      result = emptyResult('invalid-input');
-    } else if (promptCarriesActiveHandoff(event.prompt) || promptCarriesNativeWatchNotice(event.prompt)) {
-      result = emptyResult('manual-context');
-    } else {
-      result = yield* runEligibleCodexResumeHook(config, event).pipe(
-        Effect.timeoutOrElse({
-          duration: CODEX_RESUME_HOOK_TIMEOUT,
-          orElse: () => Effect.succeed(emptyResult('lookup-unavailable')),
-        }),
-        Effect.orElseSucceed(() => emptyResult('lookup-unavailable')),
-      );
-    }
-
-    const completedAt = yield* Clock.currentTimeMillis;
-    yield* recordCodexResumePreloadValueEvent(config.agentContextHome, {
-      // The preload only, without the baseline step.
-      durationMilliseconds: Math.max(0, Math.round(completedAt - startedAt - Duration.toMillis(baselineDuration))),
-      estimatedTokens: result.estimatedTokens,
-      ...(result.continuationEvidenceState === undefined
-        ? {}
-        : {continuationEvidenceState: result.continuationEvidenceState}),
-      ...(result.evidenceState === undefined ? {} : {evidenceState: result.evidenceState}),
-      outcome: result.outcome,
-      outputBytes: result.outputBytes,
-      timestamp: DateTime.formatIso(DateTime.makeUnsafe(completedAt)),
-    }).pipe(Effect.timeoutOrElse({duration: '250 millis', orElse: () => Effect.void}), Effect.ignore);
-    if (options.diagnostic) {
-      const detail = result.outcome === 'ineligible-evidence' ? `:${result.diagnosticReason ?? 'unspecified'}` : '';
-      yield* Console.error(`threadnote codex-resume-hook: ${result.outcome}${detail}`);
-    }
-  }).pipe(
-    Effect.catchCause(() =>
-      options.diagnostic ? Console.error('threadnote codex-resume-hook: lookup-unavailable') : Effect.void,
-    ),
-  );
+        ? markSessionBaseline(config.agentContextHome, payload)
+        : Effect.void;
+    yield* Effect.all([baseline, preload(startedAt, payload)], {concurrency: 2, discard: true});
+  }).pipe(failOpen);
 }
 
 const runEligibleCodexResumeHook = Effect.fn('hooks.runCodexResumeEligible')(function* (

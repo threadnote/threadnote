@@ -22,9 +22,16 @@ If no compatible ready graph exists, the MCP result is an error. It names `analy
 the message to stderr; with `--json` it writes no JSON to stdout. A symbol that matches no declaration is not a
 failure: the read exits 0 and returns a warning.
 
+At the root of a repository with [several scopes](code-graph-scopes.md#select-the-scope), the file in the selector
+selects the project. The output names that project. A path can be absolute, relative to the repository root, or, with a
+leading `./` or `../`, relative to the working directory.
+
 ## What it returns
 
 - **Targets**: the declarations that the selector matched.
+- **Declarations**: only when `path#symbol` names a symbol that the file does not declare. The list gives the kind, the
+  qualified name and the line of at most 10 declarations of that file, similar names first, and the omitted count.
+  Threadnote does not select one for you. The text output then has no callers, value uses or tests.
 - **Callers**: resolved or declared `calls` and `constructs` relationships from non-test sources. Each site has the
   path, the start and end lines, the calling declaration, and the exact text of the whole call, with its arguments.
 - **Value uses**: places in non-test sources that use a target name as a value and do not call it, for example
@@ -84,6 +91,10 @@ the file again and takes the smallest call or `new` expression that encloses the
 `assert_eq!`, the text is the whole macro invocation, which contains the call.
 
 - A changed or missing file is marked `stale`. Old text is never shown as current text.
+- In a TypeScript or JavaScript file that changed after indexing, the value-use scan takes the import from the indexed
+  content at the snapshot commit, finds the same module and name in the current file, and shows current lines. One
+  request does this for at most 8 files of 512 KiB each and 1 MiB in total. Without that content, for example when
+  the index was made from uncommitted text, the file stays unscanned and is counted in the warning.
 - A file past the 16 MiB read limit is marked `unread`.
 - A file larger than 2 MiB is not parsed, in every qualified language. One request parses at most 4 MiB in total.
   A site in a file that is not parsed shows the span text. The value-use scan skips that file and counts it in its

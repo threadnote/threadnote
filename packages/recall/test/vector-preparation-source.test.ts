@@ -549,7 +549,7 @@ describe('lexical vector preparation source', () => {
       ['threadnote://resources/repos/threadnote/plain.md', '# Plain\n\nPlain resource text.\n'],
       [
         'threadnote://resources/repos/threadnote/secret.md',
-        '# Config\n\napi_key = "sk-live-0123456789abcdefghijklmnop"\nGITHUB_TOKEN=ghp_0123456789abcdefghijklmnopqrstuvwxyzAB\n{"password": "made-up-value"}\n',
+        '# Config\n\napi_key = "sk-live-0123456789abcdefghijklmnop"\nGITHUB_TOKEN=ghp_0123456789abcdefghijklmnopqrstuvwxyzAB\n{"password": "made-up-value"}\nmax_tokens: 4096\n',
       ],
       [
         'threadnote://user/test/memories/durable/projects/threadnote/golden.md',
@@ -582,10 +582,10 @@ describe('lexical vector preparation source', () => {
       },
       'The stored candidate text changed: increase RECALL_CANDIDATE_TEXT_VERSION, then pin the new texts here.',
     ).toEqual({
-      version: 4,
+      version: 5,
       texts: [
         '# Plain\n\nPlain resource text.\n',
-        '# Config\n\napi_key = [REDACTED]\nGITHUB_TOKEN=[REDACTED]\n{"password": "[REDACTED]"}\n',
+        '# Config\n\napi_key = [REDACTED]\nGITHUB_TOKEN=[REDACTED]\n{"password": "[REDACTED]"}\nmax_tokens: 4096\n',
         'A memory body.\n\nWith a second paragraph.',
         'Rotate password=[REDACTED] before release.',
         'Cache at <secret> is private.',
