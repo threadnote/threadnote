@@ -190,6 +190,11 @@ describe('Context Brief lexical hits', () => {
       'playground/assets/config.js:45',
       'src/node/build.ts:69',
     ]);
+    // Both files match the same one term, so only the named project separates them.
+    expect(ranked('playground project that uses renderBuiltUrl')).toEqual([
+      'playground/assets/config.js:45',
+      'src/node/build.ts:69',
+    ]);
   });
 
   it('ranks a match of a named identifier above words that only join by chance, and shows its line', () => {

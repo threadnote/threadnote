@@ -290,6 +290,7 @@ export function rankContextBriefLexicalHits(
     const lowerPath = EffectString.toLowerCase(path);
     const pathClass = codeGraphSymbolPathClass(path);
     const exampleMultiplier = pathClass === 'example' ? codeGraphSymbolPathScoreMultiplier(path, words) : 1;
+    const requestedExample = pathClass === 'example' && exampleMultiplier === 1;
     return {
       config: CONTEXT_BRIEF_LEXICAL_CONFIG_FILE.test(path),
       data,
@@ -306,7 +307,7 @@ export function rankContextBriefLexicalHits(
         }),
       // An example project shows a use of the product, so its match counts less unless the task asks for examples.
       coverage: coverage(file.terms.keys()) * exampleMultiplier,
-      pathClass: PATH_CLASS_ORDER[pathClass],
+      pathClass: PATH_CLASS_ORDER[requestedExample ? 'implementation' : pathClass],
       pathWords: EffectArray.filter(words, word => EffectString.includes(word)(lowerPath)).length,
       named: EffectArray.some([...file.terms.keys()], key =>
         EffectArray.some(wordsOf(key), word => explicit.includes(word)),
