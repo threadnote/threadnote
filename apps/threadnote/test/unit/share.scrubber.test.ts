@@ -435,6 +435,7 @@ describe('URL password rule', () => {
     ['IPv6 host with empty user', fixture('redis://:', 'hunter2pw@[::1]:6379/0'), 'hunter2pw'],
     ['digits then a raw slash with an empty user', fixture('redis://:', '4821/Kx9w@h.example.com/0'), 'Kx9w'],
     ['password with ://', fixture('redis://app:', 'pa://ssw0rd@h.example.com/0'), 'ssw0rd'],
+    ['host named sha256 with a port', fixture('postgres://app:', 'hunter2pw@sha256:5432/app'), 'hunter2pw'],
     ['Azure-style user with an at sign', fixture('mysql://admin@srv:', 'hunter2pw@srv.example.com/db'), 'hunter2pw'],
     [
       'second URL after a URL with only a port',
