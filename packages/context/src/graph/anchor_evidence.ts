@@ -119,14 +119,9 @@ export function contextBriefResolvedPathTraceSeed(
  */
 export function mergeContextBriefAnchoredRepositoryGraphResults(
   plan: ContextBriefPlanV1['graph'],
-  reads: readonly CodeGraphQueryResult[],
+  results: readonly CodeGraphQueryResult[],
   warningCount = 0,
 ): CodeGraphQueryResult {
-  // A ref with lines asks who calls the callable around them. Each read gets an equal part of the nodes, because
-  // importers, or the callers of one callable, would take the place of the other callable in the cut.
-  const results = EffectArray.some(plan.codeRefs, ref => parseCodeGraphSeedPath(ref).lines.length > 0)
-    ? EffectArray.map(reads, read => callsOnly(read, Math.floor(plan.nodeLimit / reads.length)))
-    : reads;
   const first = results[0];
   if (first === undefined) throw new Error('No anchored Context Brief graph read completed.');
   const nodes = rankAnchoredNodes(plan, results);
@@ -155,16 +150,26 @@ export function mergeContextBriefAnchoredRepositoryGraphResults(
   };
 }
 
-/** The called nodes of an impact read, then their callers, up to the limit. */
-function callsOnly(result: CodeGraphQueryResult, nodeLimit: number): CodeGraphQueryResult {
-  const edges = EffectArray.filter(result.edges, edge => edge.relation === 'calls');
-  const targets = new Set(EffectArray.map(edges, edge => edge.targetId));
-  const sources = new Set(EffectArray.map(edges, edge => edge.sourceId));
+/**
+ * A ref with lines asks who calls the callable around them: keep that callable, then its callers up to the limit, and
+ * their calls. Else its importers, or one callable with many calls, would fill the cut of the merged reads. The read
+ * of any other ref stays as it is.
+ */
+export function contextBriefLocatedCalls(
+  request: ContextBriefAnchoredRepositoryGraphRequestV1,
+  result: CodeGraphQueryResult,
+  nodeLimit: number,
+): CodeGraphQueryResult {
+  if (request.query === undefined || parseCodeGraphSeedPath(request.query).lines.length === 0) return result;
+  const calls = EffectArray.filter(result.edges, edge => edge.relation === 'calls');
+  const targets = new Set(EffectArray.map(calls, edge => edge.targetId));
+  const sources = new Set(EffectArray.map(calls, edge => edge.sourceId));
   const nodes = [
     ...EffectArray.filter(result.nodes, node => targets.has(node.id)),
     ...EffectArray.filter(result.nodes, node => sources.has(node.id) && !targets.has(node.id)),
-  ];
-  return {...result, edges, nodes: nodes.slice(0, nodeLimit)};
+  ].slice(0, nodeLimit);
+  const kept = new Set<string | undefined>(EffectArray.map(nodes, node => node.id));
+  return {...result, edges: EffectArray.filter(calls, edge => kept.has(edge.sourceId)), nodes};
 }
 
 /** Fail closed when a path trace fell through to an unrelated semantic match. */

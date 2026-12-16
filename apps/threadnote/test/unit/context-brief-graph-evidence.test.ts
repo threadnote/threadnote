@@ -753,44 +753,69 @@ describe('Context Brief exact-anchor graph evidence', () => {
     );
   });
 
-  it('keeps callers of each located callable when both have many importers', () => {
-    const plan = planContextBrief({
-      budgetTokens: 1_500,
-      codeRefs: ['src/a.ts#L5,70', 'src/b.ts#L9'],
-      mode: 'impact',
-      scope: {callerCwd: '/workspace/effect', kind: 'repository'},
-      task: 'Assess exact downstream impact.',
-    });
-    const owners = [stableId(1), stableId(2)];
-    const results = EffectArray.map(owners, (owner, read) => {
+  // One read per ref: 14 modules import the callable of the ref, and `callers[read]` functions call it.
+  const impactOfRefs = (codeRefs: readonly string[], callers: readonly number[]) => {
+    const query = queryService([], options => {
+      const read = EffectArray.findFirstIndex(codeRefs, ref => ref === options.query).pipe(Effect2.Option.getOrThrow);
+      const owner = stableId(read + 1);
       const at = (index: number) => stableId(100 * (read + 1) + index);
-      const importers = EffectArray.makeBy(14, index =>
-        sourceNode(at(index), 'module', `src/${read}/${index}.ts`, 'module'),
-      );
-      const callers = EffectArray.makeBy(14, index =>
-        sourceNode(at(index + 50), 'caller', `src/${read}/${index}.ts`, 'function'),
+      const path = (index: number) => `src/${read}/${index}.ts`;
+      const importers = EffectArray.makeBy(14, index => sourceNode(at(index), 'module', path(index), 'module'));
+      const calling = EffectArray.makeBy(callers[read], index =>
+        sourceNode(at(index + 50), 'caller', path(index), 'function'),
       );
       const into = (relation: 'calls' | 'imports', nodes: readonly CodeGraphQueryNode[]) =>
         EffectArray.map(nodes, node => relationshipEdge(`${relation}-${node.id}`, relation, node.path, node.id, owner));
       return queryResult({
-        edges: [...into('imports', importers), ...into('calls', callers)],
+        edges: [...into('imports', importers), ...into('calls', calling)],
         // The impact query puts its start after the nodes that depend on it.
-        nodes: [...callers, ...importers, sourceNode(owner, 'owner', `src/${read}.ts`, 'function')],
+        nodes: [...calling, ...importers, sourceNode(owner, 'owner', `src/${read}.ts`, 'function')],
         operation: 'impact',
       });
     });
-    const merged = mergeContextBriefAnchoredRepositoryGraphResults(plan.graph, results);
-    const shown = new Set(EffectArray.map(merged.nodes, node => node.id));
-    for (const owner of owners) {
-      expect(shown.has(owner)).toBe(true);
-      expect(
-        EffectArray.filter(
-          merged.edges,
-          edge => edge.relation === 'calls' && edge.targetId === owner && shown.has(edge.sourceId ?? ''),
-        ).length,
-      ).toBeGreaterThanOrEqual(3);
-    }
-  });
+    // A brief reads the callers with its own limits.
+    const plan = planContextBrief({
+      budgetTokens: 1_250,
+      codeRefs,
+      mode: 'brief',
+      scope: {callerCwd: '/workspace/effect', kind: 'repository'},
+      task: 'Assess exact downstream impact.',
+    });
+    return retrieveContextBriefGraphEvidence(CONFIG, {...plan.graph, mode: 'impact'}).pipe(
+      Effect.provideService(CodeGraphQueryService, query),
+      provideTestLayer(Layer.mergeAll(BunServices.layer, TestSystemInfoLayer)),
+      Effect.map(evidence => {
+        const shown = new Set(EffectArray.map(evidence.cards, card => card.ref));
+        return EffectArray.map(codeRefs, (_, read) => {
+          const owner = stableId(read + 1);
+          const shownInto = (relation: string) =>
+            EffectArray.filter(
+              evidence.contracts,
+              contract =>
+                contract.relation === relation && contract.targetRef === owner && shown.has(contract.sourceRef),
+            ).length;
+          return {calls: shownInto('calls'), imports: shownInto('imports'), owner: shown.has(owner)};
+        });
+      }),
+    );
+  };
+
+  effectIt.effect('keeps callers of each located callable beside many importers and many calls', () =>
+    Effect.gen(function* () {
+      for (const read of yield* impactOfRefs(['src/a.ts#L5,70', 'src/b.ts#L9'], [32, 14])) {
+        expect(read.owner).toBe(true);
+        expect(read.calls).toBeGreaterThanOrEqual(3);
+      }
+    }),
+  );
+
+  effectIt.effect('keeps the importers of a path without lines beside a located callable', () =>
+    Effect.gen(function* () {
+      const [path, located] = yield* impactOfRefs(['src/a.ts', 'src/b.ts#L5'], [0, 4]);
+      expect(path?.imports).toBeGreaterThanOrEqual(3);
+      expect(located?.imports).toBe(0);
+    }),
+  );
 
   it('routes every canonical impact path through exact path seeds while cgs stays a stable selector', () => {
     fc.assert(
