@@ -1730,7 +1730,7 @@ const runManagerGraphAction = Effect.fn('manager.runGraphAction')(function* (
                           summary.reason === 'active-build'
                             ? 'a graph build is active'
                             : 'another maintenance operation is active'
-                        }.`,
+                        }. Wait for the build or maintenance to finish, then compact again.`,
                       )
                     : Console.log(`Graph compaction completed with result: ${summary.action}.`),
             ),

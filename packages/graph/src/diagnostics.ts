@@ -1,5 +1,5 @@
 import {Array as EffectArray, Option as EffectOption} from 'effect';
-import {DateTime, Effect, Path} from 'effect';
+import {Clock, DateTime, Effect, Path} from 'effect';
 import {analyzeCodeGraph, type CodeGraphAnalysisCoverage, type CodeGraphAnalysisStatistics} from './analysis.js';
 import {codeGraphAnalysisLimitsForView} from './analysis/render.js';
 import {
@@ -24,7 +24,12 @@ import {
   type CodeGraphLocalAssociation,
 } from './local_provenance.js';
 import {classifyCodeGraphLifecycle, type CodeGraphLifecycleClassification} from './lifecycle/classification.js';
-import {runCodeGraphLifecycleOpportunity, type CodeGraphLifecycleOpportunityResult} from './lifecycle/opportunity.js';
+import {
+  CODE_GRAPH_REMOVED_WORKTREE_RELEASE_MILLISECONDS,
+  releaseRemovedWorktreeViews,
+  runCodeGraphLifecycleOpportunity,
+  type CodeGraphLifecycleOpportunityResult,
+} from './lifecycle/opportunity.js';
 import {CodeGraphMaintenanceCoordinator} from './maintenance/coordinator.js';
 import {CODE_GRAPH_ORPHAN_PROVENANCE_CURSOR_RECOVERY_DIAGNOSTIC} from './orphan_provenance_cleanup.js';
 import {diagnoseCodeGraphDatabase} from './deep_diagnostics.js';
@@ -432,32 +437,43 @@ export const inspectAllCodeGraphsLocal = Effect.fn('codeGraph.inspectAllDiagnost
   const path = yield* Path.Path;
   const databasePaths = yield* codeGraphDatabasePaths(threadnoteHome);
   if (lifecycleMaintenance._tag === 'Some') {
+    const targets = EffectArray.flatMap(databases, database => {
+      const databasePath = EffectOption.getOrUndefined(
+        EffectArray.findFirst(
+          databasePaths,
+          candidate => path.basename(path.dirname(candidate)) === database.checkoutId,
+        ),
+      );
+      if (databasePath === undefined) return [];
+      const association = EffectOption.getOrUndefined(
+        EffectArray.findFirst(database.views, view => view.localAssociation.state === 'verified'),
+      )?.localAssociation;
+      const anchor = association !== undefined && 'path' in association ? association.path : undefined;
+      return [
+        {
+          ...(anchor === undefined ? {} : {anchorPath: anchor}),
+          checkoutId: database.checkoutId,
+          databasePath,
+          ...(database.accounting?.pressure === 'critical' || database.accounting?.pressure === 'elevated'
+            ? {pressure: database.accounting.pressure}
+            : {}),
+          reconciliationPending: EffectArray.some(database.views, view => view.localAssociation.state === 'missing'),
+        },
+      ];
+    });
+    // An explicit command releases views of removed worktrees within one shared budget.
+    const releaseDeadline = (yield* Clock.currentTimeMillis) + CODE_GRAPH_REMOVED_WORKTREE_RELEASE_MILLISECONDS;
+    yield* Effect.forEach(
+      EffectArray.filter(targets, target => target.reconciliationPending === true && target.anchorPath !== undefined),
+      target =>
+        releaseRemovedWorktreeViews(lifecycleMaintenance.value, target, threadnoteHome, {
+          deadlineMilliseconds: releaseDeadline,
+        }),
+      {concurrency: 1, discard: true},
+    );
     const lifecycle = yield* runCodeGraphLifecycleOpportunity({
       opportunity: 'diagnostics',
-      targets: EffectArray.flatMap(databases, database => {
-        const databasePath = EffectOption.getOrUndefined(
-          EffectArray.findFirst(
-            databasePaths,
-            candidate => path.basename(path.dirname(candidate)) === database.checkoutId,
-          ),
-        );
-        if (databasePath === undefined) return [];
-        const association = EffectOption.getOrUndefined(
-          EffectArray.findFirst(database.views, view => view.localAssociation.state === 'verified'),
-        )?.localAssociation;
-        const anchor = association !== undefined && 'path' in association ? association.path : undefined;
-        return [
-          {
-            ...(anchor === undefined ? {} : {anchorPath: anchor}),
-            checkoutId: database.checkoutId,
-            databasePath,
-            ...(database.accounting?.pressure === 'critical' || database.accounting?.pressure === 'elevated'
-              ? {pressure: database.accounting.pressure}
-              : {}),
-            reconciliationPending: EffectArray.some(database.views, view => view.localAssociation.state === 'missing'),
-          },
-        ];
-      }),
+      targets,
       maintenance: lifecycleMaintenance.value,
       threadnoteHome,
     }).pipe(Effect.catch(() => Effect.void));
@@ -475,6 +491,10 @@ export const inspectAllCodeGraphsLocal = Effect.fn('codeGraph.inspectAllDiagnost
   }
   return {...report, databases, version: 2} satisfies CodeGraphLocalDiagnosticsReport;
 });
+
+function viewFolderMissing(view: CodeGraphDiagnosticsView | CodeGraphLocalDiagnosticsView): boolean {
+  return 'localAssociation' in view && view.localAssociation.state === 'missing';
+}
 
 /** @internal Project only closed maintenance receipts into privacy-safe diagnostics. */
 export function codeGraphLifecycleDiagnosticIssue(
@@ -592,6 +612,11 @@ export function renderCodeGraphDiagnostics(
           );
         }
       }
+    }
+    if (database.views.length > 0 && EffectArray.every(database.views, viewFolderMissing)) {
+      lines.push(
+        `Clean-up: every worktree folder of this database is missing. If the folders are deleted and not on an unmounted disk, free ${database.storage.state === 'available' ? formatBytes(database.storage.totalBytes) : 'its storage'}: first preview with \`threadnote graph purge --checkout-id ${database.checkoutId} --dry-run\`. The same command without \`--dry-run\` deletes the graph immediately.`,
+      );
     }
     for (const issue of database.issues) lines.push(`Warning: ${issue.code}: ${issue.message}`);
     for (const lifecycle of database.lifecycle) {
