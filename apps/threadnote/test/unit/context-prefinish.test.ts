@@ -123,6 +123,17 @@ describe('pre-finish run status', () => {
     }
   });
 
+  it('names both causes of a missing capture', () => {
+    const file = {path: 'test/a.test.ts', references: 1, status: 'unknown' as const, passed: false};
+    const text = renderPrefinishReport({
+      ...emptyReport(),
+      tests: {...emptyReport().tests, total: 1, files: [file]},
+      capture: {state: 'inactive', unmatchedRuns: 0},
+    });
+    expect(text).toContain('install-hooks');
+    expect(text).toContain('cd <worktree root> &&');
+  });
+
   it('never verifies a run from an unknown session or a run before the last change', () => {
     const unknownSession = prefinishTestFiles(
       testEvidence(['test/a.test.ts']),
