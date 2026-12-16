@@ -213,8 +213,9 @@ const META_QUERY_INTENT_TERMS = intentTerms(
   'accuracy audit backlog benchmark eval evaluation fixture latency performance quality test testing trial',
 );
 
+// Closeout pages `decisions`, `handoff` and `history` as `-<N>`; `-v<N>` versions any role.
 const WORKFLOW_PROCESS_TOPIC =
-  /^workflow-.+-(?:handoff|history(?:-\d+)?|plan(?:-overview)?|overview|decisions|index|source|spec)$/u;
+  /^workflow-.+-(?:(?:decisions|handoff|history)(?:-\d+)?|plan(?:-overview)?|overview|index|source|spec|lineage)(?:-v\d+)?$/u;
 const WORKFLOW_QUERY_INTENT_TERMS = intentTerms('closeout cycle dev-cycle handoff history phase plan review workflow');
 const WORKFLOW_PROCESS_SCORE_MULTIPLIER = 0.75;
 

@@ -98,18 +98,9 @@ export function createCodeGraphLanguagePackRegistry(
               : 4,
     })),
   ).sort((left, right) => right.priority - left.priority);
+  const firstMatch = compileFileMatchers(entries);
   const match = (path: string): Option.Option<CodeGraphLanguageMatch> => {
-    const normalized = normalizeRepositoryPath(path);
-    const basename =
-      Effect2.pipe(Effect2.pipe(normalized, EffectString.split('/')).at(-1), effectOptionalString =>
-        effectOptionalString == null ? undefined : Effect2.pipe(effectOptionalString, EffectString.toLowerCase),
-      ) ?? '';
-    const entry = Option.getOrUndefined(
-      EffectArray.findFirst(
-        entries,
-        __effectArrayValue => !!(candidate => matches(candidate.matcher, normalized, basename))(__effectArrayValue),
-      ),
-    );
+    const entry = firstMatch(normalizeRepositoryPath(path));
     return entry
       ? Option.some({
           cacheIdentity: entry.cacheIdentity,
@@ -299,12 +290,41 @@ function validatePacks(packs: readonly CodeGraphLanguagePack[]): void {
   }
 }
 
-function matches(matcher: CodeGraphFileMatcher, path: string, basename: string): boolean {
-  const value = Effect2.pipe(matcher.value, EffectString.toLowerCase);
-  if (matcher.kind === 'basename') return basename === value;
-  if (matcher.kind === 'basename-pattern') return basenamePattern(value).test(basename);
-  if (matcher.kind === 'path-suffix') return Effect2.pipe(path, EffectString.toLowerCase, EffectString.endsWith(value));
-  return Effect2.pipe(basename, EffectString.endsWith(value));
+/**
+ * Index the matchers once, so that a match does not normalize every matcher value again for every path. Entries are in
+ * priority order. Each priority holds one matcher kind, and the first entry of a kind wins.
+ */
+function compileFileMatchers<E extends {readonly matcher: CodeGraphFileMatcher}>(
+  entries: readonly E[],
+): (path: string) => E | undefined {
+  const pathSuffixes: Array<readonly [endsWith: (path: string) => boolean, entry: E]> = [];
+  const basenames = new Map<string, E>();
+  const patterns: Array<readonly [pattern: RegExp, entry: E]> = [];
+  // There are many extensions of few lengths, so one lookup for each length replaces one comparison for each extension.
+  const extensions = new Map<string, {readonly entry: E; readonly order: number}>();
+  for (const [order, entry] of entries.entries()) {
+    const value = Effect2.pipe(entry.matcher.value, EffectString.toLowerCase);
+    if (entry.matcher.kind === 'basename') basenames.set(value, basenames.get(value) ?? entry);
+    else if (entry.matcher.kind === 'basename-pattern') patterns.push([basenamePattern(value), entry]);
+    else if (entry.matcher.kind === 'path-suffix') pathSuffixes.push([EffectString.endsWith(value), entry]);
+    else extensions.set(value, extensions.get(value) ?? {entry, order});
+  }
+  const extensionLengths = [...new Set(EffectArray.map([...extensions.keys()], value => value.length))];
+  return path => {
+    const lowerPath = EffectString.toLowerCase(path);
+    for (const [endsWith, entry] of pathSuffixes) if (endsWith(lowerPath)) return entry;
+    const basename = EffectString.toLowerCase(Effect2.pipe(path, EffectString.split('/')).at(-1) ?? '');
+    const exact = basenames.get(basename);
+    if (exact !== undefined) return exact;
+    for (const [pattern, entry] of patterns) if (pattern.test(basename)) return entry;
+    let first: {readonly entry: E; readonly order: number} | undefined;
+    for (const length of extensionLengths) {
+      if (length > basename.length) continue;
+      const found = extensions.get(Effect2.pipe(basename, EffectString.slice(basename.length - length)));
+      if (found !== undefined && (first === undefined || found.order < first.order)) first = found;
+    }
+    return first?.entry;
+  };
 }
 
 function basenamePattern(value: string): RegExp {

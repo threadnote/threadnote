@@ -6,6 +6,7 @@ import {hmacSha256Hex} from '@threadnote/platform/hmac';
 import {runtimeNativeDescriptorOperations} from '@threadnote/platform/system';
 import {parseJsonConfigObject} from '../utils.js';
 import {isTestRunner, type RecognizedTestRun, type TestRunner} from './recognizer.js';
+import type {TestRunOutput} from './runner_summary.js';
 
 /**
  * Local, disposable store of recognized test runs. Records live under `<home>/test-runs/<worktree>/<session>/`, where
@@ -17,8 +18,11 @@ import {isTestRunner, type RecognizedTestRun, type TestRunner} from './recognize
  * empty.
  */
 
-/** `0` is the only passing status; `nonzero` means the host signalled failure without an exit code. */
-export type TestRunExitStatus = number | 'nonzero';
+/**
+ * `0` is the only passing status; `nonzero` means the host signalled failure without an exit code, and `unknown` means
+ * that the host status is not the status of the runner.
+ */
+export type TestRunExitStatus = number | 'nonzero' | 'unknown';
 
 export interface TestRunRecord {
   readonly runner: TestRunner;
@@ -27,6 +31,8 @@ export interface TestRunRecord {
   /** See `RecognizedTestRun`: the record does not show the whole command, so it is never proof. */
   readonly inexact: boolean;
   readonly exitStatus: TestRunExitStatus;
+  /** What the runner's own summary says. It never verifies a run. */
+  readonly output?: TestRunOutput;
   readonly observedAt: string;
 }
 
@@ -86,7 +92,7 @@ export const recordTestRun = Effect.fn('testRuns.record')(function* (
   home: string,
   worktreeRoot: string,
   hostSessionId: string | undefined,
-  run: RecognizedTestRun & Pick<TestRunRecord, 'exitStatus'>,
+  run: RecognizedTestRun & Pick<TestRunRecord, 'exitStatus' | 'output'>,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -105,6 +111,7 @@ export const recordTestRun = Effect.fn('testRuns.record')(function* (
     wholeSuite: run.wholeSuite,
     inexact: run.inexact === true,
     exitStatus: run.exitStatus,
+    ...(run.output === undefined ? {} : {output: run.output}),
     observedAt: isoTime(now),
   };
   const name = `${EffectString.padStart(15, '0')(String(now))}-${Hex.encode(yield* crypto.randomBytes(8))}${RECORD_SUFFIX}`;
@@ -406,7 +413,11 @@ function parseRecord(raw: string): TestRunRecord | undefined {
     !EffectArray.isArray(value.targets) ||
     !EffectArray.every(value.targets, target => typeof target === 'string') ||
     typeof value.wholeSuite !== 'boolean' ||
-    !(exitStatus === 'nonzero' || (typeof exitStatus === 'number' && Number.isInteger(exitStatus))) ||
+    !(
+      exitStatus === 'nonzero' ||
+      exitStatus === 'unknown' ||
+      (typeof exitStatus === 'number' && Number.isInteger(exitStatus))
+    ) ||
     typeof value.observedAt !== 'string'
   ) {
     return undefined;
@@ -418,6 +429,7 @@ function parseRecord(raw: string): TestRunRecord | undefined {
     // A record of a version without the field shows less than it seems to.
     inexact: value.inexact !== false,
     exitStatus,
+    ...(value.output === 'passed' || value.output === 'failed' ? {output: value.output} : {}),
     observedAt: value.observedAt,
   };
 }

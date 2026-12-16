@@ -127,13 +127,6 @@ const createTargetSpecsWithSession = async (root, session) => {
     'scripts/evaluate-context-brief-citations-runtime.ts',
     'scripts/evaluate-code-memory-link-bench.ts',
     'scripts/evaluate-recall-v2.ts',
-    'scripts/run-matched-evaluation.ts',
-    'scripts/matched-evaluation-codex-adapter.ts',
-    'scripts/matched-evaluation-context-proxy.ts',
-    'scripts/matched-continuation-runtime-integrity.ts',
-    'scripts/prepare-matched-continuation-study.ts',
-    'scripts/finalize-matched-continuation-study.ts',
-    'scripts/prepare-matched-token-efficiency-study.ts',
   ];
   const windowsSmokeEntries = [
     'apps/threadnote/test/dev-skills/bundle.test.ts',

@@ -494,10 +494,12 @@ describe('scoped applicability', () => {
               );
             },
           };
+          const customHome = path.join(temp, 'custom-home');
+          yield* fs.makeDirectory(customHome);
           const customColdObserved = yield* observeCodeGraphStatusScope(identity, projectManifest, {
             includeOpaqueCorpusAssets: false,
             languagePacks: customPacks,
-            threadnoteHome: home,
+            threadnoteHome: customHome,
           });
           expect(customDiscoverCalls).toBeGreaterThan(0);
           expect(customColdObserved.scope).toBeDefined();

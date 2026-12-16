@@ -1,0 +1,87 @@
+[
+  {
+    "command": "cd /repo && npx tsc --noEmit -p packages/vite/src/node 2>&1 | head; npx vitest run packages/vite/src/node/__tests__/plugins/asset.spec.ts packages/vite/src/node/__tests__/plugins/css.spec.ts packages/vite/src/node/__tests__/build.spec.ts 2>&1 | tail -15",
+    "stdout": "npm notice\n Test Files  2 passed (2)\n      Tests  118 passed (118)\n   Start at  11:02:09"
+  },
+  {
+    "command": "cd /repo && python3 - <<'E'\np='packages/vite/src/node/__tests__/build.spec.ts'\ns=open(p).read()\na=\"  test('top-level input is used as the default build entry'\"\nt='''  test('renderBuiltUrl receives filenames including queries', async () => {\n    const received: string[] = []\n    const result = await buildProjectWithRenderBuiltUrl((filename) => {\n      received.push(filename)\n      return `/cdn/${filename}`\n    }, '/asset.txt?marker=value')\n    expect(received.some((f) => /^assets\\\\/asset-.*\\\\.txt\\\\?marker=value$/.test(f))).toBe(true)\n    const chunk = result.output.find((o) => o.type === 'chunk') as OutputChunk\n    expect(chunk.code).toMatch(/\\\\/cdn\\\\/assets\\\\/asset-[^\"?]*\\\\.txt\\\\?marker=value\"/)\n    expect(chunk.code).not.toContain('marker=value\"+')\n  })\n\n'''\nassert a in s\ns=s.replace(a,t+a,1)\ns=s.replace('''  renderBuiltUrl: (filename: string) => string,\n) {''','''  renderBuiltUrl: (filename: string) => string,\n  assetId = '/asset.txt?url',\n) {''')\ns=s.replace(\"import assetUrl from '/asset.txt?url'\",\"import assetUrl from '${assetId}'\")\ns=s.replace(\"\"\"            return `\n              import assetUrl from '${assetId}'\"\"\",\"\"\"            return `\n              import assetUrl from '${assetId}'\"\"\")\nopen(p,'w').write(s)\nE\nsed -i \"s#'/asset.txt?marker=value')#'/asset.txt?url\\&marker=value')#; s#\\\\\\\\.txt\\\\\\\\?marker=value#\\\\\\\\.txt\\\\\\\\?marker=value#\" packages/vite/src/node/__tests__/build.spec.ts\nnpx prettier --write packages/vite/src/node/__tests__/build.spec.ts packages/vite/src/node/plugins/asset.ts >/dev/null\nnpx vitest run packages/vite/src/node/__tests__/build.spec.ts 2>&1 | grep -v \"^transf\\|^rendering\\|modules trans\" | tail -30",
+    "stdout": "sed: 1: \"packages/vite/src/node/ ...\": extra characters at the end of p command\n Test Files  1 failed (1)\n      Tests  1 failed | 68 passed (69)\n   Start at  11:02:21"
+  },
+  {
+    "command": "sed -i \"s#'/asset.txt?marker=value'#'/asset.txt?url\\&marker=value'#\" packages/vite/src/node/__tests__/build.spec.ts && npx vitest run packages/vite/src/node/__tests__/build.spec.ts packages/vite/src/node/__tests__/plugins 2>&1 | grep -v \"^transf\\|^rendering\\|modules trans\" | tail -30",
+    "error": "Exit code 1"
+  },
+  {
+    "command": "sed -i '' \"s#'/asset.txt?marker=value'#'/asset.txt?url\\&marker=value'#\" packages/vite/src/node/__tests__/build.spec.ts && npx vitest run packages/vite/src/node/__tests__/build.spec.ts packages/vite/src/node/__tests__/plugins 2>&1 | grep -v \"^transf\\|^rendering\\|modules trans\" | tail -30",
+    "stdout": " FAIL  packages/vite/src/node/__tests__/build.spec.ts > build > renderBuiltUrl receives filenames including queries\n Test Files  1 failed | 21 passed (22)\n      Tests  1 failed | 332 passed (333)\n   Start at  11:02:32"
+  },
+  {
+    "command": "sed -i '' 's#    expect(\\n      received.some#&#; 121i\\\n    console.log(received)\n' packages/vite/src/node/__tests__/build.spec.ts; npx vitest run packages/vite/src/node/__tests__/build.spec.ts -t \"including queries\" 2>&1 | grep -A4 \"\\[$\"",
+    "returnCodeInterpretation": "No matches found"
+  },
+  {
+    "command": "npx vitest run packages/vite/src/node/__tests__/build.spec.ts -t \"including queries\" 2>&1 | grep -B2 -A6 \"assets/\"",
+    "stdout": "stdout | packages/vite/src/node/__tests__/build.spec.ts > build > renderBuiltUrl receives filenames including queries"
+  },
+  {
+    "command": "cd /repo && sed -i '' '/console.log(received)/d' packages/vite/src/node/__tests__/build.spec.ts && node_modules/.bin/oxfmt packages/vite/src/node/plugins/asset.ts packages/vite/src/node/__tests__/build.spec.ts && npx tsc --noEmit -p packages/vite/src/node 2>&1 | head; npx vitest run packages/vite/src/node 2>&1 | grep -v \"^transf\\|^rendering\\|modules trans\" | tail -15",
+    "stdout": "Finished in 3ms on 2 files using 10 threads.\n Test Files  1 failed | 63 passed (64)\n      Tests  1 failed | 941 passed | 3 skipped (945)\n   Start at  11:02:58"
+  },
+  {
+    "command": "npx vitest run packages/vite/src/node/__tests__/build.spec.ts -t \"including queries\" 2>&1 | grep -B3 -A12 \"FAIL\"",
+    "stdout": "⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯"
+  },
+  {
+    "command": "sed -i '' 's#\\\\?marker=value\"/,#\\\\?marker=value`/,#; s#\\[^\"?\\]\\*#[^`?]*#; s#not.toContain(.marker=value\"+.)#not.toContain(\"marker=value`+\")#' packages/vite/src/node/__tests__/build.spec.ts; node_modules/.bin/oxfmt packages/vite/src/node/__tests__/build.spec.ts; npx vitest run packages/vite/src/node 2>&1 | grep \"Tests \\|FAIL\"; git diff packages/vite/src/node/__tests__ | grep \"^+\"",
+    "stdout": "Finished in 3ms on 1 files using 10 threads.\n      Tests  942 passed | 3 skipped (945)"
+  },
+  {
+    "command": "git diff --stat; grep -n \"renderBuiltUrl\" packages/vite/src/node/__tests__/build.spec.ts | head -3; npx vitest run packages/vite/src/node/__tests__/build.spec.ts packages/vite/src/node/__tests__/plugins/css.spec.ts 2>&1 | tail -15",
+    "stdout": " packages/vite/src/node/plugins/asset.ts |  553 +++----\n Test Files  2 passed (2)\n      Tests  118 passed (118)\n   Start at  10:59:44"
+  },
+  {
+    "command": "cd packages/vite/src/node/__tests__; ls packages/build-project; grep -n \"asset\" packages/build-project/*.js | head; python3 - <<'E'\np='build.spec.ts'\ns=open(p).read()\nopen(p,'w').write(s)\nE\ncd /repo; npx vitest run packages/vite/src/node/__tests__/build.spec.ts 2>&1 | grep -v \"^transf\\|^✓ \\|^render\" | tail -30",
+    "stdout": "asset.txt\n Test Files  1 failed (1)\n      Tests  1 failed | 68 passed (69)\n   Start at  10:59:59"
+  },
+  {
+    "command": "cd /repo; python3 - <<'E'\np='packages/vite/src/node/__tests__/build.spec.ts'\ns=open(p).read()\nopen(p,'w').write(s)\nE\nnpx prettier --no-semi --single-quote --trailing-comma all --write packages/vite/src/node/__tests__/build.spec.ts >/dev/null; git diff --stat | tail -1; npx vitest run packages/vite/src/node/__tests__/build.spec.ts 2>&1 | grep -v \"^transf\\|^✓ \\|^render\" | tail -30",
+    "stdout": " 4 files changed, 80 insertions(+), 33 deletions(-)\n Test Files  1 failed (1)\n      Tests  1 failed | 68 passed (69)\n   Start at  11:00:06"
+  },
+  {
+    "command": "cd /repo; sed -i \"0,/build: { write: false },\\n      experimental/s///\" packages/vite/src/node/__tests__/build.spec.ts; python3 - <<'E'\np='packages/vite/src/node/__tests__/build.spec.ts'\ns=open(p).read()\nopen(p,'w').write(s)\nE\nnpx prettier --no-semi --single-quote --trailing-comma all --write packages/vite/src/node/__tests__/build.spec.ts >/dev/null; npx vitest run packages/vite/src/node/__tests__/ 2>&1 | grep -v \"^transf\\|^✓ \\|^render\" | tail -15; git stash -q -- packages/vite/src/node/plugins; npx vitest run packages/vite/src/node/__tests__/build.spec.ts 2>&1 | grep \"×\\|Tests \"; git stash pop -q; git status --short",
+    "stdout": "sed: 1: \"packages/vite/src/node/ ...\": extra characters at the end of p command\n Test Files  1 failed | 44 passed (45)\n      Tests  1 failed | 704 passed (705)\n   Start at  11:00:13\n      Tests  1 failed | 68 passed (69)"
+  },
+  {
+    "command": "cd /repo; npx vitest run packages/vite/src/node/__tests__/build.spec.ts 2>&1 | grep -B3 -A25 \"FAIL\"|head -50",
+    "stdout": "⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯\n Test Files  1 failed (1)\n      Tests  1 failed | 68 passed (69)\n   Start at  11:00:20"
+  },
+  {
+    "command": "cd /repo; sed -i \"s|    expect(seen.some|    console.log(seen, result.output.map((o: any) => o.code))\\n    expect(seen.some|\" packages/vite/src/node/__tests__/build.spec.ts; npx vitest run packages/vite/src/node/__tests__/build.spec.ts -t \"receives the postfix\" 2>&1 | grep -A12 \"stdout\"",
+    "stdout": "sed: 1: \"packages/vite/src/node/ ...\": extra characters at the end of p command",
+    "returnCodeInterpretation": "No matches found"
+  },
+  {
+    "command": "cd /repo; python3 - <<'E'\np='packages/vite/src/node/__tests__/build.spec.ts'\ns=open(p).read()\ns=s.replace(\"    expect(seen.some\",\"    console.log(seen, result.output.map((o: any) => o.code))\\n    expect(seen.some\",1)\nopen(p,'w').write(s)\nE\nnpx vitest run packages/vite/src/node/__tests__/build.spec.ts -t \"receives the postfix\" 2>&1 | grep -A12 \"stdout\"",
+    "stdout": "stdout | packages/vite/src/node/__tests__/build.spec.ts > build > renderBuiltUrl receives the postfix of asset urls"
+  },
+  {
+    "command": "cd /repo; python3 - <<'E'\np='packages/vite/src/node/plugins/asset.ts'\ns=open(p).read()\nopen(p,'w').write(s)\nE\nnpx prettier --no-semi --single-quote --trailing-comma all --write packages/vite/src/node/plugins/asset.ts packages/vite/src/node/__tests__/build.spec.ts >/dev/null; npx tsc --noEmit -p packages/vite/src/node 2>&1|head -5; git diff --stat|tail -1; npx vitest run packages/vite/src/node/__tests__/ 2>&1 | grep \"×\\|Tests \\|Test Files\"",
+    "stdout": " 4 files changed, 95 insertions(+), 34 deletions(-)\n Test Files  1 failed | 44 passed (45)\n      Tests  1 failed | 704 passed (705)"
+  },
+  {
+    "command": "cd /repo; npx vitest run packages/vite/src/node/__tests__/build.spec.ts 2>&1 | grep -A22 \"FAIL\"|head -40",
+    "stdout": " FAIL  packages/vite/src/node/__tests__/build.spec.ts > build > renderBuiltUrl receives the postfix of asset urls\n Test Files  1 failed (1)\n      Tests  1 failed | 68 passed (69)\n   Start at  11:00:46"
+  },
+  {
+    "command": "cd /repo; python3 - <<'E'\np='packages/vite/src/node/__tests__/build.spec.ts'\ns=open(p).read()\ns=s.replace(\"asset-\\\\w+\\\\.txt\",\"asset-[\\\\w-]+\\\\.txt\")\nopen(p,'w').write(s)\nE\nnpx vitest run packages/vite/src/node/__tests__/ 2>&1 | grep \"×\\|Tests \\|Test Files\"; git diff packages/vite/src/node/plugins | grep '^[+-]' | head -120",
+    "stdout": " Test Files  45 passed (45)\n      Tests  705 passed (705)"
+  },
+  {
+    "command": "cd /repo; python3 - <<'E'\nimport subprocess\np='packages/vite/src/node/plugins/css.ts'\nopen(p,'w').write(o)\nE\ngit diff --stat; npx vitest run packages/vite/src/node/__tests__/ 2>&1 | grep \"×\\|Tests \"",
+    "stdout": " packages/vite/src/node/__tests__/build.spec.ts | 37 +++++++++++++++++++++\n      Tests  705 passed (705)"
+  },
+  {
+    "command": "cd /repo/packages/vite/src/node; python3 - <<'E'\np='plugins/asset.ts'\ns=open(p).read()\nopen(p,'w').write(s)\nE\ngit diff --stat; sed -n 560,566p plugins/asset.ts; cd ../..; npx tsc --noEmit -p src/node 2>&1 | head; npx vitest run src/node/__tests__/plugins 2>&1 | tail -15",
+    "stdout": " packages/vite/src/node/plugins/asset.ts | 23 ++++++++++++++++++-----\n Test Files  21 passed (21)\n      Tests  264 passed (264)\n   Start at  11:04:23"
+  }
+]

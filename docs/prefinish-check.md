@@ -1,7 +1,7 @@
 # Pre-finish check
 
 The pre-finish check shows what a change in the worktree touches before you finish it. It compares the worktree with
-a base and lists the changed symbols, their call sites, the test files that cover them with the run status that
+a base and lists the unchanged files that use the changed symbols, the changed symbols, the test files that cover them with the run status that
 [test-run capture](test-run-capture.md) recorded, and the memories cited to the changed files.
 
 ## How to request it
@@ -31,34 +31,89 @@ At the root of a repository with several scopes, the changed files select the pr
 [selection rules](code-graph-scopes.md#select-from-the-request) apply. The output names the project and, when the
 changed files selected it, the file that decided. Without changed files the check succeeds and reads no graph.
 
-The check always lists every changed file of the worktree. Two more lists show the files outside the roots of the
-project:
+The check always lists every changed file of the worktree and marks the files outside the roots of the project:
 
-- `Not covered by project <name>` (`notCovered` in the JSON): the check found no symbols, call sites or tests for them.
-- `Outside the roots of project <name>, covered as dependencies` (`dependencies`): the check includes them, but only
-  with the call sites in this project.
+- `[not covered]` (`notCovered` in the JSON): the project graph does not hold the file. The check lists its changed
+  symbols from Git, but finds no users, linked declarations or tests for them.
+- `[dependency]` (`dependencies`): the project graph holds the file, but shows only its users and tests in this project.
 
 Other projects can use these files too. The output gives the command that checks each other project (`otherProjects`).
 
 ## Changed symbols
 
-A changed symbol is a graph declaration in a changed file whose span overlaps a changed line. A whole file counts as
-changed, so all its declarations are changed symbols, when one of these is true:
+The check reads each changed file at the base commit and in the worktree, and takes the declarations of both with the
+extractor that the index uses. A declaration is a changed symbol when the full source lines of its span differ between
+the two. Kind and qualified name connect the two sides. A declaration that only the current file has is changed too. A
+declaration that only the base has is listed with the word `removed` and its base line. A declaration that moved with
+equal text is not changed, and neither is one that differs only in line endings or a byte-order mark. A file whose
+worktree text equals the base gives no changed symbols, also after `git rm --cached`.
 
-- The file is untracked, deleted or binary, or Git quotes its path in the diff.
-- The current file content differs from the indexed content, so the indexed lines no longer match.
-- The diff could not be read in full.
+The graph does not decide what changed, so the age of the index does not change the list. The graph gives only the
+callers and users of these symbols. A changed symbol that the graph does not have is listed without users, and a note
+gives the count.
 
-Locals inside a changed function or value are not listed. Class and namespace members are listed. A file that is not
-in the graph has no changed symbols. The check reads the first 256 changed files from the graph and gets call sites
-and tests for the first 200 changed symbols. It reads at most 500 declarations of one file. It says so when it reaches
-any of these limits.
+- Declarations of one file with the same kind and qualified name, such as overloads, count as one symbol.
+- Declarations that share a source line count as changed together.
+- When the text outside the declarations of a source file changed, for example an export list, a decorator or
+  other module code, a note gives the number of such files, because the users of that code are not listed. Test files
+  are not counted. A change of only import statements gives no note, because it usually does not affect other files; a re-export or
+  an import in `__init__.py` gives the note. The note can be missing when the file passes an imported name on in a
+  separate `export {…}`, for a side-effect import such as `import './setup'`, for code on the same line as an import,
+  and for directives that look like comments, such as Go `//go:build`. A change of only blank lines or lines that hold only a `//`, `#` or block comment gives no note. The
+  check does not parse other comments, such as one after code on a line or a documentation string, so these give the
+  note.
+- Locals inside a function or value are not listed. Class and namespace members are listed.
+- A deleted file gives all its base declarations as removed. An added or untracked file and a mode change give none.
+- When the current file has syntax errors, a base declaration is changed when its lines are nowhere in the current text,
+  and none is called removed. A note says that the list can be incomplete.
+- When the extractor reaches a limit in a file, a declaration that only one side has counts only when its lines are not
+  in the other side.
+- All indexed declarations of a file count as changed when its content cannot be compared: it is binary, over 1 MiB,
+  past the first 64 compared files or the first 4 MiB of a side, not a regular file, or cannot be extracted. A note
+  gives the reason, also for a source file without indexed declarations. Images and documents without them give no note.
 
-## Call sites and covering tests
+The check compares the first 256 changed files, and at most 500 declarations of one file on each side. It gets call
+sites and tests for the first 200 graph declarations of the changed symbols. In files with 500 or more indexed
+declarations, it looks up at most 200 symbols one by one. It says so when it reaches any of these
+limits.
 
-Call sites and covering tests come from contract evidence for the changed symbols. Covering tests are structural: a
-test file covers a symbol when it calls or references it. A changed test file is also listed. Covering test files are
-grouped by path.
+## Users in unchanged files
+
+The output starts with the files that the diff does not change but that call or use a changed symbol, because these are
+the easiest to miss. Each line gives the place, the symbol and the source text. The calls come first, then the value
+uses. Each of these two lists shows the first place of every file before a second place. Calls inside the changed files
+are not listed. The places come from [contract evidence](contract-evidence.md) for the changed symbols, with its
+limits. When none is found, the output says that this does not prove that there is none.
+
+### Declarations that share a literal
+
+A changed function can write text that an unchanged pattern in the same file reads, with no reference between them. For
+example, a function writes `__APP_ASSET__` into code, and `assetMarkerRE` matches it. The check links a changed
+declaration with an unchanged, exported, top-level declaration of the same TypeScript or JavaScript file when all of these are true:
+
+- Both hold the same distinctive text: at least 6 letters, digits, `_` or `-`, with a separator or an inner capital.
+- One holds it in a regular expression and the other in a string. Equal strings on both sides are most often a shared
+  tag or error code, so they are no link.
+- At most 3 top-level declarations of the file hold the text.
+- An unchanged file calls or uses the linked declaration.
+
+The output then names these users first, for each linked declaration with its own file count, the text and both
+declarations. The equal text is the whole evidence: it
+does not prove that one declaration reads what the other writes. The linked declaration is not a changed symbol. The
+check shows at most 3 links. It reads regular expression literals, `RegExp` calls, strings and templates, at most 5,000
+distinctive words of one file. It does not link declarations in other languages.
+
+## Covering tests
+
+Covering tests come from contract evidence for the changed symbols. They are structural: a test file covers a symbol
+when it calls or references it. A changed test file is also listed. Covering test files are grouped by path.
+
+When no test references a changed symbol, the output names at most 3 test files that reach a changed file through
+imports, with the file that each imports. It stops at the first distance that has tests, up to 3 import steps, and
+prefers tests of the unchanged users. These tests are `indirect`: they may not run the changed code, and they have no
+run status. A test that the diff changes or deletes is not offered here. A relative TypeScript or JavaScript import
+counts even when the graph did not resolve it, for example across a nested `package.json`. It names the first file that
+the graph has in the order in which the extractor resolves modules.
 
 ## Run status
 
@@ -67,12 +122,14 @@ grouped by path.
 | `run`          | A captured run in this session named the test file, a directory that holds it, or a matching glob. |
 | `run-in-suite` | A captured whole-suite run in this session used a runner whose test files include this file.       |
 | `not-run`      | Capture is active for this session and no captured run includes the file.                          |
-| `unknown`      | Capture is not active for this session, or the host gave no session id.                            |
+| `unknown`      | The session id has no capture marker in this worktree, or the host gave no session id.             |
 
-`run` and `run-in-suite` show the runner and the exit status. A test file is `passed` only when its latest matching
-run comes from this session, exited 0, finished after the last change to a changed file, and proves that it collected
-the file (see below). A run that finished before that change shows `before the last change` and is not `passed`. The
-check never reports `passed` for `unknown`.
+`run` and `run-in-suite` show the runner and the exit status. A test file is `passed` only when its latest matching run
+comes from this session, exited 0, finished after the last change to a changed file, and proves that it collected the
+file (see below). A run in a [compound command](test-run-capture.md#compound-commands) shows `exit unknown`. If the
+runner printed its summary, the text adds `output says passed` or `output says failed`, and the JSON adds `output`. Such
+a run is never `passed`; run the plain test command to prove a pass. A run that finished before that change shows
+`before the last change` and is not `passed`. The check never reports `passed` for `unknown`.
 
 The last change is the latest modification time of the changed files and, when capture is active, of the runner
 configuration files that the check read. A deleted or renamed file counts with the modification time of its nearest
@@ -85,7 +142,9 @@ seen:
 
 The session is the host session id. MCP reads `CLAUDE_CODE_SESSION_ID`, which Claude Code gives to the MCP server
 process. The CLI uses `--session`, else `CLAUDE_CODE_SESSION_ID`, else `CURSOR_CONVERSATION_ID`, and skips blank values.
-Capture is active for a session only when the capture store holds an unexpired boundary marker for that session and worktree. Runs stored without a session never
+Capture is active for a session only when the capture store holds an unexpired boundary marker for that session and worktree.
+A missing marker does not mean that no test ran: another session can have done the work. Pass the id of the session that
+ran the tests with `--session`. Runs stored without a session never
 count; the output gives their number.
 
 Codex captures nothing, so its run status is `unknown`. Cursor and Grok Build agents store runs under the
@@ -118,8 +177,8 @@ from the runner defaults when no configuration file exists.
 A JavaScript runner filters even a named file through its patterns, so a named file needs readable patterns too. A
 glob target never proves a JavaScript run, and neither does a `jest` target with a regular-expression character (`[`,
 `]`, `(`, `)`, `+`, `?`, `*`, `{`, `}`, `|`, `^`, `$` or `\`), because Jest reads a target as a regular expression.
-Test-run capture records a `vitest`, `jest` or `bun test` run only when it starts at the worktree root, because these
-runners read the configuration in their working directory.
+A `vitest`, `jest` or `bun test` run that starts in a subdirectory has an unknown exit status, because these runners read
+the configuration in their working directory.
 
 A run that does not prove that it ran the file still shows `run` or `run-in-suite` with the runner and the exit status.
 The JSON adds `unproven` with the reason, and the text adds a short note:
@@ -214,7 +273,8 @@ limits the list to that project. The list shows at most 5 memories and the total
 
 ## Bounds
 
-The output keeps totals and counts what it omits. It shows at most 20 entries of each file list, 20 changed symbols, 5
-commands for other projects and 5 memories, and the call sites that contract evidence shows. Then it removes entries
-from the longest list until the output fits `budgetTokens`. It states whether symbol vectors are present, notes a graph
-snapshot that is not `HEAD` or is stale, and marks repository text as untrusted evidence.
+The output keeps totals and counts what it omits. It shows at most 20 changed files, 20 changed symbols, 20 test files,
+5 commands for other projects and 5 memories, with at most 8 call sites and 6 value uses, and 4 of each for every linked declaration. Then it removes entries from the longest list until
+the output fits `budgetTokens`. The text leaves out empty parts, such as the run status when no test is listed; the
+JSON keeps them and also states whether symbol vectors are present. The check notes a graph snapshot that is not
+`HEAD` or is stale, and marks repository text as untrusted evidence.

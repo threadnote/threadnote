@@ -12,7 +12,7 @@ import {redactSensitiveText} from '@threadnote/platform/scrubber';
 import type {McpRequestContext} from '../effect/ai/mcp.js';
 import {resolveTestRunLocation} from './hook.js';
 import {recognizeTestRun, splitLeadingDirectory, type RecognizedTestRun} from './recognizer.js';
-import {listCurrentSessionTestRuns, type TestRunRecord} from './store.js';
+import {listCurrentSessionTestRuns, type TestRunExitStatus, type TestRunRecord} from './store.js';
 
 /**
  * Decides whether the outcome that an agent reports is verified by a test run captured in its own session. Only the same
@@ -59,6 +59,18 @@ export function memoryOutcomeInputError(input: MemoryOutcomeInput): string | und
   return undefined;
 }
 
+interface DecidableRun extends TestRunRecord {
+  readonly exitStatus: Exclude<TestRunExitStatus, 'unknown'>;
+}
+
+/** A run with an unknown exit status says nothing, except that its output can report a failure. */
+const decidableRun = (run: TestRunRecord): readonly DecidableRun[] =>
+  run.exitStatus !== 'unknown'
+    ? [{...run, exitStatus: run.exitStatus}]
+    : run.output === 'failed'
+      ? [{...run, exitStatus: 'nonzero'}]
+      : [];
+
 /**
  * The captured run that decides an outcome, from runs in oldest-first order, and whether it verifies the claim.
  *
@@ -67,11 +79,11 @@ export function memoryOutcomeInputError(input: MemoryOutcomeInput): string | und
  *   that contradicts the claim decides against it. One that does not contradict the claim is passed over.
  */
 function decideOutcomeRun(
-  runs: readonly TestRunRecord[],
+  runs: readonly DecidableRun[],
   command: RecognizedTestRun,
   result: MemoryOutcomeResult,
-): {readonly run: TestRunRecord; readonly verified: boolean; readonly contradicts: boolean} | undefined {
-  let newest: TestRunRecord | undefined;
+): {readonly run: DecidableRun; readonly verified: boolean; readonly contradicts: boolean} | undefined {
+  let newest: DecidableRun | undefined;
   for (const run of EffectArray.reverse(runs)) {
     if (!mayOverlap(run, command)) continue;
     const contradicts = !memoryOutcomeRunSupports(result, run.exitStatus);
@@ -244,7 +256,10 @@ const observeOutcomeRun = Effect.fn('testRuns.observeOutcomeRun')(function* (
   const runs = yield* listCurrentSessionTestRuns(home, command.worktreeRoot, hostSessionId);
   if (runs === undefined)
     return 'this session has no current capture in this worktree: capture may not be installed, or another session was active later';
-  return decideOutcomeRun(runs, command.run, result) ?? 'no related test run was captured in this session';
+  return (
+    decideOutcomeRun(EffectArray.flatMap(runs, decidableRun), command.run, result) ??
+    'no related test run was captured in this session'
+  );
 });
 
 /** One bounded line of text: control characters and line separators become spaces. */
