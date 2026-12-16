@@ -1,4 +1,4 @@
-import {Array as EffectArray, Effect, Queue} from 'effect';
+import {Array as EffectArray, Effect, Option, Order, Queue} from 'effect';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import {
   isSharePurgedContentHash,
@@ -12,6 +12,12 @@ import type {TeamMemoryPurgeRecord} from './write_journal.js';
 /** The hash of a memory URI that a purge record, a log line and the purge status carry instead of the URI. */
 export const teamMemoryPurgeUriHash = (uri: string) => sha256HexSync(`threadnote-purge-uri-v1\0${uri}`);
 
+/** What no purge can remove, for the prompt and the status. */
+export const TEAM_MEMORY_PURGE_LIMITS = {
+  bucket: 'A bucket with object versioning keeps the old object versions; delete them in the bucket.',
+  git: 'The Git host can keep the old commits in its caches and in pull requests; ask its support to remove them. Clones on laptops keep them too.',
+} as const;
+
 /** What an unfinished purge waits for, as a bounded code. */
 export type TeamMemoryPurgeWait = 'git-remote' | 'object-store' | 'pending-restores' | 'retry' | 'share';
 
@@ -21,6 +27,7 @@ export interface TeamMemorySharePurgeStatus {
     readonly id: string;
     readonly state: 'in-progress' | 'waiting';
     readonly waitingFor?: TeamMemoryPurgeWait;
+    readonly lastFailure?: string;
   };
   /** The purged paths whose old versions are still in the Git history of the remote. */
   readonly pendingRewrites?: number;
@@ -33,22 +40,31 @@ export interface TeamMemoryReturnedPurge {
   readonly tombstone: SharePurgeTombstone;
 }
 
+/** The tombstones that a purge record stands for. */
+const tombstonesOf = (record: TeamMemoryPurgeRecord) =>
+  EffectArray.map(record.entries, (entry): SharePurgeTombstone => ({
+    pathHash: entry.pathHash,
+    purgedAt: record.startedAt,
+    versions: entry.versions,
+  }));
+
 /**
- * What the writer knows about purges, in memory: the purge records of the journal and the object store, and the
- * tombstones of each share worktree. Every way into the store, the change feed, a snapshot, a conflict record and a
- * restore asks it, so a purged version never comes back, also while a purge is not finished. It does no I/O.
+ * What the writer knows about purges, in memory: the purge records of the journal and the object store. Every way into
+ * the store, the change feed, a snapshot, a conflict record and a restore asks it, so a purged version never comes
+ * back, also while a purge is not finished. It does no I/O.
+ *
+ * It never takes the tombstone file of a share for a record: anyone who pushes to the share can write that file, and a
+ * record lets the writer refuse content and force-push a rewritten history.
  */
 export const makeTeamMemoryPurgeRegistry = Effect.gen(function* () {
   const records = new Map<string, TeamMemoryPurgeRecord>();
-  const waits = new Map<string, TeamMemoryPurgeWait>();
+  const waits = new Map<string, {readonly reason: TeamMemoryPurgeWait; readonly lastFailure?: string}>();
   /**
    * The purges that can no longer fail without an effect. A new purge that still drains the share keeps nothing out:
    * when it times out, it changed nothing.
    */
   const armed = new Set<string>();
-  /** The tombstone file of each served share. */
-  const files = new Map<string, readonly SharePurgeTombstone[]>();
-  /** The file merged with the purge records, by share; dropped when either changes. */
+  /** The tombstones of the purge records, by share; dropped when a record changes. */
   const merged = new Map<string, readonly SharePurgeTombstone[]>();
   const returned = new Map<string, TeamMemoryReturnedPurge>();
   /** Signals that a returned version may be purged again. */
@@ -68,33 +84,62 @@ export const makeTeamMemoryPurgeRegistry = Effect.gen(function* () {
   const guarding = () =>
     EffectArray.filter([...records.values()], record => record.outcome !== 'failed' && armed.has(record.id));
 
+  /**
+   * The purged paths whose old versions are still in the remote history, with the head that each deletion was committed
+   * on. A later purge of the share whose forced push succeeded rewrote them too.
+   */
+  const pendingRewrites = (share: string) => {
+    const pending = new Map<string, string>();
+    for (const record of EffectArray.sort(
+      EffectArray.filter([...records.values()], candidate => candidate.share === share),
+      Order.mapInput(Order.Number, (candidate: TeamMemoryPurgeRecord) => candidate.startedAt),
+    )) {
+      if (record.remains === 'pending-rewrite' && record.onto !== undefined)
+        for (const entry of record.entries) pending.set(entry.pathHash, record.onto);
+      else if (record.done.includes('pushed')) pending.clear();
+    }
+    return pending;
+  };
+
   const tombstones = (share: string): readonly SharePurgeTombstone[] => {
     const known = merged.get(share);
     if (known !== undefined) return known;
-    const recorded = EffectArray.flatMap(guarding(), record =>
-      record.kind === 'durable' && record.share === share
-        ? EffectArray.map(record.entries, (entry): SharePurgeTombstone => ({
-            pathHash: entry.pathHash,
-            purgedAt: record.startedAt,
-            versions: entry.versions,
-          }))
-        : [],
+    const pending = pendingRewrites(share);
+    const all = EffectArray.map(
+      mergeSharePurgeTombstones(
+        [],
+        EffectArray.flatMap(guarding(), record =>
+          record.kind === 'durable' && record.share === share ? tombstonesOf(record) : [],
+        ),
+      ),
+      (entry): SharePurgeTombstone => {
+        const onto = pending.get(entry.pathHash);
+        return onto === undefined ? entry : {...entry, pendingRewrite: {onto}};
+      },
     );
-    const all = mergeSharePurgeTombstones(mergeSharePurgeTombstones([], recorded), files.get(share) ?? []);
     merged.set(share, all);
     return all;
   };
 
-  /** The purge of a share whose Git step is not finished. */
-  const openGit = (share: string) =>
-    EffectArray.filter(
-      [...records.values()],
-      record =>
-        record.kind === 'durable' &&
-        record.share === share &&
-        record.outcome === undefined &&
-        !record.done.includes('cleaned'),
-    )[0];
+  /** The unfinished purge of a share, whatever step it is in. */
+  const unfinished = (share: string) =>
+    Option.getOrUndefined(
+      EffectArray.findFirst([...records.values()], record => record.share === share && record.outcome === undefined),
+    );
+
+  /** The purge of a share, other than `except`, whose Git step is not finished. */
+  const openGit = (share: string, except?: string) =>
+    Option.getOrUndefined(
+      EffectArray.findFirst(
+        [...records.values()],
+        record =>
+          record.id !== except &&
+          record.kind === 'durable' &&
+          record.share === share &&
+          record.outcome === undefined &&
+          !record.done.includes('cleaned'),
+      ),
+    );
 
   const names = (record: TeamMemoryPurgeRecord, pathHash: string) =>
     EffectArray.some(record.entries, entry => entry.pathHash === pathHash);
@@ -102,12 +147,11 @@ export const makeTeamMemoryPurgeRegistry = Effect.gen(function* () {
   /** True for content of a share path that the writer must not serve, store or upload. */
   const isPurged = (share: string, relativePath: string, content: string | Uint8Array) => {
     const open = openGit(share);
-    // Until the remote has the rewritten history, nothing at the path can be a new memory.
+    // Until the remote has the rewritten history, the mode is `path` and nothing at the path can be a new memory.
     if (
       open !== undefined &&
       armed.has(open.id) &&
       open.mode === 'path' &&
-      !open.done.includes('pushed') &&
       names(open, sharePurgePathHash(relativePath))
     )
       return true;
@@ -116,22 +160,15 @@ export const makeTeamMemoryPurgeRegistry = Effect.gen(function* () {
 
   /**
    * Like `isPurged`, for volume recovery of a handoff, which has no tombstone file. Its path is its URI. `sequence` is
-   * the change-feed position that the content comes from: content from after the purge is a new handoff. A purge that
-   * ended left no old object to restore from.
+   * the change-feed position that the content comes from, and `at` the latest time that it can be from: content from
+   * after the purge is a new handoff. A purge that ended left no old object to restore from.
    */
-  const isPurgedHandoff = (uri: string, content: string, sequence: number) =>
+  const isPurgedHandoff = (uri: string, content: string, sequence: number, at: number) =>
     EffectArray.some(guarding(), record => {
       if (record.kind !== 'handoff' || record.outcome !== undefined) return false;
       if (record.sequence !== undefined && sequence > record.sequence) return false;
-      if (!record.done.includes('deleted') && record.mode === 'path' && names(record, sharePurgePathHash(uri)))
-        return true;
-      return (
-        matchSharePurgeTombstone(
-          EffectArray.map(record.entries, entry => ({...entry, purgedAt: record.startedAt})),
-          uri,
-          content,
-        ) !== undefined
-      );
+      if (record.mode === 'path' && at <= record.startedAt && names(record, sharePurgePathHash(uri))) return true;
+      return matchSharePurgeTombstone(tombstonesOf(record), uri, content) !== undefined;
     });
 
   return {
@@ -140,48 +177,44 @@ export const makeTeamMemoryPurgeRegistry = Effect.gen(function* () {
     arm,
     get: (id: string) => records.get(id),
     set,
-    /** The unfinished purge of a share, whatever step it is in. */
-    unfinished: (share: string) =>
-      EffectArray.filter([...records.values()], record => record.share === share && record.outcome === undefined)[0],
+    unfinished,
     openGit,
-    tombstones,
-    /** True when the share has a tombstone or a purge; without one, no caller does any extra work. */
-    guards: (share: string) => openGit(share) !== undefined || tombstones(share).length > 0,
-    /** Takes over the tombstone file of a share worktree after HEAD moved. */
-    setTombstones: (share: string, entries: readonly SharePurgeTombstone[]) => {
-      files.set(share, entries);
-      merged.delete(share);
+    /** How the open purge of a share, other than `except`, holds the share; `undefined` without one. */
+    hold: (share: string, except?: string) => {
+      const open = openGit(share, except);
+      return open === undefined
+        ? undefined
+        : {id: open.id, phase: open.done.includes('drained') ? ('holding' as const) : ('draining' as const)};
     },
+    tombstones,
+    /** True when a purge of the share is recorded; without one, no caller does any extra work. */
+    guards: (share: string) => openGit(share) !== undefined || tombstones(share).length > 0,
     isPurged,
     isPurgedHandoff,
     /** True when a write would store the content of a purged version of the share again. */
     isPurgedContent: (share: string, contentHash: string) => isSharePurgedContentHash(tombstones(share), contentHash),
-    wait: (id: string, reason: TeamMemoryPurgeWait | undefined) => {
+    /** Notes what a purge waits for; `lastFailure` is the code of the failure that it tries again after. */
+    wait: (id: string, reason: TeamMemoryPurgeWait | undefined, lastFailure?: string) => {
       if (reason === undefined) waits.delete(id);
-      else waits.set(id, reason);
+      else waits.set(id, {reason, ...(lastFailure === undefined ? {} : {lastFailure})});
     },
     waitingFor: (id: string) => waits.get(id),
     shareStatus: (share: string): TeamMemorySharePurgeStatus => {
-      const open = EffectArray.filter(
-        [...records.values()],
-        record => record.share === share && record.outcome === undefined,
-      )[0];
-      const waitingFor = open === undefined ? undefined : waits.get(open.id);
-      const pendingRewrites = EffectArray.filter(
-        files.get(share) ?? [],
-        entry => entry.pendingRewrite !== undefined,
-      ).length;
+      const open = unfinished(share);
+      const wait = open === undefined ? undefined : waits.get(open.id);
+      const pending = pendingRewrites(share).size;
       return {
         ...(open === undefined
           ? {}
           : {
               purge: {
                 id: open.id,
-                state: waitingFor === undefined ? 'in-progress' : 'waiting',
-                ...(waitingFor === undefined ? {} : {waitingFor}),
+                state: wait === undefined ? 'in-progress' : 'waiting',
+                ...(wait === undefined ? {} : {waitingFor: wait.reason}),
+                ...(wait?.lastFailure === undefined ? {} : {lastFailure: wait.lastFailure}),
               },
             }),
-        ...(pendingRewrites === 0 ? {} : {pendingRewrites}),
+        ...(pending === 0 ? {} : {pendingRewrites: pending}),
       };
     },
     noteReturned: (entry: TeamMemoryReturnedPurge) =>

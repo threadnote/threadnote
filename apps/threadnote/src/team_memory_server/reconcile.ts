@@ -5,6 +5,7 @@ import {
   FileSystem,
   Option,
   Path,
+  Predicate,
   Queue,
   Schema,
   Semaphore,
@@ -17,7 +18,12 @@ import {refreshRecallDerivedIndexesAfterCanonicalMutation} from '@threadnote/rec
 import {syncDirectoryBestEffort} from '@threadnote/platform/file/durability';
 import {ResourceStore} from '@threadnote/store/resource-store';
 import {cursorCloudMemoryRoot} from '../cursor/cloud.js';
-import {readSharePurgeTombstones, sharePurgeFileDigest, sharePurgePathHash} from '../share/purge_tombstone.js';
+import {
+  readSharePurgeTombstones,
+  sharePurgeFileDigest,
+  sharePurgePathHash,
+  type SharePurgeTombstone,
+} from '../share/purge_tombstone.js';
 import {prepareSharedInboundContentEffect, sharedMemoryIdentityConflict} from '../share/core.js';
 import {applySharedWorktreeFilesToCanonicalStore} from '../share/sync.js';
 import {makePurgeGit} from './purge_git.js';
@@ -357,7 +363,8 @@ export const makeLaneReconciler = Effect.fnUntraced(function* (dependencies: Lan
    * Commits memory files that a crash left uncommitted in the worktree. Only owned memory paths count, and only a
    * file that parses and matches the native store, which a write fills before the worktree, is committed. Any
    * other change stays for the operator and makes the share `degraded` with `unresolved-files`; a failed Git status
-   * makes it `unchecked-files`. It runs on start and on each operator retry, so a commit that failed is tried again.
+   * makes it `unchecked-files`. It runs on start and on each operator retry, so a commit that failed is tried again;
+   * for a share that a purge held at the start, it runs when the purge releases the share.
    */
   const commitLeftoverFiles = (lane: Lane) =>
     Effect.gen(function* () {
@@ -752,20 +759,22 @@ export const makeLaneReconciler = Effect.fnUntraced(function* (dependencies: Lan
     });
 
   /**
-   * After HEAD moved, in the share lock and before the store follows: takes over the tombstone file of the worktree,
-   * and looks for purged versions in the commits that are new since the last check. A purged version that an older
-   * commit of a pending rewrite holds is known and is no return. Each path that returned is counted and noted for the
-   * re-purge (see `purge.ts`); the log names it by hash. A share without a tombstone runs no Git command here. A
-   * failed check is logged and runs again after the next move; `refreshStore` does not depend on it.
+   * After HEAD moved, in the share lock and before the store follows: looks for purged versions in the commits that are
+   * new since the last check. A purged version that an older commit of a pending rewrite holds is known and is no
+   * return. Each path that returned is counted and noted for the re-purge (see `purge.ts`); the log names it by hash.
+   * A version that only the tombstone file of the share names is counted and logged, and nothing else: anyone who pushes
+   * to the share can write that file, so it must not hide or remove the memory of another person. A share without a
+   * tombstone runs no Git command here. A failed check is logged and runs again after the next move; `refreshStore`
+   * does not depend on it.
    */
   const checkPurged = (lane: Lane) =>
     Effect.gen(function* () {
-      purges.setTombstones(lane.share, yield* readSharePurgeTombstones(lane.worktree));
-      const tombstones = new Map(
-        EffectArray.map(purges.tombstones(lane.share), entry => [entry.pathHash, entry] as const),
-      );
+      const byPath = (entries: readonly SharePurgeTombstone[]) =>
+        new Map(EffectArray.map(entries, entry => [entry.pathHash, entry] as const));
+      const recorded = byPath(purges.tombstones(lane.share));
+      const filed = byPath(yield* readSharePurgeTombstones(lane.worktree));
       // While a purge has its Git step to do, the history still holds what it removes.
-      if (tombstones.size === 0 || purges.openGit(lane.share) !== undefined) return;
+      if ((recorded.size === 0 && filed.size === 0) || purges.openGit(lane.share) !== undefined) return;
       const head = yield* purgeGit.resolve(lane.worktree, 'HEAD');
       const since =
         lane.purgeCheckedThrough === undefined
@@ -780,9 +789,10 @@ export const makeLaneReconciler = Effect.fnUntraced(function* (dependencies: Lan
       const known = new Map<string, ReadonlySet<string>>();
       const reported = new Set<string>();
       for (const change of found) {
-        const entry = tombstones.get(sharePurgePathHash(change.path));
-        if (entry === undefined || change.blob === undefined || reported.has(entry.pathHash)) continue;
-        const onto = entry.pendingRewrite?.onto;
+        const pathHash = sharePurgePathHash(change.path);
+        const entries = EffectArray.filter([recorded.get(pathHash), filed.get(pathHash)], Predicate.isNotUndefined);
+        if (entries.length === 0 || change.blob === undefined || reported.has(pathHash)) continue;
+        const onto = entries[0]?.pendingRewrite?.onto;
         if (onto !== undefined) {
           if (!known.has(onto))
             known.set(
@@ -794,11 +804,22 @@ export const makeLaneReconciler = Effect.fnUntraced(function* (dependencies: Lan
           if (known.get(onto)?.has(change.commit) === true) continue;
         }
         const digest = sharePurgeFileDigest(yield* purgeGit.readBlob(lane.worktree, change.blob));
-        if (!EffectArray.some(entry.versions, version => version.fileDigest === digest)) continue;
-        reported.add(entry.pathHash);
+        const entry = Option.getOrUndefined(
+          EffectArray.findFirst(entries, candidate =>
+            EffectArray.some(candidate.versions, version => version.fileDigest === digest),
+          ),
+        );
+        if (entry === undefined) continue;
+        reported.add(pathHash);
         yield* metrics.purgeTombstoneHit(lane.share);
+        if (entry !== recorded.get(pathHash)) {
+          yield* Effect.logWarning(
+            `Team memory share ${lane.share}: the tombstone file names a memory version that no purge of this server removed (path hash ${pathHash}); the writer serves it. If it must go, purge it.`,
+          );
+          continue;
+        }
         yield* Effect.logWarning(
-          `Team memory share ${lane.share}: Git brought back a purged memory (path hash ${entry.pathHash}); the writer does not serve it.`,
+          `Team memory share ${lane.share}: Git brought back a purged memory (path hash ${pathHash}); the writer does not serve it.`,
         );
         yield* purges.noteReturned({path: change.path, share: lane.share, tombstone: entry});
       }
@@ -1006,11 +1027,13 @@ export const makeLaneReconciler = Effect.fnUntraced(function* (dependencies: Lan
     }).pipe(Effect.orElseSucceed(() => false));
 
   return {
+    commitLeftoverFiles,
     integrateRemote,
     journalRemoteChanges,
     markStoreLag,
     prepareLane,
     purgeGit,
+    recordLostVersion,
     remoteChanged,
     readStored,
     removeStored,

@@ -1,10 +1,13 @@
-import {Array as EffectArray, Context, Effect, FileSystem, Option, Order, Path, Schema} from 'effect';
+import {Array as EffectArray, Effect, FileSystem, Option, Order, Path, Schema} from 'effect';
 import {memoryRecordCallerContentHash} from '@threadnote/memory/content-hash';
 import {parseMemoryDocument} from '@threadnote/memory/document';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import {SHARE_PURGE_TOMBSTONE_FILE} from './core.js';
 
 export {SHARE_PURGE_TOMBSTONE_FILE} from './core.js';
+
+/** A larger tombstone file is damaged: thousands of purges fit in it. */
+export const MAX_SHARE_PURGE_TOMBSTONE_BYTES = 4 * 1024 * 1024;
 
 const Digest = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u));
 const CommitId = Schema.String.check(Schema.isPattern(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u));
@@ -133,26 +136,21 @@ export const isSharePurgedContentHash = (entries: readonly SharePurgeTombstone[]
   EffectArray.some(entries, entry => EffectArray.some(entry.versions, version => version.contentHash === contentHash));
 
 /**
- * The tombstones in a share worktree: an empty list without the file. A file that does not parse also gives an empty
- * list, with a warning: anyone who pushes to the share can damage it, and that must not stop the share.
+ * The tombstones in a share worktree: an empty list without the file. A file that does not parse, that is no regular
+ * file, or that is too large also gives an empty list, with a warning: anyone who pushes to the share can damage it, and
+ * that must not stop the share.
  */
 export const readSharePurgeTombstones = Effect.fn('share.readPurgeTombstones')(function* (worktree: string) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const text = yield* fs.readFileString(path.join(worktree, SHARE_PURGE_TOMBSTONE_FILE)).pipe(Effect.option);
-  if (Option.isNone(text)) return [] as readonly SharePurgeTombstone[];
-  const entries = decodeSharePurgeTombstones(text.value);
-  if (entries === undefined) yield* Effect.logWarning('The purge tombstone file of a share does not parse.');
+  const file = path.join(worktree, SHARE_PURGE_TOMBSTONE_FILE);
+  const info = yield* fs.lstat(file).pipe(Effect.option);
+  if (Option.isNone(info)) return [] as readonly SharePurgeTombstone[];
+  const text =
+    info.value.type === 'File' && info.value.size <= MAX_SHARE_PURGE_TOMBSTONE_BYTES
+      ? yield* fs.readFileString(file).pipe(Effect.option)
+      : Option.none<string>();
+  const entries = Option.getOrUndefined(Option.map(text, decodeSharePurgeTombstones));
+  if (entries === undefined) yield* Effect.logWarning('The purge tombstone file of a share cannot be read.');
   return entries ?? [];
 });
-
-export type ShareIngestRefusal = (worktree: string, relativePath: string) => Effect.Effect<boolean>;
-
-/**
- * The refusal that the team memory server gives the first ingest of a share clone: true for a file that must not enter
- * the store, because it is purged. Without it, as on every laptop, the ingest takes every file.
- */
-export const CurrentShareIngestRefusal = Context.Reference<ShareIngestRefusal | undefined>(
-  'threadnote/ShareIngestRefusal',
-  {defaultValue: () => undefined},
-);

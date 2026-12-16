@@ -111,8 +111,16 @@ const PurgeFields = {
   done: Schema.Array(Schema.Literals(['drained', 'deleted', 'pushed', 'cleaned', 'objects'])),
   /** The change-feed sequence of the delete, once it is journaled. */
   sequence: Schema.optionalKey(Schema.Int),
-  /** Set when the remote still holds the old history: a rule rejected the forced push, or another ref holds it. */
-  remains: Schema.optionalKey(Schema.Literals(['pending-rewrite', 'other-refs'])),
+  /**
+   * Where the purged text stays: in the remote history, because a rule rejected the forced push; in another ref of the
+   * remote; or in another file of the share with the same bytes.
+   */
+  remains: Schema.optionalKey(Schema.Literals(['pending-rewrite', 'other-refs', 'copies'])),
+  /**
+   * With `pending-rewrite`, the remote head that the fallback deletion was committed on: the versions in it and in the
+   * commits before it are known and are no new return of the memory.
+   */
+  onto: Schema.optionalKey(Schema.String),
   /** Set when the purge ended. */
   outcome: Schema.optionalKey(Schema.Literals(['failed', 'partial', 'success'])),
 } as const;

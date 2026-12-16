@@ -9,9 +9,8 @@ import {loadRecallMemoryIdentities} from '@threadnote/recall/index';
 import {refreshRecallDerivedIndexesAfterCanonicalMutation} from '@threadnote/recall/mcp/refresh';
 import {uriSegment} from '@threadnote/workspace/manifest';
 import {notifySharePublished} from './publish_notification.js';
-import {CurrentShareIngestRefusal} from './purge_tombstone.js';
 
-import type {ShareRuntime, ShareSyncOptions, ShareTeamConfig} from '../types.js';
+import type {ShareInitOptions, ShareRuntime, ShareSyncOptions, ShareTeamConfig} from '../types.js';
 
 import {
   formatShellCommand,
@@ -1049,6 +1048,7 @@ const sharedWorktreeChanges = Effect.fn('share.worktreeChanges')(function* (
 export const ingestSharedWorktree = Effect.fn('share.ingestSharedWorktree')(function* (
   config: ShareRuntime,
   team: ShareTeamConfig,
+  refused?: ShareInitOptions['refuseIngest'],
 ) {
   const state = autoShareState(config);
   yield* loadPendingReindexes(config, state);
@@ -1056,7 +1056,6 @@ export const ingestSharedWorktree = Effect.fn('share.ingestSharedWorktree')(func
     state.pendingReindexes.get(team.name) ?? [],
     yield* sharedWorktreeChanges(config, team, false),
   );
-  const refused = yield* CurrentShareIngestRefusal;
   const changes =
     refused === undefined
       ? listed

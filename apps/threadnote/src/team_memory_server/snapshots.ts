@@ -180,12 +180,25 @@ export const readWorktreeMemoryFile = Effect.fnUntraced(function* (worktree: str
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const file = path.join(worktree, relativePath);
-  const info = yield* fs.lstat(file).pipe(
-    Effect.catchIf(
-      error => error.reason._tag === 'NotFound',
-      () => Effect.void,
-    ),
-  );
+  /** True when a parent of `child` is no directory, for example after a commit that put a file in its place. */
+  const isBelowFile = (child: string): Effect.Effect<boolean> =>
+    Effect.suspend(() => {
+      const parent = path.dirname(child);
+      return parent.length < worktree.length || parent === child
+        ? Effect.succeed(false)
+        : Effect.flatMap(fs.lstat(parent).pipe(Effect.option), info =>
+            Option.isSome(info) ? Effect.succeed(info.value.type !== 'Directory') : isBelowFile(parent),
+          );
+    });
+  const info = yield* fs
+    .lstat(file)
+    .pipe(
+      Effect.catch(error =>
+        error.reason._tag === 'NotFound'
+          ? Effect.void
+          : Effect.flatMap(isBelowFile(file), below => (below ? Effect.void : Effect.fail(error))),
+      ),
+    );
   if (!info) return undefined;
   const root = yield* fs.realPath(worktree);
   const real = info.type === 'File' ? yield* fs.realPath(file) : undefined;

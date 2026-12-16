@@ -54,11 +54,12 @@ export interface ShareGitRunner {
 
 /**
  * The environment of server Git: the process environment with the C locale, so the Git messages that the writer
- * parses, such as a missing path in `git show`, are English on every pod.
+ * parses, such as a missing path in `git show`, are English on every pod, and with literal pathspecs: a memory path can
+ * hold `[` or `*`, and no server Git call names more than the path that it gets.
  */
 export const shareGitEnvironment = Effect.gen(function* () {
   const system = yield* SystemInfo;
-  return {...system.environment(), LANG: 'C', LC_ALL: 'C'} satisfies NodeJS.ProcessEnv;
+  return {...system.environment(), GIT_LITERAL_PATHSPECS: '1', LANG: 'C', LC_ALL: 'C'} satisfies NodeJS.ProcessEnv;
 });
 
 export const makeDefaultShareGitRunner = Effect.fnUntraced(function* () {

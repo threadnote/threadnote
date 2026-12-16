@@ -147,7 +147,7 @@ export const runShareInit = Effect.fn('share.runShareInit')(function* (
         if (shareTeamAccess(newConfig) === 'read-write') {
           yield* ensureSharedGitignore(worktree, git, options.push !== false);
         }
-        const ingested = yield* ingestSharedWorktree(config, newConfig);
+        const ingested = yield* ingestSharedWorktree(config, newConfig, options.refuseIngest);
         yield* Console.log(`Ingested ${ingested} shared file(s) into native canonical store.`);
       }),
     );
@@ -157,7 +157,7 @@ export const runShareInit = Effect.fn('share.runShareInit')(function* (
 export const recoverShareInit = Effect.fn('share.recoverShareInit')(function* (
   config: ShareRuntime,
   remoteUrl: string,
-  options: Pick<ShareInitOptions, 'push' | 'registryLock' | 'setDefault' | 'team'>,
+  options: Pick<ShareInitOptions, 'push' | 'refuseIngest' | 'registryLock' | 'setDefault' | 'team'>,
 ) {
   const teamName = normalizeTeamName(options.team);
   const teamsFile = yield* readTeamsFile(config);
@@ -244,7 +244,7 @@ export const recoverShareInit = Effect.fn('share.recoverShareInit')(function* (
     Effect.gen(function* () {
       yield* registerTeam(config, newConfig, options);
       yield* ensureSharedGitignore(worktree, git, options.push !== false);
-      const ingested = yield* ingestSharedWorktree(config, newConfig);
+      const ingested = yield* ingestSharedWorktree(config, newConfig, options.refuseIngest);
       yield* Console.log(`Recovered shared team "${teamName}" and ingested ${ingested} shared file(s).`);
     }),
   );

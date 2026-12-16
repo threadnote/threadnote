@@ -8,7 +8,7 @@ export type {
   ResolvedWorkset,
   SeedManifest,
 } from '@threadnote/workspace/config';
-import type {Semaphore} from 'effect';
+import type {Effect, Semaphore} from 'effect';
 import type {MemoryKind, MemoryStatus} from '@threadnote/memory/types';
 export type {MemoryKind, MemoryStatus} from '@threadnote/memory/types';
 import type {McpToolset} from './mcp/toolset.js';
@@ -358,6 +358,8 @@ export interface ShareInitOptions {
    * registry update and the ingest, which share files of the data home). It is never held for the clone.
    */
   readonly registryLock?: Semaphore.Semaphore;
+  /** Server mode: true for a worktree file that the first ingest must leave out, because a purge removed it. */
+  readonly refuseIngest?: (worktree: string, relativePath: string) => Effect.Effect<boolean>;
   readonly setDefault?: boolean;
   readonly team?: string;
 }

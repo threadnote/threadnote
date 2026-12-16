@@ -1,7 +1,6 @@
 import {Array as EffectArray, Effect, FileSystem, Option, Path, Predicate, Queue, Schema, Semaphore} from 'effect';
 import {ResourceStore} from '@threadnote/store/resource-store';
 import {cursorCloudMemoryRoot} from '../cursor/cloud.js';
-import {readSharePurgeTombstones} from '../share/purge_tombstone.js';
 import {foldChangeFeedAfter, makeTeamMemoryChangeFeed, type TeamMemoryChangeFeedRecord} from './change_feed.js';
 import {runTeamMemoryHandoffCleanup, scheduleTeamMemoryHandoffCleanup} from './handoff_cleanup.js';
 import {catchLogged, writeJsonFileDurably} from './lane.js';
@@ -186,8 +185,8 @@ const restoreTeamMemoryVolume = Effect.fnUntraced(function* (
     replay.durables.set(change.uri, entry);
   };
 
-  const setHandoff = (replay: Replay, uri: string, body: string | undefined, sequence: number) => {
-    const isPurged = body !== undefined && purges.isPurgedHandoff(uri, body, sequence);
+  const setHandoff = (replay: Replay, uri: string, body: string | undefined, sequence: number, at: number) => {
+    const isPurged = body !== undefined && purges.isPurgedHandoff(uri, body, sequence, at);
     if (isPurged) purged.set(uri, {uri});
     replay.handoffs.set(uri, isPurged ? undefined : body);
   };
@@ -198,9 +197,10 @@ const restoreTeamMemoryVolume = Effect.fnUntraced(function* (
     partName: string,
     entry: TeamMemorySnapshotArchiveEntry,
     sequence: number,
+    at: number,
   ) => {
     if (partName === 'handoffs') {
-      if (isHandoff(entry.uri)) setHandoff(replay, entry.uri, entry.content, sequence);
+      if (isHandoff(entry.uri)) setHandoff(replay, entry.uri, entry.content, sequence, at);
       else replay.rejected += 1;
       return;
     }
@@ -221,7 +221,7 @@ const restoreTeamMemoryVolume = Effect.fnUntraced(function* (
     for (const change of record.changes) {
       const body = change.op === 'delete' ? undefined : change.body;
       if (record.kind === 'handoff') {
-        if (isHandoff(change.uri)) setHandoff(replay, change.uri, body, record.sequence);
+        if (isHandoff(change.uri)) setHandoff(replay, change.uri, body, record.sequence, record.at);
         else replay.rejected += 1;
       } else if (change.share === undefined || change.path === undefined) replay.rejected += 1;
       else if (!isDurable(change.share, change.path, change.uri)) replay.rejected += 1;
@@ -248,7 +248,7 @@ const restoreTeamMemoryVolume = Effect.fnUntraced(function* (
       for (const part of yield* readSnapshotParts(objectStore, manifest, isSnapshotArchivePart)) {
         const entries = decodeSnapshotArchive(part.bytes);
         if (entries === undefined) return yield* Effect.fail(`part ${part.name} does not decode`);
-        for (const entry of entries) applyArchiveEntry(replay, part.name, entry, manifest.sequence);
+        for (const entry of entries) applyArchiveEntry(replay, part.name, entry, manifest.sequence, manifest.createdAt);
       }
       return {manifest, replay};
     });
@@ -338,14 +338,6 @@ const restoreTeamMemoryVolume = Effect.fnUntraced(function* (
     }
   }
   if (state !== undefined) {
-    const kept = allWithoutPurged(state.durables);
-    if (
-      kept.length !== state.durables.length ||
-      EffectArray.some(kept, (entry, index) => entry !== state?.durables[index])
-    ) {
-      state = {...state, durables: kept};
-      yield* writeJsonFileDurably(fs, path.dirname(recoveryFile), recoveryFile, state);
-    }
     // The journal continues after the restored sequence in a new epoch; a resumed recovery keeps both.
     const journal = yield* makeTeamMemoryWriteJournal(home);
     yield* journal.raiseFloor(state.floor, state.previousEpoch);
@@ -760,17 +752,12 @@ export const startTeamMemoryWriterRole = Effect.fnUntraced(function* (options: T
           yield* purges.wake;
         }),
       // The first ingest of a share clone leaves out what a purge removed and Git still holds or holds again.
-      refuseIngest: (share: string) => {
-        let read = false;
-        return (worktree: string, relativePath: string) =>
-          Effect.gen(function* () {
-            if (!read) writer.purges.setTombstones(share, yield* readSharePurgeTombstones(worktree));
-            read = true;
-            if (!writer.purges.guards(share)) return false;
-            const content = yield* fs.readFile(path.join(worktree, relativePath));
-            return writer.purges.isPurged(share, relativePath, content);
-          }).pipe(Effect.provideContext(services), Effect.orDie);
-      },
+      refuseIngest: (share: string) => (worktree: string, relativePath: string) =>
+        writer.purges.guards(share)
+          ? Effect.map(fs.readFile(path.join(worktree, relativePath)), content =>
+              writer.purges.isPurged(share, relativePath, content),
+            ).pipe(Effect.orDie)
+          : Effect.succeed(false),
     },
     publishStartSnapshot,
     purges,

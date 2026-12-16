@@ -394,14 +394,15 @@ export function makeServeCommand(withRuntime: CliRuntimeRunner) {
     options =>
       withRuntime(config =>
         Effect.gen(function* () {
-          const [{requestTeamMemoryPurge}, {promptForConfirmation}] = yield* fromPromiseInterruptible(
-            () => Promise.all([import('./admin.js'), import('../cli_ui.js')]),
-            cause => cause,
-          ).pipe(Effect.orDie);
+          const [{requestTeamMemoryPurge}, {TEAM_MEMORY_PURGE_LIMITS}, {promptForConfirmation}] =
+            yield* fromPromiseInterruptible(
+              () => Promise.all([import('./admin.js'), import('./purge_registry.js'), import('../cli_ui.js')]),
+              cause => cause,
+            ).pipe(Effect.orDie);
           if (
             !options.yes &&
             !(yield* promptForConfirmation(
-              'This permanently deletes every version of the memory from the server, the object store and the share Git history, and force-pushes the share branch. It cannot be undone. Continue? [y/N] ',
+              `This permanently deletes every version of the memory from the server, the object store and the share Git history, and force-pushes the share branch. It cannot be undone.\nIt cannot remove everything. ${TEAM_MEMORY_PURGE_LIMITS.bucket} ${TEAM_MEMORY_PURGE_LIMITS.git}\nContinue? [y/N] `,
             ))
           ) {
             yield* Console.log('Nothing was purged.');

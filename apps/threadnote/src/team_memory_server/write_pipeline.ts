@@ -1275,9 +1275,7 @@ export const makeTeamMemoryWriter = Effect.fnUntraced(function* (options: TeamMe
       if (lanes.has(share.id)) return;
       const lane = yield* makeLane(share, options.runtime.user, locks.forShare(share.id), backoff.initialMilliseconds);
       // A purge that stopped before its Git step was done holds the share before the first write reaches it.
-      const purge = purges.openGit(share.id);
-      if (purge !== undefined)
-        lane.purge = {id: purge.id, phase: purge.done.includes('drained') ? 'holding' : 'draining'};
+      lane.purge = purges.hold(share.id);
       yield* reconciler.prepareLane(lane, true).pipe(
         Effect.provideContext(services),
         Effect.catchCause(cause =>

@@ -99,7 +99,8 @@ const purges = Metric.counter('threadnote_purges_total', {
   incremental: true,
 });
 const purgeTombstoneHits = Metric.counter('threadnote_purge_tombstone_hits_total', {
-  description: 'Purged memory versions that Git brought back to a share. The writer does not serve them.',
+  description:
+    'Memory versions in the Git history of a share that match a purge tombstone, for example a purged one that came back.',
   incremental: true,
 });
 const sharePushes = Metric.counter('threadnote_share_push_total', {
