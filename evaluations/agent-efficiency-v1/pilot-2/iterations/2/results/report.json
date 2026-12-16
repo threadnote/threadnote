@@ -1,0 +1,686 @@
+{
+  "schema": 1,
+  "seed": "pilot",
+  "resamples": 10000,
+  "missingRuns": 0,
+  "modelTrainingCutoff": null,
+  "hypotheses": {
+    "H1": false,
+    "H2": true,
+    "H3": true,
+    "H4": true
+  },
+  "analyses": [
+    {
+      "subset": "cross-file",
+      "tasks": 1,
+      "arms": {
+        "bare": {
+          "runs": 1,
+          "completions": 1,
+          "completionRate": 1,
+          "tokens": 1151672,
+          "tokensPerCompletion": 1151672,
+          "wallMsPerCompletion": 124937,
+          "costUsdPerCompletion": 0.3887573,
+          "cliReportedCostUsd": 0.38875730000000003,
+          "meanTurns": 30,
+          "meanTokens": 1151672,
+          "meanPriceWeightedTokens": 194378.65,
+          "meanFixedOverheadTokens": 0,
+          "meanFixedOverheadPriceWeighted": 0,
+          "meanToolCalls": 42,
+          "medianFirstReferenceTurn": 12,
+          "runsReachingReferenceFile": 1,
+          "threadnoteToolCalls": {},
+          "runsWithContractEvidence": 0,
+          "runsWithPrefinishCheck": 0,
+          "runsWithCapturedTests": 0,
+          "runsWithActiveCapture": 0,
+          "runsWithThreadnoteConnected": 0
+        },
+        "threadnote-structural": {
+          "runs": 1,
+          "completions": 1,
+          "completionRate": 1,
+          "tokens": 1270901,
+          "tokensPerCompletion": 1270901,
+          "wallMsPerCompletion": 158681,
+          "costUsdPerCompletion": 0.3981105,
+          "cliReportedCostUsd": 0.3981105,
+          "meanTurns": 31,
+          "meanTokens": 1270901,
+          "meanPriceWeightedTokens": 199055.25,
+          "meanFixedOverheadTokens": 28613,
+          "meanFixedOverheadPriceWeighted": 3230.5,
+          "meanToolCalls": 32,
+          "medianFirstReferenceTurn": 24,
+          "runsReachingReferenceFile": 1,
+          "threadnoteToolCalls": {
+            "mcp__threadnote__context_brief": 1
+          },
+          "runsWithContractEvidence": 0,
+          "runsWithPrefinishCheck": 0,
+          "runsWithCapturedTests": 1,
+          "runsWithActiveCapture": 1,
+          "runsWithThreadnoteConnected": 1
+        },
+        "threadnote": {
+          "runs": 1,
+          "completions": 1,
+          "completionRate": 1,
+          "tokens": 1076974,
+          "tokensPerCompletion": 1076974,
+          "wallMsPerCompletion": 124423,
+          "costUsdPerCompletion": 0.3464538,
+          "cliReportedCostUsd": 0.3464538,
+          "meanTurns": 28,
+          "meanTokens": 1076974,
+          "meanPriceWeightedTokens": 173226.9,
+          "meanFixedOverheadTokens": 25844,
+          "meanFixedOverheadPriceWeighted": 3092.05,
+          "meanToolCalls": 30,
+          "medianFirstReferenceTurn": 3,
+          "runsReachingReferenceFile": 1,
+          "threadnoteToolCalls": {
+            "mcp__threadnote__context_brief": 2
+          },
+          "runsWithContractEvidence": 0,
+          "runsWithPrefinishCheck": 0,
+          "runsWithCapturedTests": 1,
+          "runsWithActiveCapture": 1,
+          "runsWithThreadnoteConnected": 1
+        }
+      },
+      "effects": {
+        "tokensPerCompletionRatio": {
+          "estimate": 0.9351395188907953,
+          "lower": 0.9351395188907953,
+          "upper": 0.9351395188907953,
+          "undefinedResamples": 0
+        },
+        "wallTimePerCompletionRatio": {
+          "estimate": 0.9958859265069595,
+          "lower": 0.9958859265069595,
+          "upper": 0.9958859265069595,
+          "undefinedResamples": 0
+        },
+        "costPerCompletionRatio": {
+          "estimate": 0.8911827507804998,
+          "lower": 0.8911827507804998,
+          "upper": 0.8911827507804998,
+          "undefinedResamples": 0
+        },
+        "completionRateDifference": {
+          "estimate": 0,
+          "lower": 0,
+          "upper": 0,
+          "undefinedResamples": 0
+        }
+      },
+      "secondary": {
+        "structural-vs-bare": {
+          "tokensPerCompletionRatio": {
+            "estimate": 1.1035268722344556,
+            "lower": 1.1035268722344556,
+            "upper": 1.1035268722344556,
+            "undefinedResamples": 0
+          },
+          "wallTimePerCompletionRatio": {
+            "estimate": 1.270088124414705,
+            "lower": 1.270088124414705,
+            "upper": 1.270088124414705,
+            "undefinedResamples": 0
+          },
+          "costPerCompletionRatio": {
+            "estimate": 1.0240592266691841,
+            "lower": 1.0240592266691841,
+            "upper": 1.0240592266691841,
+            "undefinedResamples": 0
+          },
+          "completionRateDifference": {
+            "estimate": 0,
+            "lower": 0,
+            "upper": 0,
+            "undefinedResamples": 0
+          }
+        },
+        "vectors": {
+          "tokensPerCompletionRatio": {
+            "estimate": 0.8474098297192307,
+            "lower": 0.8474098297192307,
+            "upper": 0.8474098297192307,
+            "undefinedResamples": 0
+          },
+          "wallTimePerCompletionRatio": {
+            "estimate": 0.7841077381665101,
+            "lower": 0.7841077381665101,
+            "upper": 0.7841077381665101,
+            "undefinedResamples": 0
+          },
+          "costPerCompletionRatio": {
+            "estimate": 0.8702453213366641,
+            "lower": 0.8702453213366641,
+            "upper": 0.8702453213366641,
+            "undefinedResamples": 0
+          },
+          "completionRateDifference": {
+            "estimate": 0,
+            "lower": 0,
+            "upper": 0,
+            "undefinedResamples": 0
+          }
+        }
+      }
+    },
+    {
+      "subset": "all",
+      "tasks": 1,
+      "arms": {
+        "bare": {
+          "runs": 1,
+          "completions": 1,
+          "completionRate": 1,
+          "tokens": 1151672,
+          "tokensPerCompletion": 1151672,
+          "wallMsPerCompletion": 124937,
+          "costUsdPerCompletion": 0.3887573,
+          "cliReportedCostUsd": 0.38875730000000003,
+          "meanTurns": 30,
+          "meanTokens": 1151672,
+          "meanPriceWeightedTokens": 194378.65,
+          "meanFixedOverheadTokens": 0,
+          "meanFixedOverheadPriceWeighted": 0,
+          "meanToolCalls": 42,
+          "medianFirstReferenceTurn": 12,
+          "runsReachingReferenceFile": 1,
+          "threadnoteToolCalls": {},
+          "runsWithContractEvidence": 0,
+          "runsWithPrefinishCheck": 0,
+          "runsWithCapturedTests": 0,
+          "runsWithActiveCapture": 0,
+          "runsWithThreadnoteConnected": 0
+        },
+        "threadnote-structural": {
+          "runs": 1,
+          "completions": 1,
+          "completionRate": 1,
+          "tokens": 1270901,
+          "tokensPerCompletion": 1270901,
+          "wallMsPerCompletion": 158681,
+          "costUsdPerCompletion": 0.3981105,
+          "cliReportedCostUsd": 0.3981105,
+          "meanTurns": 31,
+          "meanTokens": 1270901,
+          "meanPriceWeightedTokens": 199055.25,
+          "meanFixedOverheadTokens": 28613,
+          "meanFixedOverheadPriceWeighted": 3230.5,
+          "meanToolCalls": 32,
+          "medianFirstReferenceTurn": 24,
+          "runsReachingReferenceFile": 1,
+          "threadnoteToolCalls": {
+            "mcp__threadnote__context_brief": 1
+          },
+          "runsWithContractEvidence": 0,
+          "runsWithPrefinishCheck": 0,
+          "runsWithCapturedTests": 1,
+          "runsWithActiveCapture": 1,
+          "runsWithThreadnoteConnected": 1
+        },
+        "threadnote": {
+          "runs": 1,
+          "completions": 1,
+          "completionRate": 1,
+          "tokens": 1076974,
+          "tokensPerCompletion": 1076974,
+          "wallMsPerCompletion": 124423,
+          "costUsdPerCompletion": 0.3464538,
+          "cliReportedCostUsd": 0.3464538,
+          "meanTurns": 28,
+          "meanTokens": 1076974,
+          "meanPriceWeightedTokens": 173226.9,
+          "meanFixedOverheadTokens": 25844,
+          "meanFixedOverheadPriceWeighted": 3092.05,
+          "meanToolCalls": 30,
+          "medianFirstReferenceTurn": 3,
+          "runsReachingReferenceFile": 1,
+          "threadnoteToolCalls": {
+            "mcp__threadnote__context_brief": 2
+          },
+          "runsWithContractEvidence": 0,
+          "runsWithPrefinishCheck": 0,
+          "runsWithCapturedTests": 1,
+          "runsWithActiveCapture": 1,
+          "runsWithThreadnoteConnected": 1
+        }
+      },
+      "effects": {
+        "tokensPerCompletionRatio": {
+          "estimate": 0.9351395188907953,
+          "lower": 0.9351395188907953,
+          "upper": 0.9351395188907953,
+          "undefinedResamples": 0
+        },
+        "wallTimePerCompletionRatio": {
+          "estimate": 0.9958859265069595,
+          "lower": 0.9958859265069595,
+          "upper": 0.9958859265069595,
+          "undefinedResamples": 0
+        },
+        "costPerCompletionRatio": {
+          "estimate": 0.8911827507804998,
+          "lower": 0.8911827507804998,
+          "upper": 0.8911827507804998,
+          "undefinedResamples": 0
+        },
+        "completionRateDifference": {
+          "estimate": 0,
+          "lower": 0,
+          "upper": 0,
+          "undefinedResamples": 0
+        }
+      },
+      "secondary": {
+        "structural-vs-bare": {
+          "tokensPerCompletionRatio": {
+            "estimate": 1.1035268722344556,
+            "lower": 1.1035268722344556,
+            "upper": 1.1035268722344556,
+            "undefinedResamples": 0
+          },
+          "wallTimePerCompletionRatio": {
+            "estimate": 1.270088124414705,
+            "lower": 1.270088124414705,
+            "upper": 1.270088124414705,
+            "undefinedResamples": 0
+          },
+          "costPerCompletionRatio": {
+            "estimate": 1.0240592266691841,
+            "lower": 1.0240592266691841,
+            "upper": 1.0240592266691841,
+            "undefinedResamples": 0
+          },
+          "completionRateDifference": {
+            "estimate": 0,
+            "lower": 0,
+            "upper": 0,
+            "undefinedResamples": 0
+          }
+        },
+        "vectors": {
+          "tokensPerCompletionRatio": {
+            "estimate": 0.8474098297192307,
+            "lower": 0.8474098297192307,
+            "upper": 0.8474098297192307,
+            "undefinedResamples": 0
+          },
+          "wallTimePerCompletionRatio": {
+            "estimate": 0.7841077381665101,
+            "lower": 0.7841077381665101,
+            "upper": 0.7841077381665101,
+            "undefinedResamples": 0
+          },
+          "costPerCompletionRatio": {
+            "estimate": 0.8702453213366641,
+            "lower": 0.8702453213366641,
+            "upper": 0.8702453213366641,
+            "undefinedResamples": 0
+          },
+          "completionRateDifference": {
+            "estimate": 0,
+            "lower": 0,
+            "upper": 0,
+            "undefinedResamples": 0
+          }
+        }
+      }
+    },
+    {
+      "subset": "repository:vite",
+      "tasks": 1,
+      "arms": {
+        "bare": {
+          "runs": 1,
+          "completions": 1,
+          "completionRate": 1,
+          "tokens": 1151672,
+          "tokensPerCompletion": 1151672,
+          "wallMsPerCompletion": 124937,
+          "costUsdPerCompletion": 0.3887573,
+          "cliReportedCostUsd": 0.38875730000000003,
+          "meanTurns": 30,
+          "meanTokens": 1151672,
+          "meanPriceWeightedTokens": 194378.65,
+          "meanFixedOverheadTokens": 0,
+          "meanFixedOverheadPriceWeighted": 0,
+          "meanToolCalls": 42,
+          "medianFirstReferenceTurn": 12,
+          "runsReachingReferenceFile": 1,
+          "threadnoteToolCalls": {},
+          "runsWithContractEvidence": 0,
+          "runsWithPrefinishCheck": 0,
+          "runsWithCapturedTests": 0,
+          "runsWithActiveCapture": 0,
+          "runsWithThreadnoteConnected": 0
+        },
+        "threadnote-structural": {
+          "runs": 1,
+          "completions": 1,
+          "completionRate": 1,
+          "tokens": 1270901,
+          "tokensPerCompletion": 1270901,
+          "wallMsPerCompletion": 158681,
+          "costUsdPerCompletion": 0.3981105,
+          "cliReportedCostUsd": 0.3981105,
+          "meanTurns": 31,
+          "meanTokens": 1270901,
+          "meanPriceWeightedTokens": 199055.25,
+          "meanFixedOverheadTokens": 28613,
+          "meanFixedOverheadPriceWeighted": 3230.5,
+          "meanToolCalls": 32,
+          "medianFirstReferenceTurn": 24,
+          "runsReachingReferenceFile": 1,
+          "threadnoteToolCalls": {
+            "mcp__threadnote__context_brief": 1
+          },
+          "runsWithContractEvidence": 0,
+          "runsWithPrefinishCheck": 0,
+          "runsWithCapturedTests": 1,
+          "runsWithActiveCapture": 1,
+          "runsWithThreadnoteConnected": 1
+        },
+        "threadnote": {
+          "runs": 1,
+          "completions": 1,
+          "completionRate": 1,
+          "tokens": 1076974,
+          "tokensPerCompletion": 1076974,
+          "wallMsPerCompletion": 124423,
+          "costUsdPerCompletion": 0.3464538,
+          "cliReportedCostUsd": 0.3464538,
+          "meanTurns": 28,
+          "meanTokens": 1076974,
+          "meanPriceWeightedTokens": 173226.9,
+          "meanFixedOverheadTokens": 25844,
+          "meanFixedOverheadPriceWeighted": 3092.05,
+          "meanToolCalls": 30,
+          "medianFirstReferenceTurn": 3,
+          "runsReachingReferenceFile": 1,
+          "threadnoteToolCalls": {
+            "mcp__threadnote__context_brief": 2
+          },
+          "runsWithContractEvidence": 0,
+          "runsWithPrefinishCheck": 0,
+          "runsWithCapturedTests": 1,
+          "runsWithActiveCapture": 1,
+          "runsWithThreadnoteConnected": 1
+        }
+      },
+      "effects": {
+        "tokensPerCompletionRatio": {
+          "estimate": 0.9351395188907953,
+          "lower": 0.9351395188907953,
+          "upper": 0.9351395188907953,
+          "undefinedResamples": 0
+        },
+        "wallTimePerCompletionRatio": {
+          "estimate": 0.9958859265069595,
+          "lower": 0.9958859265069595,
+          "upper": 0.9958859265069595,
+          "undefinedResamples": 0
+        },
+        "costPerCompletionRatio": {
+          "estimate": 0.8911827507804998,
+          "lower": 0.8911827507804998,
+          "upper": 0.8911827507804998,
+          "undefinedResamples": 0
+        },
+        "completionRateDifference": {
+          "estimate": 0,
+          "lower": 0,
+          "upper": 0,
+          "undefinedResamples": 0
+        }
+      },
+      "secondary": {
+        "structural-vs-bare": {
+          "tokensPerCompletionRatio": {
+            "estimate": 1.1035268722344556,
+            "lower": 1.1035268722344556,
+            "upper": 1.1035268722344556,
+            "undefinedResamples": 0
+          },
+          "wallTimePerCompletionRatio": {
+            "estimate": 1.270088124414705,
+            "lower": 1.270088124414705,
+            "upper": 1.270088124414705,
+            "undefinedResamples": 0
+          },
+          "costPerCompletionRatio": {
+            "estimate": 1.0240592266691841,
+            "lower": 1.0240592266691841,
+            "upper": 1.0240592266691841,
+            "undefinedResamples": 0
+          },
+          "completionRateDifference": {
+            "estimate": 0,
+            "lower": 0,
+            "upper": 0,
+            "undefinedResamples": 0
+          }
+        },
+        "vectors": {
+          "tokensPerCompletionRatio": {
+            "estimate": 0.8474098297192307,
+            "lower": 0.8474098297192307,
+            "upper": 0.8474098297192307,
+            "undefinedResamples": 0
+          },
+          "wallTimePerCompletionRatio": {
+            "estimate": 0.7841077381665101,
+            "lower": 0.7841077381665101,
+            "upper": 0.7841077381665101,
+            "undefinedResamples": 0
+          },
+          "costPerCompletionRatio": {
+            "estimate": 0.8702453213366641,
+            "lower": 0.8702453213366641,
+            "upper": 0.8702453213366641,
+            "undefinedResamples": 0
+          },
+          "completionRateDifference": {
+            "estimate": 0,
+            "lower": 0,
+            "upper": 0,
+            "undefinedResamples": 0
+          }
+        }
+      }
+    }
+  ],
+  "perTask": [
+    {
+      "taskId": "vite#23586",
+      "mergedAt": "2026-09-29T10:19:13Z",
+      "bare": {
+        "runs": 1,
+        "completions": 1,
+        "completionRate": 1,
+        "tokens": 1151672,
+        "tokensPerCompletion": 1151672,
+        "wallMsPerCompletion": 124937,
+        "costUsdPerCompletion": 0.3887573,
+        "cliReportedCostUsd": 0.38875730000000003,
+        "meanTurns": 30,
+        "meanTokens": 1151672,
+        "meanPriceWeightedTokens": 194378.65,
+        "meanFixedOverheadTokens": 0,
+        "meanFixedOverheadPriceWeighted": 0,
+        "meanToolCalls": 42,
+        "medianFirstReferenceTurn": 12,
+        "runsReachingReferenceFile": 1,
+        "threadnoteToolCalls": {},
+        "runsWithContractEvidence": 0,
+        "runsWithPrefinishCheck": 0,
+        "runsWithCapturedTests": 0,
+        "runsWithActiveCapture": 0,
+        "runsWithThreadnoteConnected": 0
+      },
+      "threadnote-structural": {
+        "runs": 1,
+        "completions": 1,
+        "completionRate": 1,
+        "tokens": 1270901,
+        "tokensPerCompletion": 1270901,
+        "wallMsPerCompletion": 158681,
+        "costUsdPerCompletion": 0.3981105,
+        "cliReportedCostUsd": 0.3981105,
+        "meanTurns": 31,
+        "meanTokens": 1270901,
+        "meanPriceWeightedTokens": 199055.25,
+        "meanFixedOverheadTokens": 28613,
+        "meanFixedOverheadPriceWeighted": 3230.5,
+        "meanToolCalls": 32,
+        "medianFirstReferenceTurn": 24,
+        "runsReachingReferenceFile": 1,
+        "threadnoteToolCalls": {
+          "mcp__threadnote__context_brief": 1
+        },
+        "runsWithContractEvidence": 0,
+        "runsWithPrefinishCheck": 0,
+        "runsWithCapturedTests": 1,
+        "runsWithActiveCapture": 1,
+        "runsWithThreadnoteConnected": 1
+      },
+      "threadnote": {
+        "runs": 1,
+        "completions": 1,
+        "completionRate": 1,
+        "tokens": 1076974,
+        "tokensPerCompletion": 1076974,
+        "wallMsPerCompletion": 124423,
+        "costUsdPerCompletion": 0.3464538,
+        "cliReportedCostUsd": 0.3464538,
+        "meanTurns": 28,
+        "meanTokens": 1076974,
+        "meanPriceWeightedTokens": 173226.9,
+        "meanFixedOverheadTokens": 25844,
+        "meanFixedOverheadPriceWeighted": 3092.05,
+        "meanToolCalls": 30,
+        "medianFirstReferenceTurn": 3,
+        "runsReachingReferenceFile": 1,
+        "threadnoteToolCalls": {
+          "mcp__threadnote__context_brief": 2
+        },
+        "runsWithContractEvidence": 0,
+        "runsWithPrefinishCheck": 0,
+        "runsWithCapturedTests": 1,
+        "runsWithActiveCapture": 1,
+        "runsWithThreadnoteConnected": 1
+      },
+      "effects": {
+        "tokensRatio": 0.9351395188907953,
+        "wallRatio": 0.9958859265069595,
+        "costRatio": 0.8911827507804998,
+        "rateDifference": 0
+      },
+      "secondary": {
+        "structural-vs-bare": {
+          "tokensRatio": 1.1035268722344556,
+          "wallRatio": 1.270088124414705,
+          "costRatio": 1.0240592266691841,
+          "rateDifference": 0
+        },
+        "vectors": {
+          "tokensRatio": 0.8474098297192307,
+          "wallRatio": 0.7841077381665101,
+          "costRatio": 0.8702453213366641,
+          "rateDifference": 0
+        }
+      }
+    }
+  ],
+  "runs": [
+    {
+      "path": "runs/vite-23586/bare/rep-1/attempt-1",
+      "taskId": "vite#23586",
+      "arm": "bare",
+      "repetition": 1,
+      "attempt": 1,
+      "counted": true,
+      "termination": "completed",
+      "infrastructureFailure": false,
+      "verified": true,
+      "verifyReason": "all tests pass",
+      "tokens": 1151672,
+      "priceWeightedTokens": 194379,
+      "fixedOverheadTokens": 0,
+      "fixedOverheadPriceWeighted": 0,
+      "wallMs": 124937,
+      "costUsd": 0.3887573,
+      "turns": 30,
+      "toolCalls": 42,
+      "firstReferenceTurn": 12,
+      "evidence": {
+        "contract": 0,
+        "prefinish": 0,
+        "capturedTestRuns": 0,
+        "captureActive": false
+      }
+    },
+    {
+      "path": "runs/vite-23586/threadnote-structural/rep-1/attempt-1",
+      "taskId": "vite#23586",
+      "arm": "threadnote-structural",
+      "repetition": 1,
+      "attempt": 1,
+      "counted": true,
+      "termination": "completed",
+      "infrastructureFailure": false,
+      "verified": true,
+      "verifyReason": "all tests pass",
+      "tokens": 1270901,
+      "priceWeightedTokens": 199055,
+      "fixedOverheadTokens": 28613,
+      "fixedOverheadPriceWeighted": 3230.5,
+      "wallMs": 158681,
+      "costUsd": 0.3981105,
+      "turns": 31,
+      "toolCalls": 32,
+      "firstReferenceTurn": 24,
+      "evidence": {
+        "contract": 0,
+        "prefinish": 0,
+        "capturedTestRuns": 5,
+        "captureActive": true
+      }
+    },
+    {
+      "path": "runs/vite-23586/threadnote/rep-1/attempt-1",
+      "taskId": "vite#23586",
+      "arm": "threadnote",
+      "repetition": 1,
+      "attempt": 1,
+      "counted": true,
+      "termination": "completed",
+      "infrastructureFailure": false,
+      "verified": true,
+      "verifyReason": "all tests pass",
+      "tokens": 1076974,
+      "priceWeightedTokens": 173227,
+      "fixedOverheadTokens": 25844,
+      "fixedOverheadPriceWeighted": 3092.05,
+      "wallMs": 124423,
+      "costUsd": 0.3464538,
+      "turns": 28,
+      "toolCalls": 30,
+      "firstReferenceTurn": 3,
+      "evidence": {
+        "contract": 0,
+        "prefinish": 0,
+        "capturedTestRuns": 4,
+        "captureActive": true
+      }
+    }
+  ]
+}

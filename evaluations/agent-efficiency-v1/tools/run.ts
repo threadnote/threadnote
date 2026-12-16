@@ -77,7 +77,9 @@ const workspace = workspaceDir(values.workspace, studyDir);
 const slug = taskSlug(task.id);
 const paths = taskPaths(workspace, slug);
 if (!existsSync(paths.prepareRecord)) fail(`task ${task.id} is not prepared; run prepare first`);
-const prepared = readJson<{snapshotCommit: string}>(paths.prepareRecord);
+const prepared = readJson<{snapshotCommit: string; setup: unknown[]}>(paths.prepareRecord);
+if (prepared.setup.length === 0 && repo.verifier.setup.length > 0)
+  fail(`task ${task.id} was prepared without its repository setup; run prepare without --skip-setup`);
 const runDir = join(resolve(values.runs ?? join(studyDir, 'runs')), slug, arm, `rep-${repetition}`);
 
 // A counted record already exists unless every earlier attempt was an infrastructure failure.

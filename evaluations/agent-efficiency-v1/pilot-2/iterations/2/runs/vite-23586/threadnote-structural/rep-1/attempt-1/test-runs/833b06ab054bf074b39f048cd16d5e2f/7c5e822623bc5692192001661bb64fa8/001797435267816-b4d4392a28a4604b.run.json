@@ -1,0 +1,1 @@
+{"runner":"vitest","targets":["packages/vite/src/node"],"wholeSuite":false,"inexact":true,"exitStatus":"unknown","output":"failed","observedAt":"2026-12-16T15:34:27.816Z"}

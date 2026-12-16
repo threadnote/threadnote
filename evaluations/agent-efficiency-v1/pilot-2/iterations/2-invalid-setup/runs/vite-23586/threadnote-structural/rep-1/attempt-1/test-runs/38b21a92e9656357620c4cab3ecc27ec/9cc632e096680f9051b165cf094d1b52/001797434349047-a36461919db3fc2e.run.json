@@ -1,0 +1,1 @@
+{"runner":"vitest","targets":["packages/vite/src/node/__tests__/build.spec.ts","packages/vite/src/node/__tests__/plugins/assetImportMetaUrl.spec.ts","packages/vite/src/node/__tests__/plugins/css.spec.ts"],"wholeSuite":false,"inexact":true,"exitStatus":"unknown","output":"passed","observedAt":"2026-12-16T15:19:09.047Z"}

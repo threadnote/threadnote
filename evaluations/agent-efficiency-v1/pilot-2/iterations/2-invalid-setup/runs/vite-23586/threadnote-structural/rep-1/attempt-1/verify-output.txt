@@ -1,0 +1,53 @@
+### git apply
+
+### verify build: corepack pnpm run build
+Scope: all 284 workspace projects
+✓ Lockfile passes supply-chain policies (verified 5h ago)
+Lockfile is up to date, resolution step is skipped
+Packages are cloned from the content-addressable store to the virtual store.
+  Content-addressable store is at: <home>/.pnpm-store/v11
+  Virtual store is at:             node_modules/.pnpm
+Progress: resolved 1044, reused 1044, downloaded 0, added 1043
+Packages: +1155
+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Progress: resolved 1155, reused 1044, downloaded 0, added 1155, done
+.../node_modules/unrs-resolver postinstall$ napi-postinstall unrs-resolver 1.11.1 check
+.../node_modules/playwright-chromium install$ node install.js
+.../node_modules/@parcel/watcher install$ node scripts/build-from-source.js
+.../node_modules/simple-git-hooks postinstall$ node ./postinstall.js
+.../node_modules/@parcel/watcher install: Done
+.../node_modules/unrs-resolver postinstall: [napi-postinstall@0.3.4] Failed to find package "@unrs/resolver-binding-darwin-arm64" on the file system
+.../node_modules/unrs-resolver postinstall: 
+.../node_modules/unrs-resolver postinstall: This can happen if you use the "--no-optional" flag. The "optionalDependencies"
+.../node_modules/unrs-resolver postinstall: package.json feature is used by unrs-resolver to install the correct napi binary
+.../node_modules/unrs-resolver postinstall: for your current platform. This install script will now attempt to work around
+.../node_modules/unrs-resolver postinstall: this. If that fails, you need to remove the "--no-optional" flag to use unrs-resolver.
+.../node_modules/unrs-resolver postinstall: 
+.../node_modules/unrs-resolver postinstall: [napi-postinstall@0.3.4] Trying to install package "@unrs/resolver-binding-darwin-arm64" using npm
+.../node_modules/unrs-resolver postinstall: [napi-postinstall@0.3.4] Failed to install package "@unrs/resolver-binding-darwin-arm64" using npm Cannot find module 'unrs-resolver/package.json'
+.../node_modules/unrs-resolver postinstall: Require stack:
+.../node_modules/unrs-resolver postinstall: - <workspace>/verify/vite-23586/node_modules/.pnpm/napi-postinstall@0.3.4/node_modules/napi-postinstall/lib/index.js
+.../node_modules/unrs-resolver postinstall: - <workspace>/verify/vite-23586/node_modules/.pnpm/napi-postinstall@0.3.4/node_modules/napi-postinstall/lib/cli.js
+.../node_modules/simple-git-hooks postinstall: [INFO] Successfully set the pre-commit with command: pnpm exec lint-staged --concurrent false
+.../node_modules/unrs-resolver postinstall: [napi-postinstall@0.3.4] Trying to download "https://registry.npmjs.org/@unrs/resolver-binding-darwin-arm64/-/resolver-binding-darwin-arm64-1.11.1.tgz"
+.../node_modules/unrs-resolver postinstall: [napi-postinstall@0.3.4] Failed to download "https://registry.npmjs.org/@unrs/resolver-binding-darwin-arm64/-/resolver-binding-darwin-arm64-1.11.1.tgz" AggregateError
+.../node_modules/unrs-resolver postinstall: <workspace>/verify/vite-23586/node_modules/.pnpm/napi-postinstall@0.3.4/node_modules/napi-postinstall/lib/index.js:236
+.../node_modules/unrs-resolver postinstall:                     throw new Error((0, helpers_js_1.errorMessage)(`Failed to install package "${pkg}"`, (0, helpers_js_1.getErrorMessage)(err)));
+.../node_modules/unrs-resolver postinstall:                           ^
+.../node_modules/unrs-resolver postinstall: 
+.../node_modules/unrs-resolver postinstall: Error: [napi-postinstall@0.3.4] Failed to install package "@unrs/resolver-binding-darwin-arm64": AggregateError
+.../node_modules/unrs-resolver postinstall:     at checkAndPreparePackage (<workspace>/verify/vite-23586/node_modules/.pnpm/napi-postinstall@0.3.4/node_modules/napi-postinstall/lib/index.js:236:27)
+.../node_modules/unrs-resolver postinstall:     at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+.../node_modules/unrs-resolver postinstall: 
+.../node_modules/unrs-resolver postinstall: Node.js v24.24.0
+.../node_modules/unrs-resolver postinstall: Failed
+.../node_modules/playwright-chromium install: Done
+.../node_modules/simple-git-hooks postinstall: Done
+Error: ERR_PNPM_EXECUTOR_LIFECYCLE_SCRIPT_FAILED
+
+  × installing dependencies
+  ╰─▶ unrs-resolver@1.11.1 postinstall: `napi-postinstall unrs-resolver 1.11.1
+      check` exited with exit status: 1
+
+
+### exit 1

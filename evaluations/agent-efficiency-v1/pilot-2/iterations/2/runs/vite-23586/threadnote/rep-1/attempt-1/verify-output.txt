@@ -1,0 +1,120 @@
+### git apply
+
+### verify build: corepack pnpm run build
+Scope: 3 of 284 workspace projects
+packages/create-vite build$ tsdown
+packages/vite build$ premove dist && pnpm build-bundle && pnpm build-types
+packages/vite build: $ rolldown --config rolldown.config.ts
+packages/create-vite build: ℹ tsdown v0.23.0 powered by rolldown v1.2.11
+packages/create-vite build: ℹ config file: <workspace>/verify/vite-23586/packages/create-vite/tsdown.config.ts 
+packages/create-vite build: ℹ entry: src/index.ts
+packages/create-vite build: ℹ target: node20
+packages/create-vite build: ℹ tsconfig: tsconfig.json
+packages/create-vite build: ℹ Build start
+packages/vite build: shimmed: postcss-import/index.js
+packages/vite build: shimmed: postcss-load-config/src/req.js
+packages/vite build: shimmed: postcss-import/lib/parse-styles.js
+packages/create-vite build: ℹ Cleaning 1 files
+packages/create-vite build: ℹ dist/index.js  44.23 kB │ gzip: 15.75 kB
+packages/create-vite build: ℹ 1 files, total: 44.23 kB
+packages/create-vite build: ✔ Build complete in 72ms
+packages/create-vite build: Done
+packages/vite build: [log] <DIR>/client/env.mjs  chunk │ size: 0.61 kB
+packages/vite build: [log] <DIR>/client/client.mjs  chunk │ size: 41.95 kB
+packages/vite build: [log] <DIR>/client/bundledDevClient.mjs  chunk │ size: 51.91 kB
+packages/vite build: [log] <DIR>/node/internal.js               chunk │ size:     0.14 kB
+packages/vite build: [log] <DIR>/node/index.js                  chunk │ size:     2.67 kB
+packages/vite build: [log] <DIR>/node/chunks/lib.js             chunk │ size:    11.70 kB
+packages/vite build: [log] <DIR>/node/chunks/postcss-import.js  chunk │ size:    18.32 kB
+packages/vite build: [log] <DIR>/node/cli.js                    chunk │ size:    30.10 kB
+packages/vite build: [log] <DIR>/node/chunks/build.js           chunk │ size:   205.74 kB
+packages/vite build: [log] <DIR>/node/chunks/dist.js            chunk │ size:   246.66 kB
+packages/vite build: [log] <DIR>/node/chunks/node.js            chunk │ size: 1,382.09 kB
+packages/vite build: [log] <DIR>/node/module-runner.js  chunk │ size: 54.61 kB
+packages/vite build: [log]
+packages/vite build: [success] rolldown v1.2.11 Finished in 239.93 ms
+packages/vite build: $ pnpm build-types-roll && pnpm build-types-check
+packages/vite build: $ rolldown --config rolldown.dts.config.ts
+packages/vite build: [log] <DIR>/internal.d.ts                      chunk │ size:   0.14 kB
+packages/vite build: [log] <DIR>/chunks/moduleRunnerTransport.d.ts  chunk │ size:   3.09 kB
+packages/vite build: [log] <DIR>/module-runner.d.ts                 chunk │ size:  11.36 kB
+packages/vite build: [log] <DIR>/index.d.ts                         chunk │ size: 165.34 kB
+packages/vite build: [log]
+packages/vite build: [success] rolldown v1.2.11 Finished in 259.97 ms
+packages/vite build: $ tsc --project tsconfig.check.json
+packages/vite build: Done
+packages/plugin-legacy build$ tsdown
+packages/plugin-legacy build: ℹ tsdown v0.23.0 powered by rolldown v1.2.11
+packages/plugin-legacy build: ℹ config file: <workspace>/verify/vite-23586/packages/plugin-legacy/tsdown.config.ts 
+packages/plugin-legacy build: ℹ entry: src/index.ts
+packages/plugin-legacy build: ℹ target: node20
+packages/plugin-legacy build: ℹ Build start
+packages/plugin-legacy build: ℹ Cleaning 2 files
+packages/plugin-legacy build: ℹ dist/index.js    30.32 kB │ gzip: 8.60 kB
+packages/plugin-legacy build: ℹ dist/index.d.ts   1.36 kB │ gzip: 0.55 kB
+packages/plugin-legacy build: ℹ 2 files, total: 31.68 kB
+packages/plugin-legacy build: ✔ Build complete in 886ms
+packages/plugin-legacy build: Done
+Scope: all 284 workspace projects
+✓ Lockfile passes supply-chain policies (verified 5h ago)
+Lockfile is up to date, resolution step is skipped
+Packages: +111
+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Progress: resolved 111, reused 0, downloaded 0, added 111, done
+.../node_modules/unrs-resolver postinstall$ napi-postinstall unrs-resolver 1.11.1 check
+.../node_modules/playwright-chromium install$ node install.js
+.../node_modules/@parcel/watcher install$ node scripts/build-from-source.js
+.../node_modules/simple-git-hooks postinstall$ node ./postinstall.js
+.../node_modules/@parcel/watcher install: Done
+.../node_modules/unrs-resolver postinstall: Done
+.../node_modules/playwright-chromium install: Done
+.../node_modules/simple-git-hooks postinstall: Done
+. postinstall$ simple-git-hooks
+. postinstall: Done
+Done in 2.1s using pnpm v12.6.0
+$ pnpm -r --filter='./packages/*' run build
+
+### exit 0
+
+### fail-to-pass test: npx vitest run packages/vite/src/node/__tests__/build.spec.ts
+
+ RUN  v5.0.2 <workspace>/verify/vite-23586
+
+transforming...
+✓ 4 modules transformed.
+rendering chunks...
+transforming...
+✓ 4 modules transformed.
+rendering chunks...
+transforming...
+✓ 4 modules transformed.
+rendering chunks...
+transforming...
+✓ 4 modules transformed.
+rendering chunks...
+
+ Test Files  1 passed (1)
+      Tests  69 passed (69)
+   Start at  16:36:24
+   Duration  2.74s (tests 58%, transform 33%, import 9%)
+
+
+### exit 0
+
+### pass-to-pass test: npx vitest run packages/vite/src/node/__tests__/assetSource.spec.ts packages/vite/src/node/__tests__/config.spec.ts packages/vite/src/node/__tests__/constants.spec.ts packages/vite/src/node/__tests__/dev.spec.ts packages/vite/src/node/__tests__/env.spec.ts packages/vite/src/node/__tests__/environment.spec.ts packages/vite/src/node/__tests__/external.spec.ts packages/vite/src/node/__tests__/filterRegex.spec.ts packages/vite/src/node/__tests__/html.spec.ts packages/vite/src/node/__tests__/http.spec.ts
+
+ RUN  v5.0.2 <workspace>/verify/vite-23586
+
+
+ Test Files  10 passed (10)
+      Tests  183 passed (183)
+   Start at  16:36:28
+   Duration  2.64s (transform 73%, import 17%, tests 10%)
+
+  Transform  transforming modules took 10.19s · 73% of tracked time, re-done on every run
+             persist transforms across runs with fsModuleCache: true
+             on CI this only helps when the cache directory is persisted between runs
+             learn more: https://vitest.dev/guide/improving-performance#caching-between-reruns
+
+
+### exit 0
