@@ -265,9 +265,12 @@ describe('team memory purge', () => {
             const fs = yield* FileSystem.FileSystem;
             const laptop = yield* laptopClone(root, remote, `laptop-${index}`);
             const current = yield* fs.readFileString(`${laptop}/${LEAKED}`);
+            // The writer commits first and cannot push, so its fetch always finds both changes.
+            git.state.blockPush = true;
+            yield* writer.remember('durable', 'leaked-note', `${NEWER_SECRET} Writer ${index}.`);
             yield* laptopWrites(laptop, LEAKED, `${current}\nlaptop ${index}: kumquat\n`);
             yield* gitIn(laptop, 'push', '--quiet', 'origin', 'HEAD:main');
-            yield* writer.remember('durable', 'leaked-note', `${NEWER_SECRET} Writer ${index}.`);
+            git.state.blockPush = false;
             yield* eventually(
               'the conflict record',
               Effect.map(
@@ -567,6 +570,15 @@ describe('team memory purge', () => {
         );
         expect(String(missing)).toContain('not-found');
         const memoryId = /^memory_id: (\S+)$/mu.exec(yield* gitIn(remote, 'show', `main:${file('moved-note')}`))?.[1];
+        // A lookup that fails is not an unknown memory: the operator must not read that nothing is left.
+        const fs = yield* FileSystem.FileSystem;
+        const index = `${writer.home}/indexes/lexical`;
+        const failed = yield* Effect.acquireUseRelease(
+          fs.chmod(index, 0o000),
+          () => refusalOf(writer.role.purges.start({reason: REASON, target: `threadnote://memory/${memoryId}`})),
+          () => Effect.orDie(fs.chmod(index, 0o755)),
+        );
+        expect(failed).toMatchObject({code: 'store-unavailable'});
         // By the identity alias, then by the share path of a memory that is no longer live.
         for (const [target, other] of [
           [`threadnote://memory/${memoryId}`, 'leaked-note'],

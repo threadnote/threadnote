@@ -1091,7 +1091,14 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
               allowedUriScopes: [canonicalResourceUri('user', [uriSegment(runtime.user), 'memories'])],
               memoryIds: [memoryId],
               validateNow: true,
-            }).pipe(Effect.orElseSucceed(() => [])))[0]?.uri;
+            }).pipe(
+              // A write can move the index during the lookup.
+              Effect.retry({times: 2}),
+              // A failed lookup is not an unknown memory: the operator must not think that nothing is left.
+              Effect.mapError(() =>
+                refuse('store-unavailable', 'The memory ID could not be looked up. Try again. Nothing was changed.'),
+              ),
+            ))[0]?.uri;
       if (uri === undefined) return [];
       if (isTeamMemoryHandoffUri(runtime.user, uri)) return [{uri}];
       return EffectArray.flatMap(shares, lane => {
@@ -1174,7 +1181,12 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
           return {id: retry.id};
         }
         const candidates = yield* resolveTarget(target);
-        const found = candidates.length === 0 ? new Map() : yield* findVersions(candidates);
+        if (candidates.length === 0)
+          return yield* refuse(
+            'not-found',
+            'The target names no memory of a served share and no handoff, so no store was searched. An ID works only for a live memory; name a deleted memory by its URI or share path. Nothing was changed.',
+          );
+        const found = yield* findVersions(candidates);
         const held = EffectArray.filter(candidates, candidate => found.has(candidate.uri));
         const memory = held[0] ?? (found.size > 0 ? candidates[0] : undefined);
         if (memory === undefined)
