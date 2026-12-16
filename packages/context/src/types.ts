@@ -258,7 +258,10 @@ export interface ContextBriefGraphCardV1 {
 }
 
 export interface ContextBriefCardUsesV1 {
-  /** The graph read hit a limit, so there can be more uses than `files` and `omitted` count. */
+  /**
+   * There can be more uses than `files` and `omitted` count: only the task read found them, or the impact read had a
+   * warning (such as a limit), a stale graph, a project scope or partial coverage.
+   */
   readonly atLeast?: true;
   readonly files: readonly {readonly lines: readonly number[]; readonly path: string}[];
   /** Known uses that `files` does not name. */

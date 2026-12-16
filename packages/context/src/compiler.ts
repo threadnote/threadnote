@@ -496,8 +496,10 @@ export const compileContextBriefWith = Effect.fn('contextBrief.compileWith')(fun
       followUpExcerpts: EffectArray.flatMap([resolved, uses, calls], read => read?.sourceExcerpts ?? []),
     };
   }
-  // A weak match drops its relationships below; the uses that they show stay with the cards.
-  graph = {...graph, incomingUses: [...(graph.incomingUses ?? []), ...contextBriefContractUses(graph.contracts)]};
+  // A weak match drops its relationships below; the uses that they show stay with the cards. A workset has no such
+  // line: it names no repository, and a relationship can come from another one than the card.
+  if (plan.graph.scope.kind === 'repository')
+    graph = {...graph, incomingUses: [...(graph.incomingUses ?? []), ...contextBriefContractUses(graph.contracts)]};
   graph = withContextBriefWeakMatch(graph, plan.mode === 'brief' || plan.mode === 'locate' ? lexical : undefined);
   if (lexical !== undefined) graph = withLexicalEvidence(graph, lexical);
   const logical = assembleContextBriefLogicalResult({

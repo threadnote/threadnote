@@ -436,6 +436,31 @@ describe('Context Brief lexical fusion', () => {
     }),
   );
 
+  it.effect('shows no uses for a workset, where a relationship can come from another repository', () =>
+    Effect.gen(function* () {
+      const foreign = call('1', caller, owner);
+      const result = yield* compileContextBriefWith(
+        {
+          graphEvidence: () =>
+            Effect.succeed({
+              ...evidence([owner]),
+              contracts: [{...foreign, evidence: {...foreign.evidence, repositoryKey: 'owner/other'}}],
+            }),
+          memoryEvidence: noMemory,
+        },
+        {
+          budgetTokens: 1_250,
+          mode: 'brief',
+          responseFormat: 'agent',
+          scope: {kind: 'workset', name: 'team'},
+          task: 'Change the helper function',
+        },
+      );
+      expect(result.structuredContent.graph.cards).toHaveLength(1);
+      expect(result.text).not.toContain('used in');
+    }),
+  );
+
   it.effect('never drops other evidence for the uses and the source of a follow-up read', () =>
     Effect.gen(function* () {
       for (const budget of [800, 1_250])
