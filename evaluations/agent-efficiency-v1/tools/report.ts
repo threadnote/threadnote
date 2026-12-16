@@ -118,7 +118,7 @@ function costOf(byModel: Record<string, Usage>, table: Study['pricingTable']): n
   return cost;
 }
 
-const weights = study.tokenPriceWeights ?? {input: 1, cacheWrite: 1.25, cacheRead: 0.1, output: 5};
+const weights = study.tokenPriceWeights ?? {input: 1, cacheWrite: 2, cacheRead: 0.05, output: 5};
 
 /** Tokens weighted by relative list price, in input-token units. Cache reads cost a fraction of fresh input. */
 function priceWeighted(u: Usage): number {

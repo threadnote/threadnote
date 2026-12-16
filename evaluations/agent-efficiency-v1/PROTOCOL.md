@@ -234,6 +234,7 @@ the study cannot sample them. The pilot gives no effect claim. The protocol is f
   assistant message.
 - **Price-weighted tokens** per verified completion: each token counted at its relative list price, in input-token units
   (`tokenPriceWeights` in `study.json`). Cache reads cost a fraction of fresh input, so this is close to the money cost.
+  Claude Code writes to the 1-hour cache, which costs twice the input price, and a cache read costs 0.05 of it.
 - **Fail-to-pass fraction** for each run: the share of fail-to-pass tests (section 6.4) that pass. It shows partial
   fixes, which the pass or fail result hides. It counts only the tests that qualification matched to the issue text.
 - Wall time per verified completion (from the start to the end of the agent process).

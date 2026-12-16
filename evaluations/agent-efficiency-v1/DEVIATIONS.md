@@ -136,4 +136,7 @@ The protocol is not frozen yet. The entries below are pilot changes.
 - Change, task input (4.5): the clean-up of the issue keeps code and tags such as `<template>`, and the folders with the
   reference tests are locked during a run. Reason: the old clean-up deleted code from issues, and an agent could find
   the reference tests beside its checkout.
+- Change, prices (8): a cache write now has weight 2 and a cache read 0.05, in place of 1.25 and 0.1, and `study.json`
+  has the price table. Reason: Claude Code uses the 1-hour cache, and the old read weight was not the list price. The
+  table gives the same cost as Claude Code for both completed runs of the first 6.0.0 quick try.
 - Not changed: the statements and pass rules of H1 to H4, the budgets and the number of repetitions.
