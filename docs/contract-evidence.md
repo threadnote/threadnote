@@ -58,8 +58,9 @@ failure: the read exits 0 and returns a warning.
   snapshot and its base, so a miss means that no unresolved call in the graph names a target.
 - The value-use scan reads at most 32 files. A warning gives the count when it reads fewer. In a Go, Python or Rust
   file the scan checks at most 256 spellings of a target name; a file with more is counted as not scanned.
-- Callers through a workspace package subpath import can be missing, because the graph does not link them yet
-  (threadnote/threadnote#1503).
+- Callers through a workspace package subpath import can be missing in two cases. The `exports` map of the package does
+  not give one target for that subpath, for example a `null` target or different targets for different conditions. Or the
+  target is not an indexed file, for example build output such as `./dist/sub.js`.
 
 ## How the call text is found
 
