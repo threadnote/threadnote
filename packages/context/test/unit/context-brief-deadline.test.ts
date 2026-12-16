@@ -521,6 +521,18 @@ describe('Context Brief shared elapsed budgets', () => {
       const missing = unavailableContextBriefGraphEvidence('graph-ready-snapshot-missing', 1, {missing: 1});
       // Without a coverage, the requested project can be only a memory label.
       expect((yield* command(missing, 'beta'))[0]).toBe('threadnote graph index');
+      const failed = yield* compileContextBriefWith(
+        {
+          graphEvidence: () => Effect.succeed(unavailableContextBriefGraphEvidence('graph-query-unavailable', 1)),
+          memoryEvidence: () => Effect.succeed(memory()),
+          graphProject: () => Effect.succeed('beta'),
+        },
+        {...request, scope: {...request.scope, project: 'beta'}},
+      );
+      expect(failed.structuredContent.scope.indexCommand).toBeUndefined();
+      expect(failed.structuredContent.recommendedFollowUps).toContainEqual(
+        expect.objectContaining({operation: 'graph-status', arguments: expect.objectContaining({project: 'beta'})}),
+      );
       const minimum = yield* compileContextBriefWith(
         {graphEvidence: () => Effect.succeed(ready('stale', 'alpha')), memoryEvidence: () => Effect.succeed(memory())},
         {...request, budgetTokens: 800},

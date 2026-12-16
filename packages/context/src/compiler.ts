@@ -28,7 +28,7 @@ import {
   unavailableContextBriefMemoryEvidence,
   mergeContextBriefMemoryEvidence,
 } from './memory-evidence.js';
-import {assembleContextBriefLogicalResult, graphReadIncomplete, planContextBrief} from './planner.js';
+import {assembleContextBriefLogicalResult, planContextBrief} from './planner.js';
 import {projectContextBrief} from './projector.js';
 import {
   budgetExhaustedContextBriefGraphEvidence,
@@ -114,7 +114,7 @@ export interface ContextBriefCompilerDependencies<
   readonly deadlines?: ContextBriefDeadlines;
   /** The graph project that the application chose from request evidence. `scope.project` of the request names it too. */
   readonly projectSelection?: ContextBriefPlanV1['projectSelection'];
-  /** The configured graph project that `scope.project` selects. Read only when the graph read expired without it. */
+  /** The configured graph project that `scope.project` selects. Read only when the graph evidence has no project. */
   readonly graphProject?: (requested: string) => Effect.Effect<string | undefined, never, GraphR>;
   readonly projection?: (
     logical: ContextBriefLogicalResultV1,
@@ -503,9 +503,7 @@ export const compileContextBriefWith = Effect.fn('contextBrief.compileWith')(fun
   graph = withContextBriefWeakMatch(graph, plan.mode === 'brief' || plan.mode === 'locate' ? lexical : undefined);
   if (lexical !== undefined) graph = withLexicalEvidence(graph, lexical);
   const unresolvedProject =
-    plan.projectSelection === undefined && graph.projectCoverage === undefined && graphReadIncomplete(graph)
-      ? plan.scope.project
-      : undefined;
+    plan.projectSelection === undefined && graph.projectCoverage === undefined ? plan.scope.project : undefined;
   const graphProject =
     unresolvedProject === undefined
       ? undefined

@@ -183,7 +183,7 @@ export interface ContextBriefRequestV1 {
 export interface ContextBriefPlanV1 {
   /** Set when the application chose the graph project from request evidence; the brief names the choice. */
   readonly projectSelection?: import('@threadnote/graph/scope/selection').CodeGraphScopeSelection;
-  /** The configured project of the request, set when the graph read expired before it could report its project. */
+  /** The configured project of the request, set when the graph evidence does not name its project. */
   readonly graphProject?: string;
   readonly codeAnchors: {
     readonly candidateLimit: number;

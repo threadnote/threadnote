@@ -102,8 +102,8 @@ type ContextBriefEvidenceTier = CodeGraphScopeEvidenceTier<
 >;
 
 /**
- * The configured project that the requested name or graph root selects, for a graph read that expired before it could
- * report its project. Absent for a name that the manifest does not know: that is only a memory label.
+ * The configured project that the requested name or graph root selects, for a graph read that expired or failed before
+ * it could report its project. Absent for a name that the manifest does not know: that is only a memory label.
  */
 export const configuredContextBriefProject = (config: Pick<RuntimeConfig, 'manifestPath'>, requested: string) =>
   readSeedManifest(config.manifestPath).pipe(
