@@ -114,15 +114,12 @@ describe('native cycle lifecycle', () => {
         report: {
           snapshotId: first.snapshotId,
           phaseHash: first.phaseHash,
-          // A review of another tree is a semantic mismatch, so it is kept as an invalid attempt.
-          snapshotTree: '0000000000000000000000000000000000000000',
+          snapshotTree: first.tree,
           status: 'complete',
           mode: 'full',
-          selected: ['correctness', 'simplicity'],
-          lanes: [
-            {name: 'correctness', status: 'complete'},
-            {name: 'simplicity', status: 'complete'},
-          ],
+          // An orchestrator review is the one semantic failure that stays on record as an invalid attempt.
+          selected: ['orchestrator'],
+          lanes: [{name: 'orchestrator', status: 'complete'}],
           findings: [],
         },
       });
@@ -289,12 +286,14 @@ describe('native cycle lifecycle', () => {
           mode: 'full',
           findings: [],
         };
-        const erased = yield* f.mutate('validate-review', {
-          snapshotId: candidate.snapshotId,
-          attemptId: 'cannot-erase-ancestor',
-          report,
-        });
-        expect(erased).toMatchObject({status: 'error', code: 'invalid-cycle-review'});
+        const erased = yield* f
+          .mutate('validate-review', {
+            snapshotId: candidate.snapshotId,
+            attemptId: 'cannot-erase-ancestor',
+            report,
+          })
+          .pipe(Effect.result);
+        expect(erased).toMatchObject({failure: {code: 'review-input-invalid'}});
         const carried = yield* f.mutate('validate-review', {
           snapshotId: candidate.snapshotId,
           attemptId: 'carry-ancestor',
@@ -306,11 +305,7 @@ describe('native cycle lifecycle', () => {
         expect(runtime.snapshots).toHaveLength(4);
         expect(runtime.snapshots[0]?.snapshot).toEqual(f.snapshot);
         expect(runtime.reviews).toHaveLength(2);
-        expect(EffectArray.map(runtime.attempts, attempt => attempt.status)).toEqual([
-          'accepted',
-          'invalid',
-          'accepted',
-        ]);
+        expect(EffectArray.map(runtime.attempts, attempt => attempt.status)).toEqual(['accepted', 'accepted']);
         expect(runtime.reviewLimits).toEqual({});
         expect(() =>
           decodeNativeCycleRuntime({
@@ -654,8 +649,10 @@ describe('native cycle lifecycle', () => {
         mode: 'full',
       };
       expect(
-        yield* f.mutate('validate-review', {snapshotId: restarted.snapshotId, attemptId: 'missing-ledger', report}),
-      ).toMatchObject({status: 'error', code: 'invalid-cycle-review'});
+        yield* f
+          .mutate('validate-review', {snapshotId: restarted.snapshotId, attemptId: 'missing-ledger', report})
+          .pipe(Effect.result),
+      ).toMatchObject({failure: {code: 'review-input-invalid'}});
       yield* f.mutate('validate-review', {
         snapshotId: restarted.snapshotId,
         attemptId: 'retained-ledger',
@@ -829,10 +826,24 @@ describe('native cycle lifecycle', () => {
           mode: 'full',
         };
         expect(
+          yield* f
+            .mutate('validate-review', {
+              snapshotId: current.snapshotId,
+              attemptId: 'recovery-missing-blocker',
+              report,
+            })
+            .pipe(Effect.result),
+        ).toMatchObject({failure: {code: 'review-input-invalid'}});
+        expect(
           yield* f.mutate('validate-review', {
             snapshotId: current.snapshotId,
-            attemptId: 'recovery-missing-blocker',
-            report,
+            attemptId: 'recovery-first-orchestrator',
+            report: {
+              ...report,
+              selected: ['orchestrator'],
+              lanes: [{name: 'orchestrator', status: 'complete'}],
+              findings: [{...finding, state: 'carried'}],
+            },
           }),
         ).toMatchObject({status: 'error', code: 'invalid-cycle-review'});
         expect(
@@ -1025,7 +1036,7 @@ describe('native cycle lifecycle', () => {
       const invalidFields = {
         ...fields,
         attemptId: 'large-invalid-attempt',
-        report: {...report, snapshotTree: '0000000000000000000000000000000000000000'},
+        report: {...report, selected: ['orchestrator'], lanes: [{name: 'orchestrator', status: 'complete'}]},
       };
       expect(yield* f.mutate('validate-review', invalidFields)).toMatchObject({
         status: 'error',
@@ -1420,7 +1431,7 @@ describe('native cycle lifecycle', () => {
         const invalid = yield* f.mutate('validate-review', {
           snapshotId: f.snapshot.snapshotId,
           attemptId: 'malformed-1',
-          report: {...f.report, snapshotTree: '0000000000000000000000000000000000000000'},
+          report: {...f.report, selected: ['orchestrator'], lanes: [{name: 'orchestrator', status: 'complete'}]},
         });
         expect(invalid).toMatchObject({status: 'error', code: 'invalid-cycle-review'});
         const afterInvalid = yield* f.fs.readFileString(f.statePath());

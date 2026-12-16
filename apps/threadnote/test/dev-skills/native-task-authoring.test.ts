@@ -2442,16 +2442,24 @@ effectIt.effect('admits an approved standard plan as PR delivery through semanti
       next: {action: 'implement', phaseId: 'readback'},
     });
     const beforeReplay = yield* f.fs.readFileString(f.statePath(String(draft.runId)));
-    expect(
-      yield* f
+    for (const [delivery, branch, code] of [
+      ['commit', 'feature/readback', 'delivery-fixed'],
+      ['commit', 'feature/other', 'delivery-fixed'],
+      ['pr', 'feature/other', 'cycle-conflict'],
+    ] as const) {
+      const refused = yield* f
         .author({
           command: 'admit',
           authoringRef: ready.authoringRef,
-          delivery: 'local',
-          bindings: {readback: {branch: 'feature/readback', baseBranch: 'main'}},
+          delivery,
+          bindings: {readback: {branch, baseBranch: 'main'}},
         })
-        .pipe(Effect.result),
-    ).toMatchObject({failure: {code: 'cycle-conflict'}});
+        .pipe(Effect.flip);
+      expect(refused).toMatchObject({
+        code,
+        next: {tool: 'workflow_task_view', arguments: {runId: String(draft.runId)}},
+      });
+    }
     expect(yield* f.fs.readFileString(f.statePath(String(draft.runId)))).toBe(beforeReplay);
   }).pipe(TestClock.withLive, provideNative),
 );

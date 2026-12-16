@@ -26,6 +26,7 @@ import {nativeNext, nativeRefusal, nativeWorkflowPolicyOf} from '@threadnote/wor
 export type NativeTaskStoredState = NonNullable<Effect.Success<ReturnType<typeof readNativeWorkflowState>>>;
 export type NativeTaskCycleRuntime = NonNullable<NativeTaskStoredState['state']['cycle']>;
 export const fail = (code: string, message: string) => WorkflowAutomationError.make({code, message});
+export const nativeDeliveryName = (delivery: 'local' | 'commit' | 'pr') => (delivery === 'pr' ? 'PR' : delivery);
 
 export const currentNativeTaskRef = (
   encoded: string | undefined,

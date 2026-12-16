@@ -110,6 +110,7 @@ export function makeNativeTaskPrDeliveryCommand<E, R>(
     readonly pr: unknown;
     readonly publication?: unknown;
     readonly userAuthority?: string;
+    readonly unwatchedReason?: string;
   }) => Effect.Effect<void, E | WorkflowAutomationError, R>,
 ) {
   return Command.make(
@@ -119,14 +120,21 @@ export function makeNativeTaskPrDeliveryCommand<E, R>(
       callerCwd: requiredPath('caller-cwd', 'Checkout path bound to this workflow run'),
       validationRef: requiredString('validation-ref', 'Opaque current validation reference from the task flow'),
       commitEvidence: requiredString('commit-evidence', 'Actual verified PR commit evidence'),
-      pr: requiredString('pr', 'Physical PR metadata as JSON'),
+      pr: requiredString(
+        'pr',
+        'Physical PR metadata as JSON with url, headSha, branch, baseBranch and state; run `task-action schema --payload pr` for the schema',
+      ),
       publication: optionalString(
         'publication',
-        'Optional feature-memory publication evidence as JSON; separate from user consent',
+        'Optional feature-memory publication evidence as JSON; separate from user consent; run `task-action schema --payload publication` for the schema',
       ),
       userAuthority: optionalString(
         'user-authority',
         'Quote actual existing user approval; required for new PR delivery/adoption',
+      ),
+      unwatchedReason: optionalString(
+        'unwatched-reason',
+        'Record an open PR without a Threadnote watch; state why none is possible',
       ),
     },
     options =>
@@ -407,6 +415,18 @@ export function makeNativeTaskStartCommand<E, R>(
   ).pipe(Command.withDescription('Start or resume a bounded task from semantic intent'));
 }
 
+export const nativeTaskPayloadNames = ['review', 'validation', 'pr', 'publication'] as const;
+export type NativeTaskPayloadName = (typeof nativeTaskPayloadNames)[number];
+
+const schemaCommand = <E, R>(
+  handler: (payload: NativeTaskPayloadName) => Effect.Effect<void, E | WorkflowAutomationError, R>,
+) =>
+  Command.make(
+    'schema',
+    {payload: requiredChoice('payload', nativeTaskPayloadNames, 'JSON payload to describe')},
+    options => handler(options.payload),
+  ).pipe(Command.withDescription('Print the JSON Schema of a JSON payload flag; needs no run'));
+
 export function makeNativeTaskActionCommands<E, R>(
   workHandler: (options: {
     readonly runId: string;
@@ -526,6 +546,8 @@ export function makeNativeTaskActionCommands<E, R>(
     readonly reason: string;
     readonly userAuthority?: string;
   }) => Effect.Effect<void, E | WorkflowAutomationError, R>,
+  prDeliveryHandler?: Parameters<typeof makeNativeTaskPrDeliveryCommand<E, R>>[0],
+  schemaHandler?: (payload: NativeTaskPayloadName) => Effect.Effect<void, E | WorkflowAutomationError, R>,
 ) {
   const lifecycle = (options: Parameters<NonNullable<typeof lifecycleHandler>>[0]) =>
     lifecycleHandler
@@ -793,7 +815,10 @@ export function makeNativeTaskActionCommands<E, R>(
         'user-authority',
         'Actual human authority for one corrected attempt; provide with task-ref',
       ),
-      report: requiredString('report', 'Complete semantic review report as JSON, strictly schema-validated'),
+      report: requiredString(
+        'report',
+        'Complete semantic review report as JSON, strictly schema-validated; run `task-action schema --payload review` for the schema',
+      ),
     },
     options =>
       Effect.try({
@@ -824,7 +849,7 @@ export function makeNativeTaskActionCommands<E, R>(
       snapshotRef: requiredString('snapshot-ref', 'Opaque snapshot reference returned by review recording'),
       validation: requiredString(
         'validation',
-        'Passed check and acceptance evidence as JSON, strictly schema-validated',
+        'Passed check and acceptance evidence as JSON, strictly schema-validated; run `task-action schema --payload validation` for the schema',
       ),
     },
     options =>
@@ -1037,6 +1062,8 @@ export function makeNativeTaskActionCommands<E, R>(
       compactStart,
       compactExpand,
       compactConfirm,
+      ...(prDeliveryHandler ? [makeNativeTaskPrDeliveryCommand(prDeliveryHandler)] : []),
+      ...(schemaHandler ? [schemaCommand(schemaHandler)] : []),
     ]),
   );
 }
