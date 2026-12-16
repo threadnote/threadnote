@@ -36,6 +36,8 @@ export interface SharedLiteralLink {
   readonly literal: string;
   readonly changed: CodeGraphSymbol;
   readonly linked: CodeGraphSymbol;
+  /** The value of `linked` is a regular expression, not a function or an object that contains one. */
+  readonly linkedIsPattern: boolean;
 }
 
 function distinctiveTokens(source: string, pattern: boolean): readonly string[] {
@@ -49,8 +51,28 @@ function distinctiveTokens(source: string, pattern: boolean): readonly string[] 
   );
 }
 
-function typeScriptLiterals(path: string, content: string): readonly Literal[] {
-  const {file, ast} = readBundledTypeScriptSource(path, content);
+const isRegExpCall = (ast: typeof ts, node: ts.Node) =>
+  (ast.isNewExpression(node) || ast.isCallExpression(node)) &&
+  ast.isIdentifier(node.expression) &&
+  node.expression.text === 'RegExp';
+
+/** The names of the top-level constants and variables whose value is a regular expression. */
+function patternNames(ast: typeof ts, file: ts.SourceFile): ReadonlySet<string> {
+  const names = new Set<string>();
+  for (const statement of file.statements) {
+    if (!ast.isVariableStatement(statement)) continue;
+    for (const {initializer, name} of statement.declarationList.declarations)
+      if (
+        ast.isIdentifier(name) &&
+        initializer !== undefined &&
+        (ast.isRegularExpressionLiteral(initializer) || isRegExpCall(ast, initializer))
+      )
+        names.add(name.text);
+  }
+  return names;
+}
+
+function typeScriptLiterals(ast: typeof ts, file: ts.SourceFile): readonly Literal[] {
   const literals: Literal[] = [];
   const visit = (node: ts.Node, inPattern: boolean): void => {
     // A literal type names a value but does not produce or match one.
@@ -68,21 +90,27 @@ function typeScriptLiterals(path: string, content: string): readonly Literal[] {
         end: node.end,
         pattern: inPattern || ast.isRegularExpressionLiteral(node),
       });
-    const pattern =
-      inPattern ||
-      ((ast.isNewExpression(node) || ast.isCallExpression(node)) &&
-        ast.isIdentifier(node.expression) &&
-        node.expression.text === 'RegExp');
+    const pattern = inPattern || isRegExpCall(ast, node);
     node.forEachChild(child => visit(child, pattern));
   };
   visit(file, false);
   return literals;
 }
 
-function literalTokens(path: string, content: string): readonly LiteralToken[] {
+interface FileLiterals {
+  readonly patterns: ReadonlySet<string>;
+  readonly tokens: readonly LiteralToken[];
+}
+
+function readLiterals(path: string, content: string): FileLiterals {
+  const {file, ast} = readBundledTypeScriptSource(path, content);
+  return {patterns: patternNames(ast, file), tokens: literalTokens(content, typeScriptLiterals(ast, file))};
+}
+
+function literalTokens(content: string, literals: readonly Literal[]): readonly LiteralToken[] {
   const index = createSourceLineIndex(content);
   const tokens: LiteralToken[] = [];
-  for (const {start, end, pattern} of typeScriptLiterals(path, content)) {
+  for (const {start, end, pattern} of literals) {
     for (const text of distinctiveTokens(EffectString.slice(start, end)(content), pattern)) {
       if (tokens.length >= TOKEN_LIMIT) return tokens;
       tokens.push({pattern, line: sourcePositionAt(index, start).line, text});
@@ -113,9 +141,8 @@ export const readSharedLiteralLinks = Effect.fn('codeGraph.contractLiterals.link
   if (changed.length === 0 || unchanged.length === 0) return [];
   // The scan is synchronous; yielding before each file lets the request deadline interrupt it.
   yield* Effect.yieldNow;
-  const tokens = yield* Effect.try(() => literalTokens(input.path, input.content)).pipe(
-    Effect.option,
-    Effect.map(Option.getOrElse((): readonly LiteralToken[] => [])),
+  const {patterns, tokens} = yield* Effect.try(() => readLiterals(input.path, input.content)).pipe(
+    Effect.orElseSucceed((): FileLiterals => ({patterns: new Set(), tokens: []})),
   );
   // For each literal, its declarations with how each holds it: in a pattern, in a string, or both.
   const holders = new Map<string, Map<CodeGraphSymbol, Set<boolean>>>();
@@ -137,7 +164,7 @@ export const readSharedLiteralLinks = Effect.fn('codeGraph.contractLiterals.link
       );
       if (Option.isNone(source)) continue;
       linkedSymbols.add(linked);
-      links.push({changed: source.value[0], linked, literal});
+      links.push({changed: source.value[0], linked, linkedIsPattern: patterns.has(linked.name), literal});
     }
   }
   return links;

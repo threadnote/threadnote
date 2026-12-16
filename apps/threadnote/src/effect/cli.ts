@@ -1930,9 +1930,8 @@ const topLevelCommandRegistrations = [
   registerTopLevelCommand('session-start-hook', sessionStartHook),
   registerTopLevelCommand('code-brief-hook', codeBriefHook),
   registerTopLevelCommand('codex-resume-hook', codexResumeHook),
-  registerTopLevelCommand('test-run-hook', hooksCli.makeTestRunHookCommand(withRuntimeEffect), {
-    productionLog: {mode: 'never'},
-  }),
+  registerTopLevelCommand('prefinish-hook', hooksCli.makePrefinishHookCommand(withRuntimeEffect), hooksCli.UNLOGGED),
+  registerTopLevelCommand('test-run-hook', hooksCli.makeTestRunHookCommand(withRuntimeEffect), hooksCli.UNLOGGED),
   registerTopLevelCommand('remember', remember),
   registerTopLevelCommand('finalize-code-refs', finalizeCodeRefs),
   registerTopLevelCommand('migrate', migrateHome, {productionLog: {mode: 'requires-apply'}}),

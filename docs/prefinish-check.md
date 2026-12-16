@@ -282,3 +282,48 @@ The output keeps totals and counts what it omits. It shows at most 20 changed fi
 the output fits `budgetTokens`. The text leaves out empty parts, such as the run status when no test is listed; the
 JSON keeps them and also states whether symbol vectors are present. The check notes a graph snapshot that is not
 `HEAD` or is stale, and marks repository text as untrusted evidence.
+
+## Claude Code Stop hook
+
+`threadnote install-hooks claude --apply` also installs a `Stop` hook. When Claude ends a turn, the hook reads what
+changed in the worktree since the session started. It can give Claude one short message: unchanged files use an
+unchanged declaration that [shares a literal](#declarations-that-share-a-literal) with a changed one. The message has the
+places, the shared text and both declarations, at most 1,000 bytes and no source lines. It asks Claude to check the
+places or to say why they need no change. It is not a full check: for the changed symbols, the tests and the memories,
+use one of the routes above.
+
+The hook reads only TypeScript and JavaScript sources that are not tests, up to 256 KB each and 1 MB in total. It speaks
+for a shared literal only when all of these are true:
+
+- The value of the unchanged declaration is a regular expression, so it only matches the text.
+- The changed declaration has at most 100 lines, before and after the change.
+- No other changed source spells the name of the unchanged declaration. A change that also edits a user knows the link.
+
+The hook speaks at most once per session and worktree. In every other case it prints nothing, so silence is no proof that
+no other code uses the change. For example, it is silent when a Stop hook already continued the turn, when no compatible
+ready graph exists, when the directory selects none of several [graph projects](#graph-project) and the changes are in
+more than one, and after an error. It never starts indexing or a model. When the state is the same as at the last check,
+it reads Git only. An unchanged state is not checked again, also after a new index run.
+
+The check itself stops after 8 seconds. The start of the process comes on top, so Claude Code ends the whole hook after
+12 seconds. One Git call can take 2 seconds, and the Git reads that find the change 4 seconds. After the
+first of these timeouts the hook is silent for this turn, and after the second one for the rest of the session.
+
+At `SessionStart`, Threadnote stores a baseline: the HEAD commit, the time, and the paths that were dirty or untracked.
+The hook uses it to find the changes:
+
+- It compares with the start commit, or with the merge base of `HEAD` and the default branch when that is newer, for
+  example after a pull. It is silent when neither is certain: after a merge of the default branch into a feature branch,
+  and when a compared commit is older than the session.
+- After a switch to another branch it is silent when the new `HEAD` does not contain the start commit. When it does, the
+  commits made since the start count as changes, also commits from that branch.
+- The hook cannot see who made a change. An edit or a commit that another person or session makes in the worktree after
+  the start counts, and so do a stash that is applied and a commit that a pull adds to a feature branch.
+- A file that was dirty at the start is never a source of changed symbols, also when the session edits it again. It is
+  also never named as an unchanged place. The same is true for a file that differs from the start commit or from the
+  merge base with the default branch.
+- Without a baseline the hook is silent. This is so in a worktree where the session did not start, with more than 2,000
+  dirty paths at the start, and when the baseline needs more than 3 seconds.
+
+`threadnote install-hooks claude --remove --apply` removes the hook together with the other managed Claude hooks. Your
+own `Stop` hooks stay. [Security](security.md) describes the stored files and the Git commands.

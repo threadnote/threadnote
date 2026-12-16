@@ -171,7 +171,8 @@ export const readCodeGraphCitationSources = Effect.fn('codeGraph.readCitationSou
   if (checkInput.byteLength > CODE_GRAPH_CITATION_SOURCE_BATCH_INPUT_BYTES) {
     return yield* CodeGraphCitationSourceError.make({message: 'Citation source batch input exceeds its byte bound.'});
   }
-  const environment = {...system.environment(), GIT_NO_LAZY_FETCH: '1'};
+  // An older Git ignores GIT_NO_LAZY_FETCH. Without an allowed protocol its fetch fails.
+  const environment = {...system.environment(), GIT_ALLOW_PROTOCOL: '', GIT_NO_LAZY_FETCH: '1'};
   const checked = yield* runBinaryCommandEffect(
     'git',
     ['-C', input.repositoryRoot, 'cat-file', '--batch-check', '-z'],

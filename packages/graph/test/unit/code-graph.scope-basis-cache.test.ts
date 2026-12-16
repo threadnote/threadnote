@@ -165,7 +165,8 @@ describe('stored scope basis', () => {
         yield* write('apps/a/.GITIGNORE', '.gitignore\n.GITIGNORE\nsecondary.ts\n');
         yield* expectObservation('new upper-case ignore file', true);
         yield* fs.remove(path.join(root, 'apps/a/.GITIGNORE'));
-        yield* expectObservation('removed upper-case ignore file', true);
+        // On a case-sensitive file system this is an ordinary untracked file, so the earlier basis is still stored.
+        yield* expectObservation('removed upper-case ignore file', yield* fs.exists(path.join(root, '.GITIGNORE')));
         yield* write('.gitignore', 'ignored/\nsecondary.ts\n');
         yield* expectObservation('changed tracked ignore file', true);
         yield* git('checkout', '-q', '--', '.');

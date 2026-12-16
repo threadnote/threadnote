@@ -16,9 +16,12 @@ on:
 permissions:
   contents: read
 
-# A newer push to a pull request supersedes its older run; main and manual runs always finish.
+# A newer push to a pull request cancels its older run. Pushes to main share one group and never cancel:
+# the running run finishes and only the newest waiting push stays pending. A dropped push loses no check,
+# because "Choose the selection base" compares a main push with the last green main commit.
+# Re-runs of main pushes and manual runs get their own group by run id. A pull request re-run stays in its PR group.
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && github.run_attempt == 1 && 'main' || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -76,6 +79,8 @@ jobs:
 
       # A main push compares with the last main commit whose CI succeeded, not only the previous push. A cancelled,
       # failed or unfinished run would otherwise drop its affected targets from every later selection.
+      # Without a usable green commit, a main push selects the full inventory with the all-zero base,
+      # because `github.event.before` can itself be a dropped push, whose changes the diff would then miss.
       - id: base
         name: Choose the selection base
         env:
@@ -85,6 +90,7 @@ jobs:
         run: |
           base="$EVENT_BASE"
           if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then
+            base=0000000000000000000000000000000000000000
             green=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=1" \
               --jq '.workflow_runs[0].head_sha // empty' || true)
             if [ -n "$green" ] && git merge-base --is-ancestor "$green" "$GITHUB_SHA" 2>/dev/null; then base="$green"; fi

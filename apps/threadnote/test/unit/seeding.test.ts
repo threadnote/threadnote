@@ -4,6 +4,7 @@ import {inheritedProcessEnvironment} from '@threadnote/testing/process-environme
 import {
   mkdir,
   mkdtemp,
+  readdir,
   readFile,
   rename,
   rm,
@@ -16,9 +17,17 @@ import {tmpdir} from '@threadnote/testing/node-os';
 import {join} from '@threadnote/testing/node-path';
 import {it as effectIt} from '@effect/vitest';
 import {Effect, FileSystem, PlatformError, Schema, type Scope} from 'effect';
+import * as EffectString from 'effect/String';
 import {TestClock} from 'effect/testing';
 import {afterEach, describe, expect} from 'vitest';
-import {runInitManifest, runSeed, runSeedSkills, seedDependencyGraphs} from '@threadnote/threadnote/seeding';
+import {
+  runInitManifest,
+  runSeed,
+  runSeedSkills,
+  SEED_REDACTION_VERSION,
+  seedDependencyGraphs,
+} from '@threadnote/threadnote/seeding';
+import {SCRUBBER_PATTERNS} from '@threadnote/platform/scrubber';
 import {readSeedManifest} from '@threadnote/workspace/manifest';
 import {captureConsole as captureEffectConsole} from '@threadnote/threadnote/effect/console';
 import {ApplicationLayer, type ApplicationServices} from '@threadnote/threadnote/effect/runtime';
@@ -429,6 +438,7 @@ describe('runSeed', () => {
             files: {
               'threadnote://resources/repos/sample-repo/README.md': {
                 mtimeMs: recordedMtimeMs,
+                redactionVersion: SEED_REDACTION_VERSION,
                 size: readmeStat.size,
               },
             },
@@ -621,6 +631,193 @@ describe('runSeed', () => {
       );
 
       expect(JSON.parse(seeded)).toEqual({...visible, hidden: EffectRecord.map(hidden, () => '[REDACTED]')});
+    }),
+  );
+
+  effectIt.effect.each([false, true])('applies the current redaction rules to old stored copies, force: %s', force =>
+    Effect.gen(function* () {
+      const contextHome = yield* Effect.promise(() => mkdtemp(join(tmpdir(), 'threadnote-seed-context-')));
+      const repo = yield* Effect.promise(() => mkdtemp(join(tmpdir(), 'threadnote-seed-repo-')));
+      homes.push(contextHome, repo);
+      const blocked = EffectArray.join(['Cache at redis://:', 'made-up@cache.example.com:6379/0\n'], '');
+      const large = EffectString.repeat(4 * 1024 * 1024 + 1)('a');
+      // `large.md` is too large and `deleted.md` has no source; both have a stored copy.
+      const sources = {
+        // Blocked, with nothing stored.
+        'absent.md': blocked,
+        // Allowed, with an entry that has no version.
+        'clean.md': 'max_tokens: 1\n',
+        // Blocked, with a stored copy and no entry.
+        'orphan.md': blocked,
+        // Blocked and unchanged since its entry.
+        'recorded.md': blocked,
+        // Allowed. The store cuts the URI of the blocked `C#.md` at `#`, so the copy can belong to either file.
+        C: 'Clean\n',
+        'C#.md': blocked,
+        // Blocked, with a name that the store cannot hold.
+        '50%.md': blocked,
+        // Blocked, with a directory in the place of its copy.
+        'folder.md': blocked,
+      };
+      const uri = 'threadnote://resources/repos/sample-repo';
+      const stored = join(contextHome, 'data', 'local', 'resources', 'repos');
+      const statePath = join(contextHome, 'seed-state.json');
+      const manifestPath = join(contextHome, 'seed-manifest.yaml');
+      const files: Record<string, unknown> = {
+        [`${uri}/deleted.md`]: {mtimeMs: 1, project: 'sample-repo', size: 1},
+        'threadnote://resources/repos/other/kept.md': {mtimeMs: 1, project: 'other', size: 1},
+      };
+      yield* Effect.promise(async () => {
+        await mkdir(join(stored, 'sample-repo', 'folder.md'), {recursive: true});
+        await mkdir(join(stored, 'other'));
+        for (const [name, text] of EffectRecord.toEntries({...sources, 'large.md': large}))
+          await writeFile(join(repo, name), text);
+        // The manifest name goes into the graph document.
+        await writeFile(join(repo, 'package.json'), JSON.stringify({name: blocked}));
+        for (const name of ['C', 'clean.md', 'deleted.md', 'large.md', 'orphan.md', 'recorded.md', '.graph.md'])
+          await writeFile(join(stored, 'sample-repo', name), blocked);
+        await writeFile(join(stored, 'other', 'kept.md'), 'kept');
+        for (const name of ['C', 'C#.md', 'clean.md', 'recorded.md'] as const) {
+          const info = await stat(join(repo, name));
+          const sha256 = new Bun.CryptoHasher('sha256').update(sources[name]).digest('hex');
+          files[`${uri}/${name}`] = {mtimeMs: info.mtime.getTime(), project: 'sample-repo', sha256, size: info.size};
+        }
+        await writeFile(statePath, JSON.stringify({files, version: 1}));
+        await writeFile(
+          manifestPath,
+          JSON.stringify({
+            projects: [
+              {name: 'sample-repo', path: repo, seed: ['*.md', 'C'], uri},
+              {name: 'other', path: repo, seed: ['*.txt'], uri: 'threadnote://resources/repos/other'},
+            ],
+            version: 1,
+          }),
+        );
+      });
+      const config: RuntimeConfig = {
+        account: 'local',
+        agentContextHome: contextHome,
+        agentId: 'threadnote',
+        manifestPath,
+        user: 'test',
+      };
+      const options = {force, graph: true, only: ['sample-repo']};
+      const copies = Effect.promise(async () => (await readdir(join(stored, 'sample-repo'))).sort());
+      const summary =
+        'Seed complete: 2 candidate(s), 0 unchanged, 4 stale removed, 7 skipped for safety, 0 project(s) failed.';
+
+      const before = yield* copies;
+      expect(yield* captureConsole(runSeed(config, {...options, dryRun: true}))).toContain(summary);
+      expect(yield* copies).toEqual(before);
+
+      const output = yield* captureConsole(runSeed(config, options));
+      expect(output).toContain(summary);
+      expect(EffectArray.filter(EffectString.split(output, '\n'), EffectString.startsWith('WARN')).sort()).toEqual([
+        expect.stringContaining(`${uri}/folder.md`),
+        expect.stringContaining(`${uri}/C#.md shares the stored copy ${uri}/C `),
+      ]);
+      expect(yield* copies).toEqual(['C', 'clean.md', 'folder.md']);
+      expect(yield* Effect.promise(() => readFile(join(stored, 'sample-repo', 'clean.md'), 'utf8'))).toBe(
+        sources['clean.md'],
+      );
+      expect(yield* Effect.promise(() => readFile(join(stored, 'other', 'kept.md'), 'utf8'))).toBe('kept');
+      const state = yield* Schema.decodeUnknownEffect(seedStateFileSchema)(
+        JSON.parse(yield* Effect.promise(() => readFile(statePath, 'utf8'))),
+      );
+      expect(EffectRecord.keys(state.files).sort()).toEqual([
+        'threadnote://resources/repos/other/kept.md',
+        `${uri}/C`,
+        `${uri}/C#.md`,
+        `${uri}/clean.md`,
+      ]);
+
+      expect(yield* captureConsole(runSeed(config, {}))).toContain(
+        'Seed complete: 0 candidate(s), 2 unchanged, 1 stale removed, 7 skipped for safety, 0 project(s) failed.',
+      );
+      expect(yield* copies).toEqual(['C', 'clean.md', 'folder.md']);
+    }),
+  );
+
+  // When this fails, the stored text changed: increase SEED_REDACTION_VERSION, then pin the new values here.
+  effectIt.effect('pins the seeded text to SEED_REDACTION_VERSION', () =>
+    Effect.gen(function* () {
+      const contextHome = yield* Effect.promise(() => mkdtemp(join(tmpdir(), 'threadnote-seed-context-')));
+      const repo = yield* Effect.promise(() => mkdtemp(join(tmpdir(), 'threadnote-seed-repo-')));
+      homes.push(contextHome, repo);
+      const settings = {
+        api_key: 'made-up',
+        authorization: 'made-up',
+        bearer: 'made-up',
+        client_secret: 'made-up',
+        credentials: {user: 'made-up'},
+        max_tokens: 4096,
+        password: 'made-up',
+        path: '/home/made-up/project',
+        token: 4096,
+      };
+      const manifestPath = join(contextHome, 'seed-manifest.yaml');
+      yield* Effect.promise(async () => {
+        await writeFile(join(repo, '.mcp.json'), JSON.stringify(settings));
+        await writeFile(
+          join(repo, 'config.toml'),
+          'token = "made-up"\n"password" = "made-up"\nauthorization: Bearer made-up\nmax_tokens = 4096\n',
+        );
+        await writeFile(
+          manifestPath,
+          JSON.stringify({
+            projects: [
+              {
+                name: 'sample-repo',
+                path: repo,
+                seed: ['.mcp.json', 'config.toml'],
+                uri: 'threadnote://resources/repos/sample-repo',
+              },
+            ],
+            version: 1,
+          }),
+        );
+      });
+      const config: RuntimeConfig = {
+        account: 'local',
+        agentContextHome: contextHome,
+        agentId: 'threadnote',
+        manifestPath,
+        user: 'test',
+      };
+      yield* captureConsole(runSeed(config, {}));
+      const stored = (name: string) =>
+        Effect.promise(() =>
+          readFile(join(contextHome, 'data', 'local', 'resources', 'repos', 'sample-repo', name), 'utf8'),
+        );
+      // A pattern that blocks a file changes no text here, so pin the patterns too.
+      const patterns = EffectArray.map(SCRUBBER_PATTERNS, ({name, placeholder, regex}) => [
+        name,
+        placeholder,
+        regex.source,
+        regex.flags,
+      ]);
+
+      expect({
+        json: JSON.parse(yield* stored('.mcp.json')),
+        patterns: new Bun.CryptoHasher('sha256').update(JSON.stringify(patterns)).digest('hex'),
+        toml: yield* stored('config.toml'),
+        version: SEED_REDACTION_VERSION,
+      }).toEqual({
+        json: {
+          api_key: '[REDACTED]',
+          authorization: '[REDACTED]',
+          bearer: '[REDACTED]',
+          client_secret: '[REDACTED]',
+          credentials: '[REDACTED]',
+          max_tokens: 4096,
+          password: '[REDACTED]',
+          path: '<local-path>',
+          token: '[REDACTED]',
+        },
+        patterns: '0d4df870de8fb3ac29474b4e50eb990aa7c5efef4fe213c40fdbfee70c4c417c',
+        toml: 'token = [REDACTED]\n"password" = "[REDACTED]"\nauthorization: [REDACTED]\nmax_tokens = 4096\n',
+        version: 1,
+      });
     }),
   );
 

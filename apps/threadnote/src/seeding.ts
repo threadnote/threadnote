@@ -8,6 +8,7 @@ import {
 import {DEFAULT_SEED_PATTERNS, SEED_STATE_FILE, USER_MANIFEST_NAME} from './constants.js';
 import {buildGraphDocument, type DependencyFacts, extractDependencyFacts, resolveGraphEdges} from './graph.js';
 import {applicationError} from '@threadnote/platform/errors';
+import {parseResourceId, resourceIdWithoutAnchor} from '@threadnote/store/resource-id';
 import {ResourceStore, type ResourceStoreMutation, type ResourceStoreShape} from '@threadnote/store/resource-store';
 import {SystemInfo} from '@threadnote/platform/system';
 import {readSeedManifest, uriSegment} from '@threadnote/workspace/manifest';
@@ -42,6 +43,7 @@ import * as Effect2 from 'effect';
 interface SeedStateEntry {
   readonly mtimeMs: number;
   readonly project?: string;
+  readonly redactionVersion?: number;
   readonly sha256?: string;
   readonly size: number;
 }
@@ -59,6 +61,11 @@ class SeedingOperationError extends Schema.TaggedError<SeedingOperationError, {r
   },
 ) {}
 
+/**
+ * Version of the redaction that stored seed text went through. Increase it when the scrubber patterns or the seeding
+ * redaction change the stored text, so that the next seed processes unchanged files again.
+ */
+export const SEED_REDACTION_VERSION = 1;
 const log = Console.log;
 const MAX_SEED_CANDIDATES_PER_PROJECT = 20_000;
 const MAX_SEED_FILE_BYTES = 4 * 1024 * 1024;
@@ -102,8 +109,12 @@ export function runSeed(config: RuntimeConfig, options: SeedOptions) {
     const ignorePatterns = yield* loadIgnorePatterns();
     const store = yield* ResourceStore;
     const statePath = path.join(config.agentContextHome, SEED_STATE_FILE);
+    const recordedState = yield* readSeedState(statePath);
+    // Without a version no entry is unchanged, and the next seed repairs what a failed --force did not reach.
     const state: {files: Record<string, SeedStateEntry>; version: 1} =
-      options.force === true ? {files: {}, version: 1} : yield* readSeedState(statePath);
+      options.force === true
+        ? {files: EffectRecord.map(recordedState.files, entry => ({...entry, redactionVersion: undefined})), version: 1}
+        : recordedState;
     yield* Effect.try({
       try: () => assertUniqueProjectUriRoots(manifest.projects),
       catch: cause => applicationError('validate seed project URI roots', cause),
@@ -229,6 +240,17 @@ const seedProject = Effect.fn('seeding.seedProject')(function* ({
       yield* flush();
     }
   });
+  // A stored copy can have no state entry: earlier versions of --force forgot the entries of skipped files.
+  const removeCopy = Effect.fn('seeding.removeCopy')(function* (uri: string, reason: 'stale' | 'unsafe') {
+    const stored = yield* hasStoredSeedCopy(store, config, project, uri);
+    if (stored === true) {
+      counters.removed += 1;
+      if (options.dryRun === true) yield* log(`Would remove ${reason} seeded resource: ${uri}`);
+      else yield* queue({mutation: {ignoreMissing: true, type: 'remove', uri}, stateUri: uri});
+    } else if (stored === false) {
+      delete state.files[uri];
+    }
+  });
 
   yield* visitSeedCandidates(project, projectRoot, ignorePatterns, candidate =>
     Effect.gen(function* () {
@@ -239,22 +261,12 @@ const seedProject = Effect.fn('seeding.seedProject')(function* ({
         yield* log(
           `SKIP ${candidate.projectName}/${candidate.relativePath}: file is ${fileRead.size} bytes; maximum seed file size is ${MAX_SEED_FILE_BYTES} bytes`,
         );
-        if (recorded) {
-          if (options.dryRun === true) {
-            yield* log(`Would remove unsafe seeded resource: ${candidate.destinationUri}`);
-          } else {
-            yield* queue({
-              mutation: {ignoreMissing: true, type: 'remove', uri: candidate.destinationUri},
-              stateUri: candidate.destinationUri,
-            });
-          }
-          counters.removed += 1;
-        }
+        yield* removeCopy(candidate.destinationUri, 'unsafe');
         counters.skipped += 1;
         return;
       }
       if (
-        recorded &&
+        recorded?.redactionVersion === SEED_REDACTION_VERSION &&
         recorded.mtimeMs === fileRead.mtimeMs &&
         recorded.size === fileRead.size &&
         recorded.sha256 === fileRead.sha256
@@ -267,17 +279,7 @@ const seedProject = Effect.fn('seeding.seedProject')(function* ({
       }
       const content = yield* prepareSeedContent(candidate, fileRead.bytes);
       if (content === undefined) {
-        if (recorded) {
-          if (options.dryRun === true) {
-            yield* log(`Would remove unsafe seeded resource: ${candidate.destinationUri}`);
-          } else {
-            yield* queue({
-              mutation: {ignoreMissing: true, type: 'remove', uri: candidate.destinationUri},
-              stateUri: candidate.destinationUri,
-            });
-          }
-          counters.removed += 1;
-        }
+        yield* removeCopy(candidate.destinationUri, 'unsafe');
         counters.skipped += 1;
         return;
       }
@@ -294,6 +296,7 @@ const seedProject = Effect.fn('seeding.seedProject')(function* ({
           stateEntry: {
             mtimeMs: fileRead.mtimeMs,
             project: project.name,
+            redactionVersion: SEED_REDACTION_VERSION,
             sha256: fileRead.sha256,
             size: fileRead.size,
           },
@@ -309,12 +312,7 @@ const seedProject = Effect.fn('seeding.seedProject')(function* ({
     EffectRecord.keys(state.files),
     uri => seedStateEntryOwnedByProject(uri, state.files[uri], project, manifest.projects) && !currentUris.has(uri),
   )) {
-    if (options.dryRun === true) {
-      yield* log(`Would remove stale seeded resource: ${uri}`);
-    } else {
-      yield* queue({mutation: {ignoreMissing: true, type: 'remove', uri}, stateUri: uri});
-    }
-    counters.removed += 1;
+    yield* removeCopy(uri, 'stale');
   }
   yield* flush();
 });
@@ -336,6 +334,7 @@ export function seedDependencyGraphs(
 ) {
   return Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
+    const store = yield* ResourceStore;
     const factsByProject = new Map<string, DependencyFacts>();
     for (const project of manifest.projects) {
       const projectRoot = yield* expandPath(project.path);
@@ -365,13 +364,17 @@ export function seedDependencyGraphs(
         projectByPublishedName,
       );
       const document = buildGraphDocument({externalCount, facts, internalEdges, projectName: project.name});
+      const destinationUri = `${trimTrailingSlash(project.uri)}/.graph.md`;
       const scrubbed = applyScrubber(document, {redact: true});
       if (scrubbed.blocker !== undefined) {
         skipped += 1;
         yield* log(`SKIP ${project.name}/.graph.md: possible secret (${scrubbed.blocker})`);
+        if ((yield* hasStoredSeedCopy(store, config, project, destinationUri)) === true) {
+          if (dryRun) yield* log(`Would remove unsafe seeded resource: ${destinationUri}`);
+          else mutations.push({ignoreMissing: true, type: 'remove', uri: destinationUri});
+        }
         continue;
       }
-      const destinationUri = `${trimTrailingSlash(project.uri)}/.graph.md`;
       if (dryRun) {
         yield* log(`Would seed dependency facts: ${destinationUri} (${internalEdges.length} in-workspace edge(s))`);
         written += 1;
@@ -381,7 +384,6 @@ export function seedDependencyGraphs(
       written += 1;
     }
     if (!dryRun) {
-      const store = yield* ResourceStore;
       yield* store.mutate(resourceStoreLocation(config), mutations);
     }
     yield* log(
@@ -496,6 +498,7 @@ function readSeedState(path: string) {
         files[uri] = {
           mtimeMs: entry.mtimeMs,
           project: typeof entry.project === 'string' ? entry.project : undefined,
+          redactionVersion: typeof entry.redactionVersion === 'number' ? entry.redactionVersion : undefined,
           sha256: typeof entry.sha256 === 'string' ? entry.sha256 : undefined,
           size: entry.size,
         };
@@ -1016,6 +1019,54 @@ const prepareSeedContent = Effect.fn('seeding.prepareSeedContent')(function* (
 
   return scrubbed.cleaned;
 });
+
+/** Reports whether this file has a stored copy; undefined, after a warning, when that is not certain. */
+const hasStoredSeedCopy = Effect.fn('seeding.hasStoredSeedCopy')(function* (
+  store: ResourceStoreShape,
+  config: RuntimeConfig,
+  project: ProjectManifest,
+  uri: string,
+) {
+  const target = seedCopyTarget(project, uri);
+  if (target === undefined) return false;
+  // `stat` creates missing storage roots; a dry run must not.
+  return yield* store.read(resourceStoreLocation(config), target.storedUri, {existingOnly: true}).pipe(
+    Effect.flatMap(() =>
+      target.ownFile
+        ? Effect.succeed(true)
+        : log(
+            `WARN ${uri} shares the stored copy ${target.storedUri} with a different file name. It can belong to either file, so it was not removed. Check it with \`threadnote read\`; remove it with \`threadnote forget\`.`,
+          ).pipe(Effect.as(undefined)),
+    ),
+    Effect.catch(error =>
+      error._tag === 'ResourceNotFound'
+        ? Effect.succeed(false)
+        : log(`WARN cannot check the stored copy, so it was not removed: ${uri} (${error.message})`).pipe(
+            Effect.as(undefined),
+          ),
+    ),
+  );
+});
+
+/**
+ * Seed URIs hold raw file names, but the store cuts them at `#` and decodes `%20`. Such a URI names the copy of a
+ * different file, or nothing that the store can hold (undefined).
+ */
+function seedCopyTarget(project: ProjectManifest, uri: string) {
+  const root = trimTrailingSlash(project.uri);
+  const parsed = Result.try(() => ({
+    root: parseResourceId(root).segments,
+    stored: resourceIdWithoutAnchor(parseResourceId(uri)),
+  }));
+  if (Result.isFailure(parsed)) return undefined;
+  const {canonicalUri: storedUri, segments} = parsed.success.stored;
+  // An entry from before a change of the project URI is not below the root. Its file name is unknown, so trust the URI;
+  // another project can use the old root by now.
+  if (!Effect2.pipe(uri, EffectString.startsWith(`${root}/`))) return {ownFile: true, storedUri};
+  const relativePath = Effect2.pipe(uri, EffectString.slice(root.length + 1));
+  const ownFile = EffectArray.join([...parsed.success.root, relativePath], '/') === EffectArray.join(segments, '/');
+  return {ownFile, storedUri};
+}
 
 function resourceStoreLocation(config: RuntimeConfig) {
   return {
