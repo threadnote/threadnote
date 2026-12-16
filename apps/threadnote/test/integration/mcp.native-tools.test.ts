@@ -3632,6 +3632,20 @@ describe('Threadnote MCP toolsets', () => {
           undefined,
           {timeout: 10000},
         );
+        const briefError = async (args: Record<string, unknown>) => {
+          const refused = await client.callTool({arguments: args, name: 'context_brief'}, undefined, {timeout: 10000});
+          expect(refused.isError).toBe(true);
+          return textContent(refused.content[0])?.text;
+        };
+        expect(await briefError({})).toBe(
+          'context_brief needs "callerCwd" (absolute checkout path) and "task" (the request). Call it again: context_brief({"callerCwd":"/abs/checkout","task":"<the request>"})',
+        );
+        expect(await briefError({callerCwd: '/abs/repo', task: '  '})).toBe(
+          'context_brief needs "task" (the request). Call it again: context_brief({"callerCwd":"/abs/repo","task":"<the request>"})',
+        );
+        expect(await briefError({workset: 'engineering'})).toBe(
+          'context_brief needs "task" (the request). Call it again: context_brief({"workset":"engineering","task":"<the request>"})',
+        );
         expect(worksetOnly.isError, JSON.stringify(worksetOnly)).not.toBe(true);
         expect(worksetOnly.structuredContent).toBeUndefined();
         const worksetOnlyText = textContent(worksetOnly.content[0])?.text;

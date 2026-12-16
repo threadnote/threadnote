@@ -182,21 +182,29 @@ export function registerContextBriefTool(server: EffectMcpServerAdapter, config:
       const worksetName = Effect2.pipe(workset, effectOptionalString =>
         effectOptionalString == null ? undefined : Effect2.pipe(effectOptionalString, EffectString.trim),
       );
-      const checkedCwd = worksetName
+      const trimmedCwd = worksetName
         ? undefined
-        : requiredText(callerCwd, 'context_brief', 'callerCwd', {
-            callerCwd: '/workspace/project',
-            task: 'trace the checkout contract and current blockers',
-          });
-      if (checkedCwd !== undefined && !checkedCwd.ok) return checkedCwd.error;
-      const checkedTask = requiredText(task, 'context_brief', 'task', {
-        ...(checkedCwd?.ok === true ? {callerCwd: checkedCwd.value} : {workset: worksetName!}),
-        task: 'trace the checkout contract and current blockers',
-      });
-      if (!checkedTask.ok) return checkedTask.error;
+        : callerCwd == null
+          ? undefined
+          : Effect2.pipe(callerCwd, EffectString.trim);
+      const trimmedTask = task == null ? undefined : Effect2.pipe(task, EffectString.trim);
+      const missingArguments = [
+        ...(worksetName || trimmedCwd ? [] : ['"callerCwd" (absolute checkout path)']),
+        ...(trimmedTask ? [] : ['"task" (the request)']),
+      ];
+      if (missingArguments.length > 0) {
+        const example = {
+          ...(worksetName ? {workset: worksetName} : {callerCwd: trimmedCwd || '/abs/checkout'}),
+          task: '<the request>',
+        };
+        return argumentError(
+          `context_brief needs ${EffectArray.join(missingArguments, ' and ')}. Call it again: context_brief(${JSON.stringify(example)})`,
+        );
+      }
+      const checkedTask = {value: trimmedTask!};
       return Effect.gen(function* () {
         const path = yield* Path.Path;
-        const repositoryCwd = checkedCwd?.ok === true ? checkedCwd.value : undefined;
+        const repositoryCwd = trimmedCwd || undefined;
         if (!worksetName && (repositoryCwd === undefined || !path.isAbsolute(repositoryCwd))) {
           return argumentError('context_brief callerCwd must be an absolute workspace path.');
         }
