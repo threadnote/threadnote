@@ -11,10 +11,10 @@ const entry = join(process.cwd(), 'apps/threadnote/src/standalone.ts');
 
 const asset = (body: string) =>
   `export const assetUrlRE = /__FIX_ASSET__/g;\nexport function formatBuiltAsset(id: string) {\n  ${body}\n}\n`;
-const user = (name: string, comment = '') =>
-  `import {assetUrlRE} from './asset';\n${comment}export const ${name} = (code: string) => code.replace(assetUrlRE, 'x');\n`;
+const user = (name: string) =>
+  `import {assetUrlRE} from './asset';\nexport const ${name} = (code: string) => code.replace(assetUrlRE, 'x');\n`;
 
-it('speaks once about an unchanged user of a shared literal, and is silent in every other case', async () => {
+it('speaks once about an unchanged user of a shared literal, with the Claude payload and output', async () => {
   const base = await mkdtemp(join(tmpdir(), 'threadnote-prefinish-hook-'));
   try {
     await mkdir(join(base, 'repo', 'src'), {recursive: true});
@@ -41,14 +41,11 @@ it('speaks once about an unchanged user of a shared literal, and is silent in ev
         child.stdin.end(input);
       });
     const threadnote = (args: readonly string[], input = '') => exec(process.execPath, [entry, ...args], input);
-    let commitDate = '2020-01-01T00:00:00Z';
     const git = async (...args: readonly string[]) => {
       const config = ['user.name=Fixture', 'user.email=fixture@example.invalid', 'commit.gpgsign=false'];
-      const result = await exec('git', [...EffectArray.flatMap(config, value => ['-c', value]), ...args], '', {
-        ...environment,
-        GIT_COMMITTER_DATE: commitDate,
+      expect(await exec('git', [...EffectArray.flatMap(config, value => ['-c', value]), ...args])).toMatchObject({
+        code: 0,
       });
-      expect(result).toMatchObject({code: 0});
     };
     const write = (file: string, content: string) => writeFile(join(repo, 'src', file), content);
     const start = async (session: string) => {
@@ -73,9 +70,13 @@ it('speaks once about an unchanged user of a shared literal, and is silent in ev
     await git('add', '.');
     await git('commit', '-qm', 'base');
 
-    await start('session-a');
+    // The baseline names no path.
+    await write('css.ts', `${user('css')}\n`);
+    await start('session-dirty');
     const [baseline] = await sessionFiles('baseline');
-    expect(baseline).toBeDefined();
+    expect(await readFile(join(home, 'test-runs', baseline ?? 'missing'), 'utf8')).not.toContain('css');
+    await git('checkout', '-q', '--', '.');
+    await start('session-a');
     expect(await stop('session-a')).toEqual(silent);
 
     // Without a graph the state is not stored, so a later turn checks it again.
@@ -93,42 +94,13 @@ it('speaks once about an unchanged user of a shared literal, and is silent in ev
     expect(spoken).toMatchObject({code: 0, stderr: ''});
     const output: unknown = JSON.parse(spoken.stdout);
     expect(output).toEqual({
-      hookSpecificOutput: {hookEventName: 'Stop', additionalContext: expect.stringContaining('- src/css.ts:2')},
+      hookSpecificOutput: {
+        hookEventName: 'Stop',
+        additionalContext: expect.stringContaining('- "src/css.ts":2\n- "src/html.ts":2\n'),
+      },
     });
-    expect(spoken.stdout).toContain('- src/html.ts:2');
     expect(spoken.stdout).not.toContain('code.replace');
     expect(await stop('session-a')).toEqual(silent);
-
-    // A user that was dirty at the start is not called unchanged, and the store names no path.
-    await git('checkout', '-q', '--', '.');
-    await write('css.ts', user('css', '// adapted\n'));
-    await start('session-b');
-    for (const file of await sessionFiles('baseline'))
-      expect(await readFile(join(home, 'test-runs', file), 'utf8')).not.toContain('css');
-    await write('asset.ts', asset('return `__FIX_ASSET__${id}__`;'));
-    const partial = await stop('session-b');
-    expect(partial.stdout).toContain('- src/html.ts:2');
-    expect(partial.stdout).not.toContain('src/css.ts');
-
-    // A source that was dirty at the start is not work of the session.
-    await start('session-c');
-    await write('asset.ts', asset('return `__FIX_ASSET__${id}___`;'));
-    expect(await stop('session-c')).toEqual(silent);
-
-    // A commit on a checked-out branch from before the start is not work of the session; a new commit is.
-    await git('checkout', '-q', '--', '.');
-    await git('checkout', '-q', '-b', 'older');
-    await write('asset.ts', asset('return `__FIX_ASSET__${id}__`;'));
-    await git('commit', '-qam', 'older');
-    await git('checkout', '-q', 'main');
-    await start('session-d');
-    await git('checkout', '-q', 'older');
-    expect(await stop('session-d')).toEqual(silent);
-    commitDate = `${Math.ceil(Date.now() / 1_000)} +0000`;
-    await git('checkout', '-q', '-b', 'own', 'main');
-    await write('asset.ts', asset('return `__FIX_ASSET__${id}____`;'));
-    await git('commit', '-qam', 'own');
-    expect((await stop('session-d')).stdout).toContain('- src/css.ts:2');
 
     // The installed command hides the help text that an older binary prints for an unknown command.
     const bin = join(base, 'bin');

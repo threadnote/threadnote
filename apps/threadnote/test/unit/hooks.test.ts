@@ -247,93 +247,97 @@ describe('Claude code-brief hook install', () => {
 });
 
 effectIt.layer(Layer.mergeAll(BunFileSystem.layer, BunPath.layer, TestSystemInfoLayer, cryptoLayer))(it => {
-  it.effect('installs Bash capture and the Stop check, migrates SessionStart and removes only its own', () =>
-    EffectCore.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const home = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-claude-hooks-'});
-      const settingsPath = path.join(home, '.claude', 'settings.json');
-      const system = SystemInfo.of({...(yield* SystemInfo), homeDirectory: home, environment: () => ({})});
-      const config: RuntimeConfig = {
-        account: 'local',
-        agentContextHome: path.join(home, '.threadnote'),
-        agentId: 'threadnote',
-        manifestPath: path.join(home, 'manifest.yaml'),
-        user: 'tester',
-      };
-      const other = {matcher: 'Bash', hooks: [{type: 'command', command: 'other-post'}]};
-      const ownStop = {hooks: [{type: 'command', command: 'say done', timeout: 3}]};
-      const original = {hooks: {PostToolUse: [other], Stop: [ownStop]}};
-      const previous = {
-        _threadnote: 'managed',
-        matcher: '',
-        hooks: [{type: 'command', command: 'threadnote session-start-hook'}],
-      };
-      const bareTestRunEntry = {
-        _threadnote: 'managed',
-        matcher: 'Bash',
-        hooks: [{type: 'command', command: 'threadnote test-run-hook'}],
-      };
-      const oldStop = {_threadnote: 'managed', matcher: '', hooks: [{type: 'command', command: 'threadnote old'}]};
-      const stale = {
-        hooks: {
-          ...original.hooks,
-          PostToolUseFailure: [bareTestRunEntry],
-          SessionStart: [previous],
-          Stop: [oldStop, ownStop],
-        },
-      };
-      const current = withThreadnoteHooks(stale);
-      if (!isJsonObject(current.hooks)) throw new Error('Expected installed hook settings.');
-      expect(threadnoteHooksAreCurrent(current)).toBe(true);
-      expect(
-        threadnoteHooksAreCurrent({...current, hooks: {...current.hooks, PostToolUseFailure: [bareTestRunEntry]}}),
-      ).toBe(false);
-      const stopEntry = {
-        _threadnote: 'managed',
-        matcher: '',
-        hooks: [
-          {
-            type: 'command',
-            command: `out=$(threadnote prefinish-hook 2>/dev/null) && printf '%s' "$out" || true`,
-            timeout: 12,
+  it.effect(
+    'installs PostToolUse/PostToolUseFailure Bash capture and Stop, migrates SessionStart and removes only its own',
+    () =>
+      EffectCore.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const home = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-claude-hooks-'});
+        const settingsPath = path.join(home, '.claude', 'settings.json');
+        const system = SystemInfo.of({...(yield* SystemInfo), homeDirectory: home, environment: () => ({})});
+        const config: RuntimeConfig = {
+          account: 'local',
+          agentContextHome: path.join(home, '.threadnote'),
+          agentId: 'threadnote',
+          manifestPath: path.join(home, 'manifest.yaml'),
+          user: 'tester',
+        };
+        const other = {matcher: 'Bash', hooks: [{type: 'command', command: 'other-post'}]};
+        const ownStop = {hooks: [{type: 'command', command: 'say done', timeout: 3}]};
+        const original = {hooks: {PostToolUse: [other], Stop: [ownStop]}};
+        const previous = {
+          _threadnote: 'managed',
+          matcher: '',
+          hooks: [{type: 'command', command: 'threadnote session-start-hook'}],
+        };
+        const bareTestRunEntry = {
+          _threadnote: 'managed',
+          matcher: 'Bash',
+          hooks: [{type: 'command', command: 'threadnote test-run-hook'}],
+        };
+        const oldStop = {_threadnote: 'managed', matcher: '', hooks: [{type: 'command', command: 'threadnote old'}]};
+        const stale = {
+          hooks: {
+            ...original.hooks,
+            PostToolUseFailure: [bareTestRunEntry],
+            SessionStart: [previous],
+            Stop: [oldStop, ownStop],
           },
-        ],
-      };
-      const withoutTimeout = {...stopEntry, hooks: [{type: 'command', command: stopEntry.hooks[0].command}]};
-      expect(threadnoteHooksAreCurrent({...current, hooks: {...current.hooks, Stop: [ownStop, withoutTimeout]}})).toBe(
-        false,
-      );
-      yield* fs.makeDirectory(path.dirname(settingsPath), {recursive: true});
-      yield* fs.writeFileString(settingsPath, JSON.stringify(stale));
-      const install = (remove: boolean) =>
-        captureConsole(
-          runHooksInstall(config, 'claude', {apply: true, remove, setupLockHeld: true}).pipe(
-            EffectCore.provideService(SystemInfo, system),
-          ),
-        );
-      const read = EffectCore.map(fs.readFileString(settingsPath), (raw): unknown => JSON.parse(raw));
-      const testRunEntry = {
-        _threadnote: 'managed',
-        matcher: 'Bash',
-        hooks: [{type: 'command', command: 'threadnote test-run-hook >/dev/null 2>&1 || true'}],
-      };
+        };
+        const current = withThreadnoteHooks(stale);
+        if (!isJsonObject(current.hooks)) throw new Error('Expected installed hook settings.');
+        expect(threadnoteHooksAreCurrent(current)).toBe(true);
+        expect(
+          threadnoteHooksAreCurrent({...current, hooks: {...current.hooks, PostToolUseFailure: [bareTestRunEntry]}}),
+        ).toBe(false);
+        const stopEntry = {
+          _threadnote: 'managed',
+          matcher: '',
+          hooks: [
+            {
+              type: 'command',
+              command: `out=$(threadnote prefinish-hook 2>/dev/null) && printf '%s' "$out" || true`,
+              timeout: 12,
+            },
+          ],
+        };
+        const withoutTimeout = {...stopEntry, hooks: [{type: 'command', command: stopEntry.hooks[0].command}]};
+        expect(
+          threadnoteHooksAreCurrent({...current, hooks: {...current.hooks, Stop: [ownStop, withoutTimeout]}}),
+        ).toBe(false);
+        yield* fs.makeDirectory(path.dirname(settingsPath), {recursive: true});
+        yield* fs.writeFileString(settingsPath, JSON.stringify(stale));
+        const install = (remove: boolean) =>
+          captureConsole(
+            runHooksInstall(config, 'claude', {apply: true, remove, setupLockHeld: true}).pipe(
+              EffectCore.provideService(SystemInfo, system),
+            ),
+          );
+        const read = EffectCore.map(fs.readFileString(settingsPath), (raw): unknown => JSON.parse(raw));
+        const testRunEntry = {
+          _threadnote: 'managed',
+          matcher: 'Bash',
+          hooks: [{type: 'command', command: 'threadnote test-run-hook >/dev/null 2>&1 || true'}],
+        };
 
-      yield* install(false);
-      const installed = yield* read;
-      expect(installed).toMatchObject({
-        hooks: {
-          PostToolUse: [other, testRunEntry],
-          PostToolUseFailure: [testRunEntry],
-          SessionStart: [{hooks: [{type: 'command', command: 'threadnote session-start-hook --claude-payload'}]}],
-          Stop: [ownStop, stopEntry],
-        },
-      });
-      expect(isJsonObject(installed) && isJsonObject(installed.hooks) && installed.hooks.SessionStart).toHaveLength(1);
-      expect((yield* install(false)).output).toContain('already managed');
-      yield* install(true);
-      expect(yield* read).toEqual(original);
-    }),
+        yield* install(false);
+        const installed = yield* read;
+        expect(installed).toMatchObject({
+          hooks: {
+            PostToolUse: [other, testRunEntry],
+            PostToolUseFailure: [testRunEntry],
+            SessionStart: [{hooks: [{type: 'command', command: 'threadnote session-start-hook --claude-payload'}]}],
+            Stop: [ownStop, stopEntry],
+          },
+        });
+        expect(isJsonObject(installed) && isJsonObject(installed.hooks) && installed.hooks.SessionStart).toHaveLength(
+          1,
+        );
+        expect((yield* install(false)).output).toContain('already managed');
+        yield* install(true);
+        expect(yield* read).toEqual(original);
+      }),
   );
 });
 

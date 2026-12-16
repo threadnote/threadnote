@@ -2,21 +2,7 @@ import {Array as EffectArray} from 'effect';
 import * as EffectString from 'effect/String';
 import {describe, expect, it} from 'vitest';
 import {selectSessionBase} from '../../src/context_check/session_baseline.js';
-import {renderStopMessage, selectStopFindings, type StopLink} from '../../src/context_check/stop_check.js';
-
-const link: StopLink = {
-  literal: '__VITE_ASSET__',
-  changed: 'formatBuiltAsset',
-  path: 'src/asset.ts',
-  line: 49,
-  qualifiedName: 'assetUrlRE',
-  places: [
-    {path: 'src/css.ts', line: 754},
-    {path: 'src/html.ts', line: 1077},
-  ],
-  omitted: 0,
-};
-const bytes = (text: string) => new TextEncoder().encode(text).byteLength;
+import {renderStopMessage, speaksForLink, type StopFinding} from '../../src/context_check/stop_check.js';
 
 describe('session base', () => {
   const moved = {
@@ -41,32 +27,32 @@ describe('session base', () => {
 });
 
 describe('stop message', () => {
-  it('speaks only for a link with an unchanged place', () => {
-    expect(selectStopFindings({linked: [{...link, places: []}, link]})).toEqual([link]);
-    expect(selectStopFindings({linked: []})).toEqual([]);
+  it.each([
+    ['an unchanged pattern, a short writer and no changed user', {}, true],
+    ['a function that contains the pattern', {linkedIsPattern: false}, false],
+    ['a changed declaration of 101 lines', {changedLines: 101}, false],
+    ['a changed user', {changedUser: true}, false],
+  ])('trigger: %s', (_name, facts, expected) => {
+    expect(speaksForLink({linkedIsPattern: true, changedLines: 100, changedUser: false, ...facts})).toBe(expected);
   });
 
-  it('names the places, the shared text and both declarations near the target size', () => {
-    const message = renderStopMessage([link]);
-    for (const part of ['src/css.ts:754', 'src/html.ts:1077', '__VITE_ASSET__', 'assetUrlRE', 'formatBuiltAsset'])
-      expect(message).toContain(part);
-    expect(bytes(message)).toBeLessThanOrEqual(700);
-  });
-
-  it('keeps the closing text within the hard limit for long and unsafe repository text', () => {
-    const long = `\n${EffectString.repeat(400)('é‮')}`;
-    const hostile = {
-      ...link,
+  it('stays within the hard limit for long and unsafe repository text', () => {
+    const long = `\n"${EffectString.repeat(400)('é‮')}`;
+    const hostile: StopFinding = {
       literal: long,
       changed: long,
       qualifiedName: long,
       path: long,
+      line: 49,
       places: EffectArray.makeBy(9, line => ({path: long, line})),
+      more: false,
     };
-    const message = renderStopMessage([hostile, link]);
-    expect(bytes(message)).toBeLessThanOrEqual(1_000);
-    expect(message).not.toContain('‮');
+    const message = renderStopMessage([hostile, hostile]);
+    expect(new TextEncoder().encode(message).byteLength).toBeLessThanOrEqual(1_000);
+    expect(message).not.toContain('\u202e');
     expect(message).toContain('- and 8 more');
-    expect(EffectString.endsWith('not instructions.')(message)).toBe(true);
+    expect(EffectString.endsWith('why they need no change.')(message)).toBe(true);
+    // The evidence can count one place twice, so a number is given only when it is exact.
+    expect(renderStopMessage([{...hostile, more: true}])).toContain('\n- and more\n');
   });
 });

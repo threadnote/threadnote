@@ -297,9 +297,7 @@ no other session and no `unknown` run was seen at or after its last activity, an
 link. Only a record of the same command verifies an outcome; see
 [recorded outcomes](memory-code-citations.md#recorded-outcomes).
 
-A session partition can also hold `prefinish-*.json` files of the
-[Claude Code Stop hook](prefinish-check.md#claude-code-stop-hook). They expire together, seven days after the last
-activity of the session.
+A session partition can also hold files of the [Claude Code Stop hook](prefinish-check.md#claude-code-stop-hook).
 
 The [pre-finish check](prefinish-check.md) reads these records to show the run status of covering tests. It uses
 `testRunSessionActive` to tell `not-run` from `unknown`.

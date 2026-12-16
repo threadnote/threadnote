@@ -34,6 +34,8 @@ export interface ChangedDeclaration {
   readonly kinds: readonly string[];
   /** Only the base content has the declaration; its line is a base line. */
   readonly removed: boolean;
+  /** Lines of the longest span that the declaration has in the base or the current content. */
+  readonly lines: number;
 }
 
 export type ChangedFile =
@@ -206,6 +208,9 @@ function fileDeclarations({symbols, text}: FileSide) {
  * declarations prove nothing: a base declaration is then changed when its lines are nowhere in the current text, and
  * none is called removed. When a side is incomplete, a declaration that it misses must also have no equal lines there.
  */
+const longest = (...sides: readonly (readonly CodeGraphSymbol[])[]) =>
+  Math.max(0, ...EffectArray.map(EffectArray.flatten(sides), ({span}) => span.endLine - span.line + 1));
+
 function selectChangedDeclarations(base: FileSide, current: FileSide | undefined, parses: boolean) {
   const before = fileDeclarations(base);
   const after = fileDeclarations(current ?? NO_FILE);
@@ -220,7 +225,12 @@ function selectChangedDeclarations(base: FileSide, current: FileSide | undefined
     if (!parses) {
       const missing = gone();
       if (Option.isSome(missing))
-        changed.push({symbol: now[0] ?? missing.value, kinds: [missing.value.kind], removed: false});
+        changed.push({
+          symbol: now[0] ?? missing.value,
+          kinds: [missing.value.kind],
+          lines: longest(old, now),
+          removed: false,
+        });
     } else if (now.length === 0) {
       const [symbol] = old;
       if (symbol === undefined || (!complete && Option.isNone(gone()))) continue;
@@ -228,7 +238,7 @@ function selectChangedDeclarations(base: FileSide, current: FileSide | undefined
         after.all,
         entry => entry.qualifiedName === symbol.qualifiedName && !before.groups.has(declarationKey(entry)),
       );
-      if (Option.isNone(replacement)) changed.push({symbol, kinds: [symbol.kind], removed: true});
+      if (Option.isNone(replacement)) changed.push({symbol, kinds: [symbol.kind], lines: longest(old), removed: true});
       else {
         const replaced = declarationKey(replacement.value);
         replacedKinds.set(replaced, [...(replacedKinds.get(replaced) ?? []), symbol.kind]);
@@ -239,6 +249,7 @@ function selectChangedDeclarations(base: FileSide, current: FileSide | undefined
         changed.push({
           symbol: Option.getOrElse(different, () => now[0] ?? old[0]),
           kinds: [now[0]?.kind ?? ''],
+          lines: longest(old, now),
           removed: false,
         });
     }
@@ -248,7 +259,12 @@ function selectChangedDeclarations(base: FileSide, current: FileSide | undefined
     const [symbol] = now;
     if (symbol === undefined || before.groups.has(key)) continue;
     if (!complete && EffectArray.every(now, entry => before.holds(after.linesOf(entry)))) continue;
-    changed.push({symbol, kinds: [symbol.kind, ...(replacedKinds.get(key) ?? [])], removed: false});
+    changed.push({
+      symbol,
+      kinds: [symbol.kind, ...(replacedKinds.get(key) ?? [])],
+      lines: longest(now),
+      removed: false,
+    });
   }
   return {
     changed: EffectArray.sort(
@@ -336,11 +352,17 @@ const WHOLE_FILE_REASONS = {
   size: 'the content is over the 1 MiB file limit or the 4 MiB total',
 } as const;
 
+interface ChangedSourceLimits {
+  readonly fileBytes: number;
+  /** All files of the base or of the worktree. */
+  readonly sideBytes: number;
+}
+
 /** Reserves the bytes of one side in path order; a file past a bound is left out and does not use the rest. */
-function byteBudget() {
+function byteBudget({fileBytes, sideBytes}: ChangedSourceLimits) {
   let used = 0;
   return (size: number) => {
-    if (size > FILE_BYTES_LIMIT || used + size > SIDE_BYTES_LIMIT) return false;
+    if (size > fileBytes || used + size > sideBytes) return false;
     used += size;
     return true;
   };
@@ -355,7 +377,10 @@ export const readChangedDeclarations = Effect.fn('codeGraph.changedDeclarations.
   readonly baseCommit: string;
   readonly paths: readonly string[];
   readonly repoRoot: string;
+  /** Smaller bounds for a caller that must answer fast; a file past them counts as changed as a whole. */
+  readonly limits?: ChangedSourceLimits;
 }) {
+  const limits = input.limits ?? {fileBytes: FILE_BYTES_LIMIT, sideBytes: SIDE_BYTES_LIMIT};
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const registry = yield* CodeGraphLanguagePackRegistry;
@@ -379,7 +404,7 @@ export const readChangedDeclarations = Effect.fn('codeGraph.changedDeclarations.
     for (const file of matches.keys()) setWhole(file, 'git');
     return result;
   }
-  const reserveBase = byteBudget();
+  const reserveBase = byteBudget(limits);
   const readable: BaseEntry[] = [];
   let compared = 0;
   for (const file of matches.keys()) {
@@ -392,7 +417,7 @@ export const readChangedDeclarations = Effect.fn('codeGraph.changedDeclarations.
     else readable.push(entry);
   }
   const blobs = yield* readBaseBlobs(input.repoRoot, readable).pipe(Effect.option);
-  const reserveCurrent = byteBudget();
+  const reserveCurrent = byteBudget(limits);
 
   const extract = (file: string, bytes: Uint8Array, content: string) =>
     Effect.gen(function* () {
@@ -428,7 +453,7 @@ export const readChangedDeclarations = Effect.fn('codeGraph.changedDeclarations.
         setWhole(file, 'size');
         continue;
       }
-      const bytes = yield* readBoundedContainedStableRegularFile(fs, path, input.repoRoot, file, FILE_BYTES_LIMIT).pipe(
+      const bytes = yield* readBoundedContainedStableRegularFile(fs, path, input.repoRoot, file, limits.fileBytes).pipe(
         Effect.option,
       );
       if (Option.isNone(bytes)) {

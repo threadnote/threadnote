@@ -13,11 +13,11 @@ import type {TestRunOutput} from './runner_summary.js';
 /**
  * Local, disposable store of recognized test runs. Records live under `<home>/test-runs/<worktree>/<session>/`, where
  * both partition names are HMAC-SHA256 digests keyed by a random per-home salt, or the literal `unknown` session. A
- * record holds only the recognized fields; no command line, environment value or output is stored. Records,
- * session boundary markers, stop-check session files and leftover temporary files in partitions older than seven days are pruned on every write
- * and read; directories are removed only by a non-recursive rmdir, which keeps any directory that is not empty. The
- * store refuses a symbolic link at the root, the salt and each partition directory, and reads a linked partition as
- * empty.
+ * record holds only the recognized fields; no command line, environment value or output is stored. Records, session
+ * boundary markers, stop-check session files and leftover temporary files in partitions older than seven days are
+ * pruned on every write and read; directories are removed only by a non-recursive rmdir, which keeps any directory that
+ * is not empty. The store refuses a symbolic link at the root, the salt and each partition directory, and reads a linked
+ * partition as empty.
  */
 
 /**
@@ -56,6 +56,7 @@ const BOUNDARY_FILE = 'boundary.json';
 const SESSION_FILES = {
   baseline: 'prefinish-baseline.json',
   checked: 'prefinish-checked.json',
+  slow: 'prefinish-slow.json',
   spoken: 'prefinish-spoken.json',
 } as const;
 const SESSION_FILE_NAMES: ReadonlySet<string> = new Set(EffectRecord.values(SESSION_FILES));
@@ -244,16 +245,7 @@ export const listCurrentSessionTestRuns = Effect.fn('testRuns.listCurrentSession
 
 type SessionFile = keyof typeof SESSION_FILES;
 
-export interface TestRunSessionFiles {
-  /** A digest keyed by the store salt, so a file can name a path or a state without clear text. */
-  readonly digest: (kind: 'path' | 'state', value: string) => string;
-  readonly has: (file: SessionFile) => Effect.Effect<boolean, unknown>;
-  /** The JSON object of the file; `undefined` when it is absent, a symbolic link or invalid. */
-  readonly read: (file: SessionFile) => Effect.Effect<JsonObject | undefined, unknown>;
-  readonly write: (file: SessionFile, value: JsonObject) => Effect.Effect<void, unknown>;
-  /** Fails when the file exists, so only one of several concurrent writers succeeds. */
-  readonly writeOnce: (file: SessionFile, value: JsonObject) => Effect.Effect<void, unknown>;
-}
+export type TestRunSessionFiles = Effect.Success<ReturnType<typeof openTestRunSessionFiles>>;
 
 /** The stop-check files of one session partition. `read` creates nothing and fails without a partition. */
 export const openTestRunSessionFiles = Effect.fn('testRuns.openSessionFiles')(function* (
@@ -264,7 +256,6 @@ export const openTestRunSessionFiles = Effect.fn('testRuns.openSessionFiles')(fu
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const context = yield* Effect.context<FileSystem.FileSystem | Path.Path | SecureRandom.SecureRandom>();
   const {root, salt} = yield* openStore(home, mode);
   yield* pruneStore(root, yield* Clock.currentTimeMillis);
   const worktree = partitionName(salt, 'worktree', worktreeRoot);
@@ -278,18 +269,20 @@ export const openTestRunSessionFiles = Effect.fn('testRuns.openSessionFiles')(fu
   }
   const fileOf = (file: SessionFile) => path.join(directory, SESSION_FILES[file]);
   const content = (value: JsonObject) => `${JSON.stringify(value)}\n`;
-  const files: TestRunSessionFiles = {
-    digest: (kind, value) => partitionName(salt, kind, value),
-    has: file => fs.exists(fileOf(file)),
-    read: file =>
+  return {
+    /** A digest keyed by the store salt, so a file can name a path or a state without clear text. */
+    digest: (kind: 'path' | 'state', value: string) => partitionName(salt, kind, value),
+    has: (file: SessionFile) => fs.exists(fileOf(file)),
+    /** The JSON object of the file; `undefined` when it is absent, a symbolic link or invalid. */
+    read: (file: SessionFile) =>
       Effect.gen(function* () {
         if (!(yield* fs.exists(fileOf(file))) || (yield* isSymbolicLink(fileOf(file)))) return undefined;
         return parseJsonConfigObject(yield* fs.readFileString(fileOf(file)));
-      }).pipe(Effect.provideContext(context)),
-    write: (file, value) => writeAtomically(fileOf(file), content(value)).pipe(Effect.provideContext(context)),
-    writeOnce: (file, value) => writeExclusive(fileOf(file), content(value)).pipe(Effect.provideContext(context)),
+      }),
+    write: (file: SessionFile, value: JsonObject) => writeAtomically(fileOf(file), content(value)),
+    /** Fails when the file exists, so only one of several concurrent writers succeeds. */
+    writeOnce: (file: SessionFile, value: JsonObject) => writeExclusive(fileOf(file), content(value)),
   };
-  return files;
 });
 
 /**
@@ -405,10 +398,13 @@ const pruneStore = Effect.fn('testRuns.prune')(function* (root: string, now: num
       const lastActivity =
         sessionFiles.length === 0
           ? undefined
-          : latestTime([
-              yield* boundaryTime(path.join(directory, BOUNDARY_FILE)),
-              ...(yield* Effect.forEach(sessionFiles, file => modifiedTime(path.join(directory, file)))),
-            ]);
+          : Math.max(
+              0,
+              (yield* boundaryTime(path.join(directory, BOUNDARY_FILE))) ?? 0,
+              ...(yield* Effect.forEach(sessionFiles, file =>
+                Effect.map(modifiedTime(path.join(directory, file)), time => time ?? 0),
+              )),
+            );
       for (const file of files) {
         const filePath = path.join(directory, file);
         const observed =
@@ -435,11 +431,6 @@ function removeEmptyDirectory(directory: string) {
     Effect.ignore,
   );
 }
-
-const latestTime = (times: readonly (number | undefined)[]) =>
-  EffectArray.reduce(times, undefined as number | undefined, (latest, time) =>
-    time !== undefined && (latest === undefined || time > latest) ? time : latest,
-  );
 
 function recordTime(name: string): number | undefined {
   const match = /^(\d{15})-[0-9a-f]+\.run\.json$/.exec(name);

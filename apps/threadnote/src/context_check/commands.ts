@@ -202,6 +202,25 @@ export function selectAffectedMemories(
   );
 }
 
+/** Tracked paths that differ from a commit, and untracked paths, in stable order. A failed or too large read fails. */
+export const readChangedPaths = Effect.fn('contextCheck.readChangedPaths')(function* <E, R>(
+  git: (args: readonly string[]) => Effect.Effect<string, E, R>,
+  commit: string,
+  diffOptions: readonly string[] = [],
+) {
+  const [tracked, untracked] = yield* Effect.all(
+    [
+      // Disabling rename detection includes both deleted and added paths, preserving old citations.
+      git(['diff', '--no-ext-diff', '--no-renames', ...diffOptions, '--name-only', '-z', commit, '--']),
+      git(['ls-files', '--others', '--exclude-standard', '-z']),
+    ],
+    {concurrency: 2},
+  );
+  return [
+    ...new Set(EffectArray.filter(EffectString.split('\0')(`${tracked}\0${untracked}`), EffectString.isNonEmpty)),
+  ].sort();
+});
+
 export const changedRepositoryPaths = Effect.fn('contextCheck.changedPaths')(function* (cwd: string, base: string) {
   const repository = yield* resolveRepositoryIdentity(cwd);
   const command = yield* CommandExecutor;
@@ -213,22 +232,12 @@ export const changedRepositoryPaths = Effect.fn('contextCheck.changedPaths')(fun
   );
   const commit = Effect2.pipe(verified.stdout, EffectString.trim);
   if (!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(commit)) return yield* Effect.fail('invalid-base');
-  const [tracked, untracked] = yield* Effect.all(
-    [
-      // Disabling rename detection includes both deleted and added paths, preserving old citations.
-      command.execute('git', ['diff', '--no-ext-diff', '--no-renames', '--name-only', '-z', commit, '--'], bounded),
-      command.execute('git', ['ls-files', '--others', '--exclude-standard', '-z'], bounded),
-    ],
-    {concurrency: 2},
-  );
-  const paths = [
-    ...new Set(
-      EffectArray.filter(Effect2.pipe(`${tracked.stdout}\0${untracked.stdout}`, EffectString.split('\0')), Boolean),
-    ),
-  ].sort();
   return {
     baseCommit: commit,
-    paths,
+    paths: yield* readChangedPaths(
+      args => Effect.map(command.execute('git', args, bounded), result => result.stdout),
+      commit,
+    ),
     repositoryId: repository.repositoryId,
     repoRoot: repository.repoRoot,
     caseMode: repository.caseMode,

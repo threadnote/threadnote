@@ -6,6 +6,7 @@ import {
   CODE_GRAPH_CONTRACT_TARGET_LIMIT,
   readCodeGraphContractEvidence,
   type CodeGraphContractEvidence,
+  type CodeGraphContractRequest,
 } from '@threadnote/graph/query/contract_evidence';
 import {CodeGraphLanguagePackRegistry} from '@threadnote/graph/languages/registry';
 import {
@@ -206,22 +207,36 @@ const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u;
 
 const prefinishBase = (value: PrefinishReport['base'] | {readonly unavailable: string}) => value;
 
+/** Runs Git in the repository and returns its output; it fails when Git does. */
+type PrefinishGit<R> = (args: readonly string[]) => Effect.Effect<string, unknown, R>;
+
+const repositoryGit =
+  (repoRoot: string): PrefinishGit<CommandExecutor> =>
+  args =>
+    Effect.flatMap(CommandExecutor, command =>
+      Effect.map(
+        command.execute('git', args, {
+          cwd: repoRoot,
+          maxOutputBytes: 65_536,
+          timeoutMs: GIT_TIMEOUT_MILLISECONDS,
+        }),
+        result => result.stdout,
+      ),
+    );
+
 /**
  * The explicit base verified as a commit, or the merge base of HEAD with the default branch: the target of
  * refs/remotes/origin/HEAD, else `main`, else `master`.
  */
-export const resolvePrefinishBase = Effect.fn('contextPrefinish.base')(function* (
-  repoRoot: string,
+export const resolveBaseCommit = Effect.fn('contextPrefinish.base')(function* <R>(
+  runGit: PrefinishGit<R>,
   base: string | undefined,
 ) {
-  const command = yield* CommandExecutor;
   const git = (args: readonly string[]) =>
-    command
-      .execute('git', [...args], {cwd: repoRoot, maxOutputBytes: 65_536, timeoutMs: GIT_TIMEOUT_MILLISECONDS})
-      .pipe(
-        Effect.map(result => (result.exitCode === 0 ? EffectString.trim(result.stdout) : undefined)),
-        Effect.orElseSucceed(() => undefined),
-      );
+    runGit(args).pipe(
+      Effect.map(EffectString.trim),
+      Effect.orElseSucceed(() => undefined),
+    );
   const verify = (ref: string) => git(['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`]);
   const explicit = base === undefined ? '' : EffectString.trim(base);
   if (explicit !== '') {
@@ -247,6 +262,9 @@ export const resolvePrefinishBase = Effect.fn('contextPrefinish.base')(function*
     unavailable: 'No default branch (origin/HEAD, main or master) shares history with HEAD; name a base.',
   });
 });
+
+export const resolvePrefinishBase = (repoRoot: string, base: string | undefined) =>
+  resolveBaseCommit(repositoryGit(repoRoot), base);
 
 /** A changed declaration with its graph ids; overloads of one name are one symbol with several ids. */
 interface ChangedSymbol {
@@ -976,22 +994,68 @@ const readChangedSymbols = Effect.fn('contextPrefinish.changedSymbols')(function
   };
 });
 
-export const readLiteralLinks = Effect.fn('contextPrefinish.literalLinks')(function* (
+/** The literals that changed and unchanged declarations of one changed source file share. */
+export const readFileLiteralLinks = Effect.fn('contextPrefinish.fileLiteralLinks')(function* (
+  path: string,
+  file: ChangedFile,
+) {
+  if (file.state !== 'compared' || file.current === undefined || isTestSourcePath(path)) return [];
+  return yield* readSharedLiteralLinks({
+    ...file.current,
+    changed: EffectArray.flatMap(file.changed, entry => (entry.removed ? [] : [entry.symbol])),
+    path,
+  });
+});
+
+const readLiteralLinks = Effect.fn('contextPrefinish.literalLinks')(function* (
   files: ReadonlyMap<string, ChangedFile>,
 ) {
   const links: SharedLiteralLink[] = [];
   for (const [path, file] of files) {
     if (links.length >= LINK_LIMIT) break;
-    if (file.state !== 'compared' || file.current === undefined || isTestSourcePath(path)) continue;
-    links.push(
-      ...(yield* readSharedLiteralLinks({
-        ...file.current,
-        changed: EffectArray.flatMap(file.changed, entry => (entry.removed ? [] : [entry.symbol])),
-        path,
-      })),
-    );
+    links.push(...(yield* readFileLiteralLinks(path, file)));
   }
   return EffectArray.take(links, LINK_LIMIT);
+});
+
+type OpenedGraph = Exclude<Effect.Success<ReturnType<typeof openCodeGraphContractSnapshot>>, {unavailable: string}>;
+
+/** Reads the calls and uses of graph declarations in the files outside `changedPaths`. */
+export const contractUserReader =
+  (
+    config: RuntimeConfig,
+    {identity, layout, snapshot, store}: OpenedGraph,
+    changedPaths: ReadonlySet<string>,
+    bounds: Pick<CodeGraphContractRequest, 'maximumTokens' | 'output'>,
+  ) =>
+  (label: string, ids: readonly string[]) =>
+    readCodeGraphContractEvidence({
+      ...bounds,
+      databasePath: layout.databasePath,
+      identity,
+      layout,
+      selector: {kind: 'ids', value: label, ids, changedPaths},
+      snapshot,
+      store,
+      threadnoteHome: config.agentContextHome,
+    });
+
+/** The links whose unchanged declaration has a user in an unchanged file; without one there is nothing to check. */
+export const readLinkUsers = Effect.fn('contextPrefinish.linkUsers')(function* (
+  links: readonly SharedLiteralLink[],
+  graph: Effect.Success<ReturnType<typeof readGraphSymbols>>,
+  usersOf: ReturnType<typeof contractUserReader>,
+) {
+  const found: (SharedLiteralLink & {readonly users: CodeGraphContractEvidence; readonly files: number})[] = [];
+  for (const link of links) {
+    const {kind, name, path, qualifiedName} = link.linked;
+    const ids = yield* graph.ids(path, name, qualifiedName, [kind], CODE_GRAPH_CONTRACT_TARGET_LIMIT + LINK_LIMIT);
+    if (ids === undefined || ids.length === 0) continue;
+    const users = yield* usersOf(qualifiedName, ids);
+    const files = users.outsideFiles ?? 0;
+    if (files > 0) found.push({...link, files, users});
+  }
+  return found;
 });
 
 export interface PrefinishInput {
@@ -1148,44 +1212,25 @@ export const readPrefinishCheck = Effect.fn('contextPrefinish.read')(function* (
   warnings.push(...changedWarnings);
   const maximumTokens = Math.min(input.maximumTokens ?? PREFINISH_DEFAULT_TOKENS, CODE_GRAPH_CONTRACT_MAXIMUM_TOKENS);
   const changedPathSet = new Set(paths);
-  const usersOf = (label: string, ids: readonly string[]) =>
-    readCodeGraphContractEvidence({
-      databasePath: layout.databasePath,
-      identity,
-      layout,
-      selector: {kind: 'ids', value: label, ids, changedPaths: changedPathSet},
-      snapshot,
-      store,
-      threadnoteHome: config.agentContextHome,
-      maximumTokens,
-      output: input.output ?? 'text',
-    });
+  const usersOf = contractUserReader(config, opened, changedPathSet, {
+    maximumTokens,
+    output: input.output ?? 'text',
+  });
   const changedIds = EffectArray.flatMap(changedSymbols, symbol => symbol.ids);
   const evidence = yield* usersOf('changed symbols', EffectArray.take(changedIds, CODE_GRAPH_CONTRACT_TARGET_LIMIT));
-  const linked: PrefinishLink[] = [];
-  for (const {changed, linked: target, literal} of yield* readLiteralLinks(files)) {
-    const ids = yield* graph.ids(
-      target.path,
-      target.name,
-      target.qualifiedName,
-      [target.kind],
-      CODE_GRAPH_CONTRACT_TARGET_LIMIT + LINK_LIMIT,
-    );
-    if (ids === undefined || ids.length === 0) continue;
-    const users = yield* usersOf(target.qualifiedName, ids);
-    // A link without a user in an unchanged file gives nothing to check.
-    if (users.outsideFiles === undefined || users.outsideFiles === 0) continue;
-    linked.push({
+  const linked = EffectArray.map(
+    yield* readLinkUsers(yield* readLiteralLinks(files), graph, usersOf),
+    ({changed, files, linked: target, literal, users}): PrefinishLink => ({
       literal,
       changed: changed.qualifiedName,
       path: target.path,
       line: target.span.line,
       qualifiedName: target.qualifiedName,
-      files: users.outsideFiles,
+      files,
       callers: users.callers,
       uses: users.uses,
-    });
-  }
+    }),
+  );
   warnings.push(...evidence.warnings);
 
   const captures: readonly TestRunCapture[] = yield* listTestRuns(
