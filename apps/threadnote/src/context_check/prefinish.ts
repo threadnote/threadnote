@@ -10,7 +10,6 @@ import {
 import {isTestSourcePath} from '@threadnote/graph/test_source_path';
 import type {CodeGraphQueryNode, RepositoryIdentity} from '@threadnote/graph/types';
 import {CommandExecutor} from '@threadnote/platform/command';
-import {hasGlob} from '@threadnote/platform/glob';
 import {AGENT_RESPONSE_ESTIMATED_BYTES_PER_TOKEN} from '@threadnote/protocol/agent-response';
 import type {MemoryRecord} from '@threadnote/memory/document';
 import {memoryOutcomeRank, memoryOutcomeStatus, type MemoryOutcomeStatus} from '@threadnote/memory/outcome';
@@ -23,9 +22,10 @@ import type {TestRunner} from '../test_runs/recognizer.js';
 import {
   directoryOf,
   readRunnerPatterns,
+  JEST_PATTERN_SYNTAX,
   runnerCollects,
-  runnerPatterns,
   targetIncludes,
+  testRunProofGap,
   type RunnerScope,
 } from '../test_runs/runner_patterns.js';
 import {resolveWorkspaceRepoName} from '../utils.js';
@@ -301,30 +301,6 @@ export function selectChangedSymbols(
   );
 }
 
-const JEST_PATTERN_SYNTAX = /[[\]()+?*{}|^$\\]/u;
-
-/**
- * Why a run that matched the file does not prove that it ran it, or undefined when it does. Only a JavaScript runner
- * with read or default patterns that collect the file can prove it, and only for a path, a directory or the whole
- * suite: the runner filters even a named file through its patterns.
- */
-function unprovenReason(
-  runner: TestRunner,
-  matched: readonly (string | undefined)[],
-  collects: boolean,
-  scope: RunnerScope,
-): PrefinishUnproven | undefined {
-  if (runner !== 'vitest' && runner !== 'jest' && runner !== 'bun-test') return 'runner';
-  if (runnerPatterns(scope, runner).source === 'inferred') return 'config';
-  if (!collects) return 'collect';
-  return EffectArray.some(
-    matched,
-    target => target === undefined || !(hasGlob(target) || (runner === 'jest' && JEST_PATTERN_SYNTAX.test(target))),
-  )
-    ? undefined
-    : 'target';
-}
-
 /**
  * The run status of one test file from the captures, oldest first. Only session-matched captures count. A test
  * passes only when its latest matching run is verified, proves that it collected the file, and finished after the last
@@ -357,7 +333,7 @@ export function prefinishTestStatus(
         : []
       : EffectArray.filter(record.targets, target => targetIncludes(record.runner, target, file, collects));
     if (matched.length === 0) continue;
-    const unproven = unprovenReason(record.runner, matched, collects, scope);
+    const unproven = testRunProofGap(record.runner, matched, collects, scope);
     const beforeLastChange = lastChangeAt !== undefined && !(Date.parse(record.observedAt) >= lastChangeAt);
     return {
       status: record.wholeSuite ? 'run-in-suite' : 'run',

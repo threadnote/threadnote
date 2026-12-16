@@ -10,7 +10,7 @@ import {isTestRunner, type TestRunner} from './recognizer.js';
 /**
  * Local, disposable store of recognized test runs. Records live under `<home>/test-runs/<worktree>/<session>/`, where
  * both partition names are HMAC-SHA256 digests keyed by a random per-home salt, or the literal `unknown` session. A
- * record holds exactly the five recognized fields; no command line, environment value or output is stored. Records,
+ * record holds only the recognized fields; no command line, environment value or output is stored. Records,
  * session boundary markers and leftover temporary files in partitions older than seven days are pruned on every write
  * and read; directories are removed only by a non-recursive rmdir, which keeps any directory that is not empty. The
  * store refuses a symbolic link at the root, the salt and each partition directory, and reads a linked partition as
@@ -24,6 +24,8 @@ export interface TestRunRecord {
   readonly runner: TestRunner;
   readonly targets: readonly string[];
   readonly wholeSuite: boolean;
+  /** See `RecognizedTestRun`: the record does not identify the command, so it proves no command. */
+  readonly inexact?: true;
   readonly exitStatus: TestRunExitStatus;
   readonly observedAt: string;
 }
@@ -101,6 +103,7 @@ export const recordTestRun = Effect.fn('testRuns.record')(function* (
     runner: run.runner,
     targets: [...run.targets],
     wholeSuite: run.wholeSuite,
+    ...(run.inexact === true ? {inexact: true} : {}),
     exitStatus: run.exitStatus,
     observedAt: isoTime(now),
   };
@@ -200,7 +203,10 @@ export const listCurrentSessionTestRuns = Effect.fn('testRuns.listCurrentSession
   if (lastSeenAt === undefined) return undefined;
   for (const name of yield* fs.readDirectory(worktree)) {
     if (name === session || !PARTITION_NAME.test(name)) continue;
-    const otherSeenAt = yield* boundaryTime(path.join(worktree, name, BOUNDARY_FILE));
+    const marker = path.join(worktree, name, BOUNDARY_FILE);
+    // A link is never read, so the time of that session is unknown.
+    if ((yield* isSymbolicLink(path.join(worktree, name))) || (yield* isSymbolicLink(marker))) return undefined;
+    const otherSeenAt = yield* boundaryTime(marker);
     if (otherSeenAt !== undefined && otherSeenAt >= lastSeenAt) return undefined;
   }
   const captures = yield* listTestRuns(home, worktreeRoot, hostSessionId);
@@ -402,6 +408,7 @@ function parseRecord(raw: string): TestRunRecord | undefined {
     runner: value.runner,
     targets: value.targets,
     wholeSuite: value.wholeSuite,
+    ...(value.inexact === undefined ? {} : {inexact: true}),
     exitStatus,
     observedAt: value.observedAt,
   };

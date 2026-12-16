@@ -8,6 +8,7 @@ import {
   type MemoryOutcome,
   type MemoryOutcomeResult,
 } from '@threadnote/memory/outcome';
+import {hasGlob} from '@threadnote/platform/glob';
 import {redactSensitiveText} from '@threadnote/platform/scrubber';
 import type {McpRequestContext} from '../effect/ai/mcp.js';
 import {resolveTestRunLocation} from './hook.js';
@@ -15,15 +16,17 @@ import {recognizeTestRun, splitLeadingDirectory, type RecognizedTestRun} from '.
 import {
   readRunnerPatterns,
   runnerCollects,
-  runnerPatterns,
   targetIncludes,
+  targetMayInclude,
+  testRunProofGap,
   type RunnerScope,
 } from './runner_patterns.js';
 import {listCurrentSessionTestRuns, type TestRunRecord} from './store.js';
 
 /**
  * Decides whether the outcome that an agent reports is verified by a test run captured in its own session. The newest
- * matching run decides: an older passing run never hides a later failure. A missed run is acceptable, a false pass is
+ * run that may have run every target of the command decides. A later run of only some targets does not change that: after
+ * `a b` passes and `a` fails, a claim that `a b` succeeded stays verified. A missed run is acceptable, a false pass is
  * not, so only an exact host session id can tie a run to the agent.
  */
 
@@ -68,28 +71,45 @@ export function memoryOutcomeInputError(input: MemoryOutcomeInput): string | und
 }
 
 /**
- * Whether a captured run covers the command of an outcome: the same runner, and every target by itself, through a
- * target that includes it, or through a whole-suite run that collects it. A whole-suite command needs a whole-suite
- * run. A run proves only what its runner is known to collect, so an unreadable configuration matches exact targets
- * only.
+ * What a captured run says about the command of an outcome: `proof` that the command ended like the run, a `candidate`
+ * that may have run the same tests, or undefined. A candidate proves nothing, but a newer one still hides older proof.
+ *
+ * - The same targets are proof for every runner, and so is a whole-suite run for a whole-suite command.
+ * - A broader run is proof of success only for existing files that a JavaScript runner is known to collect.
+ * - A broader failing run does not show which target failed. A failed claim needs the same targets or some of them.
  */
-export function testRunCoversOutcome(
-  run: Pick<TestRunRecord, 'runner' | 'targets' | 'wholeSuite'>,
+export function matchOutcomeRun(
+  run: Pick<TestRunRecord, 'exitStatus' | 'inexact' | 'runner' | 'targets' | 'wholeSuite'>,
   command: RecognizedTestRun,
+  result: MemoryOutcomeResult,
   scope: RunnerScope,
-): boolean {
-  if (run.runner !== command.runner) return false;
-  if (command.targets.length === 0) return command.wholeSuite && run.wholeSuite;
-  const known = runnerPatterns(scope, run.runner).source !== 'inferred';
-  return EffectArray.every(command.targets, target => {
-    const collects = known && runnerCollects(run.runner, target, scope);
-    return run.wholeSuite
-      ? collects
-      : EffectArray.some(
-          run.targets,
-          covered => covered === target || targetIncludes(run.runner, covered, target, collects),
-        );
-  });
+  existingTargets: ReadonlySet<string>,
+): 'candidate' | 'proof' | undefined {
+  if (run.runner !== command.runner) return undefined;
+  const exact = run.inexact !== true && command.inexact !== true;
+  if (command.targets.length === 0)
+    return command.wholeSuite && run.wholeSuite ? (exact ? 'proof' : 'candidate') : undefined;
+  const same = (target: string) => EffectArray.contains(run.targets, target);
+  const claimed = (target: string) => EffectArray.contains(command.targets, target);
+  const subset = run.targets.length > 0 && EffectArray.every(run.targets, claimed);
+  if (result === 'failed' && subset && run.exitStatus !== 0) return exact ? 'proof' : 'candidate';
+  const mayCover = EffectArray.every(
+    command.targets,
+    target =>
+      run.targets.length === 0 ||
+      EffectArray.some(run.targets, captured => targetMayInclude(run.runner, captured, target)),
+  );
+  if (!mayCover) return undefined;
+  const proves = (target: string) => {
+    if (same(target)) return true;
+    if (!existingTargets.has(target) || hasGlob(target)) return false;
+    const collects = runnerCollects(run.runner, target, scope);
+    const matched = run.wholeSuite
+      ? [undefined]
+      : EffectArray.filter(run.targets, captured => targetIncludes(run.runner, captured, target, collects));
+    return matched.length > 0 && testRunProofGap(run.runner, matched, collects, scope) === undefined;
+  };
+  return exact && result !== 'failed' && EffectArray.every(command.targets, proves) ? 'proof' : 'candidate';
 }
 
 /**
@@ -112,24 +132,31 @@ export const resolveMemoryOutcome = Effect.fn('testRuns.resolveOutcome')(functio
     Effect.catchCause(() => Effect.succeed('the checkout could not be read, so the command is not stored')),
   );
   if (typeof command === 'string') return {outcome: claim, reason: command} satisfies ResolvedMemoryOutcome;
-  const observed = yield* observeOutcomeRun(home, command, hostSessionId).pipe(
+  const observed = yield* observeOutcomeRun(home, command, input.result, hostSessionId).pipe(
     Effect.catchCause(() => Effect.succeed('the captured test runs could not be read')),
   );
   if (typeof observed !== 'string') {
-    const {runner, exitStatus, observedAt} = observed;
+    const {runner, exitStatus, observedAt} = observed.run;
     const supported = memoryOutcomeRunSupports(input.result, exitStatus);
+    const verified = supported && observed.match === 'proof';
     const outcome = validMemoryOutcome({
       ...claim,
       verification: {
         command: command.text,
-        status: supported ? 'verified' : 'reported',
+        status: verified ? 'verified' : 'reported',
         run: {runner, exitStatus, observedAt},
       },
     });
     if (outcome !== undefined)
       return {
         outcome,
-        ...(supported ? {} : {reason: `the newest matching run ended with exit status ${exitStatus}`}),
+        ...(verified
+          ? {}
+          : {
+              reason: supported
+                ? 'the newest matching run does not prove the result of exactly this command'
+                : `the newest matching run ended with exit status ${exitStatus}`,
+            }),
       } satisfies ResolvedMemoryOutcome;
   }
   return {
@@ -139,6 +166,8 @@ export const resolveMemoryOutcome = Effect.fn('testRuns.resolveOutcome')(functio
 });
 
 interface OutcomeCommand {
+  /** The targets that exist in the worktree. */
+  readonly existingTargets: ReadonlySet<string>;
   readonly run: RecognizedTestRun;
   /** The command to store, built only from the recognized run. */
   readonly text: string;
@@ -160,8 +189,13 @@ const readOutcomeCommand = Effect.fn('testRuns.readOutcomeCommand')(function* (
     return 'the command runs outside the worktree of callerCwd, so it is not stored';
   const run = recognizeTestRun(leading?.command ?? command, start.cwd, location.worktreeRoot);
   if (run === undefined) return 'the command is not a recognized test run, so it is not stored';
-  const text = yield* outcomeCommandText(run, location.worktreeRoot);
-  return {run, text, worktreeRoot: location.worktreeRoot} satisfies OutcomeCommand;
+  const existing = yield* Effect.filter(run.targets, target => targetExists(run.runner, target, location.worktreeRoot));
+  return {
+    existingTargets: new Set(existing),
+    run,
+    text: outcomeCommandText(run, existing),
+    worktreeRoot: location.worktreeRoot,
+  } satisfies OutcomeCommand;
 });
 
 const ARGUMENTS_OMITTED = ' [arguments omitted]';
@@ -172,16 +206,12 @@ const BAZEL_TARGET_NAME = /^:[A-Za-z_][A-Za-z0-9_]*$/u;
  * The runner name and the targets that exist in the worktree, so a secret in an option, an assignment, a URL or a word
  * that names no file is never stored. The marker keeps a shortened command from looking like a whole-suite run.
  */
-const outcomeCommandText = Effect.fn('testRuns.outcomeCommandText')(function* (
-  run: RecognizedTestRun,
-  worktreeRoot: string,
-) {
-  const kept = yield* Effect.filter(run.targets, target => targetExists(run.runner, target, worktreeRoot));
+function outcomeCommandText(run: RecognizedTestRun, existing: readonly string[]): string {
   const omitted =
-    run.inexact === true || kept.length < run.targets.length || (run.targets.length === 0 && !run.wholeSuite);
-  const text = `${EffectArray.join([run.runner, ...kept], ' ')}${omitted ? ARGUMENTS_OMITTED : ''}`;
+    run.inexact === true || existing.length < run.targets.length || (run.targets.length === 0 && !run.wholeSuite);
+  const text = `${EffectArray.join([run.runner, ...existing], ' ')}${omitted ? ARGUMENTS_OMITTED : ''}`;
   return text.length <= MAX_MEMORY_OUTCOME_COMMAND_LENGTH ? text : `${run.runner}${ARGUMENTS_OMITTED}`;
-});
+}
 
 /** Whether the path part of a target exists in the worktree and its name part, if any, is a plain identifier. */
 const targetExists = Effect.fn('testRuns.targetExists')(function* (
@@ -212,6 +242,7 @@ const targetExists = Effect.fn('testRuns.targetExists')(function* (
 const observeOutcomeRun = Effect.fn('testRuns.observeOutcomeRun')(function* (
   home: string,
   command: OutcomeCommand,
+  result: MemoryOutcomeResult,
   hostSessionId: string | undefined,
 ) {
   if (hostSessionId === undefined)
@@ -220,10 +251,11 @@ const observeOutcomeRun = Effect.fn('testRuns.observeOutcomeRun')(function* (
   if (runs === undefined)
     return 'this session has no current capture in this worktree: capture may not be installed, or another session was active later';
   const scope = command.run.targets.length === 0 ? {} : (yield* readRunnerPatterns(command.worktreeRoot)).patterns;
-  return Option.getOrElse(
-    EffectArray.findLast(runs, run => testRunCoversOutcome(run, command.run, scope)),
-    () => 'no matching test run was captured in this session',
-  );
+  for (const run of EffectArray.reverse(runs)) {
+    const match = matchOutcomeRun(run, command.run, result, scope, command.existingTargets);
+    if (match !== undefined) return {match, run};
+  }
+  return 'no matching test run was captured in this session';
 });
 
 /** One bounded line of text: control characters and line separators become spaces. */

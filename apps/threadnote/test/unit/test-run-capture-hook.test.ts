@@ -1,7 +1,6 @@
 import * as BunServices from '@effect/platform-bun/BunServices';
 import {it as effectIt} from '@effect/vitest';
-import {Array as EffectArray, Effect, FileSystem, Layer, Order, Path} from 'effect';
-import * as EffectRecord from 'effect/Record';
+import {Array as EffectArray, Effect, FileSystem, Layer, Order, Path, Struct} from 'effect';
 import * as EffectString from 'effect/String';
 import {TestClock} from 'effect/testing';
 import {expect} from 'vitest';
@@ -106,7 +105,7 @@ effectIt.layer(layer)(it => {
 
       const captures = yield* listTestRuns(home, repo);
       expect(captures).toHaveLength(1);
-      expect(EffectArray.sort(EffectRecord.keys(captures[0].record), Order.String)).toEqual([
+      expect(EffectArray.sort(Struct.keys(captures[0].record), Order.String)).toEqual([
         'exitStatus',
         'observedAt',
         'runner',

@@ -164,6 +164,57 @@ export function targetIncludes(runner: TestRunner, target: string, file: string,
   return EffectString.startsWith(`${target}/`)(file);
 }
 
+export const JEST_PATTERN_SYNTAX = /[[\]()+?*{}|^$\\]/u;
+
+/** Whether the runner reads the target as a glob or a regular expression, so that it can select other files. */
+const isPatternTarget = (runner: TestRunner, target: string) =>
+  hasGlob(target) || (runner === 'jest' && JEST_PATTERN_SYNTAX.test(target));
+
+/**
+ * Why a run that matched the file does not prove that it ran it, or undefined when it does. Only a JavaScript runner
+ * with read or default patterns that collect the file can prove it, and only for a path, a directory or the whole
+ * suite (an undefined target): the runner filters even a named file through its patterns.
+ */
+export function testRunProofGap(
+  runner: TestRunner,
+  matched: readonly (string | undefined)[],
+  collects: boolean,
+  scope: RunnerScope,
+): 'collect' | 'config' | 'runner' | 'target' | undefined {
+  if (runner !== 'vitest' && runner !== 'jest' && runner !== 'bun-test') return 'runner';
+  if (runnerPatterns(scope, runner).source === 'inferred') return 'config';
+  if (!collects) return 'collect';
+  return EffectArray.some(matched, target => target === undefined || !isPatternTarget(runner, target))
+    ? undefined
+    : 'target';
+}
+
+/**
+ * Whether a captured target may select a claimed target. It errs towards true: a pattern counts by the text
+ * before its first special character, and a JavaScript runner matches a filter anywhere in the path.
+ */
+export function targetMayInclude(runner: TestRunner, captured: string, claimed: string): boolean {
+  if (runner === 'bazel-test') {
+    const scope = EffectString.replace(/(?:\/?\.\.\.|:(?:all|\*|all-targets))$/u, '')(bazelLabel(captured));
+    return EffectString.startsWith(scope)(bazelLabel(claimed));
+  }
+  if (runner === 'go-test') {
+    if (!EffectString.endsWith('/...')(captured)) return captured === claimed;
+    return EffectString.startsWith(EffectString.slice(0, -3)(captured))(`${claimed}/`);
+  }
+  // A jest pattern without other syntax holds only `.`, so this expression cannot backtrack.
+  if (runner === 'jest') return JEST_PATTERN_SYNTAX.test(captured) || new RegExp(captured, 'iu').test(claimed);
+  const literal = EffectString.split(/[*?[{]/u)(captured)[0];
+  const anywhere = runner === 'vitest' || runner === 'bun-test';
+  return (anywhere ? EffectString.includes(literal) : EffectString.startsWith(literal))(claimed);
+}
+
+/** `//a/b` is short for `//a/b:b`. */
+const bazelLabel = (label: string) =>
+  EffectString.includes(':')(label) || EffectString.endsWith('...')(label)
+    ? label
+    : `${label}:${EffectArray.lastNonEmpty(EffectString.split('/')(label))}`;
+
 type ConfigToken =
   | {readonly kind: 'string'; readonly value: string}
   | {readonly kind: 'word'; readonly value: string}
