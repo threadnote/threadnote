@@ -3,7 +3,13 @@ import {mkdir, mkdtemp, rm, writeFile} from '@threadnote/testing/node-fs-promise
 import {tmpdir} from '@threadnote/testing/node-os';
 import {join} from '@threadnote/testing/node-path';
 import {promisify} from '@threadnote/testing/node-util';
+import {Effect} from 'effect';
+import * as EffectString from 'effect/String';
 import {expect, it} from 'vitest';
+import {EffectMcpServerRegistry} from '../../src/effect/ai/mcp.js';
+import {registerStoreTool} from '../../src/mcp/server/store.js';
+import {captureTestRunFromPayload, markTestRunSessionBoundary} from '../../src/test_runs/hook.js';
+import {runEffect} from '../helpers/effect-runtime.js';
 
 const execFilePromise = promisify(execFile);
 
@@ -54,6 +60,41 @@ it('delivers a cited action card for an existing Edit file and stays silent for 
     expect(output.hookSpecificOutput.additionalContext).toContain('Invariant: keep the stable value');
     expect(output.hookSpecificOutput.additionalContext).toContain('Avoid: resetting the identity');
 
+    // A verified outcome comes before a newer note, in the hook and in the pre-finish check.
+    const stored = await runEffect(storeVerifiedOutcome(home, repository));
+    expect(stored.structuredContent).toMatchObject({outcome: {status: 'verified'}});
+    await runCli(
+      [
+        ...['remember', '--project', 'repository', '--topic', 'newer-note', '--code-ref', 'src/subject.ts'],
+        ...['--require-current-code-refs', '--text', 'Applies to: edits to subject.ts\nInvariant: newer note'],
+      ],
+      environment,
+      repository,
+    );
+    const ordered = await runHook(repository, environment, {
+      cwd: repository,
+      tool_name: 'Edit',
+      tool_input: {file_path: source, old_string: 'subject = 1', new_string: 'subject = 2'},
+    });
+    const withOutcome: unknown = JSON.parse(ordered.stdout);
+    if (!isCitedPreToolUseOutput(withOutcome)) throw new Error('The hook did not return the outcome memory.');
+    const [, first, second] = EffectString.split('\n- ')(withOutcome.hookSpecificOutput.additionalContext);
+    expect(first).toContain('Recorded outcome: succeeded; verified');
+    expect(second).not.toContain('Recorded outcome');
+
+    await writeFile(source, 'export const subject = 2;\n');
+    const prefinish = await runCli(['context', 'prefinish', '--cwd', repository, '--json'], environment, repository);
+    expect(JSON.parse(prefinish.stdout)).toMatchObject({
+      memories: {
+        total: 3,
+        entries: [
+          {uri: expect.stringContaining('z-fenced-subject'), outcome: 'verified'},
+          {uri: expect.stringContaining('newer-note')},
+          {uri: expect.stringContaining('stable-subject')},
+        ],
+      },
+    });
+
     for (const filePath of [join(repository, 'src', 'new.ts'), join(root, 'outside.ts')]) {
       const ignored = await runHook(repository, environment, {
         cwd: repository,
@@ -68,6 +109,38 @@ it('delivers a cited action card for an existing Edit file and stays silent for 
     await rm(root, {force: true, recursive: true});
   }
 }, 120_000);
+
+const storeVerifiedOutcome = (home: string, repository: string) =>
+  Effect.gen(function* () {
+    const command = 'bun test src/subject.test.ts';
+    yield* markTestRunSessionBoundary(home, {cwd: repository, sessionId: 'session'});
+    yield* captureTestRunFromPayload(home, {
+      session_id: 'session',
+      cwd: repository,
+      hook_event_name: 'PostToolUse',
+      tool_name: 'Bash',
+      tool_input: {command},
+      tool_response: {stdout: '', stderr: '', interrupted: false},
+    });
+    const server = new EffectMcpServerRegistry();
+    const config = {
+      account: 'local',
+      agentContextHome: home,
+      agentId: 'test',
+      manifestPath: join(home, 'missing.yaml'),
+      user: 'local',
+    };
+    registerStoreTool(server, config, 'remember_context', 'Store memory.');
+    return yield* server.invokeTool('remember_context', {
+      callerCwd: repository,
+      codeRefs: ['src/subject.ts'],
+      kind: 'durable',
+      outcome: {attempted: 'Fence the subject', result: 'succeeded', verification: command},
+      project: 'repository',
+      text: 'Applies to: edits to subject.ts\nInvariant: fence the subject\nVerify: run the focused test',
+      topic: 'z-fenced-subject',
+    });
+  });
 
 function runCli(args: readonly string[], environment: NodeJS.ProcessEnv, cwd = process.cwd()) {
   return execFilePromise(

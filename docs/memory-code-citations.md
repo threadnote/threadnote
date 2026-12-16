@@ -285,8 +285,7 @@ Codex run never verifies an outcome, and an outcome from Codex is `reported`. Th
 `recall_context` accepts up to eight `codeRefs`: repository-relative paths or `cgs_` IDs, with an absolute `callerCwd`.
 Memories cited to that code come first: verified outcomes, then reported outcomes, then other notes. A path needs no
 ready graph; a `cgs_` ID does, and an unresolved reference gives a warning. Project, URI scope and lifecycle filters
-still apply. The edit hook and
-[`threadnote context prefinish`](prefinish-check.md) use the same order.
+still apply. The edit hook and [`threadnote context prefinish`](prefinish-check.md) use the same order.
 
 ### Limits
 
@@ -299,10 +298,10 @@ still apply. The edit hook and
 - It proves that a matching test run ended as claimed. It does not prove that the memory text is correct, or that the
   code did not change after the run.
 - A session that Threadnote has not observed in the worktree cannot be detected. Codex sessions are never observed, so
-  an outcome from Codex can be verified by a run that another host captured in the same worktree. A Cursor-family conversation is
-  observed at its first captured run, or at its start when the host runs the desktop `sessionStart` hook for that
-  worktree. Grok Build desktop sessions and Cursor Cloud did not run that hook. There, a new conversation that stores
-  an outcome before its first captured run can be verified by a run of the previous conversation.
+  an outcome from Codex can be verified by a run that another host captured in the same worktree. A Cursor-family
+  conversation is observed at its first captured run, or at its start when the host runs the desktop `sessionStart`
+  hook for that worktree. Grok Build desktop sessions and Cursor Cloud did not run that hook. There, a new conversation
+  that stores an outcome before its first captured run can be verified by a run of the previous conversation.
 
 ## Freshness states
 

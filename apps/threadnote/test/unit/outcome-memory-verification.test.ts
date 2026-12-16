@@ -398,6 +398,25 @@ describe('outcome memory verification', () => {
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
+  effectIt.effect('remember_context saves a reported outcome when the captured runs cannot be read', () =>
+    Effect.gen(function* () {
+      const {fs, home, path, remember, run, start, stored} = yield* fixture;
+      yield* start('session-a');
+      yield* run('session-a', 0);
+      const store = path.join(home, 'test-runs');
+      const partition = path.join(store, yield* onlyPartition(store));
+      yield* fs.remove(partition, {recursive: true});
+      yield* fs.writeFileString(partition, 'not a directory');
+
+      const result = yield* remember({outcome: {attempted: 'Retry', result: 'succeeded', verification: COMMAND}});
+      expect(result.isError).not.toBe(true);
+      expect(result.structuredContent).toMatchObject({
+        outcome: {status: 'reported', reason: 'the captured test runs could not be read'},
+      });
+      expect((yield* stored(result.structuredContent)).outcome?.verification?.status).toBe('reported');
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
   effectIt.effect('gives a new agent the verified outcome of an earlier session before a note on the same file', () =>
     Effect.gen(function* () {
       const {config, home, remember, repo, run, start, stored} = yield* fixture;
