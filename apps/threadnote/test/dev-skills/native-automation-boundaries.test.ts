@@ -70,7 +70,13 @@ describe('native workflow automation boundaries', () => {
       const f = yield* nativeFixture();
       const automation = makeWorkflowAutomationCommand(program => program(f.config));
       const cli = Command.make('threadnote').pipe(Command.withSubcommands([automation]));
-      const pr = {url: 'https://github.com/example/repo/pull/1', headSha: Effect2.pipe('a', EffectString.repeat(40)), branch: 'b', baseBranch: 'main', state: 'open'};
+      const pr = {
+        url: 'https://github.com/example/repo/pull/1',
+        headSha: Effect2.pipe('a', EffectString.repeat(40)),
+        branch: 'b',
+        baseBranch: 'main',
+        state: 'open',
+      };
       yield* Command.runWith(cli, {version: 'fixture'})([
         'workflow-automation',
         'task-action',

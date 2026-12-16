@@ -106,7 +106,8 @@ const caught = (run: () => unknown): unknown => {
 describe('native cycle review validation', () => {
   it('accepts the simplicity finding category and rejects an unknown one', () => {
     const full = snapshot({previous: undefined, previousTree: undefined, acceptedHead: undefined});
-    const input = (category: 'simplicity') => review({mode: 'full', findings: [finding({category, state: 'new'})]}, full);
+    const input = (category: 'simplicity') =>
+      review({mode: 'full', findings: [finding({category, state: 'new'})]}, full);
     expect(checkNativeCycleReviewInput(full, input('simplicity')).findings[0]?.category).toBe('simplicity');
     const unknown = {...input('simplicity'), findings: [{...finding({state: 'new'}), category: 'no-such-category'}]};
     expect(caught(() => checkNativeCycleReviewInput(full, unknown))).toBeDefined();
