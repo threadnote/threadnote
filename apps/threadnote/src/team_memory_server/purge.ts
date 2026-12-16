@@ -646,7 +646,9 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
       const recorded = registry.tombstones(lane.share);
       const paths = new Set(knownPaths.get(record.id) ?? []);
       if (readable)
-        for (const change of yield* git.changes(lane.worktree, git.withFetchedRefs(base), [OWNED_MEMORY_DIRECTORY]))
+        for (const change of yield* git.withOwnAlone(git.withFetchedRefs(base), revisions =>
+          git.changes(lane.worktree, revisions, [OWNED_MEMORY_DIRECTORY]),
+        ))
           paths.add(change.path);
       else for (const file of yield* git.files(lane.worktree, base, OWNED_MEMORY_DIRECTORY)) paths.add(file);
       const targets: PurgeGitTarget[] = [];
@@ -1228,10 +1230,18 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
         const file = target.path;
         if (lane === undefined || file === undefined) continue;
         add(target.uri, yield* lane.lock(readWorktreeMemoryFile(lane.worktree, file)));
-        const history = yield* git.versionsOf(lane.worktree, ['HEAD', '--remotes'], {path: file, uri: target.uri});
+        const history = yield* git.withOwnAlone(['HEAD', '--remotes'], revisions =>
+          git.versionsOf(lane.worktree, revisions, {path: file, uri: target.uri}),
+        );
         blobs.set(target.uri, [...history.blobs.keys()]);
         if (history.blobs.size > 0)
-          found.set(target.uri, mergeSharePurgedVersions(found.get(target.uri) ?? [], [...history.blobs.values()]));
+          found.set(
+            target.uri,
+            mergeSharePurgedVersions(
+              found.get(target.uri) ?? [],
+              EffectArray.filter([...history.blobs.values()], Predicate.isNotUndefined),
+            ),
+          );
         for (const conflict of yield* conflicts.recordsFor(lane.share, record => record.relativePath === file)) {
           add(target.uri, conflict.localContent);
           add(target.uri, conflict.sharedContent);
@@ -1434,13 +1444,10 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
           trigger: 'operator',
           uriHash,
         });
+        const purgedPath = memory.path;
         const otherPaths = yield* git
-          .otherPathsOf(
-            lane.worktree,
-            ['HEAD', '--remotes'],
-            memory.path,
-            blobs.get(memory.uri) ?? [],
-            OWNED_MEMORY_DIRECTORY,
+          .withOwnAlone(['HEAD', '--remotes'], revisions =>
+            git.otherPathsOf(lane.worktree, revisions, purgedPath, blobs.get(memory.uri) ?? [], OWNED_MEMORY_DIRECTORY),
           )
           .pipe(
             Effect.mapError(error =>
@@ -1535,13 +1542,13 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
           : record.rewriteFailure;
     const hint =
       record.remains === 'pending-rewrite' && record.rewriteFailure !== undefined
-        ? `The server could not rewrite the Git history of the share, so it deleted the memory with a normal commit and the history still holds it. Correct what lastFailure names, then run: threadnote serve admin purge ${id} --reason <text>`
+        ? `The server could not read or rewrite the history of the share branch itself, so it deleted the memory with a normal commit and the history still holds it. Correct what lastFailure names, then run: threadnote serve admin purge ${id} --reason <text>`
         : record.remains === 'returned'
           ? `A clone pushed the old history of the share back during the purge. The server purges the memory again when it finds it. To do that yourself, stop the use of that clone, then run: threadnote serve admin purge ${id} --reason <text>`
           : record.remains === 'pending-rewrite'
             ? `The remote rejected the forced push, so its Git history still holds the memory. Allow the server to force-push the share branch, then run: threadnote serve admin purge ${id} --reason <text>`
             : record.remains === 'other-refs'
-              ? `Other refs of the share remote (branches, tags or pull requests) still hold the memory, have a version at its path that the share branch does not have, or could not be checked. Delete them, or ask the support of the Git host to remove them, then run: threadnote serve admin purge ${id} --reason <text>`
+              ? `Other refs of the share remote, such as branches, tags or pull requests, are the cause: they still hold the memory, have a version at its path that the share branch does not have, or cannot be read. Delete them, or ask the support of the Git host to remove them, then run: threadnote serve admin purge ${id} --reason <text>`
               : record.remains === 'copies'
                 ? 'Another memory of the share has the same content, so the text stays in Git and in the object store. Purge that memory too.'
                 : record.outcome === 'failed'

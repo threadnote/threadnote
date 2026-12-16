@@ -9,8 +9,8 @@ import {
   Semaphore,
   String as EffectString,
 } from 'effect';
-import {sharePurgedVersion, type SharePurgedVersion} from '../share/purge_tombstone.js';
-import {type Lane, lines, parseGitSha, readGitBlobs, type ShareGitRunner} from './lane.js';
+import {sharePurgeFileDigest, sharePurgedVersion, type SharePurgedVersion} from '../share/purge_tombstone.js';
+import {BLOB_GROUP_BYTES, type Lane, lines, parseGitSha, readGitBlobs, type ShareGitRunner} from './lane.js';
 
 /** The output limit of the purge Git reads, which cover the whole history of a share. */
 const MAX_HISTORY_BYTES = 1024 * 1024 * 1024;
@@ -306,10 +306,28 @@ export const makePurgeGit = Effect.fnUntraced(function* (git: ShareGitRunner) {
       },
     );
 
-  const readBlobs = (worktree: string, blobs: readonly string[]) =>
-    readGitBlobs(git, worktree, EffectArray.dedupe(blobs), MAX_HISTORY_BYTES).pipe(
-      Effect.mapError(() => failed('git-blob-unreadable')),
-    );
+  /** What `map` makes of each blob, without the contents. A blob that is too large to read is not in the result. */
+  const mapBlobs = <A>(worktree: string, blobs: readonly string[], map: (content: Uint8Array) => A) =>
+    Effect.suspend(() => {
+      const mapped = new Map<string, A>();
+      return readGitBlobs(git, worktree, blobs, (blob, content) =>
+        Effect.sync(() => {
+          if (content !== undefined) mapped.set(blob, map(content));
+        }),
+      ).pipe(
+        Effect.mapError(() => failed('git-blob-unreadable')),
+        Effect.as(mapped),
+      );
+    });
+
+  /**
+   * Reads the history of `revisions`, of which the first one is the history of the share itself. When another ref stops
+   * that, it reads only the first one: anyone can open a pull request, and `removeOldObjects` reports such a ref.
+   */
+  const withOwnAlone = <A, E, R>(
+    revisions: readonly string[],
+    read: (revisions: readonly string[]) => Effect.Effect<A, E, R>,
+  ) => read(revisions).pipe(Effect.catch(() => read(revisions.slice(0, 1))));
 
   const commitsOf = (worktree: string, revision: string) =>
     Effect.map(
@@ -333,18 +351,23 @@ export const makePurgeGit = Effect.fnUntraced(function* (git: ShareGitRunner) {
       listed => EffectArray.filter(EffectString.split('\0')(listed), file => file !== ''),
     );
 
-  /** The versions of one path in the history of `revisions`, with the blobs that hold them. */
+  /**
+   * The versions of one path in the history of `revisions`, with the blobs that hold them. A blob that is too large to
+   * read has no version: no purge can know its digest.
+   */
   const versionsOf = (worktree: string, revisions: readonly string[], file: {path: string; uri: string}) =>
     Effect.gen(function* () {
       const found = yield* changes(worktree, revisions, [file.path]);
-      const blobs = new Map<string, SharePurgedVersion>();
       const ids = EffectArray.dedupe(
         EffectArray.flatMap(found, change => (change.blob === undefined ? [] : [change.blob])),
       );
-      // In parts, so only a few contents are in memory.
-      for (const part of EffectArray.chunksOf(ids, 256))
-        for (const [blob, content] of yield* readBlobs(worktree, part))
-          blobs.set(blob, sharePurgedVersion(file.uri, content));
+      const versions = yield* mapBlobs(worktree, ids, (content): SharePurgedVersion =>
+        // A content over the group size is no memory document that a client can send, so it needs no content hash.
+        content.length > BLOB_GROUP_BYTES
+          ? {fileDigest: sharePurgeFileDigest(content)}
+          : sharePurgedVersion(file.uri, content),
+      );
+      const blobs = new Map(EffectArray.map(ids, id => [id, versions.get(id)] as const));
       return {blobs, changes: found};
     });
 
@@ -360,11 +383,13 @@ export const makePurgeGit = Effect.fnUntraced(function* (git: ShareGitRunner) {
     directory: string,
   ) =>
     Effect.gen(function* () {
-      const ids = new Set<string>();
-      for (const content of (yield* readBlobs(worktree, blobs)).values()) {
-        const id = MEMORY_ID.exec(new TextDecoder().decode(content))?.[1];
-        if (id !== undefined) ids.add(id);
-      }
+      const found = yield* mapBlobs(
+        worktree,
+        blobs,
+        // The ID is in the first lines of the document.
+        content => MEMORY_ID.exec(new TextDecoder().decode(content.subarray(0, BLOB_GROUP_BYTES)))?.[1],
+      );
+      const ids = new Set(EffectArray.filter([...found.values()], Predicate.isNotUndefined));
       const paths = new Set<string>();
       for (const id of ids) {
         const listed = yield* runBytes(
@@ -416,8 +441,11 @@ export const makePurgeGit = Effect.fnUntraced(function* (git: ShareGitRunner) {
       bytes => new Set(lines(new TextDecoder().decode(bytes))),
     );
 
-  const purgedOf = (target: PurgeGitTarget, blobs: ReadonlyMap<string, SharePurgedVersion>) =>
-    EffectArray.filter([...blobs], ([, version]) => target.mode === 'path' || target.digests.has(version.fileDigest));
+  const purgedOf = (target: PurgeGitTarget, blobs: ReadonlyMap<string, SharePurgedVersion | undefined>) =>
+    EffectArray.filter(
+      [...blobs],
+      ([, version]) => target.mode === 'path' || (version !== undefined && target.digests.has(version.fileDigest)),
+    );
 
   /** What a rewrite of `base` removes: the blobs of each target path, and the commits whose message changes. */
   const plan = (worktree: string, base: string, targets: readonly PurgeGitTarget[]) =>
@@ -478,17 +506,20 @@ export const makePurgeGit = Effect.fnUntraced(function* (git: ShareGitRunner) {
   /** A commit and every ref that `fetch` read, as revisions. */
   const withFetchedRefs = (revision: string) => [revision, '--remotes=origin', `--glob=${PURGE_REFS}*`];
 
-  /** The purged versions that `base` or any fetched ref holds, such as a draft in a pull request. */
+  /** The purged versions that `base` or any readable fetched ref holds, such as a draft in a pull request. */
   const heldVersions = (worktree: string, base: string, targets: readonly PurgeGitTarget[]) =>
     Effect.gen(function* () {
       const blobs: string[] = [];
       const versions = new Map<string, readonly SharePurgedVersion[]>();
       for (const target of targets) {
-        const held = purgedOf(target, (yield* versionsOf(worktree, withFetchedRefs(base), target)).blobs);
+        const history = yield* withOwnAlone(withFetchedRefs(base), revisions =>
+          versionsOf(worktree, revisions, target),
+        );
+        const held = purgedOf(target, history.blobs);
         for (const [blob] of held) blobs.push(blob);
         versions.set(
           target.path,
-          EffectArray.map(held, ([, version]) => version),
+          EffectArray.flatMap(held, ([, version]) => (version === undefined ? [] : [version])),
         );
       }
       return {blobs, versions} satisfies PurgeHeldVersions;
@@ -849,16 +880,17 @@ export const makePurgeGit = Effect.fnUntraced(function* (git: ShareGitRunner) {
     fetch,
     files,
     heldVersions,
+    mapBlobs,
     moveHead,
     otherPathsOf,
     pushForward,
     pushRewritten,
-    readBlobs,
     removeOldObjects,
     resolve,
     rewrite,
     run,
     versionsOf,
     withFetchedRefs,
+    withOwnAlone,
   };
 });

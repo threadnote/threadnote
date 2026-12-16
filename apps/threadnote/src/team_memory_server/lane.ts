@@ -27,6 +27,7 @@ import type {applySharedWorktreeFilesToCanonicalStore} from '../share/sync.js';
 import type {ShareRuntime} from '../types.js';
 import {runCommand} from '../utils.js';
 import type {TeamMemoryConflictStore} from './conflicts.js';
+import * as EffectRecord from 'effect/Record';
 import type {TeamMemoryMetrics, TeamMemoryPushResult} from './metrics.js';
 import type {TeamMemoryPurgeRegistry} from './purge_registry.js';
 import type {SharePermanentFailure} from './share_health.js';
@@ -98,7 +99,14 @@ const serverGitArguments = (worktree: string, args: readonly string[]) => {
   ];
 };
 
-const BLOBS_PER_CALL = 256;
+/** The contents that one Git process reads together. */
+export const BLOB_GROUP_BYTES = 8 * 1024 * 1024;
+/** The largest blob that the server reads. A common Git host refuses a file over 100 MB. */
+const MAX_BLOB_BYTES = 128 * 1024 * 1024;
+/** More than the header line of one object in `cat-file` output. */
+const BLOB_HEADER_BYTES = 128;
+/** The output limit of a list of every file of a share. */
+const MAX_FILE_LIST_BYTES = 1024 * 1024 * 1024;
 
 /**
  * Parses `git cat-file --batch` output, as bytes, for the requested objects in order: the content of each blob, or
@@ -127,31 +135,58 @@ export function parseCatFileBatch(bytes: Uint8Array, specs: readonly string[]) {
   return result;
 }
 
-/** The content of many blobs, with few Git processes. It fails when Git cannot read one of them. */
-export const readGitBlobs = (
+/**
+ * Reads blobs one after the other and gives each content to `use`. Git tells the sizes first, so one process reads
+ * `group` bytes at most, or one larger blob alone, and only that output is in memory. `use` must not keep a content. A
+ * blob over `blob` bytes is not read, and `use` gets `undefined`. It fails when Git cannot read a blob.
+ */
+export const readGitBlobs = <E, R>(
   git: Pick<ShareGitRunner, 'runBytes'>,
   worktree: string,
   blobs: readonly string[],
-  maxOutputBytes?: number,
+  use: (blob: string, content: Uint8Array | undefined) => Effect.Effect<void, E, R>,
+  limits: {readonly blob: number; readonly group: number} = {blob: MAX_BLOB_BYTES, group: BLOB_GROUP_BYTES},
 ) =>
   Effect.gen(function* () {
-    const contents = new Map<string, Uint8Array>();
-    if (git.runBytes === undefined) return yield* Effect.fail('git-blob-unreadable' as const);
-    for (const chunk of EffectArray.chunksOf(blobs, BLOBS_PER_CALL)) {
-      const batch = yield* git.runBytes(
-        worktree,
-        ['cat-file', '--batch'],
-        `${EffectArray.join(chunk, '\n')}\n`,
-        maxOutputBytes === undefined ? {} : {maxOutputBytes},
-      );
-      const parsed = parseCatFileBatch(batch.stdout, chunk);
-      for (const blob of chunk) {
-        const content = parsed?.get(blob);
-        if (content === undefined) return yield* Effect.fail('git-blob-unreadable' as const);
-        contents.set(blob, content);
+    const ids = EffectArray.dedupe(blobs);
+    const unreadable = Effect.fail('git-blob-unreadable' as const);
+    if (git.runBytes === undefined) return yield* unreadable;
+    if (ids.length === 0) return;
+    const catFile = (option: string, names: readonly string[], maxOutputBytes: number) =>
+      git.runBytes?.(worktree, ['cat-file', option], `${EffectArray.join(names, '\n')}\n`, {maxOutputBytes}) ??
+      unreadable;
+    const checked = yield* catFile('--batch-check', ids, ids.length * BLOB_HEADER_BYTES);
+    const sizes = lines(new TextDecoder().decode(checked.stdout));
+    let group: string[] = [];
+    let bytes = 0;
+    const readGroup = Effect.suspend(() => {
+      const names = group;
+      const maxOutputBytes = bytes + names.length * BLOB_HEADER_BYTES;
+      group = [];
+      bytes = 0;
+      if (names.length === 0) return Effect.void;
+      return Effect.gen(function* () {
+        const parsed = parseCatFileBatch((yield* catFile('--batch', names, maxOutputBytes)).stdout, names);
+        for (const name of names) {
+          const content = parsed?.get(name);
+          if (content === undefined) return yield* unreadable;
+          yield* use(name, content);
+        }
+      });
+    });
+    for (const [index, id] of ids.entries()) {
+      const match = /^[0-9a-f]{40,64} blob (\d+)$/u.exec(sizes[index] ?? '');
+      if (match === null) return yield* unreadable;
+      const size = Number(match[1]);
+      if (size > limits.blob) {
+        yield* use(id, undefined);
+        continue;
       }
+      if (bytes + size > limits.group) yield* readGroup;
+      group.push(id);
+      bytes += size;
     }
-    return contents;
+    yield* readGroup;
   });
 
 /**
@@ -174,35 +209,40 @@ export const ignoreShareAttributes = Effect.fnUntraced(function* (
   const current = yield* fs.readFileString(file).pipe(Effect.option);
   if (Option.isSome(current) && current.value === SHARE_GIT_NO_ATTRIBUTES) return;
   yield* fs.makeDirectory(path.dirname(file), {recursive: true});
-  const listed = yield* git.run(worktree, ['ls-files', '--stage', '-z']);
-  if (listed.exitCode !== 0) return yield* Effect.fail('git-index-unreadable' as const);
-  const tracked = [...EffectString.matchAll(/(100\d+) ([0-9a-f]+) 0\t([^\0]+)\0/gu)(listed.stdout)];
+  const list = (args: readonly string[]) =>
+    git.runBytes === undefined
+      ? Effect.fail('git-index-unreadable' as const)
+      : Effect.map(git.runBytes(worktree, args, undefined, {maxOutputBytes: MAX_FILE_LIST_BYTES}), result =>
+          new TextDecoder().decode(result.stdout),
+        );
+  const listed = yield* list(['ls-files', '--stage', '-z']);
+  const tracked = [...EffectString.matchAll(/(100\d+) ([0-9a-f]+) 0\t([^\0]+)\0/gu)(listed)];
   const hasAttributes = EffectArray.some(tracked, entry => /(?:^|\/)\.gitattributes$/u.test(entry[3] ?? ''));
   if (hasAttributes) {
-    const changed = yield* git.run(worktree, ['diff', '--no-renames', '--name-only', '-z', 'HEAD']);
-    if (changed.exitCode !== 0) return yield* Effect.fail('git-status-failed' as const);
-    const local = new Set(EffectString.split('\0')(changed.stdout));
-    const clean = EffectArray.filter(tracked, entry => !local.has(entry[3] ?? ''));
-    const blobs = yield* readGitBlobs(
-      git,
-      worktree,
-      EffectArray.dedupe(EffectArray.map(clean, entry => entry[2] ?? '')),
-    );
-    for (const [, mode, blob = '', name = ''] of clean) {
-      const content = blobs.get(blob);
-      const target = path.join(worktree, name);
-      const present = yield* fs.readFile(target).pipe(Effect.option);
-      if (content === undefined || Option.isNone(present) || Buffer.from(present.value).equals(content)) continue;
-      // Through a rename, so a crash leaves the old or the new content.
-      yield* fs.writeFile(`${file}.tmp`, content);
-      if (mode === '100755') yield* fs.chmod(`${file}.tmp`, 0o755);
-      yield* fs.rename(`${file}.tmp`, target);
-    }
-    // Git compares the size that the index has before it reads a file, so each entry is written again without it. This is
-    // before the attributes file, so a crash in between leaves no file that looks changed.
+    const local = new Set(EffectString.split('\0')(yield* list(['diff', '--no-renames', '--name-only', '-z', 'HEAD'])));
+    // Git compares the size that the index has before it reads a file, so each entry is written again without it. This
+    // comes first, so a failure or a crash in a later step leaves no file that looks changed.
     const entries = EffectArray.map(tracked, ([, mode, blob, name]) => `${mode} ${blob}\t${name}\0`);
     const reset = yield* git.run(worktree, ['update-index', '-z', '--index-info'], EffectArray.join(entries, ''));
     if (reset.exitCode !== 0) return yield* Effect.fail('git-index-unwritable' as const);
+    const clean = EffectArray.groupBy(
+      EffectArray.filter(tracked, entry => !local.has(entry[3] ?? '')),
+      entry => entry[2] ?? '',
+    );
+    yield* readGitBlobs(git, worktree, EffectRecord.keys(clean), (blob, content) =>
+      Effect.gen(function* () {
+        if (content === undefined) return yield* Effect.fail('git-blob-too-large' as const);
+        for (const [, mode, , name = ''] of clean[blob] ?? []) {
+          const target = path.join(worktree, name);
+          const present = yield* fs.readFile(target).pipe(Effect.option);
+          if (Option.isNone(present) || Buffer.from(present.value).equals(content)) continue;
+          // Through a rename, so a crash leaves the old or the new content.
+          yield* fs.writeFile(`${file}.tmp`, content);
+          if (mode === '100755') yield* fs.chmod(`${file}.tmp`, 0o755);
+          yield* fs.rename(`${file}.tmp`, target);
+        }
+      }),
+    );
   }
   yield* fs.writeFileString(file, SHARE_GIT_NO_ATTRIBUTES);
   if (hasAttributes) yield* git.run(worktree, ['update-index', '-q', '--refresh']);

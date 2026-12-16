@@ -85,17 +85,17 @@ export const makeTeamMemoryPurgeRegistry = Effect.gen(function* () {
     EffectArray.filter([...records.values()], record => record.outcome !== 'failed' && armed.has(record.id));
 
   /**
-   * The purged paths whose old versions are still in the remote history, with the head that each deletion was committed
-   * on. A later purge of the share whose forced push succeeded rewrote them too.
+   * The purged paths whose old versions are still in the remote history, with the purge that deleted each one and the
+   * head that its deletion was committed on. A later purge of the share whose forced push succeeded rewrote them too.
    */
   const pendingRewrites = (share: string) => {
-    const pending = new Map<string, string>();
+    const pending = new Map<string, {readonly onto: string; readonly record: TeamMemoryPurgeRecord}>();
     for (const record of EffectArray.sort(
       EffectArray.filter([...records.values()], candidate => candidate.share === share),
       Order.mapInput(Order.Number, (candidate: TeamMemoryPurgeRecord) => candidate.startedAt),
     )) {
       if (record.remains === 'pending-rewrite' && record.onto !== undefined)
-        for (const entry of record.entries) pending.set(entry.pathHash, record.onto);
+        for (const entry of record.entries) pending.set(entry.pathHash, {onto: record.onto, record});
       else if (record.done.includes('pushed')) pending.clear();
     }
     return pending;
@@ -113,8 +113,8 @@ export const makeTeamMemoryPurgeRegistry = Effect.gen(function* () {
         ),
       ),
       (entry): SharePurgeTombstone => {
-        const onto = pending.get(entry.pathHash);
-        return onto === undefined ? entry : {...entry, pendingRewrite: {onto}};
+        const waiting = pending.get(entry.pathHash);
+        return waiting === undefined ? entry : {...entry, pendingRewrite: {onto: waiting.onto}};
       },
     );
     merged.set(share, all);
@@ -199,6 +199,9 @@ export const makeTeamMemoryPurgeRegistry = Effect.gen(function* () {
       else waits.set(id, {reason, ...(lastFailure === undefined ? {} : {lastFailure})});
     },
     waitingFor: (id: string) => waits.get(id),
+    /** True when a purge of the share is pending because the history could not be rewritten, not because of a rule. */
+    rewriteFailed: (share: string) =>
+      EffectArray.some([...pendingRewrites(share).values()], ({record}) => record.rewriteFailure !== undefined),
     shareStatus: (share: string): TeamMemorySharePurgeStatus => {
       const open = unfinished(share);
       const wait = open === undefined ? undefined : waits.get(open.id);

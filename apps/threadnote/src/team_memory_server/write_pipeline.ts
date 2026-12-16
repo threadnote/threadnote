@@ -39,6 +39,7 @@ import {
 } from './conflicts.js';
 import {DEFAULT_TEAM_MEMORY_LIMITS} from './config.js';
 import {
+  catchLogged,
   ignoreShareAttributes,
   type Lane,
   lines,
@@ -938,7 +939,9 @@ export const makeTeamMemoryWriter = Effect.fnUntraced(function* (options: TeamMe
       case 'unresolved-remote-files':
         return `Fix or remove the listed files in Git, which the server cannot load, then run: threadnote serve admin retry-share ${lane.share}`;
       case 'purge-rewrite-pending':
-        return `The remote rejected the forced push of a purge, so its Git history still holds a purged memory. Allow the server to force-push the share branch, then run the purge again with its purge ID: threadnote serve admin purge <purge-id> --reason <text>`;
+        return purges.rewriteFailed(lane.share)
+          ? 'The server could not read or rewrite the Git history of the share for a purge, so the history still holds a purged memory. The purge status names the cause in lastFailure: threadnote serve admin purge-status <purge-id>. Correct it, then run the purge again with its purge ID: threadnote serve admin purge <purge-id> --reason <text>'
+          : 'The remote rejected the forced push of a purge, so its Git history still holds a purged memory. Allow the server to force-push the share branch, then run the purge again with its purge ID: threadnote serve admin purge <purge-id> --reason <text>';
       default:
         return undefined;
     }
@@ -1278,6 +1281,11 @@ export const makeTeamMemoryWriter = Effect.fnUntraced(function* (options: TeamMe
       // A purge that stopped before its Git step was done holds the share before the first write reaches it.
       lane.purge = purges.hold(share.id);
       yield* ignoreShareAttributes(git, lane.worktree).pipe(
+        // The share works without it, as before, and the next start of the writer tries it again.
+        catchLogged(
+          `Team memory share ${lane.share}: the writer could not turn the attribute rules of the repository off; it tries again at its next start.`,
+          undefined,
+        ),
         Effect.andThen(reconciler.prepareLane(lane, true)),
         Effect.provideContext(services),
         Effect.catchCause(cause =>

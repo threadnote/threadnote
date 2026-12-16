@@ -772,19 +772,20 @@ export const makeLaneReconciler = Effect.fnUntraced(function* (dependencies: Lan
         const pathHash = sharePurgePathHash(change.path);
         return EffectArray.filter([recorded.get(pathHash), filed.get(pathHash)], Predicate.isNotUndefined);
       };
-      const contents = yield* purgeGit.readBlobs(
+      const digests = yield* purgeGit.mapBlobs(
         lane.worktree,
         EffectArray.flatMap(found, change =>
           change.blob === undefined || named(change).length === 0 ? [] : [change.blob],
         ),
+        sharePurgeFileDigest,
       );
       const known = new Map<string, ReadonlySet<string>>();
       const reported = new Set<string>();
       for (const change of found) {
         const pathHash = sharePurgePathHash(change.path);
         const entries = named(change);
-        const content = change.blob === undefined ? undefined : contents.get(change.blob);
-        if (content === undefined || reported.has(pathHash)) continue;
+        const digest = change.blob === undefined ? undefined : digests.get(change.blob);
+        if (digest === undefined || reported.has(pathHash)) continue;
         const onto = entries[0]?.pendingRewrite?.onto;
         if (onto !== undefined) {
           if (!known.has(onto))
@@ -796,7 +797,6 @@ export const makeLaneReconciler = Effect.fnUntraced(function* (dependencies: Lan
             );
           if (known.get(onto)?.has(change.commit) === true) continue;
         }
-        const digest = sharePurgeFileDigest(content);
         const entry = Option.getOrUndefined(
           EffectArray.findFirst(entries, candidate =>
             EffectArray.some(candidate.versions, version => version.fileDigest === digest),
