@@ -4,6 +4,7 @@ import {inheritedProcessEnvironment} from '@threadnote/testing/process-environme
 import {
   mkdir,
   mkdtemp,
+  readdir,
   readFile,
   rename,
   rm,
@@ -16,6 +17,7 @@ import {tmpdir} from '@threadnote/testing/node-os';
 import {join} from '@threadnote/testing/node-path';
 import {it as effectIt} from '@effect/vitest';
 import {Effect, FileSystem, PlatformError, Schema, type Scope} from 'effect';
+import * as EffectString from 'effect/String';
 import {TestClock} from 'effect/testing';
 import {afterEach, describe, expect} from 'vitest';
 import {runInitManifest, runSeed, runSeedSkills, seedDependencyGraphs} from '@threadnote/threadnote/seeding';
@@ -429,6 +431,7 @@ describe('runSeed', () => {
             files: {
               'threadnote://resources/repos/sample-repo/README.md': {
                 mtimeMs: recordedMtimeMs,
+                redactionVersion: 1,
                 size: readmeStat.size,
               },
             },
@@ -621,6 +624,90 @@ describe('runSeed', () => {
       );
 
       expect(JSON.parse(seeded)).toEqual({...visible, hidden: EffectRecord.map(hidden, () => '[REDACTED]')});
+    }),
+  );
+
+  effectIt.effect.each([false, true])('applies the current redaction rules to old stored copies, force: %s', force =>
+    Effect.gen(function* () {
+      const contextHome = yield* Effect.promise(() => mkdtemp(join(tmpdir(), 'threadnote-seed-context-')));
+      const repo = yield* Effect.promise(() => mkdtemp(join(tmpdir(), 'threadnote-seed-repo-')));
+      homes.push(contextHome, repo);
+      const blocked = EffectArray.join(['Cache at redis://:', 'made-up@cache.example.com:6379/0\n'], '');
+      const large = EffectString.repeat(4 * 1024 * 1024 + 1)('a');
+      const sources = {
+        'absent.md': blocked,
+        'clean.md': 'max_tokens: 1\n',
+        'orphan.md': blocked,
+        'recorded.md': blocked,
+      };
+      const uri = 'threadnote://resources/repos/sample-repo';
+      const stored = join(contextHome, 'data', 'local', 'resources', 'repos');
+      const statePath = join(contextHome, 'seed-state.json');
+      const manifestPath = join(contextHome, 'seed-manifest.yaml');
+      const files: Record<string, unknown> = {
+        [`${uri}/deleted.md`]: {mtimeMs: 1, project: 'sample-repo', size: 1},
+        'threadnote://resources/repos/other/kept.md': {mtimeMs: 1, project: 'other', size: 1},
+      };
+      yield* Effect.promise(async () => {
+        await mkdir(join(stored, 'sample-repo'), {recursive: true});
+        await mkdir(join(stored, 'other'));
+        for (const [name, text] of EffectRecord.toEntries({...sources, 'large.md': large}))
+          await writeFile(join(repo, name), text);
+        // The manifest name goes into the graph document.
+        await writeFile(join(repo, 'package.json'), JSON.stringify({name: blocked}));
+        for (const name of ['clean.md', 'deleted.md', 'large.md', 'orphan.md', 'recorded.md', '.graph.md'])
+          await writeFile(join(stored, 'sample-repo', name), blocked);
+        await writeFile(join(stored, 'other', 'kept.md'), 'kept');
+        for (const name of ['clean.md', 'recorded.md'] as const) {
+          const info = await stat(join(repo, name));
+          const sha256 = new Bun.CryptoHasher('sha256').update(sources[name]).digest('hex');
+          files[`${uri}/${name}`] = {mtimeMs: info.mtime.getTime(), project: 'sample-repo', sha256, size: info.size};
+        }
+        await writeFile(statePath, JSON.stringify({files, version: 1}));
+        await writeFile(
+          manifestPath,
+          JSON.stringify({
+            projects: [
+              {name: 'sample-repo', path: repo, seed: ['*.md'], uri},
+              {name: 'other', path: repo, seed: ['*.txt'], uri: 'threadnote://resources/repos/other'},
+            ],
+            version: 1,
+          }),
+        );
+      });
+      const config: RuntimeConfig = {
+        account: 'local',
+        agentContextHome: contextHome,
+        agentId: 'threadnote',
+        manifestPath,
+        user: 'test',
+      };
+      const options = {force, graph: true, only: ['sample-repo']};
+      const copies = Effect.promise(async () => (await readdir(join(stored, 'sample-repo'))).sort());
+      const summary =
+        'Seed complete: 1 candidate(s), 0 unchanged, 4 stale removed, 4 skipped for safety, 0 project(s) failed.';
+
+      const before = yield* copies;
+      expect(yield* captureConsole(runSeed(config, {...options, dryRun: true}))).toContain(summary);
+      expect(yield* copies).toEqual(before);
+
+      expect(yield* captureConsole(runSeed(config, options))).toContain(summary);
+      expect(yield* copies).toEqual(['clean.md']);
+      expect(yield* Effect.promise(() => readFile(join(stored, 'sample-repo', 'clean.md'), 'utf8'))).toBe(
+        sources['clean.md'],
+      );
+      expect(yield* Effect.promise(() => readFile(join(stored, 'other', 'kept.md'), 'utf8'))).toBe('kept');
+      const state = yield* Schema.decodeUnknownEffect(seedStateFileSchema)(
+        JSON.parse(yield* Effect.promise(() => readFile(statePath, 'utf8'))),
+      );
+      expect(EffectRecord.keys(state.files).sort()).toEqual([
+        'threadnote://resources/repos/other/kept.md',
+        `${uri}/clean.md`,
+      ]);
+
+      expect(yield* captureConsole(runSeed(config, {}))).toContain(
+        'Seed complete: 0 candidate(s), 1 unchanged, 1 stale removed, 4 skipped for safety, 0 project(s) failed.',
+      );
     }),
   );
 

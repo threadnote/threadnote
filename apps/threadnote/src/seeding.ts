@@ -42,6 +42,7 @@ import * as Effect2 from 'effect';
 interface SeedStateEntry {
   readonly mtimeMs: number;
   readonly project?: string;
+  readonly redactionVersion?: number;
   readonly sha256?: string;
   readonly size: number;
 }
@@ -59,6 +60,11 @@ class SeedingOperationError extends Schema.TaggedError<SeedingOperationError, {r
   },
 ) {}
 
+/**
+ * Version of the redaction that stored seed text went through. Increase it when the scrubber patterns or the seeding
+ * redaction change the stored text, so that the next seed processes unchanged files again.
+ */
+const SEED_REDACTION_VERSION = 1;
 const log = Console.log;
 const MAX_SEED_CANDIDATES_PER_PROJECT = 20_000;
 const MAX_SEED_FILE_BYTES = 4 * 1024 * 1024;
@@ -102,8 +108,7 @@ export function runSeed(config: RuntimeConfig, options: SeedOptions) {
     const ignorePatterns = yield* loadIgnorePatterns();
     const store = yield* ResourceStore;
     const statePath = path.join(config.agentContextHome, SEED_STATE_FILE);
-    const state: {files: Record<string, SeedStateEntry>; version: 1} =
-      options.force === true ? {files: {}, version: 1} : yield* readSeedState(statePath);
+    const state: {files: Record<string, SeedStateEntry>; version: 1} = yield* readSeedState(statePath);
     yield* Effect.try({
       try: () => assertUniqueProjectUriRoots(manifest.projects),
       catch: cause => applicationError('validate seed project URI roots', cause),
@@ -229,6 +234,16 @@ const seedProject = Effect.fn('seeding.seedProject')(function* ({
       yield* flush();
     }
   });
+  // A stored copy can have no state entry: earlier versions of --force forgot the entries of skipped files.
+  const removeUnsafe = Effect.fn('seeding.removeUnsafe')(function* (uri: string) {
+    const stored = yield* seedResourceExists(store, config, uri);
+    if (stored) counters.removed += 1;
+    if (options.dryRun === true) {
+      if (stored) yield* log(`Would remove unsafe seeded resource: ${uri}`);
+    } else if (stored || state.files[uri] !== undefined) {
+      yield* queue({mutation: {ignoreMissing: true, type: 'remove', uri}, stateUri: uri});
+    }
+  });
 
   yield* visitSeedCandidates(project, projectRoot, ignorePatterns, candidate =>
     Effect.gen(function* () {
@@ -239,22 +254,13 @@ const seedProject = Effect.fn('seeding.seedProject')(function* ({
         yield* log(
           `SKIP ${candidate.projectName}/${candidate.relativePath}: file is ${fileRead.size} bytes; maximum seed file size is ${MAX_SEED_FILE_BYTES} bytes`,
         );
-        if (recorded) {
-          if (options.dryRun === true) {
-            yield* log(`Would remove unsafe seeded resource: ${candidate.destinationUri}`);
-          } else {
-            yield* queue({
-              mutation: {ignoreMissing: true, type: 'remove', uri: candidate.destinationUri},
-              stateUri: candidate.destinationUri,
-            });
-          }
-          counters.removed += 1;
-        }
+        yield* removeUnsafe(candidate.destinationUri);
         counters.skipped += 1;
         return;
       }
       if (
-        recorded &&
+        options.force !== true &&
+        recorded?.redactionVersion === SEED_REDACTION_VERSION &&
         recorded.mtimeMs === fileRead.mtimeMs &&
         recorded.size === fileRead.size &&
         recorded.sha256 === fileRead.sha256
@@ -267,17 +273,7 @@ const seedProject = Effect.fn('seeding.seedProject')(function* ({
       }
       const content = yield* prepareSeedContent(candidate, fileRead.bytes);
       if (content === undefined) {
-        if (recorded) {
-          if (options.dryRun === true) {
-            yield* log(`Would remove unsafe seeded resource: ${candidate.destinationUri}`);
-          } else {
-            yield* queue({
-              mutation: {ignoreMissing: true, type: 'remove', uri: candidate.destinationUri},
-              stateUri: candidate.destinationUri,
-            });
-          }
-          counters.removed += 1;
-        }
+        yield* removeUnsafe(candidate.destinationUri);
         counters.skipped += 1;
         return;
       }
@@ -294,6 +290,7 @@ const seedProject = Effect.fn('seeding.seedProject')(function* ({
           stateEntry: {
             mtimeMs: fileRead.mtimeMs,
             project: project.name,
+            redactionVersion: SEED_REDACTION_VERSION,
             sha256: fileRead.sha256,
             size: fileRead.size,
           },
@@ -336,6 +333,7 @@ export function seedDependencyGraphs(
 ) {
   return Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
+    const store = yield* ResourceStore;
     const factsByProject = new Map<string, DependencyFacts>();
     for (const project of manifest.projects) {
       const projectRoot = yield* expandPath(project.path);
@@ -365,13 +363,17 @@ export function seedDependencyGraphs(
         projectByPublishedName,
       );
       const document = buildGraphDocument({externalCount, facts, internalEdges, projectName: project.name});
+      const destinationUri = `${trimTrailingSlash(project.uri)}/.graph.md`;
       const scrubbed = applyScrubber(document, {redact: true});
       if (scrubbed.blocker !== undefined) {
         skipped += 1;
         yield* log(`SKIP ${project.name}/.graph.md: possible secret (${scrubbed.blocker})`);
+        if (yield* seedResourceExists(store, config, destinationUri)) {
+          if (dryRun) yield* log(`Would remove unsafe seeded resource: ${destinationUri}`);
+          else mutations.push({ignoreMissing: true, type: 'remove', uri: destinationUri});
+        }
         continue;
       }
-      const destinationUri = `${trimTrailingSlash(project.uri)}/.graph.md`;
       if (dryRun) {
         yield* log(`Would seed dependency facts: ${destinationUri} (${internalEdges.length} in-workspace edge(s))`);
         written += 1;
@@ -381,7 +383,6 @@ export function seedDependencyGraphs(
       written += 1;
     }
     if (!dryRun) {
-      const store = yield* ResourceStore;
       yield* store.mutate(resourceStoreLocation(config), mutations);
     }
     yield* log(
@@ -496,6 +497,7 @@ function readSeedState(path: string) {
         files[uri] = {
           mtimeMs: entry.mtimeMs,
           project: typeof entry.project === 'string' ? entry.project : undefined,
+          redactionVersion: typeof entry.redactionVersion === 'number' ? entry.redactionVersion : undefined,
           sha256: typeof entry.sha256 === 'string' ? entry.sha256 : undefined,
           size: entry.size,
         };
@@ -1016,6 +1018,14 @@ const prepareSeedContent = Effect.fn('seeding.prepareSeedContent')(function* (
 
   return scrubbed.cleaned;
 });
+
+function seedResourceExists(store: ResourceStoreShape, config: RuntimeConfig, uri: string) {
+  // `stat` creates missing storage roots; a dry run must not.
+  return store.read(resourceStoreLocation(config), uri, {existingOnly: true}).pipe(
+    Effect.as(true),
+    Effect.catchTag('ResourceNotFound', () => Effect.succeed(false)),
+  );
+}
 
 function resourceStoreLocation(config: RuntimeConfig) {
   return {
