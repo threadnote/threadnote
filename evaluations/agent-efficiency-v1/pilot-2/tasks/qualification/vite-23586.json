@@ -4,12 +4,8 @@
   "status": "qualified",
   "baseCommit": "a2bd6fa897c35c8a691671a7d70061c1cdd5c688",
   "snapshotCommit": "de07684abc82bec948f179ef411003104de58512",
-  "referenceTestFiles": [
-    "packages/vite/src/node/__tests__/build.spec.ts"
-  ],
-  "failToPass": [
-    "packages/vite/src/node/__tests__/build.spec.ts"
-  ],
+  "referenceTestFiles": ["packages/vite/src/node/__tests__/build.spec.ts"],
+  "failToPass": ["packages/vite/src/node/__tests__/build.spec.ts"],
   "passToPass": [
     "packages/vite/src/node/__tests__/assetSource.spec.ts",
     "packages/vite/src/node/__tests__/config.spec.ts",

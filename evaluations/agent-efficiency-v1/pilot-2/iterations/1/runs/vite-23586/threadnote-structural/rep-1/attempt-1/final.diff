@@ -1,0 +1,62 @@
+diff --git a/packages/vite/src/node/plugins/asset.ts b/packages/vite/src/node/plugins/asset.ts
+index 85e12b8..befa34a 100644
+--- a/packages/vite/src/node/plugins/asset.ts
++++ b/packages/vite/src/node/plugins/asset.ts
+@@ -55,6 +55,8 @@ function unescapeHashPlaceholders(uri: string): string {
+ 
+ interface FileUrlMetadata {
+   asFileUrl: boolean
++  /** query / hash appended after the file name */
++  postfix: string
+ }
+ 
+ const fileUrlMetadata = new WeakMap<Environment, Map<string, FileUrlMetadata>>()
+@@ -322,12 +324,17 @@ export function assetPlugin(config: ResolvedConfig): Plugin {
+             const metadata = urlId
+               ? fileUrlMetadata.get(environment)?.get(urlId)
+               : undefined
++            const postfix = metadata?.postfix ?? ''
+             if (metadata?.asFileUrl) {
+-              return toRelativeRuntime(fileName, chunkId).runtime
++              const runtime = toRelativeRuntime(fileName, chunkId).runtime
++              return postfix
++                ? `${runtime} + ${JSON.stringify(postfix)}`
++                : runtime
+             }
++            // pass the query / hash to `renderBuiltUrl` as part of the filename
+             const replacement = toOutputFilePathInJS(
+               environment,
+-              fileName,
++              fileName + postfix,
+               'asset',
+               chunkId,
+               'js',
+@@ -556,8 +563,13 @@ async function fileToBuiltUrl(
+     forceInline,
+   )
+   const urlId =
+-    resolved.type === 'reference' && format === 'js' && asFileUrl
+-      ? addFileUrlMetadata(pluginContext.environment, { asFileUrl })
++    resolved.type === 'reference' &&
++    format === 'js' &&
++    (asFileUrl || resolved.postfix)
++      ? addFileUrlMetadata(pluginContext.environment, {
++          asFileUrl,
++          postfix: resolved.postfix,
++        })
+       : undefined
+   return formatBuiltAsset(resolved, format, urlId)
+ }
+@@ -588,10 +600,11 @@ function formatBuiltAsset(
+ ): string {
+   if (resolved.type === 'reference') {
+     if (format === 'js') {
++      // when `urlId` is set, the postfix is applied in `resolveFileUrl`
+       const base = urlId
+         ? `import.meta.ROLLDOWN_FILE_URL_${resolved.referenceId}_${urlId}`
+         : `import.meta.ROLLDOWN_FILE_URL_${resolved.referenceId}`
+-      return resolved.postfix
++      return resolved.postfix && !urlId
+         ? `${base} + ${JSON.stringify(resolved.postfix)}`
+         : base
+     }
