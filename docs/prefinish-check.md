@@ -27,36 +27,39 @@ that Git does not ignore. Rename detection is off, so a renamed file is a delete
 
 ## Changed symbols
 
-A changed symbol is a declaration in a changed file whose span overlaps a changed line. When the current file differs
-from the indexed file, the check reads the current file and takes its declarations from there, with the extractor that
-the index uses. It writes nothing to the graph. Kind and qualified name connect a current declaration with the indexed
-one and its callers. A declaration that only the index has was removed or renamed and counts as changed.
+The check reads each changed file at the base commit and in the worktree, and takes the declarations of both with the
+extractor that the index uses. A declaration is a changed symbol when its current span overlaps a changed line of the
+current file, or its base span overlaps a changed line of the base file. A base declaration that the current file no
+longer has is also listed, with the word `removed` and its base line. The graph does not decide what changed, so the
+age of the index does not change the list. The graph gives only the callers and users of these symbols. A changed
+symbol that the graph does not have is listed without users, and a note gives the count.
 
-A whole file counts as changed, so all its declarations are changed symbols, when one of these is true:
+- Declarations of one file with the same kind and qualified name, such as overloads, count as one symbol.
+- Locals inside a function or value are not listed. Class and namespace members are listed.
+- A deleted file gives all its base declarations as removed. An added or untracked file and a mode change give none.
+- When the current file has syntax errors, only the changed base lines select symbols and none is called removed. A note
+  says that the list can be incomplete.
+- All indexed declarations of a file count as changed when its content cannot be compared: it is binary, over 1 MiB,
+  past the first 64 compared files or the first 4 MiB of a side, not a regular file, or cannot be extracted, or Git
+  quotes its path in the diff. A note gives the reason.
 
-- The file is untracked, deleted or binary, or Git quotes its path in the diff.
-- The file differs from the index and could not be read again: it is larger than 1 MiB, is past the first 64 changed
-  files or the first 4 MiB, or has no extractor in this process. A note gives the count.
-- The diff could not be read in full.
-
-Locals inside a changed function or value are not listed. Class and namespace members are listed. A file that is not
-in the graph has no changed symbols. The check reads the first 256 changed files from the graph and gets call sites
-and tests for the first 200 changed symbols. It reads at most 500 declarations of one file. It says so when it reaches
-any of these limits.
+The check compares the first 256 changed files, and at most 500 declarations of one file on each side. It gets call
+sites and tests for the first 200 graph declarations of the changed symbols. It says so when it reaches any of these
+limits.
 
 ## Users in unchanged files
 
 The output starts with the files that the diff does not change but that call or use a changed symbol, because these are
-the easiest to miss. Each line gives the place, the symbol and the source text. The first place of each file comes
-before the second place of any file. Calls in the changed files are only counted. The places come from
-[contract evidence](contract-evidence.md) for the changed symbols, with its limits. When none is found, the output says
-that this does not prove that there is none.
+the easiest to miss. Each line gives the place, the symbol and the source text. The calls come first, then the value
+uses. Each of these two lists shows the first place of every file before a second place. Calls inside the changed files
+are not listed. The places come from [contract evidence](contract-evidence.md) for the changed symbols, with its
+limits. When none is found, the output says that this does not prove that there is none.
 
 ### Declarations that share a literal
 
 A changed function can write text that an unchanged pattern in the same file reads, with no reference between them. For
 example, a function writes `__APP_ASSET__` into code, and `assetMarkerRE` matches it. The check links a changed
-declaration with an unchanged, exported, top-level declaration of the same file when all of these are true:
+declaration with an unchanged, exported, top-level declaration of the same TypeScript or JavaScript file when all of these are true:
 
 - Both hold the same distinctive text: at least 6 letters, digits, `_` or `-`, with a separator or an inner capital.
 - One holds it in a regular expression and the other in a string. Equal strings on both sides are most often a shared
@@ -64,10 +67,11 @@ declaration with an unchanged, exported, top-level declaration of the same file 
 - At most 3 top-level declarations of the file hold the text.
 - An unchanged file calls or uses the linked declaration.
 
-The output then names these users first, with the text and both declarations. The equal text is the whole evidence: it
+The output then names these users first, for each linked declaration with its own file count, the text and both
+declarations. The equal text is the whole evidence: it
 does not prove that one declaration reads what the other writes. The linked declaration is not a changed symbol. The
-check shows at most 3 links. It reads regular expressions in TypeScript and JavaScript literals and `RegExp` calls, and
-in the pattern calls of Python `re`, Go `regexp` and Rust `Regex`.
+check shows at most 3 links. It reads regular expression literals, `RegExp` calls, strings and templates, at most 5,000
+distinctive words of one file. It does not link declarations in other languages.
 
 ## Covering tests
 
@@ -77,8 +81,9 @@ when it calls or references it. A changed test file is also listed. Covering tes
 When no test references a changed symbol, the output names at most 3 test files that reach a changed file through
 imports, with the file that each imports. It stops at the first distance that has tests, up to 3 import steps, and
 prefers tests of the unchanged users. These tests are `indirect`: they may not run the changed code, and they have no
-run status. A relative import without a file extension counts even when the graph did not resolve it, for example
-across a nested `package.json`.
+run status. A test that the diff changes or deletes is not offered here. A relative TypeScript or JavaScript import
+counts even when the graph did not resolve it, for example across a nested `package.json`. It names the first file that
+the graph has in the order in which the extractor resolves modules.
 
 ## Run status
 
@@ -236,7 +241,7 @@ project is `project`, else the repository name. The list shows at most 5 memorie
 ## Bounds
 
 The output keeps totals and counts what it omits. It shows at most 20 changed files, 20 changed symbols, 20 test files
-and 5 memories, with at most 8 call sites and 6 value uses, and 4 of each for linked declarations. Then it removes entries from the longest list until
+and 5 memories, with at most 8 call sites and 6 value uses, and 4 of each for every linked declaration. Then it removes entries from the longest list until
 the output fits `budgetTokens`. The text leaves out empty parts, such as the run status when no test is listed; the
 JSON keeps them and also states whether symbol vectors are present. The check notes a graph snapshot that is not
 `HEAD` or is stale, and marks repository text as untrusted evidence.

@@ -1,6 +1,6 @@
 import {Array as EffectArray, Effect, FileSystem, Option, Order, Path} from 'effect';
+import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
-import {codeGraphCitationSourceKey, readCodeGraphCitationSources} from '@threadnote/graph/citation/source';
 import {
   CODE_GRAPH_CONTRACT_MAXIMUM_TOKENS,
   CODE_GRAPH_CONTRACT_TARGET_LIMIT,
@@ -8,14 +8,19 @@ import {
   type CodeGraphContractEvidence,
 } from '@threadnote/graph/query/contract_evidence';
 import {
-  matchIndexedDeclarations,
-  readCurrentDeclarations,
-  type CurrentDeclarations,
+  CHANGED_FILE_DECLARATION_LIMIT,
+  contractDeclarations,
+  declarationKey,
+  readChangedDeclarations,
+  type ChangedFile,
+  type ChangedLines,
+  type LineRange,
 } from '@threadnote/graph/query/changed_declarations';
 import {readSharedLiteralLinks, type SharedLiteralLink} from '@threadnote/graph/query/contract_literals';
 import {readNearestImportingTests, type IndirectTests} from '@threadnote/graph/query/import_tests';
+import type {CodeGraphStoreShape} from '@threadnote/graph/store';
 import {isTestSourcePath} from '@threadnote/graph/test_source_path';
-import type {CodeGraphQueryNode, RepositoryIdentity} from '@threadnote/graph/types';
+import type {RepositoryIdentity} from '@threadnote/graph/types';
 import {CommandExecutor} from '@threadnote/platform/command';
 import {hasGlob} from '@threadnote/platform/glob';
 import {AGENT_RESPONSE_ESTIMATED_BYTES_PER_TOKEN} from '@threadnote/protocol/agent-response';
@@ -54,18 +59,12 @@ const PATH_LIMIT = 20;
 const MEMORY_LIMIT = 5;
 /** Changed files whose graph declarations and indexed hashes are read. */
 const GRAPH_PATH_LIMIT = 256;
-const FILE_DECLARATION_LIMIT = 500;
 const MAXIMUM_TARGET_LENGTH = 1_024;
 const GIT_OUTPUT_BYTES = 8 * 1_048_576;
 const GIT_TIMEOUT_MILLISECONDS = 30_000;
 
-export interface LineRange {
-  readonly start: number;
-  readonly end: number;
-}
-
-/** Changed new-side line ranges per path; a path that is absent counts as changed as a whole. */
-export type ChangedHunks = ReadonlyMap<string, readonly LineRange[]>;
+/** Changed lines per path; a path without them, such as a binary file or a mode change, is absent. */
+export type ChangedHunks = ReadonlyMap<string, ChangedLines>;
 
 export type PrefinishTestStatus = 'not-run' | 'run' | 'run-in-suite' | 'unknown';
 
@@ -106,16 +105,15 @@ export interface PrefinishTestFile {
  * Users, in files that the diff does not change, of an unchanged exported declaration that holds the same distinctive
  * literal as a changed declaration of its file. The equal literal is the only evidence for the link.
  */
-interface PrefinishLinkedUsers {
-  readonly links: readonly {
-    readonly literal: string;
-    /** Qualified name of the changed declaration. */
-    readonly changed: string;
-    readonly path: string;
-    readonly line: number;
-    /** Qualified name of the linked declaration, which is not changed. */
-    readonly qualifiedName: string;
-  }[];
+interface PrefinishLink {
+  readonly literal: string;
+  /** Qualified name of the changed declaration. */
+  readonly changed: string;
+  readonly path: string;
+  readonly line: number;
+  /** Qualified name of the linked declaration, which is not changed. */
+  readonly qualifiedName: string;
+  /** Number of unchanged files that call or use the linked declaration. */
   readonly files: number;
   readonly callers: CodeGraphContractEvidence['callers'];
   readonly uses: CodeGraphContractEvidence['uses'];
@@ -134,14 +132,17 @@ export interface PrefinishReport {
       readonly line: number;
       readonly kind: string;
       readonly qualifiedName: string;
+      /** The current file no longer has the declaration; the line is a base line. */
+      readonly removed?: true;
     }[];
   };
   /** Calls of the changed symbols in files that the diff does not change. */
   readonly callers: CodeGraphContractEvidence['callers'];
   /** Value uses of the changed symbols in files that the diff does not change. */
   readonly uses: CodeGraphContractEvidence['uses'];
-  readonly outside: NonNullable<CodeGraphContractEvidence['outside']>;
-  readonly linked: PrefinishLinkedUsers;
+  /** Number of unchanged files that call or use a changed symbol. */
+  readonly outsideFiles: number;
+  readonly linked: readonly PrefinishLink[];
   readonly tests: {
     readonly total: number;
     readonly omitted: number;
@@ -217,18 +218,17 @@ export const resolvePrefinishBase = Effect.fn('contextPrefinish.base')(function*
 });
 
 /**
- * Parse `git diff -U0` output into new-side changed line ranges per path. A pure deletion marks the lines around it.
- * Hunk bodies are skipped by their line counts, so changed text that looks like a header is never read as one.
- * Quoted paths, binary files and mode-only changes get no entry, so they count as changed as a whole.
+ * Parse `git diff -U0` output into changed line ranges per path, for the base and the current content. A pure deletion
+ * has no current range and a pure insertion has no base range. Hunk bodies are skipped by their line counts, so changed
+ * text that looks like a header is never read as one. Quoted paths, binary files and mode changes get no entry.
  */
 export function parseChangedHunks(diff: string): ChangedHunks {
-  const hunks = new Map<string, LineRange[]>();
+  const hunks = new Map<string, {readonly old: LineRange[]; readonly new: LineRange[]}>();
   // Git ends a header path that contains a space with a tab.
   const headerPath = (line: string) =>
     EffectString.startsWith('a/')(line) || EffectString.startsWith('b/')(line)
       ? EffectString.replace(/\t$/u, '')(EffectString.slice(2)(line))
       : undefined;
-  let oldPath: string | undefined;
   let current: string | undefined;
   let remaining = 0;
   for (const line of EffectString.split('\n')(diff)) {
@@ -238,26 +238,24 @@ export function parseChangedHunks(diff: string): ChangedHunks {
       continue;
     }
     if (EffectString.startsWith('diff --git ')(line)) {
-      oldPath = undefined;
       current = undefined;
-    } else if (EffectString.startsWith('--- ')(line)) {
-      oldPath = headerPath(EffectString.slice(4)(line));
-    } else if (EffectString.startsWith('+++ ')(line)) {
-      // A deleted file has no new side; it stays absent and counts as changed as a whole.
-      current = headerPath(EffectString.slice(4)(line));
-      if (current === undefined && oldPath !== undefined) hunks.delete(oldPath);
+    } else if (EffectString.startsWith('--- ')(line) || EffectString.startsWith('+++ ')(line)) {
+      // An added file has no path on the old side and a deleted file none on the new side.
+      current = headerPath(EffectString.slice(4)(line)) ?? current;
     } else if (EffectString.startsWith('@@ ')(line)) {
-      const match = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/u.exec(line);
+      const match = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/u.exec(line);
       if (match === null) continue;
-      const removed = match[1] === undefined ? 1 : Number(match[1]);
-      const start = Number(match[2]);
-      const count = match[3] === undefined ? 1 : Number(match[3]);
-      remaining = removed + count;
+      const oldCount = match[2] === undefined ? 1 : Number(match[2]);
+      const newCount = match[4] === undefined ? 1 : Number(match[4]);
+      remaining = oldCount + newCount;
       if (current === undefined) continue;
-      const range = count === 0 ? {start: Math.max(start, 1), end: start + 1} : {start, end: start + count - 1};
-      const ranges = hunks.get(current) ?? [];
-      ranges.push(range);
+      const ranges = hunks.get(current) ?? {old: [], new: []};
       hunks.set(current, ranges);
+      const add = (side: LineRange[], start: number, count: number) => {
+        if (count > 0) side.push({start, end: start + count - 1});
+      };
+      add(ranges.old, Number(match[1]), oldCount);
+      add(ranges.new, Number(match[3]), newCount);
     }
   }
   return hunks;
@@ -285,63 +283,19 @@ const readChangedHunks = Effect.fn('contextPrefinish.hunks')(function* (repoRoot
       {cwd: repoRoot, maxOutputBytes: GIT_OUTPUT_BYTES, timeoutMs: GIT_TIMEOUT_MILLISECONDS},
     )
     .pipe(Effect.option);
-  // Without hunks every changed file counts as changed as a whole.
   return Option.isSome(result) && result.value.exitCode === 0
     ? {hunks: parseChangedHunks(result.value.stdout), complete: true}
-    : {hunks: new Map<string, readonly LineRange[]>(), complete: false};
+    : {hunks: new Map<string, ChangedLines>(), complete: false};
 });
 
-/** Kinds whose nested declarations are locals, not separate contracts. */
-const LOCAL_SCOPE_KINDS = new Set(['constant', 'constructor', 'function', 'method', 'variable']);
-
-/** Graph nodes that describe a file or a comment, not a declaration. */
-const NON_DECLARATION_KINDS = new Set(['module', 'rationale']);
-
-/**
- * Graph declarations of the changed paths whose span intersects a changed range, by path and line. A path without
- * ranges, or whose spans do not describe the current content, contributes every declaration. A removed declaration is
- * always selected. Locals nested in a
- * selected function or value are left out; class and namespace members stay.
- */
-export function selectChangedSymbols(
-  declarations: readonly (readonly CodeGraphQueryNode[])[],
-  paths: readonly string[],
-  hunks: ChangedHunks,
-  currentPaths: ReadonlySet<string>,
-  removedIds: ReadonlySet<string> = new Set(),
-): readonly CodeGraphQueryNode[] {
-  const selected = EffectArray.flatMap(paths, (path, index) => {
-    const ranges = currentPaths.has(path) ? hunks.get(path) : undefined;
-    return EffectArray.filter(
-      declarations[index] ?? [],
-      symbol =>
-        !NON_DECLARATION_KINDS.has(symbol.kind) &&
-        (ranges === undefined ||
-          removedIds.has(symbol.id) ||
-          EffectArray.some(ranges, range => symbol.span.line <= range.end && symbol.span.endLine >= range.start)),
-    );
-  });
-  const scopes = new Set(
-    EffectArray.flatMap(selected, symbol =>
-      LOCAL_SCOPE_KINDS.has(symbol.kind) ? [`${symbol.path}\0${symbol.qualifiedName}.`] : [],
-    ),
-  );
-  const outer = EffectArray.filter(selected, symbol => {
-    const parts = EffectString.split('.')(symbol.qualifiedName);
-    return (
-      parts.length < 2 ||
-      !EffectArray.some(EffectArray.range(1, parts.length - 1), size =>
-        scopes.has(`${symbol.path}\0${EffectArray.join(EffectArray.take(parts, size), '.')}.`),
-      )
-    );
-  });
-  return EffectArray.sort(
-    outer,
-    Order.mapInput(
-      Order.Tuple([Order.String, Order.Number]),
-      (symbol: CodeGraphQueryNode) => [symbol.path, symbol.span.line] as const,
-    ),
-  );
+/** A changed declaration with its graph ids; overloads of one name are one symbol with several ids. */
+interface ChangedSymbol {
+  readonly path: string;
+  readonly line: number;
+  readonly kind: string;
+  readonly qualifiedName: string;
+  readonly ids: readonly string[];
+  readonly removed: boolean;
 }
 
 const directoryOf = (file: string) =>
@@ -575,18 +529,17 @@ const CAPTURE_TEXT: Readonly<Record<PrefinishCaptureState, string>> = {
     `${RUN_THE_TESTS} In a Cursor or Grok Build agent shell, the CLI reads \`CURSOR_CONVERSATION_ID\`.`,
 };
 
-/** Calls and uses as one list: the first entry of each file before the second of any file. */
+/** The calls, then the uses. Each of the two lists shows the first place of each file before a second place. */
 function userLines(
   callers: CodeGraphContractEvidence['callers'],
   uses: CodeGraphContractEvidence['uses'],
-  onlyTarget: string | undefined,
 ): readonly string[] {
   const entries = [
     ...EffectArray.map(callers.sites, site => ({
       path: site.path,
       line: site.startLine,
       does: 'calls',
-      name: site.target ?? onlyTarget ?? 'a changed symbol',
+      name: site.target ?? 'it',
       text: site.stale === true ? '(stale)' : site.text,
     })),
     ...EffectArray.map(uses.sites, use => ({
@@ -604,39 +557,31 @@ function userLines(
   });
 }
 
-const listNames = (names: readonly string[]) => EffectArray.join(EffectArray.map([...new Set(names)], shown), ', ');
-
-function linkedLines({callers, files, links, uses}: PrefinishLinkedUsers): readonly string[] {
-  if (links.length === 0) return [];
-  const names = listNames(EffectArray.map(links, link => link.qualifiedName));
+const omittedPlaces = ({callers, uses}: Pick<CodeGraphContractEvidence, 'callers' | 'uses'>) => {
   const omitted = callers.omitted + uses.omitted;
-  return [
-    `Not changed, but ${files === 1 ? 'it uses' : 'they use'} ${names}: ${files} file(s)${omitted > 0 ? `, ${omitted} place(s) omitted` : ''}.`,
-    ...userLines(callers, uses, links[0]?.qualifiedName),
-    ...EffectArray.map(
-      links,
-      link =>
-        `  Why: ${shown(link.qualifiedName)} (${shown(link.path)}:${link.line}, not changed) and the changed ${shown(link.changed)} both hold the text ${shown(link.literal)}. Check that they still agree.`,
-    ),
-  ];
-}
+  return omitted > 0 ? `, ${omitted} place(s) omitted` : '';
+};
+
+const linkLines = (link: PrefinishLink): readonly string[] => [
+  `Not changed, but ${link.files === 1 ? 'it uses' : 'they use'} ${shown(link.qualifiedName)}: ${link.files} file(s)${omittedPlaces(link)}.`,
+  ...userLines(link.callers, link.uses),
+  `  Why: ${shown(link.qualifiedName)} (${shown(link.path)}:${link.line}, not changed) and the changed ${shown(link.changed)} both hold the text ${shown(link.literal)}. Check that they still agree.`,
+];
 
 function outsideLines(report: PrefinishReport): readonly string[] {
-  const {callers, outside, symbols, uses} = report;
+  const {callers, outsideFiles, symbols, uses} = report;
   if (symbols.total === 0) return [];
-  const omitted = callers.omitted + uses.omitted;
   const more = report.mayHaveUnresolvedCalls
     ? ` More may exist: ${EffectArray.join(report.unresolvedReasons, ', ')}.`
     : '';
-  const inside =
-    outside.callsInChangedFiles > 0 ? ` ${outside.callsInChangedFiles} call(s) are in the changed files.` : '';
-  return outside.files === 0
+  const scope = ' Calls inside the changed files are not listed.';
+  return outsideFiles === 0
     ? [
-        `No call or use of a changed symbol was found in an unchanged file; this does not prove that there is none.${more}${inside}`,
+        `No call or use of a changed symbol was found in an unchanged file; this does not prove that there is none.${more}${scope}`,
       ]
     : [
-        `Not changed, but ${outside.files === 1 ? 'it calls or uses' : 'they call or use'} a changed symbol: ${outside.files} file(s)${omitted > 0 ? `, ${omitted} place(s) omitted` : ''}.${more}${inside}`,
-        ...userLines(callers, uses, undefined),
+        `Not changed, but ${outsideFiles === 1 ? 'it calls or uses' : 'they call or use'} a changed symbol: ${outsideFiles} file(s)${omittedPlaces(report)}.${more}${scope}`,
+        ...userLines(callers, uses),
       ];
 }
 
@@ -647,7 +592,11 @@ function changedLines(report: PrefinishReport): readonly string[] {
   ];
   return EffectArray.map(paths, path => {
     const symbols = EffectArray.filter(report.symbols.entries, symbol => symbol.path === path);
-    const names = EffectArray.map(symbols, symbol => `${symbol.kind} ${shown(symbol.qualifiedName)}:${symbol.line}`);
+    const names = EffectArray.map(symbols, symbol =>
+      symbol.removed === true
+        ? `${symbol.kind} ${shown(symbol.qualifiedName)} (removed, base line ${symbol.line})`
+        : `${symbol.kind} ${shown(symbol.qualifiedName)}:${symbol.line}`,
+    );
     return `- ${shown(path)}${names.length === 0 ? '' : `: ${EffectArray.join(names, ', ')}`}`;
   });
 }
@@ -665,7 +614,7 @@ export function renderPrefinishReport(report: PrefinishReport): string {
   const lines = [
     `Pre-finish check against ${shown(report.base.ref)} @ ${EffectString.slice(0, 12)(report.base.commit)}` +
       `${report.base.mergeBase ? ' (merge base with HEAD)' : ''}.`,
-    ...linkedLines(report.linked),
+    ...EffectArray.flatMap(report.linked, linkLines),
     ...outsideLines(report),
     `Changed: ${report.changedPaths.total} file(s)${omitted(report.changedPaths.omitted)}; ` +
       `${report.symbols.total} symbol(s)${omitted(report.symbols.omitted)}.`,
@@ -710,6 +659,21 @@ const keepSites = <Site>(
   kept: number,
 ) => ({...list, omitted: list.omitted + list.sites.length - kept, sites: list.sites.slice(0, kept)});
 
+const linkedList = (index: number, list: 'callers' | 'uses'): BoundedList => ({
+  cap: LINKED_LIMIT,
+  length: report => report.linked[index]?.[list].sites.length ?? 0,
+  keep: (report, kept) => ({
+    ...report,
+    linked: EffectArray.map(report.linked, (link, position) =>
+      position !== index
+        ? link
+        : list === 'callers'
+          ? {...link, callers: keepSites(link.callers, kept)}
+          : {...link, uses: keepSites(link.uses, kept)},
+    ),
+  }),
+});
+
 const BOUNDED_LISTS: readonly BoundedList[] = [
   {
     cap: CALL_LIMIT,
@@ -721,19 +685,10 @@ const BOUNDED_LISTS: readonly BoundedList[] = [
     length: report => report.uses.sites.length,
     keep: (report, kept) => ({...report, uses: keepSites(report.uses, kept)}),
   },
-  {
-    cap: LINKED_LIMIT,
-    length: report => report.linked.callers.sites.length,
-    keep: (report, kept) => ({
-      ...report,
-      linked: {...report.linked, callers: keepSites(report.linked.callers, kept)},
-    }),
-  },
-  {
-    cap: LINKED_LIMIT,
-    length: report => report.linked.uses.sites.length,
-    keep: (report, kept) => ({...report, linked: {...report.linked, uses: keepSites(report.linked.uses, kept)}}),
-  },
+  ...EffectArray.flatMap(EffectArray.range(0, LINK_LIMIT - 1), index => [
+    linkedList(index, 'callers'),
+    linkedList(index, 'uses'),
+  ]),
   {
     cap: SYMBOL_LIMIT,
     length: report => report.symbols.entries.length,
@@ -854,87 +809,151 @@ const lastChangeTime = Effect.fn('contextPrefinish.lastChange')(function* (repoR
   return {latest, existing};
 });
 
-/**
- * The declarations to select from: the current ones of a file that the index does not describe, with the ids of their
- * indexed counterparts, else the indexed ones. `describedPaths` are the files whose spans match the current content.
- */
-function currentChangedDeclarations(
-  paths: readonly string[],
-  indexed: readonly (readonly CodeGraphQueryNode[])[],
-  currentFiles: ReadonlyMap<string, CurrentDeclarations>,
-  currentPaths: ReadonlySet<string>,
-) {
-  const describedPaths = new Set(currentPaths);
-  const removedIds = new Set<string>();
-  const declarations = EffectArray.map(paths, (path, index): readonly CodeGraphQueryNode[] => {
-    const known = indexed[index] ?? [];
-    const symbols = currentFiles.get(path)?.symbols;
-    if (symbols === undefined) return known;
-    describedPaths.add(path);
-    const matched = matchIndexedDeclarations(symbols, known);
-    for (const symbol of matched.removed) removedIds.add(symbol.id);
-    return [...EffectArray.map(matched.current, symbol => ({...symbol, score: 0})), ...matched.removed];
-  });
-  return {declarations, describedPaths, removedIds};
-}
+type GraphSymbolStore = Pick<CodeGraphStoreShape, 'findSymbolsByPathAndName' | 'searchSymbolsByPaths'>;
 
-const sharedLiteralLinks = Effect.fn('contextPrefinish.sharedLiterals')(function* (
-  files: readonly {readonly language: string; readonly path: string}[],
-  declarations: readonly (readonly CodeGraphQueryNode[])[],
-  paths: readonly string[],
-  changedSymbols: readonly CodeGraphQueryNode[],
-  currentFiles: ReadonlyMap<string, CurrentDeclarations>,
+/** The graph symbols of the changed files, only to find the ids of declarations that were read from Git. */
+const readGraphSymbols = Effect.fn('contextPrefinish.graphSymbols')(function* (
+  store: GraphSymbolStore,
+  databasePath: string,
+  snapshotId: string,
+  files: ReadonlyMap<string, ChangedFile>,
 ) {
-  const changedIds = new Set(EffectArray.map(changedSymbols, symbol => symbol.id));
+  const paths = EffectArray.filter(
+    [...files.keys()],
+    path => files.get(path)?.state === 'whole' || changedIn(files.get(path)).length > 0,
+  );
+  const found =
+    paths.length === 0
+      ? []
+      : yield* store.searchSymbolsByPaths(databasePath, snapshotId, paths, CHANGED_FILE_DECLARATION_LIMIT);
+  const byPath = new Map(EffectArray.map(paths, (path, index) => [path, found[index] ?? []] as const));
+  const ids = Effect.fnUntraced(function* (
+    path: string,
+    name: string,
+    qualifiedName: string,
+    kinds: readonly string[],
+  ) {
+    const known = byPath.get(path) ?? [];
+    const matching = (symbols: typeof known) =>
+      EffectArray.filter(
+        symbols,
+        symbol => symbol.path === path && symbol.qualifiedName === qualifiedName && kinds.includes(symbol.kind),
+      );
+    const matched = matching(known);
+    // Past the read limit the graph can still know the symbol.
+    const symbols =
+      matched.length > 0 || known.length < CHANGED_FILE_DECLARATION_LIMIT
+        ? matched
+        : matching(yield* store.findSymbolsByPathAndName(databasePath, snapshotId, path, name));
+    return EffectArray.map(symbols, symbol => symbol.id);
+  });
+  return {byPath, ids};
+});
+
+const changedIn = (file: ChangedFile | undefined) => (file?.state === 'compared' ? file.changed : []);
+
+/** The changed symbols in path and line order, with notes about files that could not be compared. */
+const readChangedSymbols = Effect.fn('contextPrefinish.changedSymbols')(function* (
+  files: ReadonlyMap<string, ChangedFile>,
+  graph: Effect.Success<ReturnType<typeof readGraphSymbols>>,
+) {
+  const symbols: ChangedSymbol[] = [];
+  const whole = new Map<string, number>();
+  let truncated = 0;
+  let unparsed = 0;
+  let known = 0;
+  let unknown = 0;
+  let unread = 0;
+  for (const [path, file] of files) {
+    if (file.state === 'whole') {
+      const indexed = contractDeclarations(graph.byPath.get(path) ?? []);
+      known += indexed.length;
+      if (indexed.length > 0) whole.set(file.reason, (whole.get(file.reason) ?? 0) + 1);
+      if ((graph.byPath.get(path) ?? []).length >= CHANGED_FILE_DECLARATION_LIMIT) truncated += 1;
+      for (const group of EffectRecord.values(EffectArray.groupBy(indexed, declarationKey))) {
+        const first = group[0];
+        symbols.push({
+          ids: EffectArray.map(group, symbol => symbol.id),
+          kind: first.kind,
+          line: Math.min(...EffectArray.map(group, symbol => symbol.span.line)),
+          path,
+          qualifiedName: first.qualifiedName,
+          removed: false,
+        });
+      }
+      continue;
+    }
+    if (file.truncated) truncated += 1;
+    if (!file.parses) unparsed += 1;
+    for (const {kinds, removed, symbol} of file.changed) {
+      // Only so many targets are read, so the ids of later symbols are not needed.
+      const ids =
+        known < CODE_GRAPH_CONTRACT_TARGET_LIMIT
+          ? yield* graph.ids(path, symbol.name, symbol.qualifiedName, kinds)
+          : undefined;
+      if (ids === undefined) unread += 1;
+      else if (ids.length === 0) unknown += 1;
+      known += ids?.length ?? 0;
+      symbols.push({
+        ids: ids ?? [],
+        kind: symbol.kind,
+        line: symbol.span.line,
+        path,
+        qualifiedName: symbol.qualifiedName,
+        removed,
+      });
+    }
+  }
+  return {
+    symbols: EffectArray.sort(
+      symbols,
+      Order.mapInput(
+        Order.Tuple([Order.String, Order.Number]),
+        (symbol: ChangedSymbol) => [symbol.path, symbol.line] as const,
+      ),
+    ),
+    warnings: [
+      ...EffectArray.map(
+        [...whole],
+        ([reason, count]) => `All indexed declarations of ${count} changed file(s) count as changed: ${reason}.`,
+      ),
+      ...(unparsed > 0
+        ? [`${unparsed} changed file(s) have syntax errors, so the list of their changed symbols can be incomplete.`]
+        : []),
+      ...(truncated > 0
+        ? [
+            `${truncated} changed file(s) have ${CHANGED_FILE_DECLARATION_LIMIT} or more declarations; only the first ${CHANGED_FILE_DECLARATION_LIMIT} of each were checked.`,
+          ]
+        : []),
+      ...(unread > 0 || known > CODE_GRAPH_CONTRACT_TARGET_LIMIT
+        ? [
+            `Call sites and tests cover only the first ${CODE_GRAPH_CONTRACT_TARGET_LIMIT} graph declarations of the changed symbols.`,
+          ]
+        : []),
+      ...(unknown > 0
+        ? [`${unknown} changed symbol(s) are not in the graph index, so their users and tests are not listed.`]
+        : []),
+    ],
+  };
+});
+
+const readLiteralLinks = Effect.fn('contextPrefinish.literalLinks')(function* (
+  files: ReadonlyMap<string, ChangedFile>,
+) {
   const links: SharedLiteralLink[] = [];
-  for (const file of files) {
-    const content = currentFiles.get(file.path)?.content;
-    if (content === undefined || links.length >= LINK_LIMIT || isTestSourcePath(file.path)) continue;
-    const known = declarations[paths.indexOf(file.path)] ?? [];
-    if (!EffectArray.some(known, symbol => changedIds.has(symbol.id))) continue;
+  for (const [path, file] of files) {
+    if (links.length >= LINK_LIMIT) break;
+    if (file.state !== 'compared' || file.current === undefined || isTestSourcePath(path)) continue;
     links.push(
       ...(yield* readSharedLiteralLinks({
-        changedIds,
-        content,
-        declarations: known,
-        language: file.language,
-        path: file.path,
+        ...file.current,
+        changed: EffectArray.flatMap(file.changed, entry => (entry.removed ? [] : [entry.symbol])),
+        path,
       })),
     );
   }
   return EffectArray.take(links, LINK_LIMIT);
 });
-
-const NO_LINKED_USERS: PrefinishLinkedUsers = {
-  links: [],
-  files: 0,
-  callers: {total: 0, omitted: 0, sites: []},
-  uses: {total: 0, omitted: 0, sites: []},
-};
-
-/** Links with a known user outside the changed files; a link without one gives nothing to check. */
-function linkedUsers(links: readonly SharedLiteralLink[], evidence: CodeGraphContractEvidence): PrefinishLinkedUsers {
-  const files = evidence.outside?.files ?? 0;
-  if (files === 0) return NO_LINKED_USERS;
-  const used = new Set([
-    ...EffectArray.map(evidence.uses.sites, use => use.name),
-    ...EffectArray.flatMap(evidence.callers.sites, site => (site.target === undefined ? [] : [site.target])),
-  ]);
-  const shownLinks =
-    links.length === 1 ? links : EffectArray.filter(links, link => used.has(link.linked.qualifiedName));
-  return {
-    links: EffectArray.map(shownLinks, ({changed, linked, literal}) => ({
-      literal,
-      changed: changed.qualifiedName,
-      path: linked.path,
-      line: linked.span.line,
-      qualifiedName: linked.qualifiedName,
-    })),
-    files,
-    callers: evidence.callers,
-    uses: evidence.uses,
-  };
-}
 
 export interface PrefinishInput {
   readonly cwd: string;
@@ -971,7 +990,7 @@ export const readPrefinishCheck = Effect.fn('contextPrefinish.read')(function* (
   const paths = selection.value.paths;
   const warnings = [...opened.notes];
   const {hunks, complete} = yield* readChangedHunks(identity.repoRoot, base.commit);
-  if (!complete) warnings.push('The diff could not be read in full; changed files count as changed as a whole.');
+  if (!complete) warnings.push('The diff could not be read in full.');
 
   const lastChange = yield* lastChangeTime(identity.repoRoot, paths);
   const graphPaths = EffectArray.take(paths, GRAPH_PATH_LIMIT);
@@ -979,68 +998,15 @@ export const readPrefinishCheck = Effect.fn('contextPrefinish.read')(function* (
     warnings.push(
       `Only the first ${GRAPH_PATH_LIMIT} of ${paths.length} changed files were checked against the graph.`,
     );
-  const observations =
-    graphPaths.length === 0
-      ? []
-      : yield* store.effectiveSnapshotFilesByPaths(layout.databasePath, snapshot.id, graphPaths);
-  const indexed = EffectArray.flatMap(observations, observation =>
-    observation.file === undefined ? [] : [observation.file],
-  );
-  const current = yield* readCodeGraphCitationSources({
-    allowCommitFallback: false,
-    objectFormat: identity.objectFormat,
-    repositoryRoot: identity.repoRoot,
-    sourceCommit: snapshot.commit,
-    sources: EffectArray.map(indexed, file => ({
-      expectedContentHash: file.contentHash,
-      repositoryPath: file.path,
-      requireBytes: false,
-    })),
-  }).pipe(Effect.option);
-  if (Option.isNone(current))
-    warnings.push(
-      'Current files could not be compared with the graph index; changed files count as changed as a whole.',
-    );
-  const currentPaths = new Set(
-    EffectArray.flatMap(indexed, file =>
-      Option.isSome(current) &&
-      current.value.has(codeGraphCitationSourceKey({expectedContentHash: file.contentHash, repositoryPath: file.path}))
-        ? [file.path]
-        : [],
-    ),
-  );
-  const currentFiles = yield* readCurrentDeclarations({
-    files: indexed,
+  const files = yield* readChangedDeclarations({
+    baseCommit: base.commit,
+    lines: hunks,
+    paths: graphPaths,
     repoRoot: identity.repoRoot,
-    unchangedSinceIndex: currentPaths,
   });
-  const indexedDeclarations =
-    graphPaths.length === 0
-      ? []
-      : yield* store.searchSymbolsByPaths(layout.databasePath, snapshot.id, graphPaths, FILE_DECLARATION_LIMIT);
-  const truncated = EffectArray.filter(
-    graphPaths,
-    (_, index) => (indexedDeclarations[index]?.length ?? 0) >= FILE_DECLARATION_LIMIT,
-  );
-  if (truncated.length > 0)
-    warnings.push(
-      `${truncated.length} changed file(s) have ${FILE_DECLARATION_LIMIT} or more declarations; only the first ${FILE_DECLARATION_LIMIT} of each were checked.`,
-    );
-  const {declarations, describedPaths, removedIds} = currentChangedDeclarations(
-    graphPaths,
-    indexedDeclarations,
-    currentFiles,
-    currentPaths,
-  );
-  const wholeFiles = EffectArray.filter(
-    indexed,
-    file => !describedPaths.has(file.path) && lastChange.existing.has(file.path),
-  ).length;
-  if (wholeFiles > 0 && Option.isSome(current))
-    warnings.push(
-      `${wholeFiles} changed file(s) differ from the graph index and could not be read again; all their declarations count as changed.`,
-    );
-  const changedSymbols = selectChangedSymbols(declarations, graphPaths, hunks, describedPaths, removedIds);
+  const graph = yield* readGraphSymbols(store, layout.databasePath, snapshot.id, files);
+  const {symbols: changedSymbols, warnings: changedWarnings} = yield* readChangedSymbols(files, graph);
+  warnings.push(...changedWarnings);
   const maximumTokens = Math.min(input.maximumTokens ?? PREFINISH_DEFAULT_TOKENS, CODE_GRAPH_CONTRACT_MAXIMUM_TOKENS);
   const changedPathSet = new Set(paths);
   const usersOf = (label: string, ids: readonly string[]) =>
@@ -1055,25 +1021,26 @@ export const readPrefinishCheck = Effect.fn('contextPrefinish.read')(function* (
       maximumTokens,
       output: input.output ?? 'text',
     });
-  const evidence = yield* usersOf(
-    'changed symbols',
-    EffectArray.map(EffectArray.take(changedSymbols, CODE_GRAPH_CONTRACT_TARGET_LIMIT), symbol => symbol.id),
-  );
-  const links = yield* sharedLiteralLinks(indexed, declarations, graphPaths, changedSymbols, currentFiles);
-  const linked =
-    links.length === 0
-      ? NO_LINKED_USERS
-      : linkedUsers(
-          links,
-          yield* usersOf(
-            'linked symbols',
-            EffectArray.map(links, link => link.linked.id),
-          ),
-        );
-  if (changedSymbols.length > CODE_GRAPH_CONTRACT_TARGET_LIMIT)
-    warnings.push(
-      `Call sites and tests cover the first ${CODE_GRAPH_CONTRACT_TARGET_LIMIT} of ${changedSymbols.length} changed symbols.`,
-    );
+  const changedIds = EffectArray.flatMap(changedSymbols, symbol => symbol.ids);
+  const evidence = yield* usersOf('changed symbols', EffectArray.take(changedIds, CODE_GRAPH_CONTRACT_TARGET_LIMIT));
+  const linked: PrefinishLink[] = [];
+  for (const {changed, linked: target, literal} of yield* readLiteralLinks(files)) {
+    const ids = yield* graph.ids(target.path, target.name, target.qualifiedName, [target.kind]);
+    if (ids.length === 0) continue;
+    const users = yield* usersOf(target.qualifiedName, ids);
+    // A link without a user in an unchanged file gives nothing to check.
+    if (users.outsideFiles === undefined || users.outsideFiles === 0) continue;
+    linked.push({
+      literal,
+      changed: changed.qualifiedName,
+      path: target.path,
+      line: target.span.line,
+      qualifiedName: target.qualifiedName,
+      files: users.outsideFiles,
+      callers: users.callers,
+      uses: users.uses,
+    });
+  }
   warnings.push(...evidence.warnings);
 
   const worktreeRoot = yield* resolveWorktreeRoot(identity.repoRoot);
@@ -1111,6 +1078,7 @@ export const readPrefinishCheck = Effect.fn('contextPrefinish.read')(function* (
     evidence.tests.total > 0 || changedSymbols.length === 0
       ? undefined
       : yield* readNearestImportingTests({
+          changedPaths: changedPathSet,
           databasePath: layout.databasePath,
           paths: EffectArray.filter(
             [...new Set(EffectArray.map(changedSymbols, symbol => symbol.path))],
@@ -1119,7 +1087,11 @@ export const readPrefinishCheck = Effect.fn('contextPrefinish.read')(function* (
           preferred: [
             ...new Set(
               EffectArray.map(
-                [...linked.uses.sites, ...linked.callers.sites, ...evidence.callers.sites, ...evidence.uses.sites],
+                [
+                  ...EffectArray.flatMap(linked, link => [...link.uses.sites, ...link.callers.sites]),
+                  ...evidence.callers.sites,
+                  ...evidence.uses.sites,
+                ],
                 site => site.path,
               ),
             ),
@@ -1154,14 +1126,15 @@ export const readPrefinishCheck = Effect.fn('contextPrefinish.read')(function* (
       omitted: 0,
       entries: EffectArray.map(changedSymbols, symbol => ({
         path: symbol.path,
-        line: symbol.span.line,
+        line: symbol.line,
         kind: symbol.kind,
         qualifiedName: symbol.qualifiedName,
+        ...(symbol.removed ? {removed: true as const} : {}),
       })),
     },
     callers: evidence.callers,
     uses: evidence.uses,
-    outside: evidence.outside ?? {files: 0, callsInChangedFiles: 0},
+    outsideFiles: evidence.outsideFiles ?? 0,
     linked,
     tests,
     ...(indirectTests === undefined ? {} : {indirectTests}),

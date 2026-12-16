@@ -60,15 +60,18 @@ failure: the read exits 0 and returns a warning.
 
 - At most 12 call sites, 8 value uses, 3 importers and 8 test sites, within the token cap for text and structured output together. A call shows
   at most 6 lines; longer text ends with `…[truncated]`.
-- A value use counts only in a file that declares the target or has a resolved relationship to it, so a file whose
-  import the graph did not resolve is missing. This includes a Go name used through its package, such as `pkg.Name`.
-  Only top-level targets are listed; a use of a class member is not. Type positions, closing JSX tags and names that a
-  parameter or an inner variable shadows are left out. A TypeScript import alias counts as its target; a Python or
-  Rust alias does not.
+- A value use counts only where the name means the target: in the declaring file, in another file of the same Go
+  package, and in a file with a resolved import of the target, under the local name of that import. A file whose import
+  the graph did not resolve is missing. This includes a name used through its module or package, such as `lib.name` or
+  `pkg.Name`, and an import through a re-export.
+- Only top-level targets are listed; a use of a class member is not. Type positions, `implements`, closing JSX tags,
+  struct field names and names that a parameter, a pattern or an inner declaration shadows are left out. The class in
+  `class A extends B` is a value use.
 - The unresolved-call check has no row bound. An index on the simple callee name of unresolved edges serves it for the
   snapshot and its base, so a miss means that no unresolved call in the graph names a target.
 - The value-use scan reads at most 32 files. A warning gives the count when it reads fewer. In a Go, Python or Rust
-  file the scan checks at most 256 spellings of a target name; a file with more is counted as not scanned.
+  file the scan checks at most 256 spellings of a target name; a file with more is counted as not scanned. A TypeScript or
+  JavaScript file with more than 1,000 uses or shadowing names is counted in the same way and gives no value uses.
 - Callers through a workspace package subpath import can be missing in two cases. The `exports` map of the package does
   not give one target for that subpath, for example a `null` target or different targets for different conditions. Or the
   target is not an indexed file, for example build output such as `./dist/sub.js`.

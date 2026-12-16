@@ -33,13 +33,15 @@ import {
   TREE_SITTER_CALL_TYPES,
   treeSitterValueUses,
   typeScriptValueUseCollector,
-  valueUseRange,
+  type CodeValueNames,
   type CodeValueUse,
 } from './value_uses.js';
 
 const SITE_LIMIT = 12;
 const USE_LIMIT = 8;
 const IMPORTER_LIMIT = 3;
+/** A use shows its call from the start when that is at most this many lines. */
+const USE_LINE_LIMIT = 3;
 const TEST_LIMIT = 8;
 export const CODE_GRAPH_CONTRACT_MAXIMUM_TOKENS = 1_500;
 const SITE_LINE_LIMIT = 6;
@@ -91,7 +93,7 @@ interface CodeGraphContractSite {
   readonly endLine: number;
   /** Qualified name of the declaration that makes the call. */
   readonly caller?: string;
-  /** Qualified name of the called target. */
+  /** Qualified name of the called target, when the selector can have more than one. */
   readonly target?: string;
   /** Exact source text of the whole call expression, at most the line limit; absent when stale. */
   readonly text?: string;
@@ -153,11 +155,8 @@ export interface CodeGraphContractEvidence {
   };
   /** Files that import a target, when neither a call nor a value use was found. */
   readonly importers: {readonly total: number; readonly paths: readonly string[]};
-  /**
-   * Only for a selector with changed paths: the files outside them that call or use a target, and the calls inside
-   * them. The callers and the uses above leave out the changed paths.
-   */
-  readonly outside?: {readonly files: number; readonly callsInChangedFiles: number};
+  /** Only for a selector with changed paths: the number of other files that call or use a target. */
+  readonly outsideFiles?: number;
   readonly tests: {
     readonly total: number;
     readonly omitted: number;
@@ -185,8 +184,8 @@ export type CodeGraphContractSelector =
       readonly kind: 'ids';
       readonly value: string;
       readonly ids: readonly string[];
-      /** Sites in these paths are only counted, and the shown sites cover as many other files as possible. */
-      readonly changedPaths?: ReadonlySet<string>;
+      /** Calls and uses in these paths are left out, and the shown ones cover as many other files as possible. */
+      readonly changedPaths: ReadonlySet<string>;
     }
   | {readonly kind: 'symbol'; readonly value: string}
   | {readonly kind: 'query'; readonly value: string};
@@ -236,7 +235,7 @@ const parseTreeSitterSource = Effect.fn('codeGraph.contract.parseTreeSitter')(fu
   content: string,
   index: SourceLineIndex,
   spans: readonly CodeGraphSpan[],
-  valueNames: ReadonlySet<string>,
+  values: CodeValueNames | undefined,
 ) {
   const runtime = yield* TreeSitterRuntime;
   return yield* runtime.withParsedSource(TREE_SITTER_ASSETS[language], content, ({root}): ParsedSourceFacts => {
@@ -248,8 +247,13 @@ const parseTreeSitterSource = Effect.fn('codeGraph.contract.parseTreeSitter')(fu
         node = node.parent;
       if (node !== null) calls.set(spanKey(span), {start: node.startIndex, end: node.endIndex});
     }
-    const {complete, uses} = treeSitterValueUses(language, root, content, valueNames);
-    return {calls, testTitles: new Map(), valueUses: uses, valueScanComplete: complete};
+    const scan = values === undefined ? undefined : treeSitterValueUses(language, root, content, values);
+    return {
+      calls,
+      testTitles: new Map(),
+      valueUses: scan?.uses ?? [],
+      valueScanComplete: scan?.complete ?? true,
+    };
   });
 });
 
@@ -275,14 +279,14 @@ function parseTypeScriptSource(
   spans: readonly CodeGraphSpan[],
   testSpans: readonly CodeGraphSpan[],
   names: ReadonlySet<string>,
-  scanValues: boolean,
+  values: CodeValueNames | undefined,
 ): ParsedSourceFacts {
   const {file, ast} = readBundledTypeScriptSource(path, content);
   const ranges = EffectArray.map(spans, span => ({key: spanKey(span), ...spanOffsets(index, span)}));
   const testRanges = EffectArray.map(testSpans, span => ({key: spanKey(span), ...spanOffsets(index, span)}));
   const calls = new Map<string, {readonly start: number; readonly end: number}>();
   const testTitles = new Map<string, string>();
-  const collector = scanValues ? typeScriptValueUseCollector(ast, file, names) : undefined;
+  const collector = values === undefined ? undefined : typeScriptValueUseCollector(ast, file, values);
   const visit = (node: ts.Node): void => {
     const start = node.getStart(file, false);
     const end = node.end;
@@ -313,7 +317,8 @@ function parseTypeScriptSource(
     const title = located === undefined ? undefined : typeScriptTestTitle(ast, file, located);
     if (title !== undefined) testTitles.set(range.key, title);
   }
-  return {calls, testTitles, valueUses: collector?.result() ?? [], valueScanComplete: true};
+  const scan = collector?.result();
+  return {calls, testTitles, valueUses: scan?.uses ?? [], valueScanComplete: scan?.complete ?? true};
 }
 
 const parseSource = (
@@ -324,11 +329,11 @@ const parseSource = (
   spans: readonly CodeGraphSpan[],
   testSpans: readonly CodeGraphSpan[],
   names: ReadonlySet<string>,
-  scanValues: boolean,
+  values: CodeValueNames | undefined,
 ): Effect.Effect<ParsedSourceFacts, unknown, TreeSitterRuntime> =>
   language === 'typescript' || language === 'javascript'
-    ? Effect.try(() => parseTypeScriptSource(path, content, index, spans, testSpans, names, scanValues))
-    : parseTreeSitterSource(language, content, index, spans, scanValues ? names : new Set());
+    ? Effect.try(() => parseTypeScriptSource(path, content, index, spans, testSpans, names, values))
+    : parseTreeSitterSource(language, content, index, spans, values);
 
 const capLine = (line: string) =>
   line.length > LINE_CHARACTER_LIMIT
@@ -344,10 +349,6 @@ function boundedSiteText(text: string): {readonly text: string; readonly truncat
     text: EffectArray.join(lines.length > SITE_LINE_LIMIT ? [...shown, TRUNCATION_MARKER] : shown, '\n'),
     truncated,
   };
-}
-
-function lineText(content: string, index: SourceLineIndex, line: number): string {
-  return linesText(content, index, line, line);
 }
 
 function linesText(content: string, index: SourceLineIndex, first: number, last: number): string {
@@ -616,11 +617,13 @@ export const readCodeGraphContractEvidence = Effect.fn('codeGraph.contract.read'
   const changedPaths = input.selector.kind === 'ids' ? input.selector.changedPaths : undefined;
   const isChanged = (path: string) => changedPaths?.has(path) === true;
   const sourceCalls = dedupe(
-    EffectArray.filter(authoritative, edge => isCall(edge) && !isTestSourcePath(edge.evidencePath)),
+    EffectArray.filter(
+      authoritative,
+      edge => isCall(edge) && !isTestSourcePath(edge.evidencePath) && !isChanged(edge.evidencePath),
+    ),
   );
-  const outsideCalls = EffectArray.filter(sourceCalls, edge => !isChanged(edge.evidencePath));
   const callerEdges =
-    changedPaths === undefined ? outsideCalls : spreadOverFiles(outsideCalls, edge => edge.evidencePath);
+    changedPaths === undefined ? sourceCalls : spreadOverFiles(sourceCalls, edge => edge.evidencePath);
   const testEdges = dedupe(EffectArray.filter(authoritative, edge => isTestSourcePath(edge.evidencePath)));
   const shownCallers = callerEdges.slice(0, SITE_LIMIT);
   const shownTests = testEdges.slice(0, TEST_LIMIT);
@@ -643,22 +646,31 @@ export const readCodeGraphContractEvidence = Effect.fn('codeGraph.contract.read'
     ],
     Order.String,
   );
-  // A name is a use of the target only in a file that declares the target or is linked to it by a resolved edge.
-  const linkedNames = new Map<string, Set<string>>();
-  const link = (path: string, name: string) => {
-    const known = linkedNames.get(path);
-    if (known === undefined) linkedNames.set(path, new Set([name]));
-    else known.add(name);
-  };
   // Nested declarations and members are never spelled as a bare name outside their owner.
   const spelledTargets = new Map(
-    EffectArray.flatMap(targets, target => (isTopLevelDeclaration(target) ? [[target.id, target.name] as const] : [])),
+    EffectArray.flatMap(targets, target => (isTopLevelDeclaration(target) ? [[target.id, target] as const] : [])),
   );
-  for (const target of targets) if (spelledTargets.has(target.id)) link(target.path, target.name);
-  for (const edge of incoming) {
-    const name = edge.targetId === undefined ? undefined : spelledTargets.get(edge.targetId);
-    if (name !== undefined && AUTHORITATIVE_PROVENANCES.has(edge.provenance)) link(edge.evidencePath, name);
-  }
+  const directoryOf = (path: string) => EffectString.replace(/[^/]*$/u, '')(path);
+  const importEdges = EffectArray.groupBy(
+    EffectArray.filter(incoming, edge => edge.relation === 'imports' && AUTHORITATIVE_PROVENANCES.has(edge.provenance)),
+    edge => edge.evidencePath,
+  );
+  // A name is a use of the target only where a declaration or a resolved import binds it.
+  const valueNames = (path: string, index: SourceLineIndex, language: string): CodeValueNames => ({
+    spelled: names,
+    declared: new Set(
+      EffectArray.flatMap([...spelledTargets.values()], target =>
+        target.path === path ||
+        (language === 'go' && target.language === 'go' && directoryOf(target.path) === directoryOf(path))
+          ? [target.name]
+          : [],
+      ),
+    ),
+    imports: EffectArray.flatMap(importEdges[path] ?? [], edge => {
+      const target = edge.targetId === undefined ? undefined : spelledTargets.get(edge.targetId);
+      return target === undefined ? [] : [{...spanOffsets(index, edge.evidenceSpan), name: target.name}];
+    }),
+  });
   const scanPaths = new Set(EffectArray.take(scanCandidates, VALUE_SCAN_FILE_LIMIT));
   const shownPaths = EffectArray.map([...shownCallers, ...shownTests], edge => edge.evidencePath);
   const paths = [...new Set([...shownPaths, ...scanPaths])];
@@ -713,10 +725,16 @@ export const readCodeGraphContractEvidence = Effect.fn('codeGraph.contract.read'
     }
     const facts = !parseable
       ? undefined
-      : yield* parseSource(language, path, content, index, spans, testSpans, names, scanValues).pipe(
-          Effect.option,
-          Effect.map(Option.getOrUndefined),
-        );
+      : yield* parseSource(
+          language,
+          path,
+          content,
+          index,
+          spans,
+          testSpans,
+          names,
+          scanValues ? valueNames(path, index, language) : undefined,
+        ).pipe(Effect.option, Effect.map(Option.getOrUndefined));
     if (scanPaths.has(path) && (!scanValues || facts?.valueScanComplete === true)) scanned += 1;
     if (facts !== undefined && facts.valueUses.length > 0) unresolvedReasons.add('value-reference');
     parsed.set(path, {content, index, ...(facts === undefined ? {} : {facts})});
@@ -726,9 +744,11 @@ export const readCodeGraphContractEvidence = Effect.fn('codeGraph.contract.read'
     const seen = new Set<string>();
     const found: CodeGraphContractUse[] = [];
     for (const use of facts?.valueUses ?? []) {
-      const {firstLine, line} = valueUseRange(use, offset => sourcePositionAt(index, offset).line);
+      const line = sourcePositionAt(index, use.start).line;
+      const callLine = use.callStart === undefined ? line : sourcePositionAt(index, use.callStart).line;
+      const firstLine = line - callLine < USE_LINE_LIMIT ? callLine : line;
       const key = `${use.name}:${line}`;
-      if (linkedNames.get(path)?.has(use.name) !== true || seen.has(key)) continue;
+      if (!use.bound || seen.has(key)) continue;
       seen.add(key);
       found.push({path, line, name: use.name, text: linesText(content, index, firstLine, line)});
     }
@@ -742,14 +762,14 @@ export const readCodeGraphContractEvidence = Effect.fn('codeGraph.contract.read'
     ),
   );
   const uses = changedPaths === undefined ? outsideFirst : spreadOverFiles(outsideFirst, use => use.path);
-  const importEdges = EffectArray.filter(
+  const importers = EffectArray.filter(
     incoming,
     edge => (edge.relation === 'imports' || edge.relation === 'reexports') && !isChanged(edge.evidencePath),
   );
   const importerPaths =
     callerEdges.length > 0 || uses.length > 0
       ? []
-      : [...new Set(EffectArray.map(EffectArray.sort(importEdges, edgeOrder), edge => edge.evidencePath))];
+      : [...new Set(EffectArray.map(EffectArray.sort(importers, edgeOrder), edge => edge.evidencePath))];
   if (scanned < scanCandidates.length)
     warnings.push(
       `Value-use scan covered ${scanned} of ${scanCandidates.length} caller, importer, and declaring files; other files may call the target dynamically.`,
@@ -780,8 +800,9 @@ export const readCodeGraphContractEvidence = Effect.fn('codeGraph.contract.read'
     const base = {
       path: edge.evidencePath,
       ...(caller === undefined ? {} : {caller}),
-      // One selected symbol is the target of every site, so only a wider selection names it.
-      ...(targets.length < 2 || Option.isNone(target) ? {} : {target: capLine(target.value.qualifiedName)}),
+      ...(Option.isNone(target) || (selector.kind !== 'ids' && targets.length < 2)
+        ? {}
+        : {target: capLine(target.value.qualifiedName)}),
     };
     if (source === undefined)
       return {
@@ -807,7 +828,7 @@ export const readCodeGraphContractEvidence = Effect.fn('codeGraph.contract.read'
     };
     return source === undefined
       ? {...base, ...missing(edge.evidencePath)}
-      : {...base, text: lineText(source.content, source.index, edge.evidenceSpan.line)};
+      : {...base, text: linesText(source.content, source.index, edge.evidenceSpan.line, edge.evidenceSpan.line)};
   });
   const unqualified = [
     ...new Set(
@@ -840,13 +861,10 @@ export const readCodeGraphContractEvidence = Effect.fn('codeGraph.contract.read'
     ...(changedPaths === undefined
       ? {}
       : {
-          outside: {
-            files: new Set([
-              ...EffectArray.map(callerEdges, edge => edge.evidencePath),
-              ...EffectArray.map(uses, use => use.path),
-            ]).size,
-            callsInChangedFiles: sourceCalls.length - outsideCalls.length,
-          },
+          outsideFiles: new Set([
+            ...EffectArray.map(callerEdges, edge => edge.evidencePath),
+            ...EffectArray.map(uses, use => use.path),
+          ]).size,
         }),
     tests: {total: testEdges.length, omitted: testEdges.length - tests.length, label: 'structural', entries: tests},
     mayHaveUnresolvedCalls: unresolvedReasons.size > 0,

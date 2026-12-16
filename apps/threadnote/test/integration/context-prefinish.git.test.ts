@@ -207,6 +207,8 @@ describe('context prefinish over a real Git worktree and graph', () => {
     'names unchanged users of the changed symbols and of a declaration that shares a literal, with an older index',
     () =>
       Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
         const indexer = yield* CodeGraphIndexer;
         const {commit, config, home, repo, write} = yield* fixtureRepository;
         const asset = (formatted: string) =>
@@ -252,29 +254,152 @@ describe('context prefinish over a real Git worktree and graph', () => {
           {path: 'src/asset.ts', line: 7, kind: 'function', qualifiedName: 'formatAsset'},
         ]);
         expect(changed.callers.sites).toMatchObject([{path: 'src/page.ts'}]);
-        expect(changed.outside.files).toBe(1);
-        expect(changed.linked.links).toEqual([
+        expect(changed.outsideFiles).toBe(1);
+        expect(changed.linked).toMatchObject([
           {
             literal: '__APP_ASSET__',
             changed: 'formatAsset',
             path: 'src/asset.ts',
             line: 2,
             qualifiedName: 'assetMarkerRE',
+            files: 1,
+            uses: {sites: [{path: 'src/css.ts', line: 2, name: 'assetMarkerRE'}]},
           },
         ]);
-        expect(changed.linked.uses.sites).toMatchObject([{path: 'src/css.ts', line: 2, name: 'assetMarkerRE'}]);
         expect(changed.tests.total).toBe(0);
         expect(changed.indirectTests?.files).toEqual([{path: 'src/__tests__/css.spec.ts', via: 'src/css.ts'}]);
 
         // Ordinary words in two literals are no link.
         yield* write('src/asset.ts', asset("'default asset ' + id"));
-        expect((yield* check).linked.links).toEqual([]);
+        expect((yield* check).linked).toEqual([]);
 
-        // A removed declaration is selected from the index and still has its users.
-        yield* write('src/asset.ts', EffectString.replace(/export function neighbour[^}]*\}\n/u, '')(asset('id')));
-        const removed = yield* check;
-        expect(EffectArray.map(removed.symbols.entries, symbol => symbol.qualifiedName)).toContain('neighbour');
-        expect(EffectArray.map(removed.symbols.entries, symbol => symbol.qualifiedName)).not.toContain('describeAsset');
+        // A test that the diff changes or deletes is not offered as an indirect test.
+        yield* write('src/asset.ts', asset("'default asset __APP_ASSET__' + id + '__'"));
+        yield* fs.remove(path.join(repo, 'src/__tests__/css.spec.ts'));
+        expect((yield* check).indirectTests).toBeUndefined();
+      }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
+    120_000,
+  );
+
+  it.effect(
+    'compares declarations with the base commit, whatever the index describes, and shows each literal link on its own',
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const indexer = yield* CodeGraphIndexer;
+        const {commit, config, home, repo, write} = yield* fixtureRepository;
+        const index = indexer.index({cwd: repo, threadnoteHome: home, sourceOnly: true, vectorPolicy: 'off'});
+        const check = Effect.map(readPrefinishCheck(config, {cwd: repo}), report);
+        const lines = (...text: readonly string[]) => `${EffectArray.join(text, '\n')}\n`;
+        const fn = (name: string, body = 'return 1;') => lines(`export function ${name}() {`, `  ${body}`, '}');
+        const many = (first: string) =>
+          lines(
+            ...EffectArray.map(
+              EffectArray.range(0, 600),
+              item => `export const item${item} = ${item === 0 ? first : item};`,
+            ),
+          );
+        const overloads = (body: string) =>
+          lines(
+            'export function over(a: string): string;',
+            'export function over(a: number): number;',
+            'export function over(a: string | number) {',
+            `  ${body}`,
+            '}',
+          );
+        const links = (first: string, second: string) =>
+          lines(
+            'export const firstMarkRE = /__FIRST_MARK__/g;',
+            'export const secondMarkRE = /__SECOND_MARK__/g;',
+            'export function writeMarks() {',
+            `  return '${first}__FIRST_MARK__' + '${second}__SECOND_MARK__';`,
+            '}',
+          );
+        const importing = (from: string, name: string, use = `use(${name})`) =>
+          `import {${name}} from '${from}';\nexport const value = () => ${use};\n`;
+
+        yield* write('package.json', '{"name": "app", "type": "module"}\n');
+        yield* write('src/over.ts', overloads('return a;'));
+        yield* write('src/use_over.ts', importing('./over', 'over', "over('a')"));
+        yield* write('src/order.ts', `${fn('alpha')}\n${fn('beta')}\n${fn('gamma')}`);
+        yield* write('src/use_order.ts', importing('./order', 'beta', 'beta()'));
+        yield* write('src/gone.ts', fn('gone'));
+        yield* write('src/use_gone.ts', importing('./gone', 'gone', 'gone()'));
+        yield* write('src/tag.ts', `${fn('early')}${fn('tag')}`);
+        yield* write('src/broken.ts', `${fn('one')}\n${fn('two')}\n${fn('three')}`);
+        yield* write('src/many.ts', many('0'));
+        yield* write('src/marks.ts', links('', ''));
+        for (const item of EffectArray.range(1, 5))
+          yield* write(`src/first${item}.ts`, importing('./marks', 'firstMarkRE', "'x'.replace(firstMarkRE, '')"));
+        yield* write('src/second.ts', importing('./marks', 'secondMarkRE', "'x'.replace(secondMarkRE, '')"));
+        // `../src/css` names the file `css.ts`, not the directory, and never the Python file.
+        yield* write('src/css.ts', fn('cssFile'));
+        yield* write('src/css/index.ts', fn('cssIndex'));
+        yield* write('src/css.py', 'def css_module():\n    return 1\n');
+        yield* write('test/package.json', '{"name": "app-tests", "type": "module"}\n');
+        yield* write('test/css.spec.ts', "import {cssFile} from '../src/css';\ncssFile();\n");
+        yield* commit('base');
+        yield* index;
+
+        const symbolsOf = (read: PrefinishReport) =>
+          EffectArray.map(
+            read.symbols.entries,
+            symbol =>
+              `${EffectString.replace('src/', '')(symbol.path)} ${symbol.qualifiedName}:${symbol.line}${symbol.removed === true ? ' removed' : ''}`,
+          );
+
+        yield* write('src/over.ts', overloads('return a ?? 0;'));
+        yield* write('src/order.ts', `${fn('alpha')}\n${fn('gamma')}`);
+        yield* fs.remove(path.join(repo, 'src/gone.ts'));
+        yield* write('src/tag.ts', fn('tag'));
+        yield* write('src/broken.ts', `${fn('one')}\nexport function two() {\n  return {;\n\n${fn('three')}`);
+        const expected = [
+          'broken.ts two:5',
+          'gone.ts gone:1 removed',
+          'order.ts beta:5 removed',
+          'over.ts over:3',
+          'tag.ts early:1 removed',
+        ];
+        const older = yield* check;
+        expect(symbolsOf(older)).toEqual(expected);
+        expect(EffectArray.map(older.callers.sites, site => site.path)).toEqual([
+          'src/use_gone.ts',
+          'src/use_order.ts',
+          'src/use_over.ts',
+        ]);
+        expect(older.warnings).toContainEqual(expect.stringContaining('have syntax errors'));
+
+        // The index describes an edit that was discarded later, and no longer the removed declarations.
+        yield* write('src/order.ts', `${fn('alpha')}\n${fn('gamma')}${fn('discarded')}`);
+        yield* index;
+        yield* write('src/order.ts', `${fn('alpha')}\n${fn('gamma')}`);
+        const newer = yield* check;
+        expect(symbolsOf(newer)).toEqual(expected);
+        expect(EffectArray.map(newer.callers.sites, site => site.path)).toContain('src/use_over.ts');
+        expect(newer.warnings).toContainEqual(expect.stringContaining('are not in the graph index'));
+
+        // Two links keep their own counts, and a file over the declaration limit gives the warning.
+        yield* write('src/marks.ts', links('a ', 'b '));
+        yield* write('src/many.ts', many('-1'));
+        const linked = yield* check;
+        expect(EffectArray.map(linked.linked, link => [link.qualifiedName, link.files, link.uses.total])).toEqual([
+          ['firstMarkRE', 5, 5],
+          ['secondMarkRE', 1, 1],
+        ]);
+        expect(linked.linked[1]?.uses.sites).toMatchObject([{path: 'src/second.ts', name: 'secondMarkRE'}]);
+        expect(linked.warnings).toContainEqual(expect.stringContaining('have 500 or more declarations'));
+
+        // The specifier of the test names another file than the changed ones.
+        for (const file of ['over', 'order', 'gone', 'tag', 'broken', 'many', 'marks'])
+          yield* runCommandEffect('git', ['-C', repo, 'checkout', '--', `src/${file}.ts`]);
+        yield* write('src/css/index.ts', fn('cssIndex', 'return 2;'));
+        yield* write('src/css.py', 'def css_module():\n    return 2\n');
+        const css = yield* check;
+        expect(symbolsOf(css)).toEqual(['css.py css_module:1', 'css/index.ts cssIndex:1']);
+        expect(css.indirectTests).toBeUndefined();
+        yield* write('src/css.ts', fn('cssFile', 'return 2;'));
+        expect((yield* check).indirectTests?.files).toEqual([{path: 'test/css.spec.ts', via: 'src/css.ts'}]);
       }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
     120_000,
   );

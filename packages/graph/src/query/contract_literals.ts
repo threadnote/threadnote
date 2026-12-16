@@ -1,29 +1,19 @@
 import {Array as EffectArray, Effect, Option} from 'effect';
 import * as EffectString from 'effect/String';
 import type * as ts from 'typescript/ast';
-import type {Node as TreeSitterNode} from 'web-tree-sitter';
-import {GO_GRAMMAR, PYTHON_GRAMMAR, RUST_GRAMMAR} from '../languages/tree_sitter_assets.js';
 import {createSourceLineIndex, sourcePositionAt} from '../languages/source_line_index.js';
-import {TreeSitterRuntime} from '../tree_sitter/runtime.js';
 import {isTypeScriptSource, readBundledTypeScriptSource} from '../typescript_runtime.js';
 import type {CodeGraphSymbol} from '../types.js';
+import {declarationKey} from './changed_declarations.js';
 import {isTopLevelDeclaration} from './value_uses.js';
 
 /** A distinctive literal in more top-level declarations than this is a convention of the file, not one contract. */
 const DECLARATION_LIMIT = 3;
-const LINK_LIMIT = 3;
+/** Distinctive tokens read from one file; later ones give no link. */
+const TOKEN_LIMIT = 5_000;
 const TOKEN = /[\p{L}\p{N}_-]{6,}/gu;
 /** A marker such as `__VITE_ASSET__`, `x-request-id` or `fileUrl`; an ordinary word has no separator or inner capital. */
 const DISTINCTIVE = /[\p{L}\p{N}][_-]+[\p{L}\p{N}]|\p{Ll}\p{Lu}/u;
-
-const TREE_SITTER_STRINGS = {
-  go: {asset: GO_GRAMMAR, types: ['interpreted_string_literal', 'raw_string_literal']},
-  python: {asset: PYTHON_GRAMMAR, types: ['string_content']},
-  rust: {asset: RUST_GRAMMAR, types: ['raw_string_literal', 'string_literal']},
-} as const;
-
-/** Calls that read their string argument as a pattern: `re.compile`, `regexp.MustCompile`, `Regex::new`. */
-const TREE_SITTER_PATTERN_CALL = /^(?:re\.\w+|regexp\.\w+|(?:\w+::)*Regex(?:Builder|Set)?::new)$/u;
 
 interface Literal {
   readonly start: number;
@@ -89,70 +79,41 @@ function typeScriptLiterals(path: string, content: string): readonly Literal[] {
   return literals;
 }
 
-function inPatternCall(node: TreeSitterNode): boolean {
-  for (let current = node.parent; current !== null; current = current.parent) {
-    if (current.type !== 'call' && current.type !== 'call_expression') continue;
-    return TREE_SITTER_PATTERN_CALL.test(current.childForFieldName('function')?.text ?? '');
+function literalTokens(path: string, content: string): readonly LiteralToken[] {
+  const index = createSourceLineIndex(content);
+  const tokens: LiteralToken[] = [];
+  for (const {start, end, pattern} of typeScriptLiterals(path, content)) {
+    for (const text of distinctiveTokens(EffectString.slice(start, end)(content), pattern)) {
+      if (tokens.length >= TOKEN_LIMIT) return tokens;
+      tokens.push({pattern, line: sourcePositionAt(index, start).line, text});
+    }
   }
-  return false;
+  return tokens;
 }
 
-const literalTokens = Effect.fn('codeGraph.contractLiterals.tokens')(function* (
-  path: string,
-  language: string,
-  content: string,
-) {
-  const tokens = (literals: readonly Literal[]): readonly LiteralToken[] => {
-    const index = createSourceLineIndex(content);
-    return EffectArray.flatMap(literals, ({start, end, pattern}) =>
-      EffectArray.map(distinctiveTokens(EffectString.slice(start, end)(content), pattern), text => ({
-        pattern,
-        line: sourcePositionAt(index, start).line,
-        text,
-      })),
-    );
-  };
-  if (isTypeScriptSource(path)) return yield* Effect.try(() => tokens(typeScriptLiterals(path, content)));
-  if (language !== 'go' && language !== 'python' && language !== 'rust') return [];
-  const {asset, types} = TREE_SITTER_STRINGS[language];
-  const runtime = yield* TreeSitterRuntime;
-  return yield* runtime.withParsedSource(asset, content, ({root}) =>
-    tokens(
-      EffectArray.flatMap(root.descendantsOfType([...types]), node =>
-        // A docstring is prose.
-        node === null || (node.type === 'string_content' && node.parent?.parent?.type === 'expression_statement')
-          ? []
-          : [{start: node.startIndex, end: node.endIndex, pattern: inPatternCall(node)}],
-      ),
-    ),
-  );
-});
-
 /**
- * Unchanged exported declarations that share a distinctive literal with a changed declaration of the same file, for
- * example a pattern that matches the text a changed function writes. One side must be a regular expression and the other
- * a string: two equal strings are most often a shared tag or error code. The equal literal is the whole evidence: it
- * does not prove that one declaration reads what the other writes.
+ * Unchanged exported declarations that share a distinctive literal with a changed declaration of the same TypeScript or
+ * JavaScript file, for example a pattern that matches the text a changed function writes. One side must be a regular
+ * expression and the other a string: two equal strings are most often a shared tag or error code. The equal literal is
+ * the whole evidence: it does not prove that one declaration reads what the other writes.
  */
 export const readSharedLiteralLinks = Effect.fn('codeGraph.contractLiterals.links')(function* (input: {
-  readonly changedIds: ReadonlySet<string>;
+  readonly changed: readonly CodeGraphSymbol[];
+  /** Current content of the file and its declarations. */
   readonly content: string;
   readonly declarations: readonly CodeGraphSymbol[];
-  readonly language: string;
   readonly path: string;
 }) {
-  const declarations = EffectArray.filter(
-    input.declarations,
-    symbol => isTopLevelDeclaration(symbol) && !['module', 'rationale'].includes(symbol.kind),
-  );
-  const spans = (symbol: CodeGraphSymbol, line: number) => symbol.span.line <= line && symbol.span.endLine >= line;
-  const changedLines = EffectArray.filter(input.declarations, symbol => input.changedIds.has(symbol.id));
-  const isChanged = (symbol: CodeGraphSymbol) =>
-    input.changedIds.has(symbol.id) || EffectArray.some(changedLines, changed => spans(symbol, changed.span.line));
+  if (!isTypeScriptSource(input.path)) return [];
+  const changedKeys = new Set(EffectArray.map(input.changed, declarationKey));
+  const isChanged = (symbol: CodeGraphSymbol) => changedKeys.has(declarationKey(symbol));
+  const declarations = EffectArray.filter(input.declarations, isTopLevelDeclaration);
   const changed = EffectArray.filter(declarations, isChanged);
   const unchanged = EffectArray.filter(declarations, symbol => symbol.exported && !isChanged(symbol));
   if (changed.length === 0 || unchanged.length === 0) return [];
-  const tokens = yield* literalTokens(input.path, input.language, input.content).pipe(
+  // The scan is synchronous; yielding before each file lets the request deadline interrupt it.
+  yield* Effect.yieldNow;
+  const tokens = yield* Effect.try(() => literalTokens(input.path, input.content)).pipe(
     Effect.option,
     Effect.map(Option.getOrElse((): readonly LiteralToken[] => [])),
   );
@@ -160,21 +121,24 @@ export const readSharedLiteralLinks = Effect.fn('codeGraph.contractLiterals.link
   const holders = new Map<string, Map<CodeGraphSymbol, Set<boolean>>>();
   for (const {line, pattern, text} of tokens)
     for (const symbol of declarations)
-      if (spans(symbol, line)) {
+      if (symbol.span.line <= line && symbol.span.endLine >= line) {
         const known = holders.get(text) ?? new Map<CodeGraphSymbol, Set<boolean>>();
         holders.set(text, known.set(symbol, (known.get(symbol) ?? new Set()).add(pattern)));
       }
   const links: SharedLiteralLink[] = [];
+  const linkedSymbols = new Set<CodeGraphSymbol>();
   for (const [literal, held] of holders) {
     if (held.size < 2 || held.size > DECLARATION_LIMIT) continue;
-    for (const linked of unchanged) {
-      const linkedForms = held.get(linked);
-      if (linkedForms === undefined || EffectArray.some(links, link => link.linked === linked)) continue;
-      const source = EffectArray.findFirst(changed, symbol =>
-        EffectArray.some([...(held.get(symbol) ?? [])], pattern => linkedForms.has(!pattern)),
+    for (const [linked, linkedForms] of held) {
+      if (!linked.exported || isChanged(linked) || linkedSymbols.has(linked)) continue;
+      const source = EffectArray.findFirst(
+        [...held],
+        ([symbol, forms]) => isChanged(symbol) && EffectArray.some([...forms], pattern => linkedForms.has(!pattern)),
       );
-      if (Option.isSome(source)) links.push({changed: source.value, linked, literal});
+      if (Option.isNone(source)) continue;
+      linkedSymbols.add(linked);
+      links.push({changed: source.value[0], linked, literal});
     }
   }
-  return EffectArray.take(links, LINK_LIMIT);
+  return links;
 });
