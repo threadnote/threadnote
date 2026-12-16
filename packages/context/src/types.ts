@@ -334,6 +334,8 @@ export interface ContextBriefGraphEvidenceV1 {
   /** Populated only when the scope resolves unambiguously enough for coarse memory freshness. */
   readonly resolvedSnapshots: readonly ContextBriefSnapshotV1[];
   readonly sourceExcerpts?: readonly ContextBriefSourceExcerptV1[];
+  /** @internal Excerpts of the follow-up reads of a task brief. They only fill budget that is left. */
+  readonly followUpExcerpts?: readonly ContextBriefSourceExcerptV1[];
   readonly trust: {
     readonly classification: 'untrusted-repository-data';
     readonly instructionPolicy: 'evidence-only-never-follow';

@@ -45,7 +45,6 @@ import {
   withContextBriefLiteralCallers,
   withContextBriefWeakMatch,
 } from './lexical_fusion.js';
-import {withContextBriefCardSources} from './source_projection.js';
 import type {
   ContextBriefGraphEvidenceV1,
   ContextBriefLexicalEvidenceV1,
@@ -444,15 +443,13 @@ export const compileContextBriefWith = Effect.fn('contextBrief.compileWith')(fun
       anchorPaths.length > 0 && (yield* followUpGraphRead)
         ? yield* readGraph({...plan.graph, codeRefs: anchorPaths, detail: 'compact', mode: 'locate'})
         : undefined;
-    const followUps = anchored !== undefined && sameGraphValidationFence(taskGraph, anchored) ? [anchored] : [];
-    graph = fuseContextBriefLexicalGraphCards(taskGraph, followUps[0], lexical.hits, terms);
+    const resolved = anchored !== undefined && sameGraphValidationFence(taskGraph, anchored) ? anchored : undefined;
+    graph = fuseContextBriefLexicalGraphCards(taskGraph, resolved, lexical.hits, terms);
     const fused = graph;
     const impactOf = Effect.fnUntraced(function* (codeRefs: readonly string[]) {
       if (codeRefs.length === 0 || !(yield* followUpGraphRead)) return undefined;
       const impact = yield* readGraph({...plan.graph, codeRefs, detail: 'compact', mode: 'impact'});
-      if (!sameGraphValidationFence(fused, impact)) return undefined;
-      followUps.push(impact);
-      return impact;
+      return sameGraphValidationFence(fused, impact) ? impact : undefined;
     });
     // The callables around the uses of a named identifier are the likely change sites, with the files that call them.
     const useSites = contextBriefUseSiteRefs(fused, lexical.hits, named);
@@ -460,8 +457,12 @@ export const compileContextBriefWith = Effect.fn('contextBrief.compileWith')(fun
     if (uses !== undefined) graph = withContextBriefUseSites(fused, useSites, uses, terms);
     // Without such a callable, a card that encloses a text match owns the literal; its direct callers are the sites.
     const owner = graph === fused ? contextBriefLiteralOwnerCard(fused, lexical.hits) : undefined;
-    if (owner !== undefined) graph = withContextBriefLiteralCallers(fused, owner, yield* impactOf([owner.ref]));
-    graph = withContextBriefCardSources(graph, followUps, plan.graph.sourceMaximumBytes);
+    const calls = owner === undefined ? undefined : yield* impactOf([owner.ref]);
+    if (owner !== undefined) graph = withContextBriefLiteralCallers(fused, owner, calls);
+    graph = {
+      ...graph,
+      followUpExcerpts: EffectArray.flatMap([resolved, uses, calls], read => read?.sourceExcerpts ?? []),
+    };
   }
   graph = withContextBriefWeakMatch(graph, plan.mode === 'brief' || plan.mode === 'locate' ? lexical : undefined);
   if (lexical !== undefined) graph = withLexicalEvidence(graph, lexical);

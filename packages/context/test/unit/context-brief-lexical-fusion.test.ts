@@ -12,7 +12,6 @@ import {
   withContextBriefUseSites,
   withContextBriefWeakMatch,
 } from '../../src/lexical_fusion.js';
-import {withContextBriefCardSources} from '../../src/source_projection.js';
 import type {
   ContextBriefGraphCardV1,
   ContextBriefGraphEvidenceV1,
@@ -302,94 +301,111 @@ describe('Context Brief lexical fusion', () => {
     }),
   );
 
-  const excerpt = (of: ContextBriefGraphCardV1, content: string): ContextBriefSourceExcerptV1 => ({
-    content,
+  const excerpt = (of: ContextBriefGraphCardV1, lines: number, truncated = false): ContextBriefSourceExcerptV1 => ({
+    content: EffectArray.join(
+      EffectArray.makeBy(lines, index => `  const value${index} = compute(input, ${index});`),
+      '\n',
+    ),
     coveredGraphRefs: [of.ref],
-    endLine: EffectString.split('\n')(content).length,
+    endLine: lines,
     evidenceKind: 'graph-snapshot',
     freshness: 'fresh',
-    id: `cbsx_${of.id}`,
+    id: `cbsx_${of.id}_${lines}`,
     path: of.symbol.path,
     repositoryKey: 'owner/repo',
     snapshotIdentity: 'current-clean',
     startLine: 1,
-    truncated: false,
+    truncated,
   });
 
-  it.effect('shows the source that a follow-up read found for the leading cards first', () =>
+  const demo = card('de', 'playground/config.ts');
+  const owner = card('aa', 'src/build.ts', 'function');
+  const caller = card('bb', 'src/caller.ts');
+  const others = EffectArray.map(['c', 'd', 'e'], id => card(id, `src/${id}.ts`));
+  /** The task read finds `own`; the read of the callers of `owner` finds `followUp`. */
+  const briefWithSources = (
+    own: readonly ContextBriefSourceExcerptV1[],
+    followUp: readonly ContextBriefSourceExcerptV1[],
+    budgetTokens = 1_250,
+    responseFormat: 'agent' | 'dual' = 'agent',
+    memories = 0,
+  ) =>
+    compileContextBriefWith(
+      {
+        graphEvidence: plan =>
+          Effect.succeed(
+            plan.mode === 'impact'
+              ? {...evidence([owner, caller]), contracts: [call('1', caller, owner)], sourceExcerpts: followUp}
+              : {...evidence([demo, owner, ...others]), sourceExcerpts: own},
+          ),
+        lexicalEvidence: () => Effect.succeed({gaps: [], hits: [hit('src/build.ts', 0)]}),
+        memoryEvidence: () =>
+          noMemory().pipe(
+            Effect.map(memory => ({
+              ...memory,
+              candidates: EffectArray.makeBy(memories, rank => ({
+                authority: 'user_approved' as const,
+                citationErrorCount: 0,
+                codeCitations: [],
+                excerpt: 'Decision about the editor group limit and how it is applied to all of the parts.',
+                kind: 'durable' as const,
+                rank,
+                trust: 'approved' as const,
+                uri: `threadnote://memories/durable/projects/threadnote/decision-${rank}.md`,
+              })),
+            })),
+          ),
+      },
+      {
+        budgetTokens,
+        mode: 'brief',
+        responseFormat,
+        scope: {callerCwd: '/workspace/repository', kind: 'repository'},
+        task: 'Limit the editor groups',
+      },
+    );
+  const spans = (brief: {readonly graph: {readonly sources?: readonly ContextBriefSourceExcerptV1[]}}) =>
+    EffectArray.map(
+      brief.graph.sources ?? [],
+      source => `${source.path}:${source.endLine}${source.truncated ? '+' : ''}`,
+    );
+
+  it.effect('shows the source that a follow-up read found, the complete excerpt of a card first', () =>
     Effect.gen(function* () {
-      const demo = card('de', 'playground/config.ts');
-      const owner = card('aa', 'src/build.ts', 'function');
-      const caller = card('bb', 'src/caller.ts');
-      const result = yield* compileContextBriefWith(
-        {
-          graphEvidence: plan =>
-            Effect.succeed(
-              plan.mode === 'impact'
-                ? {
-                    ...evidence([owner, caller]),
-                    contracts: [call('1', caller, owner)],
-                    sourceExcerpts: [excerpt(caller, 'build();'), excerpt(owner, 'function build() {}')],
-                  }
-                : {...evidence([demo, owner]), sourceExcerpts: [excerpt(demo, 'build();')]},
-            ),
-          lexicalEvidence: () => Effect.succeed({gaps: [], hits: [hit('src/build.ts', 0)]}),
-          memoryEvidence: noMemory,
-        },
-        {
-          budgetTokens: 1_250,
-          mode: 'brief',
-          responseFormat: 'agent',
-          scope: {callerCwd: '/workspace/repository', kind: 'repository'},
-          task: 'Limit the editor groups',
-        },
+      const result = yield* briefWithSources(
+        [excerpt(demo, 1), excerpt(owner, 3, true)],
+        [excerpt(caller, 2), excerpt(owner, 8)],
       );
-      const {graph} = result.structuredContent;
-      expect(EffectArray.map(graph.cards, value => value.symbol.path)).toEqual([
-        'src/build.ts',
-        'src/caller.ts',
-        'playground/config.ts',
-      ]);
-      expect(EffectArray.map(graph.sources ?? [], source => source.path)).toEqual([
-        'src/build.ts',
-        'src/caller.ts',
-        'playground/config.ts',
-      ]);
-      expect(result.text).toContain('Source of these locations is included in full.');
+      expect(spans(result.structuredContent)).toEqual(['playground/config.ts:1', 'src/build.ts:8', 'src/caller.ts:2']);
+      expect(result.text).toContain('Source of each location is included in full.');
+      expect(result.structuredContent.coverage.omissions.sourceExcerpts).toBeUndefined();
     }),
   );
 
-  it('cuts the first excerpt only to keep the second one, inside the allowance of one read', () => {
-    const [first, second, last] = [card('aa', 'src/a.ts'), card('bb', 'src/b.ts'), card('cc', 'src/c.ts', 'module')];
-    const lines = (count: number) =>
-      EffectArray.join(
-        EffectArray.makeBy(count, () => 'xxxxxxxxx'),
-        '\n',
-      );
-    const graph = {...evidence([first, second, last]), sourceExcerpts: [excerpt(first, lines(10))]};
-    const read = evidence([second, last]);
-    const shown = (secondLines: number) =>
-      EffectArray.map(
-        withContextBriefCardSources(
-          graph,
-          [{...read, sourceExcerpts: [excerpt(second, lines(secondLines)), excerpt(last, lines(1))]}],
-          100,
-        ).sourceExcerpts ?? [],
-        source => [source.path, source.endLine, source.truncated],
-      );
-    // The head of a module is never added from a follow-up read.
-    expect(shown(2)).toEqual([
-      ['src/a.ts', 8, true],
-      ['src/b.ts', 2, false],
-    ]);
-    expect(shown(10)).toEqual([
-      ['src/a.ts', 5, true],
-      ['src/b.ts', 5, true],
-    ]);
-    // Without source for a card that the answer names, the excerpts of the task read stay as they are.
-    const weak = {...evidence([second, last, first]), sourceExcerpts: [excerpt(first, lines(1))]};
-    expect(withContextBriefCardSources(weak, [], 100)).toBe(weak);
-  });
+  it.effect('never drops other evidence for the source of a follow-up read', () =>
+    Effect.gen(function* () {
+      for (const budget of [800, 1_250])
+        for (const format of ['agent', 'dual'] as const)
+          for (const memories of [0, 3]) {
+            const read = [excerpt(owner, 24), excerpt(caller, 24)];
+            const without = yield* briefWithSources([excerpt(demo, 3)], [], budget, format, memories);
+            const result = yield* briefWithSources([excerpt(demo, 3)], read, budget, format, memories);
+            const kept = ({structuredContent: brief}: typeof result) => ({
+              ...brief,
+              coverage: {...brief.coverage, omissions: {...brief.coverage.omissions, sourceExcerpts: 0}},
+              graph: {...brief.graph, sources: undefined},
+              output: undefined,
+            });
+            expect(kept(result)).toEqual(kept(without));
+            expect(spans(result.structuredContent)).toEqual(expect.arrayContaining(spans(without.structuredContent)));
+            expect(result.measurement.totalBytes).toBeLessThanOrEqual(result.maximumBytes);
+          }
+      // With room for a part only, the excerpt is cut.
+      expect(
+        spans((yield* briefWithSources([], [excerpt(owner, 24), excerpt(caller, 24)], 900)).structuredContent),
+      ).toEqual(['src/build.ts:24', expect.stringMatching(/^src\/caller\.ts:\d+\+$/u)]);
+    }),
+  );
 
   it('takes use sites only from product source that holds a named identifier', () => {
     // The card shares the matched word `filename` with the file, but it is not the named symbol.
@@ -401,6 +417,10 @@ describe('Context Brief lexical fusion', () => {
       {...anchoredHit('src/build.ts', 3), terms: ['filename', 'filenameInclude'], useLines: [1, 8]},
     ];
     expect(contextBriefUseSiteRefs(graph, hits, ['renderbuilturl'])).toEqual(['src/build.ts#L1,8']);
+    // The file of the best card comes before an earlier match, so its callable is read first.
+    expect(
+      contextBriefUseSiteRefs(graph, [{...anchoredHit('src/a.ts', 0), useLines: [3]}, ...hits], ['renderbuilturl']),
+    ).toEqual(['src/build.ts#L1,8', 'src/a.ts#L3']);
     // A file whose card is the named symbol itself already leads to it.
     expect(
       contextBriefUseSiteRefs(evidence([card('renderBuiltUrl', 'src/build.ts')]), hits, ['renderbuilturl']),

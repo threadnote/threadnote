@@ -1,9 +1,16 @@
-import {Array as EffectArray} from 'effect';
+import {Array as EffectArray, Option as EffectOption} from 'effect';
 import {Effect} from 'effect';
 import {codeGraphCitationSourceKey, readCodeGraphCitationSources} from '@threadnote/graph/citation/source';
 import type {CodeGraphQueryResult, CodeGraphStatus, RepositoryIdentity} from '@threadnote/graph/types';
 import {sha256HexSync} from '@threadnote/platform/sha256';
-import {CONTEXT_BRIEF_SOURCE_MAXIMUM_COVERED_REFS, type ContextBriefSourceExcerptV1} from '../types.js';
+import {parseCodeGraphSeedPath} from '@threadnote/graph/query/selector';
+import {codeGraphSymbolPathClass, codeGraphSymbolPathScoreMultiplier} from '@threadnote/graph/store/query/core';
+import {contextBriefLexicalTaskWords} from '../lexical_evidence.js';
+import {
+  CONTEXT_BRIEF_SOURCE_MAXIMUM_COVERED_REFS,
+  type ContextBriefPlanV1,
+  type ContextBriefSourceExcerptV1,
+} from '../types.js';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
 
@@ -26,8 +33,14 @@ export interface ContextBriefSelectedSourceRangeV1 extends ContextBriefSourceRan
   readonly truncated: boolean;
 }
 
+/**
+ * Declarations and relationship lines of a graph result, best first. With the plan of a brief, the callable around the
+ * lines of a `path#L…` ref comes before every other range, and an example file that the task does not ask for comes
+ * after product files.
+ */
 export function contextBriefSourceRangeCandidates(
   result: CodeGraphQueryResult,
+  plan?: Pick<ContextBriefPlanV1['graph'], 'codeRefs' | 'query'>,
 ): readonly ContextBriefSourceRangeCandidateV1[] {
   const nodeRank = new Map(EffectArray.map(result.nodes, (node, rank) => [node.id, rank] as const));
   const byPath = new Map<string, (typeof result.nodes)[number]>();
@@ -61,7 +74,30 @@ export function contextBriefSourceRangeCandidates(
     rank: relationshipFirst ? rank * 2 + 1 : rank * 2,
     startLine: node.span.line,
   }));
-  return [...relationships, ...declarations];
+  const candidates = [...relationships, ...declarations];
+  if (plan === undefined) return candidates;
+  const sites = EffectArray.map(plan.codeRefs, parseCodeGraphSeedPath);
+  const located = new Map(
+    EffectArray.flatMap(result.nodes, ({id, path, span}) =>
+      EffectArray.findFirstIndex(
+        sites,
+        site => site.path === path && EffectArray.some(site.lines, line => span.line <= line && line <= span.endLine),
+      ).pipe(
+        EffectOption.match({onNone: () => [], onSome: site => [[id, site] as const]}),
+      ),
+    ),
+  );
+  const {terms} = contextBriefLexicalTaskWords(plan.query);
+  const examplesAfter = 2 * candidates.length;
+  return EffectArray.map(candidates, candidate => {
+    const site = candidate.coveredGraphRefs.length === 1 ? located.get(candidate.coveredGraphRefs[0]) : undefined;
+    if (site !== undefined) return {...candidate, rank: site};
+    const example =
+      plan.codeRefs.length === 0 &&
+      codeGraphSymbolPathClass(candidate.path) === 'example' &&
+      codeGraphSymbolPathScoreMultiplier(candidate.path, terms) < 1;
+    return {...candidate, rank: candidate.rank + sites.length + (example ? examplesAfter : 0)};
+  });
 }
 
 export function selectContextBriefSourceRanges(
@@ -127,6 +163,8 @@ export interface ContextBriefSourceEvidenceRequest {
   readonly maximumContentBytes: number;
   /** The status used to admit this graph result, when the graph reader invoked the source reader. */
   readonly observedStatus?: CodeGraphStatus;
+  /** The refs and the task of a brief order the ranges; other readers keep the order of the graph result. */
+  readonly plan?: Pick<ContextBriefPlanV1['graph'], 'codeRefs' | 'query'>;
   readonly repositoryKey: string;
   readonly result: CodeGraphQueryResult;
 }
@@ -140,7 +178,7 @@ export const retrieveContextBriefSourceEvidence = Effect.fn('contextBrief.retrie
   input: ContextBriefSourceEvidenceRequest,
 ) {
   const ranges = selectContextBriefSourceRanges([
-    ...EffectArray.map(contextBriefSourceRangeCandidates(input.result), candidate =>
+    ...EffectArray.map(contextBriefSourceRangeCandidates(input.result, input.plan), candidate =>
       input.additionalRanges?.length ? {...candidate, rank: candidate.rank + 1} : candidate,
     ),
     ...(input.additionalRanges ?? []),

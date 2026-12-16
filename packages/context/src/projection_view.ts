@@ -21,7 +21,7 @@ import {
   CONTEXT_BRIEF_TOPIC_AGENT_VIEW_VERSION,
   CONTEXT_BRIEF_TOPIC_VERSION,
 } from './types.js';
-import {contextBriefAnswerWithSourceReadSignal} from './source_projection.js';
+import {contextBriefAnswerWithSourceReadSignal, contextBriefLocationList} from './source_projection.js';
 import {codeGraphProjectWidenHint} from '@threadnote/graph/query/scope';
 import {isContextBriefExactCurrentContinuation} from './memory_projection.js';
 import {CONTEXT_BRIEF_PATH_BYTES, jsonStringPrefix, utf8Prefix} from './projection_text.js';
@@ -425,10 +425,7 @@ function projectAgentAnswer(
   }
   if (brief.coverage.gaps.includes(CONTEXT_BRIEF_GRAPH_WEAK_MATCH_GAP)) {
     const leadCards = cards.slice(0, 2);
-    const leads = EffectArray.join(
-      EffectArray.map(leadCards, card => `${card.path}:${card.line}`),
-      '; ',
-    );
+    const leads = contextBriefLocationList(leadCards);
     if (scope !== undefined)
       return contextBriefAnswerWithSourceReadSignal(
         brief,
@@ -446,8 +443,9 @@ function projectAgentAnswer(
   }
   if (cards.length > 0) {
     // Paths stay whole: a cut path cannot be opened. A second location is added only while the line stays short.
-    const [first = '', second] = EffectArray.map(cards.slice(0, 2), card => `${card.path}:${card.line}`);
-    const both = second !== undefined && Buffer.byteLength(`${first}; ${second}`, 'utf8') <= ANSWER_LOCATIONS_BYTES;
+    const two = cards.slice(0, 2);
+    const named =
+      Buffer.byteLength(contextBriefLocationList(two), 'utf8') <= ANSWER_LOCATIONS_BYTES ? two : cards.slice(0, 1);
     const label =
       brief.scope.freshness === 'fresh'
         ? brief.mode === 'locate'
@@ -456,11 +454,7 @@ function projectAgentAnswer(
         : brief.mode === 'locate'
           ? `Candidate locations (${brief.scope.freshness} graph)`
           : `Candidate source evidence (${brief.scope.freshness} graph)`;
-    return contextBriefAnswerWithSourceReadSignal(
-      brief,
-      `${label}: ${both ? `${first}; ${second}` : first}.`,
-      cards.slice(0, both ? 2 : 1),
-    );
+    return contextBriefAnswerWithSourceReadSignal(brief, `${label}: ${contextBriefLocationList(named)}.`, named);
   }
   return projectMissingAgentAnswer(
     brief,
