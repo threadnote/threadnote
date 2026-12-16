@@ -4,7 +4,11 @@ import {sha256HexSync} from '@threadnote/platform/sha256';
 import {runCommandEffect} from '@threadnote/platform/command';
 import {SystemInfo} from '@threadnote/platform/system';
 import {readOptionalText} from './contained_file.js';
-import {readThreadnoteIgnoreSources} from '../threadnote_ignore.js';
+import {
+  readThreadnoteIgnoreSources,
+  THREADNOTE_IGNORE_FILE,
+  THREADNOTE_IGNORE_LOCAL_FILE,
+} from '../threadnote_ignore.js';
 import {CodeGraphInventoryError} from './error.js';
 import {CODE_GRAPH_INVENTORY_ADMISSION_POLICY_VERSION, CODE_GRAPH_INVENTORY_EXCLUSION_REASONS} from './policy.js';
 import type {CodeGraphLanguagePackRegistryShape} from '../languages/registry.js';
@@ -132,6 +136,12 @@ export const readCodeGraphInventoryReuseEnvironment = Effect.fn('codeGraph.readI
         '\n',
       ),
     ),
+    files: [
+      path.join(identity.repoRoot, THREADNOTE_IGNORE_FILE),
+      path.join(identity.repoRoot, THREADNOTE_IGNORE_LOCAL_FILE),
+      gitInfoExcludePath,
+      ...(globalExcludePath.length === 0 ? [] : [path.resolve(identity.repoRoot, globalExcludePath)]),
+    ],
     threadnoteIgnore,
     threadnoteIgnoreLocal,
   } as const;

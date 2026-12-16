@@ -72,18 +72,29 @@ export function codeGraphScopeAdmissionEvidence(
   };
 }
 
-export function codeGraphScopeAdmitsPath(
-  scope: Pick<ResolvedCodeGraphIndexScope, 'admittedPrefixes' | 'controlPaths'> | undefined,
-  path: string,
-): boolean {
-  return (
-    scope === undefined ||
-    scope.controlPaths.includes(path) ||
-    EffectArray.some(
-      scope.admittedPrefixes,
-      prefix => prefix === '' || path === prefix || Effect2.pipe(path, EffectString.startsWith(`${prefix}/`)),
-    )
-  );
+type CodeGraphScopeAdmission = Pick<ResolvedCodeGraphIndexScope, 'admittedPrefixes' | 'controlPaths'>;
+
+/** Callers check every path of a repository against one immutable scope, so its lookup sets are built once. */
+const scopeAdmissionSets = new WeakMap<
+  CodeGraphScopeAdmission,
+  {readonly controlPaths: ReadonlySet<string>; readonly prefixes: ReadonlySet<string>}
+>();
+
+export function codeGraphScopeAdmitsPath(scope: CodeGraphScopeAdmission | undefined, path: string): boolean {
+  if (scope === undefined) return true;
+  let sets = scopeAdmissionSets.get(scope);
+  if (sets === undefined) {
+    sets = {controlPaths: new Set(scope.controlPaths), prefixes: new Set(scope.admittedPrefixes)};
+    scopeAdmissionSets.set(scope, sets);
+  }
+  if (sets.prefixes.has('') || sets.controlPaths.has(path)) return true;
+  // A prefix admits itself and the paths below it, so it is an admitted path or one of its parent directories.
+  let parent: string | undefined;
+  for (const segment of Effect2.pipe(path, EffectString.split('/'))) {
+    parent = parent === undefined ? segment : `${parent}/${segment}`;
+    if (sets.prefixes.has(parent)) return true;
+  }
+  return false;
 }
 
 /** Content identity binds the immutable base to the exact definition and closure. */

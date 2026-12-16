@@ -501,7 +501,8 @@ const ensureFsmonitorDaemon = Effect.fn('codeGraph.ensureFsmonitorDaemon')(funct
   }
 });
 
-function ensurePrivateCacheDirectory(
+/** Create a directory below the home, and refuse a symbolic link in any part of the path. */
+export function ensurePrivateCacheDirectory(
   fs: FileSystem.FileSystem,
   path: Path.Path,
   privateHome: string,
