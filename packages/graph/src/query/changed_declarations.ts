@@ -202,15 +202,15 @@ function fileDeclarations({symbols, text}: FileSide) {
   };
 }
 
+const longest = (...sides: readonly (readonly CodeGraphSymbol[])[]) =>
+  Math.max(0, ...EffectArray.map(EffectArray.flatten(sides), ({span}) => span.endLine - span.line + 1));
+
 /**
  * The declarations whose source lines differ between the two sides, and those that only one side has. A declaration
  * that only moved is the same. `current` is undefined for a deleted file. When the current content does not parse, its
  * declarations prove nothing: a base declaration is then changed when its lines are nowhere in the current text, and
  * none is called removed. When a side is incomplete, a declaration that it misses must also have no equal lines there.
  */
-const longest = (...sides: readonly (readonly CodeGraphSymbol[])[]) =>
-  Math.max(0, ...EffectArray.map(EffectArray.flatten(sides), ({span}) => span.endLine - span.line + 1));
-
 function selectChangedDeclarations(base: FileSide, current: FileSide | undefined, parses: boolean) {
   const before = fileDeclarations(base);
   const after = fileDeclarations(current ?? NO_FILE);

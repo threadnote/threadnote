@@ -88,7 +88,7 @@ it('speaks once about an unchanged user of a shared literal, with the Claude pay
     expect(await stop('session-a', true)).toEqual(silent);
     expect(await stop('session-without-baseline')).toEqual(silent);
     expect(await stopWith('{"hook_event_name":"Stop"')).toEqual(silent);
-    expect(await sessionFiles('spoken')).toEqual([]);
+    expect(await sessionFiles('silent')).toEqual([]);
 
     const spoken = await stop('session-a');
     expect(spoken).toMatchObject({code: 0, stderr: ''});

@@ -279,8 +279,8 @@ The record lives under `~/.threadnote/test-runs/<worktree>/<session>/`. Both par
 the canonical Git worktree root and the host session id, keyed by a random secret in `~/.threadnote/test-runs/salt`. The
 salt is created `0600` on first use and replaced atomically when invalid. Directories are `0700` and files `0600`. The
 store refuses a symbolic link at the store directory, the salt, and each worktree or session partition, and then stores
-no record. A read treats a linked partition as empty. Every write and read removes records and session markers older
-than seven days. It also removes leftover temporary files in partitions whose modification time is older than seven
+no record. A read treats a linked partition as empty. Every write and read of a record, and each session start, removes
+records and session markers older than seven days. It also removes leftover temporary files in partitions whose modification time is older than seven
 days. It then removes empty partitions with a non-recursive rmdir, which keeps any directory in use.
 
 `test-run-hook` runs after every shell call, so it writes no production log entry and no anonymous telemetry.

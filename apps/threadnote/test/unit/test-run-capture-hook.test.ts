@@ -357,16 +357,20 @@ effectIt.layer(layer)(it => {
       const open = openTestRunSessionFiles(home, repo, 'session-1', 'read');
       yield* markTestRunSessionBoundary(home, {cwd: repo, sessionId: 'session-1'});
       yield* (yield* open).write('baseline', {version: 1});
-      yield* (yield* open).writeOnce('spoken', {version: 1});
-      expect(yield* (yield* open).writeOnce('spoken', {version: 1}).pipe(Effect.isFailure)).toBe(true);
+      yield* (yield* open).writeOnce('silent', {});
+      expect(yield* (yield* open).writeOnce('silent', {}).pipe(Effect.isFailure)).toBe(true);
 
       // The tests of this layer share one clock.
       const tomorrow = (yield* Clock.currentTimeMillis) / 1_000 + 24 * 60 * 60;
       for (const file of yield* listFiles(store))
         if (EffectString.includes('/prefinish-')(file)) yield* fs.utimes(file, tomorrow, tomorrow);
       yield* TestClock.adjust(TEST_RUN_RETENTION_MILLISECONDS + 1);
+      yield* listTestRuns(home, repo);
       expect(yield* (yield* open).read('baseline')).toEqual({version: 1});
       yield* TestClock.adjust('1 day');
+      // Only a read of the runs, a write or a session start removes expired files.
+      expect(yield* (yield* open).read('baseline')).toEqual({version: 1});
+      yield* listTestRuns(home, repo);
       expect(yield* open.pipe(Effect.isFailure)).toBe(true);
     }),
   );

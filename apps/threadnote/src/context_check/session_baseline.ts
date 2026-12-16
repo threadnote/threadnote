@@ -12,7 +12,7 @@ import {resolveBaseCommit} from './prefinish.js';
  * path that was already dirty or untracked. The stop check compares against it, so it does not call older work a change
  * of the session. The file lives in the session partition of the test-run store and expires with it.
  */
-interface SessionBaseline {
+export interface SessionBaseline {
   readonly head: string;
   readonly startedAt: number;
   readonly dirty: ReadonlySet<string>;
@@ -23,36 +23,46 @@ const BASELINE_TIMEOUT = '3 seconds';
 const DIRTY_PATH_LIMIT = 2_000;
 const GIT_OUTPUT_BYTES = 1_048_576;
 const GIT_TIMEOUT_MILLISECONDS = 2_000;
+const SAFE_CONFIGURATION = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null'];
 /** Paths of one text search, so that the argument list stays short on every system. */
 const GREP_PATHS = 200;
+/** Prints `path\0name` for each match, whatever the configuration asks for, also in a tracked file that is ignored. */
+const GREP = [
+  ...['grep', '--untracked', '--no-exclude-standard', '--no-recurse-submodules', '--no-textconv'],
+  ...['--no-line-number', '--no-column', '--no-color', '-I', '-z', '-o', '-w', '-F'],
+];
 const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u;
 const DIGEST = /^[0-9a-f]{32}$/u;
 
+/** Records a timeout in the session files, or does nothing at the session start. */
+type TimeoutMark = ReturnType<TestRunSessionFiles['write']> | Effect.Effect<void>;
+
 /**
- * Git for a hook, which runs without a user request and beside the agent: no index lock, no file system monitor
- * command, no fetch of a missing object, and a short limit. At the limit it marks the session as too slow and ends the
- * whole hook with a defect, so that no caller takes the missing answer for an empty one.
+ * Git for a hook, which runs without a user request and beside the agent: no file system monitor command, no Git hook of
+ * the repository, no fetch of a missing object, and a short limit. A diff still refreshes the index, because without it
+ * each file of a copied checkout counts as changed. At the limit the whole hook ends with a defect, so that no caller
+ * takes the missing answer for an empty one.
  */
-export const makeHookGit = (root: string, files: TestRunSessionFiles) =>
+export const makeHookGit = (root: string, onTimeout: TimeoutMark) =>
   Effect.fn('sessionBaseline.git')(function* (args: readonly string[]) {
     const command = yield* CommandExecutor;
     const system = yield* SystemInfo;
     const result = yield* command
-      .execute('git', ['--no-optional-locks', '-c', 'core.fsmonitor=false', ...args], {
+      .execute('git', ['--no-optional-locks', ...SAFE_CONFIGURATION, ...args], {
         cwd: root,
-        env: {...system.environment(), GIT_LITERAL_PATHSPECS: '1', GIT_NO_LAZY_FETCH: '1'},
+        // An older Git ignores GIT_NO_LAZY_FETCH. Without an allowed protocol its fetch fails.
+        env: {...system.environment(), GIT_ALLOW_PROTOCOL: '', GIT_LITERAL_PATHSPECS: '1', GIT_NO_LAZY_FETCH: '1'},
         maxOutputBytes: GIT_OUTPUT_BYTES,
         timeoutMs: GIT_TIMEOUT_MILLISECONDS,
       })
-      .pipe(Effect.catchTag('CommandTimedOut', () => stopSession(files)));
+      .pipe(Effect.catchTag('CommandTimedOut', () => endHook(onTimeout)));
     return result.stdout;
   });
 
 export type HookGit = ReturnType<typeof makeHookGit>;
 
-/** Later stop checks of the session are silent at once. */
-export const stopSession = (files: TestRunSessionFiles) =>
-  files.write('slow', {}).pipe(Effect.ignore, Effect.andThen(Effect.die('session-too-slow')));
+export const endHook = (onTimeout: TimeoutMark) =>
+  Effect.andThen(Effect.ignore(onTimeout), Effect.die('hook-too-slow'));
 
 const headCommit = Effect.fn('sessionBaseline.head')(function* (git: HookGit) {
   const head = EffectString.trim(yield* git(['rev-parse', '--verify', 'HEAD^{commit}']));
@@ -72,7 +82,7 @@ const storeSessionBaseline = Effect.fn('sessionBaseline.store')(function* (
   if (session === undefined) return;
   const files = yield* openTestRunSessionFiles(home, session.worktreeRoot, session.sessionId, 'create');
   if (yield* files.has('baseline')) return;
-  const git = makeHookGit(session.worktreeRoot, files);
+  const git = makeHookGit(session.worktreeRoot, Effect.void);
   const startedAt = yield* Clock.currentTimeMillis;
   const head = yield* headCommit(git);
   const dirty = yield* changedPathsSince(git, head);
@@ -202,7 +212,7 @@ export const readSpelledNames = Effect.fn('sessionBaseline.spelledNames')(functi
 ) {
   const patterns = EffectArray.flatMap([...new Set(names)], name => ['-e', name]);
   const outputs = yield* Effect.forEach(patterns.length === 0 ? [] : EffectArray.chunksOf(paths, GREP_PATHS), batch =>
-    git(['grep', '--untracked', '--no-textconv', '-I', '-z', '-o', '-w', '-F', ...patterns, '--', ...batch]).pipe(
+    git([...GREP, ...patterns, '--', ...batch]).pipe(
       // Git ends with 1 when nothing matches.
       Effect.catchTag('CommandFailed', error => (error.exitCode === 1 ? Effect.succeed('') : Effect.fail(error))),
     ),
