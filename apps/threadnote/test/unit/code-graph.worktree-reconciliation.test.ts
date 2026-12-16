@@ -2142,18 +2142,40 @@ describe('automatic missing-worktree reconciliation', () => {
         const fixture = yield* createLiveReconciliationFixture('threadnote-reconciliation-process-load-');
         yield* Effect.sync(() => removeLiveLinkedWorktree(fixture));
         const outcomes = yield* Effect.promise(() => runLiveReconciliationContenders(fixture, 8));
-        const removed = EffectArray.filter(outcomes, outcome => outcome.state === 'removed');
+        const contenderRemovals = EffectArray.filter(outcomes, outcome => outcome.state === 'removed').length;
 
-        expect(removed).toHaveLength(1);
+        // Contenders never wait for one another, and each Git check has a 2 s limit. So a contender can lose a lock or
+        // run out of time on a loaded host, and all eight may legally defer. Two removals are never legal.
+        expect(contenderRemovals).toBeLessThanOrEqual(1);
         expect(
-          EffectArray.every(outcomes, outcome => {
-            if (outcome.state === 'removed') return true;
-            if (outcome.state === 'preserved') {
-              return ['already-removed', 'no-candidates', 'stale-target'].includes(outcome.reason);
-            }
-            return outcome.reason === 'target-busy' || outcome.reason === 'writer-busy';
-          }),
-        ).toBe(true);
+          EffectArray.filter(
+            outcomes,
+            outcome =>
+              outcome.state !== 'removed' &&
+              ![
+                'already-removed',
+                'evidence-changed',
+                'no-candidates',
+                'no-missing-candidates',
+                'registry-unavailable',
+                'stale-target',
+                'target-busy',
+                'writer-busy',
+              ].includes(outcome.reason),
+          ),
+        ).toEqual([]);
+        expect(readViewState(fixture).removedSnapshotId).toBe(contenderRemovals === 1 ? fixture.snapshotId : undefined);
+
+        // Without contention the next final answer converges: it removes the view only if no contender did.
+        const {reconciler} = yield* observedLiveReconciler;
+        let settled = yield* reconciler.tick(liveTick(fixture));
+        while (settled.state === 'deferred') {
+          yield* Effect.sleep(50);
+          settled = yield* reconciler.tick(liveTick(fixture));
+        }
+        expect(settled).toMatchObject(
+          contenderRemovals === 1 ? {reason: 'no-candidates', state: 'preserved'} : {state: 'removed'},
+        );
         expect(
           EffectArray.every(
             outcomes,
