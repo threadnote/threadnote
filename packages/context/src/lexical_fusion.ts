@@ -145,25 +145,33 @@ const CONTEXT_BRIEF_USE_SITES = 2;
 /**
  * Places in product source where a text match holds a `named` identifier of the task, as `path#Lline,line` refs. The
  * callable around such a line reads or implements what the task names. A file where a card already is the symbol of
- * that name needs none.
+ * that name needs none. The place in the file of the best card comes first, so its source does too.
  */
 export function contextBriefUseSiteRefs(
   graph: ContextBriefGraphEvidenceV1,
   hits: readonly ContextBriefLexicalHitV1[],
   named: readonly string[],
 ): readonly string[] {
-  return EffectArray.flatMap(hits, hit =>
-    hit.useLines !== undefined &&
-    hit.anchored === true &&
-    codeGraphSymbolPathClass(hit.path) === 'implementation' &&
-    !CONTEXT_BRIEF_LEXICAL_CONFIG_FILE.test(hit.path) &&
-    !EffectArray.some(
-      graph.cards,
-      ({symbol}) => symbol.path === hit.path && named.includes(EffectString.toLowerCase(symbol.name)),
-    )
-      ? [`${hit.path}#L${EffectArray.join(EffectArray.map(hit.useLines, String), ',')}`]
-      : [],
+  const sites = EffectArray.filter(
+    hits,
+    hit =>
+      hit.useLines !== undefined &&
+      hit.anchored === true &&
+      codeGraphSymbolPathClass(hit.path) === 'implementation' &&
+      !CONTEXT_BRIEF_LEXICAL_CONFIG_FILE.test(hit.path) &&
+      !EffectArray.some(
+        graph.cards,
+        ({symbol}) => symbol.path === hit.path && named.includes(EffectString.toLowerCase(symbol.name)),
+      ),
   ).slice(0, CONTEXT_BRIEF_USE_SITES);
+  const cardRank = (path: string) =>
+    EffectArray.findFirstIndex(graph.cards, card => card.symbol.path === path).pipe(
+      Option.getOrElse(() => graph.cards.length),
+    );
+  return EffectArray.map(
+    sites.sort((left, right) => cardRank(left.path) - cardRank(right.path)),
+    hit => `${hit.path}#L${EffectArray.join(EffectArray.map(hit.useLines ?? [], String), ',')}`,
+  );
 }
 
 /** Leading cards that keep their place before the callers of a use site. */

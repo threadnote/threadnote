@@ -8,9 +8,12 @@ import {
   CONTEXT_BRIEF_VERSION,
   type ContextBriefAgentViewV1,
   type ContextBriefEvidenceState,
+  type ContextBriefResponseFormat,
   type ContextBriefSourceExcerptV1,
   type ContextBriefV1,
 } from './types.js';
+import {renderProjectionChannels} from './projector/selection.js';
+import {showsLocation} from './source_projection.js';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
@@ -98,11 +101,7 @@ export function renderContextBriefAgentViewText(view: ContextBriefAgentViewV1): 
       const source = EffectOption.getOrUndefined(
         EffectArray.findFirst(
           sources,
-          candidate =>
-            !attachedSourceIds.has(candidate.id) &&
-            candidate.path === card.path &&
-            candidate.startLine <= card.line &&
-            card.line <= candidate.endLine,
+          candidate => !attachedSourceIds.has(candidate.id) && showsLocation(candidate, card),
         ),
       );
       if (source === undefined) continue;
@@ -301,4 +300,15 @@ export function legacyEvidenceState(value: Record<string, unknown>): ContextBrie
   if (cards.length === 0 && handoffs.length === 0 && decisions.length === 0) return 'no-match';
   const coverage = Predicate.isObject(value.coverage) ? value.coverage : undefined;
   return EffectArray.isArray(coverage?.gaps) && coverage.gaps.length > 0 ? 'partial' : 'sufficient';
+}
+
+export function renderContextBriefForFormat(brief: ContextBriefV1, responseFormat: ContextBriefResponseFormat): string {
+  return responseFormat === 'agent'
+    ? renderContextBriefAgentViewText(projectContextBriefAgentView(brief, true))
+    : renderContextBriefText(brief);
+}
+
+export function measureContextBriefResponse(brief: ContextBriefV1, responseFormat: ContextBriefResponseFormat) {
+  return renderProjectionChannels(brief, responseFormat, value => renderContextBriefForFormat(value, responseFormat))
+    .measurement;
 }

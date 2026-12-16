@@ -12,7 +12,7 @@ import {ResourceStore, type ResourceStoreMutation, type ResourceStoreShape} from
 import {SystemInfo} from '@threadnote/platform/system';
 import {readSeedManifest, uriSegment} from '@threadnote/workspace/manifest';
 import {validateProjectSeedPattern, validateProjectSeedPatterns} from './seed_pattern.js';
-import {applyScrubber} from '@threadnote/platform/scrubber';
+import {applyScrubber, isVisibleTokenCount} from '@threadnote/platform/scrubber';
 import type {InitManifestOptions, SeedCandidate, SeedOptions, SkillCandidate} from './types.js';
 import type {ProjectManifest, RuntimeConfig, SeedManifest} from '@threadnote/workspace/config';
 import {withSetupMutationLock} from './setup/lock.js';
@@ -1177,7 +1177,8 @@ function redactJsonValue(value: unknown): unknown {
   }
   const output: Record<string, unknown> = {};
   for (const [key, nestedValue] of EffectRecord.toEntries(value)) {
-    output[key] = isSensitiveKey(key) ? '[REDACTED]' : redactJsonValue(nestedValue);
+    output[key] =
+      isSensitiveKey(key) && !isVisibleTokenCount(key, nestedValue) ? '[REDACTED]' : redactJsonValue(nestedValue);
   }
   return output;
 }

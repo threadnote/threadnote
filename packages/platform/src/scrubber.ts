@@ -242,6 +242,17 @@ const UNQUOTED_TOKEN_COUNT = /\d{1,9}[,;.)\]}`"'\\]*(?![^ \t\r\n\v\f])/y;
 // The same end as JSON_NUMBER: the text after it is not part of the value.
 const QUOTED_TOKEN_COUNT = /\d{1,9}(?=[\s,}\]\\"']|$)/y;
 
+/** The same rule for a parsed value: a whole number of at most nine digits under a complete token-count key. */
+export function isVisibleTokenCount(key: string, value: unknown): boolean {
+  return (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= 0 &&
+    value <= 999_999_999 &&
+    TOKEN_COUNT_KEY.test(Effect.pipe(key, EffectString.toLowerCase))
+  );
+}
+
 /** A short plain number under a token-count key stays visible when the key is complete and not part of a redacted value. */
 function visibleTokenCount(
   content: string,

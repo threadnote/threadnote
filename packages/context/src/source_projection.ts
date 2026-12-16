@@ -3,11 +3,13 @@ import {Array as EffectArray, Option as EffectOption} from 'effect';
 import {Predicate} from 'effect';
 import {
   CONTEXT_BRIEF_SOURCE_MAXIMUM_COVERED_REFS,
+  type ContextBriefGraphEvidenceV1,
   type ContextBriefLogicalResultV1,
   type ContextBriefSourceExcerptV1,
   type ContextBriefV1,
 } from './types.js';
 import * as EffectRecord from 'effect/Record';
+import * as EffectString from 'effect/String';
 
 type ProjectionItemLike = {
   readonly id: string;
@@ -34,11 +36,124 @@ export const CONTEXT_BRIEF_AGENT_VIEW_SOURCE_EXCERPT_FIELD_POLICY = {
   truncated: 'agent-view',
 } as const satisfies Readonly<Record<keyof ContextBriefSourceExcerptV1, 'agent-view' | 'audit-only' | 'represented'>>;
 
-export function contextBriefAnswerWithSourceReadSignal(brief: ContextBriefV1, answer: string): string {
-  return (brief.graph.sources?.length ?? 0) === 0
-    ? answer
-    : // The answer is already bounded and may end with a whole path, so the signal is appended without a cut.
-      `${answer} Source excerpts are included and already read.`;
+interface SourceLocation {
+  readonly line: number;
+  readonly path: string;
+  readonly repositoryKey: string;
+}
+
+/** The excerpt contains the line of the location. */
+export function showsLocation(source: ContextBriefSourceExcerptV1, location: SourceLocation): boolean {
+  return (
+    source.repositoryKey === location.repositoryKey &&
+    source.path === location.path &&
+    source.startLine <= location.line &&
+    location.line <= source.endLine
+  );
+}
+
+export function contextBriefLocationList(locations: readonly Pick<SourceLocation, 'line' | 'path'>[]): string {
+  return EffectArray.join(
+    EffectArray.map(locations, ({line, path}) => `${path}:${line}`),
+    '; ',
+  );
+}
+
+/**
+ * Say which of the locations that the answer names have their source in the brief, so an agent does not read them
+ * again. A cut excerpt does not count: its own marker names the next unread line.
+ */
+export function contextBriefAnswerWithSourceReadSignal(
+  brief: ContextBriefV1,
+  answer: string,
+  locations: readonly SourceLocation[],
+): string {
+  const shown = EffectArray.filter(locations, location =>
+    EffectArray.some(brief.graph.sources ?? [], source => !source.truncated && showsLocation(source, location)),
+  );
+  if (shown.length === 0) return answer;
+  const named = shown.length < locations.length ? contextBriefLocationList(shown) : 'each location';
+  // The answer is already bounded and may end with a whole path, so the signal is appended without a cut.
+  return `${answer} Source of ${named} is included in full.`;
+}
+
+/**
+ * Add source to a finished brief for the cards that it shows, best card first, from all the excerpts that its graph
+ * reads returned. Only free budget is used: `fits` measures the whole brief, so an excerpt is cut or left out before
+ * any other evidence. A complete excerpt of a card wins over a cut one, then the longer one, and may replace a shown
+ * excerpt that it contains. The head of a module holds mostly imports, so a module card gets none.
+ */
+export function withContextBriefCardSources(
+  brief: ContextBriefV1,
+  graph: ContextBriefGraphEvidenceV1,
+  fits: (brief: ContextBriefV1) => boolean,
+): ContextBriefV1 {
+  if (graph.followUpExcerpts === undefined) return brief;
+  const read = [...(graph.sourceExcerpts ?? []), ...graph.followUpExcerpts];
+  const withSources = (sources: readonly ContextBriefSourceExcerptV1[]): ContextBriefV1 => {
+    const {sourceExcerpts: before = 0, ...others} = brief.coverage.omissions;
+    // An unused excerpt of a follow-up read is no loss, so only those of the task read count.
+    const omitted = EffectArray.filter(
+      graph.sourceExcerpts ?? [],
+      source => !EffectArray.some(sources, shown => showsLocation(shown, {...source, line: source.startLine})),
+    ).length;
+    const omittedItems = brief.output.omittedItems - before + omitted;
+    return {
+      ...brief,
+      coverage: {
+        ...brief.coverage,
+        omissions: {...others, ...(omitted === 0 ? {} : {sourceExcerpts: omitted})},
+      },
+      graph: {...brief.graph, sources},
+      output: {
+        ...brief.output,
+        omittedItems,
+        returnedItems: brief.output.returnedItems - (brief.graph.sources?.length ?? 0) + sources.length,
+        truncated: omittedItems > 0,
+      },
+    };
+  };
+  let sources = brief.graph.sources ?? [];
+  for (const card of brief.graph.cards) {
+    if (card.symbol.kind === 'module') continue;
+    const best = EffectArray.filter(
+      read,
+      source => source.coveredGraphRefs.includes(card.ref) && showsLocation(source, {...card, ...card.symbol}),
+    ).sort((left, right) => Number(left.truncated) - Number(right.truncated) || right.endLine - left.endLine)[0];
+    if (best === undefined) continue;
+    const overlapping = EffectArray.filter(
+      sources,
+      shown => shown.path === best.path && shown.startLine <= best.endLine && best.startLine <= shown.endLine,
+    );
+    const others = EffectArray.filter(sources, shown => !overlapping.includes(shown));
+    for (let lines = best.endLine - best.startLine + 1; lines > 0; lines -= 1) {
+      const source = cutContextBriefSourceExcerpt(best, lines);
+      // A shown excerpt gives way only to one that shows more of the same lines.
+      if (EffectArray.some(overlapping, shown => source.startLine > shown.startLine || source.endLine <= shown.endLine))
+        break;
+      const next = [...others, source];
+      if (!fits(withSources(next))) continue;
+      sources = next;
+      break;
+    }
+  }
+  return sources === brief.graph.sources || sources.length === 0 ? brief : withSources(sources);
+}
+
+/** The first `lines` lines of an excerpt. */
+export function cutContextBriefSourceExcerpt(
+  source: ContextBriefSourceExcerptV1,
+  lines: number,
+): ContextBriefSourceExcerptV1 {
+  const content = EffectString.split('\n')(source.content);
+  return lines >= content.length
+    ? source
+    : {
+        ...source,
+        content: EffectArray.join(content.slice(0, lines), '\n'),
+        endLine: Math.min(source.endLine, source.startLine + lines - 1),
+        truncated: true,
+      };
 }
 
 /**
@@ -134,7 +249,6 @@ export function selectContextBriefProjectedSources(
 
 export function withAdjustedContextBriefSourceExcerpt(
   logical: ContextBriefLogicalResultV1,
-  sourceId: string,
   source: ContextBriefSourceExcerptV1,
 ): ContextBriefLogicalResultV1 {
   return {
@@ -142,7 +256,7 @@ export function withAdjustedContextBriefSourceExcerpt(
     graph: {
       ...logical.graph,
       sourceExcerpts: EffectArray.map(logical.graph.sourceExcerpts ?? [], candidate =>
-        candidate.id === sourceId ? source : candidate,
+        candidate.id === source.id ? source : candidate,
       ),
     },
   };
