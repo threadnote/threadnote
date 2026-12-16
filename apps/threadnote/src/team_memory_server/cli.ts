@@ -225,7 +225,7 @@ export const runTeamMemoryServer = Effect.fn('teamMemoryServer.run')(function* (
     return yield* leaseLost;
   }
 
-  const role = yield* startTeamMemoryWriterRole({metrics, objectStore, runtime});
+  const role = yield* startTeamMemoryWriterRole({metrics, objectStore, runtime, writeRate: initial.limits});
   const writer = role.writer;
   const readiness = Effect.flatMap(configSource.current, config =>
     teamMemoryShareReadiness(runtime, config, writer.hasShare),

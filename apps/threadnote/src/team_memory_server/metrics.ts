@@ -80,6 +80,10 @@ const writeRefusals = Metric.counter('threadnote_write_refusals_total', {
   description: 'Writes refused because the share or the token does not allow them, by share.',
   incremental: true,
 });
+const writesRateLimited = Metric.counter('threadnote_write_rate_limited_total', {
+  description: 'Durable writes refused because the write rate limit of their share was reached.',
+  incremental: true,
+});
 
 /**
  * Share label of a token refusal that names no configured share. It is not a project, a URI, or memory text, and it
@@ -148,6 +152,8 @@ export interface TeamMemoryMetrics {
   readonly memoryConflict: Effect.Effect<void>;
   /** Counts a policy refusal. `share` is a configured share id or `TEAM_MEMORY_REFUSAL_SHARE_NONE`. */
   readonly writeRefusal: (share: string, reason: TeamMemoryWriteRefusal) => Effect.Effect<void>;
+  /** Counts a durable write that the write rate limit of its share refused. */
+  readonly writeRateLimited: (share: string) => Effect.Effect<void>;
   readonly sharePush: (share: string, result: TeamMemoryPushResult) => Effect.Effect<void>;
   readonly shareTokenFailure: (share: string) => Effect.Effect<void>;
   readonly shareRebaseConflict: (share: string) => Effect.Effect<void>;
@@ -184,6 +190,7 @@ export function makeTeamMemoryMetrics(): TeamMemoryMetrics {
     memoryConflict: inRegistry(Metric.update(memoryConflicts, 1)),
     writeRefusal: (share, reason) =>
       inRegistry(Metric.update(Metric.withAttributes(writeRefusals, {reason, share}), 1)),
+    writeRateLimited: share => inRegistry(Metric.update(Metric.withAttributes(writesRateLimited, {share}), 1)),
     sharePush: (share, result) =>
       inRegistry(Metric.update(Metric.withAttributes(sharePushes, {push_result: result, share}), 1)),
     shareTokenFailure: share => inRegistry(Metric.update(Metric.withAttributes(shareTokenFailures, {share}), 1)),
@@ -210,6 +217,7 @@ export function makeTeamMemoryMetrics(): TeamMemoryMetrics {
           // Adding 0 creates the counter series of a share at 0, so `increase()` sees its first event.
           yield* Metric.update(Metric.withAttributes(shareTokenFailures, attributes), 0);
           yield* Metric.update(Metric.withAttributes(shareRebaseConflicts, attributes), 0);
+          yield* Metric.update(Metric.withAttributes(writesRateLimited, attributes), 0);
         }
         return yield* PrometheusMetrics.format();
       }).pipe(inRegistry),

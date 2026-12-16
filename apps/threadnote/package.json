@@ -404,6 +404,7 @@
     "./team_memory_server/webhook": "./src/team_memory_server/webhook.ts",
     "./team_memory_server/write_journal": "./src/team_memory_server/write_journal.ts",
     "./team_memory_server/write_pipeline": "./src/team_memory_server/write_pipeline.ts",
+    "./team_memory_server/write_rate": "./src/team_memory_server/write_rate.ts",
     "./telemetry/code_anchor_finalization": "./src/telemetry/code_anchor_finalization.ts",
     "./telemetry/commands": "./src/telemetry/commands.ts",
     "./telemetry/config": "./src/telemetry/config.ts",

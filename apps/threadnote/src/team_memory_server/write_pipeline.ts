@@ -37,6 +37,7 @@ import {
   type TeamMemoryConflictSummary,
   type TeamMemoryServerConflict,
 } from './conflicts.js';
+import {DEFAULT_TEAM_MEMORY_LIMITS} from './config.js';
 import {
   type Lane,
   lines,
@@ -84,6 +85,7 @@ import {
   type TeamMemoryWriteJournal,
   type TeamMemoryWriteRecord,
 } from './write_journal.js';
+import {makeTeamMemoryWriteRateLimiter, type TeamMemoryWriteRate} from './write_rate.js';
 
 export {makeDefaultShareGitRunner, type ShareGitRunner, teamMemoryContentDigest} from './lane.js';
 export {
@@ -124,7 +126,13 @@ export interface TeamMemoryWriterOptions {
   readonly shares: readonly TeamMemoryWriterShare[];
   readonly metrics: Pick<
     TeamMemoryMetrics,
-    'memoryConflict' | 'sharePush' | 'shareRebaseConflict' | 'shareTokenFailure' | 'updateWithoutHash' | 'writeRefusal'
+    | 'memoryConflict'
+    | 'sharePush'
+    | 'shareRebaseConflict'
+    | 'shareTokenFailure'
+    | 'updateWithoutHash'
+    | 'writeRateLimited'
+    | 'writeRefusal'
   >;
   readonly git?: ShareGitRunner;
   readonly batchWindowMilliseconds?: number;
@@ -132,6 +140,8 @@ export interface TeamMemoryWriterOptions {
   /** Test hook: the wait of a push backoff. Production sleeps on the clock. */
   readonly backoffSleep?: PushBackoffSleep;
   readonly healthLimits?: ShareHealthLimits;
+  /** The durable write rate of each share, from the server limits; omitted means the default limits. */
+  readonly writeRate?: TeamMemoryWriteRate;
   /**
    * Test hook: the debounce window of the share refresh queue. The writer Git integration test sets a window that
    * never ends, so the refresh that an operator retry queues cannot race the push lane rebase that it checks.
@@ -206,6 +216,8 @@ interface WriteCall {
   refreshing: boolean;
   /** The share refused the write because Git holds a version of its memory that the store cannot load. */
   unresolvedRemote?: {readonly memoryUri: string; readonly reason: UnresolvedRemoteReason};
+  /** The write rate limit of the share refused the write; nothing was written. */
+  rateLimited?: {readonly retryAfterMs: number};
 }
 
 const structuredOf = (result: CallToolResult): Readonly<Record<string, unknown>> =>
@@ -248,6 +260,7 @@ export const makeTeamMemoryWriter = Effect.fnUntraced(function* (options: TeamMe
   const conflicts = yield* makeTeamMemoryConflictStore(options.runtime.agentContextHome);
   const backoff = options.backoff ?? DEFAULT_PUSH_BACKOFF;
   const limits = options.healthLimits ?? DEFAULT_SHARE_HEALTH_LIMITS;
+  const writeRate = makeTeamMemoryWriteRateLimiter(options.writeRate ?? DEFAULT_TEAM_MEMORY_LIMITS);
   const storeLocation = {
     account: options.runtime.account,
     home: options.runtime.agentContextHome,
@@ -452,6 +465,18 @@ export const makeTeamMemoryWriter = Effect.fnUntraced(function* (options: TeamMe
           ShareWriteRefused.make({message: `Git holds a version of ${memoryUri} that the store cannot load.`}),
         );
       }),
+    // The write rate limit. A write that committed keeps its token, also when its journal record failed.
+    admitWrite: () =>
+      Effect.flatMap(writeRate.take(lane.share), token => {
+        if (token._tag === 'taken')
+          return Effect.succeed({
+            release: Effect.suspend(() => (call.committedWithoutRecord ? Effect.void : token.release)),
+          });
+        call.rateLimited = {retryAfterMs: token.retryAfterMs};
+        return Effect.fail(
+          ShareWriteRefused.make({message: `Share ${lane.share} reached its durable write rate limit.`}),
+        );
+      }),
     impliedExpectedHash: (expected, existing) =>
       expected ?? (existing === undefined ? undefined : memoryRecordCallerContentHash(existing)),
     // An unchanged write settles before the share lock is released, so no other write can come between. A write that
@@ -509,6 +534,14 @@ export const makeTeamMemoryWriter = Effect.fnUntraced(function* (options: TeamMe
       'share-refreshing',
       `Share ${lane.share} is bringing the server store in line with changes that reached Git. Nothing was written. It is safe to send the same write again after retryAfterMs.`,
       {retryAfterMs: SHARE_REFRESHING_RETRY_AFTER_MILLISECONDS, retrySafe: true, share: lane.share, state: 'failed'},
+    );
+
+  /** The write was refused, not applied: the share has no write token left. */
+  const shareWriteRateLimited = (lane: Lane, retryAfterMs: number) =>
+    teamMemoryWriteFailure(
+      'busy',
+      `Threadnote team memory is busy: share ${lane.share} reached its durable write rate limit. Nothing was written. It is safe to send the same write again after retryAfterMs.`,
+      {retryAfterMs, retrySafe: true, share: lane.share, state: 'failed'},
     );
 
   /** The write was refused, not applied: Git holds a version of this memory that the server store cannot load. */
@@ -579,6 +612,10 @@ export const makeTeamMemoryWriter = Effect.fnUntraced(function* (options: TeamMe
       const memoryUri = typeof structured.memoryUri === 'string' ? structured.memoryUri : undefined;
       if (call.refreshing) return shareRefreshing(lane);
       if (call.unresolvedRemote !== undefined) return remoteFileUnresolved(lane, call.unresolvedRemote);
+      if (call.rateLimited !== undefined) {
+        yield* options.metrics.writeRateLimited(lane.share);
+        return shareWriteRateLimited(lane, call.rateLimited.retryAfterMs);
+      }
       if (call.diverged && call.record === undefined) return worktreeDiverged(lane);
       if (result.isError === true) {
         if (call.committedWithoutRecord) return journalUnavailable;

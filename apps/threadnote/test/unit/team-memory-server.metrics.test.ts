@@ -11,9 +11,16 @@ import {
   TEAM_MEMORY_METRIC_LABELS,
   TEAM_MEMORY_REFUSAL_SHARE_NONE,
 } from '@threadnote/threadnote/team_memory_server/metrics';
+import {
+  CurrentTeamMemoryRequestLogEntry,
+  recordTeamMemoryToolOutcome,
+  type TeamMemoryRequestLogEntry,
+  teamMemoryRequestLogLine,
+} from '@threadnote/threadnote/team_memory_server/request_log';
 import {makeTeamMemoryWriter} from '@threadnote/threadnote/team_memory_server/write_pipeline';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 import {
+  fakeSharedWrite,
   gitResult,
   makeScriptedShareGit,
   makeTeamMemoryFixture,
@@ -126,17 +133,20 @@ describe('team memory server metrics', () => {
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
-  effectIt.effect('a scrape exports the token failure and rebase conflict counters of each share at 0', () =>
-    Effect.gen(function* () {
-      const text = yield* makeTeamMemoryMetrics().scrape({
-        recallQueued: 0,
-        recallRunning: 0,
-        sessions: 0,
-        shares: [{share: 'docs', state: 'healthy', unpushedCommits: 0}],
-      });
-      expect(text).toContain('threadnote_share_push_token_failures_total{share="docs"} 0');
-      expect(text).toContain('threadnote_share_rebase_conflicts_total{share="docs"} 0');
-    }).pipe(provideTestLayer(ApplicationLayer)),
+  effectIt.effect(
+    'a scrape exports the token failure, rebase conflict and rate limit counters of each share at 0',
+    () =>
+      Effect.gen(function* () {
+        const text = yield* makeTeamMemoryMetrics().scrape({
+          recallQueued: 0,
+          recallRunning: 0,
+          sessions: 0,
+          shares: [{share: 'docs', state: 'healthy', unpushedCommits: 0}],
+        });
+        expect(text).toContain('threadnote_share_push_token_failures_total{share="docs"} 0');
+        expect(text).toContain('threadnote_share_rebase_conflicts_total{share="docs"} 0');
+        expect(text).toContain('threadnote_write_rate_limited_total{share="docs"} 0');
+      }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
   effectIt.effect('a reader exports its follow-failure counter at 0 before the first failure', () =>
@@ -249,6 +259,40 @@ describe('team memory server metrics', () => {
       const scraped = yield* metrics.scrape({recallQueued: 0, recallRunning: 0, sessions: 0});
       expect(scraped).toContain('reason="share-read-only"');
       expect(scraped).toContain(`share="${TEAM_MEMORY_REFUSAL_SHARE_NONE}"`);
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('counts a rate-limited durable write by share only, and the request log outcome is busy', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fs.makeTempDirectoryScoped({prefix: 'team-memory-rate-'});
+      const worktree = path.join(home, 'docs');
+      yield* fs.makeDirectory(path.join(worktree, 'durable', 'projects', 'demo'), {recursive: true});
+      const metrics = makeTeamMemoryMetrics();
+      const writer = yield* makeTeamMemoryWriter({
+        batchWindowMilliseconds: 0,
+        git: makeScriptedShareGit(() => Effect.succeed(gitResult())).runner,
+        indexUpdate: () => Effect.succeed({state: 'current'}),
+        metrics,
+        runtime: {account: 'local', agentContextHome: home, agentId: 'threadnote', user: 'metrics-user'},
+        shares: [{id: 'docs', worktree}],
+        writeRate: {durableWriteBurst: 1, durableWritesPerMinute: 60},
+      });
+      const root = 'threadnote://user/metrics-user/memories/shared/docs';
+      const entry: TeamMemoryRequestLogEntry = {requestId: 'rate-request'};
+      for (const topic of ['first', PRIVATE_MARKER]) {
+        const result = yield* writer.writeDurable('docs', undefined, fakeSharedWrite(worktree, topic, root));
+        yield* recordTeamMemoryToolOutcome('remember_context', result).pipe(
+          Effect.provideService(CurrentTeamMemoryRequestLogEntry, entry),
+        );
+      }
+      const line = teamMemoryRequestLogLine({endedAt: 1, entry, headers: {}, role: 'all', startedAt: 0, status: 200});
+      expect(JSON.parse(line)).toMatchObject({outcome: 'busy', tool: 'remember_context'});
+      expect(line).not.toContain(PRIVATE_MARKER);
+      const scraped = yield* metrics.scrape({recallQueued: 0, recallRunning: 0, sessions: 0});
+      expect(scraped).toContain('threadnote_write_rate_limited_total{share="docs"} 1');
+      expect(scraped).not.toContain(PRIVATE_MARKER);
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 });

@@ -953,6 +953,7 @@ export function writeCursorCloudSharedMemory(
       // Earlier publication stages may have invalidated these identities; prepare before URI/account locks.
       yield* prepareAuthoredMemoryRelationTargetIdentities(config, params.expectedSourceContent ?? []);
       const fs = yield* FileSystem.FileSystem;
+      let releaseAdmission: Effect.Effect<void> = Effect.void;
       return yield* withMemoryUriLocks(
         fs,
         config.agentContextHome,
@@ -1051,6 +1052,8 @@ export function writeCursorCloudSharedMemory(
               publication.resume === true,
             );
           else yield* assertSharedWorktreeFileReady(resolved.config.worktree, relativePath, existingTarget?.content);
+          if (server?.admitWrite !== undefined)
+            releaseAdmission = (yield* server.admitWrite({memoryUri: targetUri})).release;
           yield* ensureSharedDirectoryChain(config, 'threadnote-native', targetUri, false, {quiet: true});
           if (!resumed) {
             const store = yield* ResourceStore;
@@ -1109,7 +1112,11 @@ export function writeCursorCloudSharedMemory(
                 : {}),
             },
           } satisfies CallToolResult;
-        }),
+        }).pipe(
+          Effect.onExit(exit =>
+            exit._tag === 'Success' && exit.value.isError !== true ? Effect.void : releaseAdmission,
+          ),
+        ),
       );
     }),
   );

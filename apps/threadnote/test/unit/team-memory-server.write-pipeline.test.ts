@@ -5,6 +5,7 @@ import {
   Deferred,
   Duration,
   Effect,
+  Exit,
   Fiber,
   FileSystem,
   Layer,
@@ -15,9 +16,11 @@ import {
 } from 'effect';
 import {TestClock} from 'effect/testing';
 import {describe, expect} from 'vitest';
+import {MEMORY_SCHEMA_VERSION} from '@threadnote/memory/code/citation';
 import {EffectMcpServerRegistry} from '@threadnote/threadnote/effect/ai/mcp';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import type {SharedMemoryServerMode} from '@threadnote/threadnote/effect/share/lock';
+import {writeCursorCloudSharedMemory} from '@threadnote/threadnote/mcp/server/memory';
 import {registerMemoryWriteStatusTool} from '@threadnote/threadnote/mcp/server/store';
 import {ShareOperationError} from '@threadnote/threadnote/share/core';
 import {ResourceStore} from '@threadnote/store/resource-store';
@@ -32,6 +35,7 @@ import {
   type ShareGitRunner,
 } from '@threadnote/threadnote/team_memory_server/write_pipeline';
 import {TEAM_MEMORY_INDEX_PENDING_GUIDANCE} from '@threadnote/threadnote/team_memory_server/recall_gate';
+import {runCommand} from '@threadnote/threadnote/utils';
 import {TestSystemInfoLayer} from '../helpers/system-layer.js';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 import {fakeSharedWrite, gitResult, makeScriptedShareGit, scriptedSha} from '../helpers/team-memory-server.js';
@@ -369,6 +373,140 @@ effectIt.layer(TestSystemInfoLayer)('push failure classes', it => {
         'transient',
       );
     }),
+  );
+});
+
+/**
+ * The real shared write into the `docs` share with a write token burst and no refill, as the test clock does not
+ * move. The worktree is a Git repository; the commit is scripted: `beforeCommit` can fail it, and content that was
+ * committed before has nothing to commit.
+ */
+const startRateLimitedWriter = Effect.fnUntraced(function* (
+  durableWriteBurst: number,
+  beforeCommit: (relativePath: string) => Effect.Effect<void, unknown> = () => Effect.void,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const {home, worktrees} = yield* makeHome();
+  const worktree = worktrees.docs;
+  yield* runCommand('git', ['init', '-b', 'main', worktree]);
+  yield* fs.makeDirectory(path.join(home, 'share'), {recursive: true});
+  yield* fs.writeFileString(
+    path.join(home, 'share', 'teams.json'),
+    JSON.stringify({
+      teams: {
+        docs: {
+          access: 'read-write',
+          addedAt: '2026-12-01T00:00:00.000Z',
+          gitdir: path.join(worktree, '.git'),
+          name: 'docs',
+          remote: 'git@example.test:team/docs.git',
+          worktree,
+        },
+      },
+      version: 1,
+    }),
+  );
+  const scripted = makeScriptedShareGit(() => never);
+  const committed = new Map<string, string>();
+  const writer = yield* makeTeamMemoryWriter({
+    batchWindowMilliseconds: 0,
+    git: {
+      ...scripted.runner,
+      commit: (directory, relativePath, message) =>
+        Effect.gen(function* () {
+          const content = yield* fs.readFileString(path.join(directory, relativePath));
+          if (committed.get(relativePath) === content) return ['git commit: nothing to commit'];
+          yield* beforeCommit(relativePath);
+          committed.set(relativePath, content);
+          return yield* scripted.runner.commit(directory, relativePath, message);
+        }),
+    },
+    indexUpdate: () => Effect.succeed({state: 'current' as const}),
+    metrics: makeTeamMemoryMetrics(),
+    runtime: runtimeFor(home),
+    shares: [{id: 'docs', worktree}],
+    writeRate: {durableWriteBurst, durableWritesPerMinute: 60},
+  });
+  const remember = (topic: string, bodyText: string, expectedContentHash?: string) =>
+    writer.writeDurable('docs', expectedContentHash, mode =>
+      writeCursorCloudSharedMemory(
+        runtimeFor(home),
+        {root: rootOf('docs'), team: 'docs'},
+        {
+          bodyText,
+          deferRecallIndexRefresh: true,
+          expectedContentHash,
+          metadata: {
+            kind: 'durable',
+            project: 'demo',
+            schemaVersion: MEMORY_SCHEMA_VERSION,
+            sourceAgentClient: 'test',
+            status: 'active',
+            timestamp: '2026-12-01T00:00:00.000Z',
+            topic,
+          },
+        },
+        mode,
+      ),
+    );
+  return {remember, scripted, writer};
+});
+
+const RATE_LIMITED = {
+  isError: true,
+  structuredContent: {failureCode: 'busy', retryAfterMs: 1000, retrySafe: true, share: 'docs', state: 'failed'},
+};
+
+describe('durable write rate limit', () => {
+  effectIt.effect('an identical retry and a memory-conflict take no token, also while the bucket is empty', () =>
+    Effect.gen(function* () {
+      const {remember, scripted} = yield* startRateLimitedWriter(2);
+      const first = yield* remember('cache', 'The cache evicts after ten minutes.');
+      expect(first.isError, JSON.stringify(first)).not.toBe(true);
+      const unchangedAndConflict = Effect.gen(function* () {
+        const retry = yield* remember('cache', 'The cache evicts after ten minutes.');
+        expect(retry.isError, JSON.stringify(retry)).not.toBe(true);
+        expect(structured(retry).operationId).toBe(structured(first).operationId);
+        expect(
+          yield* remember('cache', 'The cache evicts after one minute.', EffectString.repeat(64)('0')),
+        ).toMatchObject({
+          isError: true,
+          structuredContent: {failureCode: 'memory-conflict'},
+        });
+      });
+      yield* unchangedAndConflict;
+      // The second token is still there, and it is the last one.
+      expect((yield* remember('second', 'A second note.')).isError).not.toBe(true);
+      expect(yield* remember('third', 'A third note.')).toMatchObject(RATE_LIMITED);
+      yield* unchangedAndConflict;
+      expect(scripted.commits).toHaveLength(2);
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('a write that fails before its commit returns its token; a committed one keeps it', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const {remember, writer} = yield* startRateLimitedWriter(1, relativePath =>
+        EffectString.endsWith('/failed.md')(relativePath)
+          ? Effect.fail('commit-failed')
+          : EffectString.endsWith('/defect.md')(relativePath)
+            ? Effect.die(new Error('commit defect'))
+            : Effect.void,
+      );
+      expect(yield* remember('failed', 'A note whose commit fails.')).toMatchObject({
+        isError: true,
+        structuredContent: {failureCode: 'write-rejected'},
+      });
+      expect(Exit.isFailure(yield* Effect.exit(remember('defect', 'A note whose commit has a defect.')))).toBe(true);
+      // Both gave the only token back. This write commits and then fails its journal record, so it keeps the token.
+      yield* fs.remove(writer.journal.file, {force: true});
+      yield* fs.makeDirectory(writer.journal.file);
+      expect(yield* remember('committed', 'A note whose journal record fails.')).toMatchObject({
+        structuredContent: {failureCode: 'journal-unavailable'},
+      });
+      expect(yield* remember('next', 'The next note.')).toMatchObject(RATE_LIMITED);
+    }).pipe(provideTestLayer(ApplicationLayer)),
   );
 });
 

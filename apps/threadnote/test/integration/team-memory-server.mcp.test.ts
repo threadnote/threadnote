@@ -25,7 +25,7 @@ import {TEAM_MEMORY_TOOL_NAMES} from '@threadnote/threadnote/mcp/toolset';
 import {TEAM_MEMORY_WRITE_JOURNAL_PATH} from '@threadnote/threadnote/team_memory_server/write_journal';
 import {runCommand} from '@threadnote/threadnote/utils';
 import {provideTestLayer} from '../helpers/effect-layer.js';
-import {teamMemoryJsonRpc} from '../helpers/team-memory-server.js';
+import {gitIn, makeBareShareRemote, teamMemoryJsonRpc} from '../helpers/team-memory-server.js';
 
 const TOKEN = 'integration-gateway-token';
 const USER = 'team-memory-user';
@@ -190,6 +190,67 @@ const resultUris = (result: McpSchema.CallToolResult): readonly string[] => {
       )
     : [];
 };
+
+const recordOf = (value: unknown): Readonly<Record<string, unknown>> => (Predicate.isObject(value) ? value : {});
+
+/** One stateless tool call with a bearer token. */
+const callTool = (url: string, token: string, name: string, args: Readonly<Record<string, unknown>>) =>
+  Effect.gen(function* () {
+    const response = yield* HttpClient.execute(
+      HttpClientRequest.post(url).pipe(
+        HttpClientRequest.setHeader('accept', 'application/json, text/event-stream'),
+        HttpClientRequest.setHeader('content-type', 'application/json'),
+        HttpClientRequest.setHeader('mcp-method', 'tools/call'),
+        HttpClientRequest.setHeader('mcp-name', name),
+        HttpClientRequest.setHeader('mcp-protocol-version', '2026-07-28'),
+        HttpClientRequest.setHeader('x-forwarded-user-agent', 'policy-agent/1.0'),
+        HttpClientRequest.setHeader('authorization', `Bearer ${token}`),
+        HttpClientRequest.bodyJsonUnsafe({
+          id: 1,
+          jsonrpc: '2.0',
+          method: 'tools/call',
+          params: {
+            _meta: {
+              'io.modelcontextprotocol/clientCapabilities': {},
+              'io.modelcontextprotocol/clientInfo': {name: 'policy-fixture', version: '1.0.0'},
+              'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+            },
+            arguments: args,
+            name,
+          },
+        }),
+      ),
+    ).pipe(provideTestLayer(FetchHttpClient.layer));
+    const body = yield* response.text;
+    const payload = recordOf(teamMemoryJsonRpc(body));
+    const result = recordOf(payload.result);
+    return {
+      body,
+      isError: result.isError === true,
+      status: response.status,
+      structured: recordOf(result.structuredContent),
+      text: JSON.stringify(payload.result),
+    };
+  });
+
+/** Waits until `/readyz` answers 200, at most 60 seconds. */
+const awaitReady = (server: Effect.Success<ReturnType<typeof startServer>>) =>
+  Effect.gen(function* () {
+    const origin = EffectString.replace(/\/mcp$/u, '')(server.url);
+    for (;;) {
+      const response = yield* HttpClient.execute(HttpClientRequest.get(`${origin}/readyz`)).pipe(
+        provideTestLayer(FetchHttpClient.layer),
+      );
+      if (response.status === 200) return;
+      yield* Effect.sleep(Duration.millis(100));
+    }
+  }).pipe(
+    Effect.timeoutOrElse({
+      duration: Duration.seconds(60),
+      orElse: () =>
+        Effect.die(new Error(`team memory server did not become ready:\n${server.stderr.text}\n${server.stdout.text}`)),
+    }),
+  );
 
 describe('team memory server over MCP Streamable HTTP', () => {
   effectIt.live(
@@ -365,48 +426,8 @@ describe('team memory server over MCP Streamable HTTP', () => {
           {includeInactive: false, validateNow: true},
         );
         const server = yield* startServer({configPath, home, manifestPath});
-        const origin = EffectString.replace(/\/mcp$/u, '')(server.url);
-        const meta = {
-          'io.modelcontextprotocol/clientCapabilities': {},
-          'io.modelcontextprotocol/clientInfo': {name: 'policy-fixture', version: '1.0.0'},
-          'io.modelcontextprotocol/protocolVersion': '2026-07-28',
-        };
-        const execute = (token: string | undefined, target: string, body: unknown, method: string, name?: string) => {
-          let request = HttpClientRequest.post(target).pipe(
-            HttpClientRequest.setHeader('accept', 'application/json, text/event-stream'),
-            HttpClientRequest.setHeader('content-type', 'application/json'),
-            HttpClientRequest.setHeader('mcp-method', method),
-            HttpClientRequest.setHeader('mcp-protocol-version', '2026-07-28'),
-            HttpClientRequest.setHeader('x-forwarded-user-agent', 'policy-agent/1.0'),
-            HttpClientRequest.bodyJsonUnsafe(body),
-          );
-          if (name !== undefined) request = request.pipe(HttpClientRequest.setHeader('mcp-name', name));
-          if (token !== undefined)
-            request = request.pipe(HttpClientRequest.setHeader('authorization', `Bearer ${token}`));
-          return HttpClient.execute(request).pipe(provideTestLayer(FetchHttpClient.layer));
-        };
-        const recordOf = (value: unknown): Readonly<Record<string, unknown>> =>
-          Predicate.isObject(value) ? value : {};
         const tool = (token: string, name: string, args: Readonly<Record<string, unknown>>) =>
-          Effect.gen(function* () {
-            const response = yield* execute(
-              token,
-              server.url,
-              {id: 1, jsonrpc: '2.0', method: 'tools/call', params: {_meta: meta, arguments: args, name}},
-              'tools/call',
-              name,
-            );
-            const body = yield* response.text;
-            const payload = recordOf(teamMemoryJsonRpc(body));
-            const result = recordOf(payload.result);
-            return {
-              body,
-              isError: result.isError === true,
-              status: response.status,
-              structured: recordOf(result.structuredContent),
-              text: JSON.stringify(payload.result),
-            };
-          });
+          callTool(server.url, token, name, args);
         const commits = (worktree: string) =>
           Effect.map(git(worktree, 'rev-list', '--count', 'HEAD'), result => Number(EffectString.trim(result.stdout)));
         const journalPath = path.join(home, ...TEAM_MEMORY_WRITE_JOURNAL_PATH);
@@ -426,23 +447,7 @@ describe('team memory server over MCP Streamable HTTP', () => {
             const parsed: unknown = JSON.parse(line);
             return Predicate.isObject(parsed) && parsed.kind === kind;
           }).length;
-        yield* Effect.gen(function* () {
-          for (;;) {
-            const response = yield* HttpClient.execute(HttpClientRequest.get(`${origin}/readyz`)).pipe(
-              provideTestLayer(FetchHttpClient.layer),
-            );
-            if (response.status === 200) return;
-            yield* Effect.sleep(Duration.millis(100));
-          }
-        }).pipe(
-          Effect.timeoutOrElse({
-            duration: Duration.seconds(60),
-            orElse: () =>
-              Effect.die(
-                new Error(`team memory server did not become ready:\n${server.stderr.text}\n${server.stdout.text}`),
-              ),
-          }),
-        );
+        yield* awaitReady(server);
 
         const docsBefore = yield* commits(docs.worktree);
         const threadnoteBefore = yield* commits(threadnote.worktree);
@@ -555,6 +560,114 @@ describe('team memory server over MCP Streamable HTTP', () => {
         const readOnlyRecall = yield* tool(readToken, 'recall_context', {project: 'docs', query: 'cache eviction'});
         expect(readOnlyRecall.isError).toBe(false);
         expect(readOnlyRecall.text).toContain('cache.md');
+      }).pipe(provideTestLayer(ApplicationLayer)),
+    180_000,
+  );
+
+  effectIt.live(
+    'refuses a durable write over the share write rate with a retryable busy and writes nothing',
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({prefix: 'team-memory-rate-'});
+        const home = path.join(root, 'home');
+        const shares = yield* Effect.forEach(SHARES, id =>
+          Effect.map(makeBareShareRemote(root, id, memoryDocument(id)), remote => ({id, remote, remoteWrites: true})),
+        );
+        yield* fs.makeDirectory(home, {recursive: true});
+        yield* fs.writeFileString(path.join(root, 'token'), `${TOKEN}\n`);
+        const configPath = path.join(root, 'config.json');
+        yield* fs.writeFileString(
+          configPath,
+          JSON.stringify({
+            bearerTokenFile: 'token',
+            // One token per minute: the bucket stays empty for the rest of the test.
+            limits: {durableWriteBurst: 2, durableWritesPerMinute: 1},
+            objectStore: {directory: 'object-store'},
+            shares,
+            version: 1,
+          }),
+        );
+        const manifestPath = path.join(home, 'seed-manifest.yaml');
+        yield* loadRecallIndexData(
+          {account: 'local', agentContextHome: home, manifestPath, user: USER},
+          {includeInactive: false, validateNow: true},
+        );
+        const server = yield* startServer({configPath, home, manifestPath});
+        yield* awaitReady(server);
+        const durable = (share: string, topic: string) =>
+          callTool(server.url, TOKEN, 'remember_context', {
+            kind: 'durable',
+            project: 'demo',
+            share,
+            text: `The ${topic} note of the write rate test.`,
+            topic,
+          });
+        const worktree = path.join(home, 'share', 'worktrees', 'docs');
+        const head = gitIn(worktree, 'rev-parse', 'HEAD');
+
+        for (const topic of ['rate-one', 'rate-two']) {
+          const stored = yield* durable('docs', topic);
+          expect(stored.isError, stored.body).toBe(false);
+        }
+        const headBefore = yield* head;
+        const refused = yield* durable('docs', 'rate-three');
+        expect(refused.isError, refused.body).toBe(true);
+        expect(refused.structured).toMatchObject({
+          failureCode: 'busy',
+          retrySafe: true,
+          share: 'docs',
+          state: 'failed',
+        });
+        expect(refused.structured.retryAfterMs).toBeGreaterThan(0);
+        expect(refused.structured.retryAfterMs).toBeLessThanOrEqual(60_000);
+        expect(refused.text).toContain('Nothing was written');
+
+        // The empty docs bucket limits neither another share nor a handoff, which get the next two sequences.
+        const other = yield* durable('mobile', 'rate-other');
+        expect(other.isError, other.body).toBe(false);
+        const handoff = yield* callTool(server.url, TOKEN, 'remember_context', {
+          kind: 'handoff',
+          project: 'demo',
+          text: 'task: write rate\nnext_step: wait for the next token',
+          topic: 'rate-handoff',
+        });
+        expect(handoff.isError, handoff.body).toBe(false);
+
+        expect(yield* head).toBe(headBefore);
+        // No store file, worktree file, journal entry, or change-feed record names the refused memory. The feed has
+        // passed the refused write once it holds the handoff after it.
+        const filesNaming = (directory: string, topic: string) =>
+          Effect.gen(function* () {
+            const files = yield* fs.readDirectory(directory, {recursive: true});
+            const named = yield* Effect.filter(files, file =>
+              EffectString.includes(topic)(file)
+                ? Effect.succeed(true)
+                : fs.readFileString(path.join(directory, file)).pipe(
+                    Effect.map(EffectString.includes(topic)),
+                    Effect.orElseSucceed(() => false),
+                  ),
+            );
+            return named;
+          });
+        const objects = path.join(root, 'object-store');
+        yield* Effect.gen(function* () {
+          while ((yield* filesNaming(objects, 'rate-handoff')).length === 0) yield* Effect.sleep(Duration.millis(100));
+        }).pipe(
+          Effect.timeoutOrElse({
+            duration: Duration.seconds(30),
+            orElse: () => Effect.die(new Error(`The change feed did not upload the handoff:\n${server.stderr.text}`)),
+          }),
+        );
+        expect(yield* filesNaming(objects, 'rate-three')).toEqual([]);
+        const journal = yield* fs.readFileString(path.join(home, ...TEAM_MEMORY_WRITE_JOURNAL_PATH));
+        expect(journal).toContain('rate-two');
+        expect(journal).not.toContain('rate-three');
+        for (const directory of [path.join(home, 'data'), worktree]) {
+          expect(yield* filesNaming(directory, 'rate-two')).not.toEqual([]);
+          expect(yield* filesNaming(directory, 'rate-three')).toEqual([]);
+        }
       }).pipe(provideTestLayer(ApplicationLayer)),
     180_000,
   );

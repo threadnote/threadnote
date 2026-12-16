@@ -22,6 +22,7 @@ import {cursorCloudMemoryRoot, type CursorCloudMemoryScope, type CursorCloudShar
 import {readTeamsFile, shareTeamAccess} from '../share/index.js';
 import {catchLogged} from './lane.js';
 import type {TeamMemoryS3Config} from './object_store.js';
+import type {TeamMemoryWriteRate} from './write_rate.js';
 
 /** Share IDs use the team-name rules of the share registry in the data home. */
 const ShareId = Schema.String.check(Schema.isPattern(/^(?!\.+$)[a-z0-9][a-z0-9._-]*$/u));
@@ -55,6 +56,8 @@ const TeamMemoryLimitsConfig = Schema.Struct({
   sessionIdleSeconds: Schema.optionalKey(PositiveInt),
   toolDeadlineSeconds: Schema.optionalKey(PositiveInt.check(Schema.isLessThan(60))),
   maxRequestBodyBytes: Schema.optionalKey(PositiveInt),
+  durableWritesPerMinute: Schema.optionalKey(PositiveInt),
+  durableWriteBurst: Schema.optionalKey(PositiveInt),
 });
 
 /**
@@ -101,7 +104,8 @@ const KNOWN_ROOT_KEYS = knownKeys(TeamMemoryServerConfigFile.fields);
 const KNOWN_SHARE_KEYS = knownKeys(TeamMemoryShareConfig.fields);
 const KNOWN_TOKEN_KEYS = knownKeys(TeamMemoryBearerTokenConfig.fields);
 
-export interface TeamMemoryLimits {
+/** `durableWritesPerMinute` and `durableWriteBurst` size the durable write token bucket of each share. */
+export interface TeamMemoryLimits extends TeamMemoryWriteRate {
   /** The largest `/mcp` POST body; a larger one gets `413` before it is parsed. */
   readonly maxRequestBodyBytes: number;
   readonly recallConcurrency: number;
@@ -113,6 +117,8 @@ export interface TeamMemoryLimits {
 }
 
 export const DEFAULT_TEAM_MEMORY_LIMITS: TeamMemoryLimits = Object.freeze({
+  durableWriteBurst: 120,
+  durableWritesPerMinute: 60,
   maxRequestBodyBytes: 1024 * 1024,
   recallConcurrency: 16,
   recallQueue: 16,
@@ -411,8 +417,8 @@ export const makeTeamMemoryConfigSource = Effect.fnUntraced(function* (configPat
   const {read: current} = yield* makeReloadingFile(
     absolute,
     text => parseTeamMemoryServerConfig(text, path.dirname(absolute), path),
-    // Limits size the recall gate, the session table and the deadline when the server starts; they are not resized
-    // while requests hold permits or sessions, so a change takes effect only after a restart.
+    // Limits size the recall gate, the session table, the write rate and the deadline when the server starts; they are
+    // not resized while requests hold permits or sessions, so a change takes effect only after a restart.
     (previous, next) =>
       Effect.andThen(
         sameLimits(previous.limits, next.limits)

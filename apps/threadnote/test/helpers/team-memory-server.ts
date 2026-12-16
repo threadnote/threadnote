@@ -424,6 +424,7 @@ export const fakeSharedWrite = (worktree: string, topic: string, root: string) =
     const relativePath = `durable/projects/demo/${topic}.md`;
     return yield* mode.lock(
       Effect.gen(function* () {
+        yield* mode.admitWrite?.({memoryUri: `${root}/${relativePath}`}) ?? Effect.void;
         yield* writeSharedWorktreeFile(worktree, relativePath, `MEMORY\ntopic: ${topic}\n`);
         const lines = yield* mode.commit(worktree, relativePath, `cloud: store ${relativePath}`);
         return {
