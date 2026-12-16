@@ -323,13 +323,16 @@ describe('initial native cycle rebase admission', () => {
       expect(second.rebase).toBeUndefined();
       expect(second.previous).toBe(snapshot.snapshotId);
       const nextReport = {...report, snapshotId: second.snapshotId, snapshotTree: second.tree, mode: 'incremental'};
-      expect(
-        yield* f.mutate('validate-review', {
-          snapshotId: second.snapshotId,
-          attemptId: 'dropped',
-          report: {...nextReport, findings: []},
-        }),
-      ).toMatchObject({status: 'error'});
+      refused(
+        yield* f
+          .mutate('validate-review', {
+            snapshotId: second.snapshotId,
+            attemptId: 'dropped',
+            report: {...nextReport, findings: []},
+          })
+          .pipe(Effect.result),
+        'review-input-invalid',
+      );
       yield* f.mutate('validate-review', {
         snapshotId: second.snapshotId,
         attemptId: 'carried',
@@ -342,8 +345,8 @@ describe('initial native cycle rebase admission', () => {
       );
       expect(yield* f.fs.readFileString(f.statePath())).toBe(before);
       const runtime = decodeNativeCycleRuntime(JSON.parse(before).cycle);
-      expect(runtime.attempts).toHaveLength(3);
-      expect(runtime.attempts[1].status).toBe('invalid');
+      // The dropped-finding report is refused and stored nothing.
+      expect(EffectArray.map(runtime.attempts, attempt => attempt.id)).not.toContain('dropped');
       expect(runtime.reviews[1].report.findings[0]).toMatchObject({id: 'F001', state: 'carried'});
       expect(runtime.reviewLimits.one ?? 5).toBe(5);
       expect(runtime.baselines.one).toEqual(f.baseline);

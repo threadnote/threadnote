@@ -22,11 +22,7 @@ import {
   nativePlanIntentPolicyFor,
 } from '@threadnote/workflow-automations/authoring';
 import {NativeCloseoutProposalSchema} from '@threadnote/workflow-automations/closeout';
-import {
-  NativeCyclePublicationAuthoritySchema,
-  NativeCycleValidationInputSchema,
-  resolveNativeCycleAcceptance,
-} from '@threadnote/workflow-automations/cycle';
+import {NativeCycleValidationInputSchema, resolveNativeCycleAcceptance} from '@threadnote/workflow-automations/cycle';
 import {NativeCyclePacketOptionsSchema} from '@threadnote/workflow-automations/cycle-packet';
 import * as CycleOutput from '@threadnote/workflow-automations/cycle-output';
 import {NativeCycleReviewSchema} from '@threadnote/workflow-automations/cycle-review';
@@ -125,6 +121,7 @@ import {
   unwrapAuthoring,
   verifyRequalificationWitness,
   reviewSourceHint,
+  nativeDeliveryName,
 } from './task_action_helpers.js';
 import {runNativeTaskFinish} from './task_closeout_action.js';
 import {runNativeTaskSnapshotAction} from './task_snapshot_actions.js';
@@ -132,6 +129,8 @@ import {runNativeSharedPlanStart} from './portable_plan_start.js';
 import {runNativeTaskSupplementalPublication} from './task_supplemental_publication.js';
 import {requalifyInvalidNativeTaskTail} from './task_review_requalification.js';
 import {
+  NativeTaskPrDeliveryFieldsSchema,
+  nativeTaskPrSchema,
   runNativeTaskLocalDelivery,
   runNativeTaskCommitDelivery,
   runNativeTaskPrDelivery,
@@ -146,7 +145,7 @@ const packetInputSchema = Schema.Struct({
   budgetBytes: NativeCyclePacketOptionsSchema.fields.budgetBytes,
   detailRefs: NativeCyclePacketOptionsSchema.fields.detailRefs,
 });
-const reviewInputSchema = Schema.Struct({
+export const reviewInputSchema = Schema.Struct({
   mode: NativeCycleReviewSchema.fields.mode,
   selected: NativeCycleReviewSchema.fields.selected,
   lanes: Schema.optionalKey(NativeCycleReviewSchema.fields.lanes),
@@ -157,32 +156,19 @@ const compactReviewSchema = Schema.Struct({
   outcome: Schema.Literals(['accepted', 'changes-requested']),
   blockingIssueCount: Schema.Finite.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
 });
-const prDeliverySchema = Schema.Struct({
-  url: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2048)),
-  headSha: Schema.String.check(Schema.isPattern(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u)),
-  branch: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256)),
-  baseBranch: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256)),
-  state: Schema.Literals(['open', 'merged']),
-});
-export const NativeTaskPrDeliveryFieldsSchema = Schema.Struct({
-  // Optional only for exact replay of legacy receipts; new delivery requires explicit text.
-  userAuthority: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096))),
-  commitEvidence: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2048)),
-  pr: prDeliverySchema,
-  publication: Schema.optionalKey(NativeCyclePublicationAuthoritySchema),
-});
 export type NativeTaskPrDeliveryFields = typeof NativeTaskPrDeliveryFieldsSchema.Type;
 export const NativeTaskCommitDeliveryFieldsSchema = Schema.Struct({
   commitEvidence: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2048)),
 });
 export type NativeTaskCommitDeliveryFields = typeof NativeTaskCommitDeliveryFieldsSchema.Type;
 export {NativeTaskPrWatchFieldsSchema} from './task_pr_watch.js';
+export {NativeTaskPrDeliveryFieldsSchema};
 export type NativeTaskPrWatchFields = typeof NativeTaskPrWatchFieldsSchema.Type;
 const boundedRef = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(8192));
 export const NativeTaskSupplementalAttachFieldsSchema = Schema.Struct({
   taskRef: boundedRef,
   phaseId: id,
-  pr: prDeliverySchema,
+  pr: nativeTaskPrSchema,
   userAuthority: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096)),
 });
 export const NativeTaskInvalidTailFieldsSchema = Schema.Struct({
@@ -1381,10 +1367,14 @@ const runNativeTaskActionCore = (config: RuntimeConfig, input: unknown) =>
         Predicate.isObject(exported) && 'authoring' in exported ? exported.authoring : undefined;
       if (!Predicate.isObject(exportValue))
         return {status: 'needs-planning', missingInputs: ['A verified export of the current approved plan']};
+      const keptDelivery = {
+        delivery: state.plan.delivery,
+        deliveryNote: `Reconcile keeps the delivery mode ${nativeDeliveryName(state.plan.delivery)}, which is fixed at admission.`,
+      };
       if (currentPlan.status === 'admitted') {
         const currentHash = stableJson(state.plan);
         if (currentHash === stableJson(exportValue))
-          return {status: 'reconciled', replayed: true, task: currentReconcileView};
+          return {status: 'reconciled', replayed: true, ...keptDelivery, task: currentReconcileView};
         if (suppliedRef.stateRevision !== stored.revision)
           return yield* fail('stale-task-ref', 'The current approved plan action changed. Read the latest task card.');
         if (!currentReconcileTask)
@@ -1406,7 +1396,7 @@ const runNativeTaskActionCore = (config: RuntimeConfig, input: unknown) =>
           checkout,
         ),
       );
-      return {status: 'reconciled', replayed: false, cycle, task: yield* taskView()};
+      return {status: 'reconciled', replayed: false, ...keptDelivery, cycle, task: yield* taskView()};
     }
 
     if (request.command === 'extend-review-budget') {

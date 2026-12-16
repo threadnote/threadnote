@@ -151,7 +151,7 @@ describe('native cycle approved base requalification', () => {
           })).snapshot,
         ).snapshot,
       );
-      // A well-formed review of another tree is recorded as an invalid attempt; malformed input would store nothing.
+      // An orchestrator review is recorded as an invalid attempt; other semantic failures store nothing.
       expect(
         yield* f.mutate('validate-review', {
           snapshotId: prior.snapshotId,
@@ -159,14 +159,11 @@ describe('native cycle approved base requalification', () => {
           report: {
             snapshotId: prior.snapshotId,
             phaseHash: prior.phaseHash,
-            snapshotTree: '0000000000000000000000000000000000000000',
+            snapshotTree: prior.tree,
             status: 'complete',
             mode: 'full',
-            selected: ['correctness', 'simplicity'],
-            lanes: [
-              {name: 'correctness', status: 'complete'},
-              {name: 'simplicity', status: 'complete'},
-            ],
+            selected: ['orchestrator'],
+            lanes: [{name: 'orchestrator', status: 'complete'}],
             findings: [],
           },
         }),
@@ -383,13 +380,16 @@ describe('native cycle approved base requalification', () => {
             .pipe(Effect.result),
           'review-input-invalid',
         );
-        expect(
-          yield* f.mutate('validate-review', {
-            snapshotId: snapshot.snapshotId,
-            attemptId: 'dropped-finding',
-            report: {...report(snapshot, 'full'), findings: []},
-          }),
-        ).toMatchObject({status: 'error', code: 'invalid-cycle-review'});
+        refused(
+          yield* f
+            .mutate('validate-review', {
+              snapshotId: snapshot.snapshotId,
+              attemptId: 'dropped-finding',
+              report: {...report(snapshot, 'full'), findings: []},
+            })
+            .pipe(Effect.result),
+          'review-input-invalid',
+        );
         expect(
           yield* f.mutate('validate-review', {
             snapshotId: snapshot.snapshotId,
@@ -425,7 +425,7 @@ describe('native cycle approved base requalification', () => {
           }),
         ).toMatchObject({status: 'ok'});
         const final = decodeNativeCycleRuntime(JSON.parse(yield* f.fs.readFileString(f.statePath())).cycle);
-        expect(final.attempts).toHaveLength(4);
+        expect(final.attempts).toHaveLength(3);
         expect(final.reviews.at(-1)?.report.findings[0]).toMatchObject({id: finding.id, state: 'carried'});
         fc.assert(
           fc.property(fc.string({minLength: 1, maxLength: 24}), suffix => {

@@ -26,6 +26,8 @@ describe('native cycle lifecycle', () => {
         {...f.report, lanes: []},
         {...f.report, findings: [{id: 'missing-fields'}]},
         {...f.report, selected: ['simplicity'], lanes: [{name: 'simplicity', status: 'complete'}]},
+        // Passes the shape check and fails semantic validation, so it is refused and never stored.
+        {...f.report, lanes: [...f.report.lanes, {name: 'unselected-lane', status: 'complete'}]},
       ];
       for (const [index, report] of malformed.entries())
         expect(
@@ -222,7 +224,7 @@ describe('native cycle lifecycle', () => {
       yield* f.mutate('validate-review', {
         snapshotId: f.snapshot.snapshotId,
         attemptId: 'invalid-first',
-        report: {...f.report, snapshotTree: '0000000000000000000000000000000000000000'},
+        report: {...f.report, selected: ['orchestrator'], lanes: [{name: 'orchestrator', status: 'complete'}]},
       });
       yield* f.mutate('validate-review', {
         snapshotId: f.snapshot.snapshotId,
@@ -389,8 +391,10 @@ describe('native cycle lifecycle', () => {
         mode: 'full',
       };
       expect(
-        yield* f.mutate('validate-review', {snapshotId: restarted.snapshotId, attemptId: 'missing-ledger', report}),
-      ).toMatchObject({status: 'error', code: 'invalid-cycle-review'});
+        yield* f
+          .mutate('validate-review', {snapshotId: restarted.snapshotId, attemptId: 'missing-ledger', report})
+          .pipe(Effect.result),
+      ).toMatchObject({failure: {code: 'review-input-invalid'}});
       yield* f.mutate('validate-review', {
         snapshotId: restarted.snapshotId,
         attemptId: 'retained-ledger',
@@ -568,7 +572,7 @@ describe('native cycle lifecycle', () => {
           yield* f.mutate('validate-review', {
             snapshotId: current.snapshotId,
             attemptId: 'recovery-missing-blocker',
-            report,
+            report: {...report, selected: ['orchestrator'], lanes: [{name: 'orchestrator', status: 'complete'}]},
           }),
         ).toMatchObject({status: 'error', code: 'invalid-cycle-review'});
         expect(
@@ -577,7 +581,8 @@ describe('native cycle lifecycle', () => {
             attemptId: 'recovery-other-tree',
             report: {
               ...report,
-              snapshotTree: '0000000000000000000000000000000000000000',
+              selected: ['orchestrator'],
+              lanes: [{name: 'orchestrator', status: 'complete'}],
               findings: [{...finding, state: 'carried'}],
             },
           }),
@@ -764,7 +769,7 @@ describe('native cycle lifecycle', () => {
       const invalidFields = {
         ...fields,
         attemptId: 'large-invalid-attempt',
-        report: {...report, snapshotTree: '0000000000000000000000000000000000000000'},
+        report: {...report, selected: ['orchestrator'], lanes: [{name: 'orchestrator', status: 'complete'}]},
       };
       expect(yield* f.mutate('validate-review', invalidFields)).toMatchObject({
         status: 'error',
