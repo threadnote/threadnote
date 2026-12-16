@@ -4,8 +4,14 @@ import {describe, expect, it} from '@effect/vitest';
 import * as FC from 'fast-check';
 import {MEMORY_RELATION_TYPES} from '@threadnote/memory/document';
 import {
-  applyScrubber,
+  credentialScrubberBlocker,
+  detectSecretMatches,
+  redactCredentialText,
+  redactSensitiveText,
   scrubberBlocker,
+} from '@threadnote/platform/scrubber';
+import {
+  applyScrubber,
   setMemoryVisibility,
   stripPersonalProvenance,
   stripPersonalProvenanceForSharedPublication,
@@ -62,8 +68,8 @@ describe('applyScrubber', () => {
       },
       {name: 'bearer token', value: fixture('Bearer ', 'abcdefghijklmnopqrst')},
       {name: 'basic auth header', value: fixture('Basic ', 'QWxhZGRpbjpvcGVuIHNlc2FtZQ==')},
-      {name: 'database URI', value: fixture('postgres://user:', 'password@db.example.com:5432/app')},
-      {name: 'URL basic auth', value: fixture('https://user:', 'password@example.com/path')},
+      {name: 'URL password', value: fixture('postgres://user:', 'password@db.example.com:5432/app')},
+      {name: 'URL password', value: fixture('https://user:', 'password@example.com/path')},
       {
         name: 'JWT',
         value: fixture('eyJhbGciOiJIUzI1NiJ9.', 'eyJzdWIiOiIxMjMifQ.', 'abcdefghijklmnopqrst'),
@@ -407,5 +413,94 @@ describe('setMemoryVisibility', () => {
       'timestamp: 2026-07-27T00:00:00.000Z\nvisibility: shared\n\nBody.',
     );
     expect(setMemoryVisibility('plain Markdown', 'shared')).toBe('plain Markdown');
+  });
+});
+
+describe('URL password rule', () => {
+  const caught: ReadonlyArray<readonly [string, string, string]> = [
+    ['empty user redis', fixture('redis://:', 'hunter2pw@cache.example.com:6379/0'), 'hunter2pw'],
+    ['rediss scheme', fixture('rediss://app:', 'hunter2pw@cache.example.com:6380/0'), 'hunter2pw'],
+    ['amqp scheme', fixture('amqp://guest:', 'hunter2pw@mq.example.com:5672/vhost'), 'hunter2pw'],
+    ['compound scheme', fixture('postgresql+psycopg2://app:', 'hunter2pw@db.example.com/app'), 'hunter2pw'],
+    ['percent-encoded password', fixture('https://app:', 'p%40ss%2Fw0rd@host.example.com/x'), 'w0rd'],
+    ['double-quoted password with a space', fixture('mysql://app:"', 'hunter2 pw"@db.example.com/app'), 'hunter2'],
+    [
+      'single-quoted password with a space and an at sign',
+      fixture("mysql://app:'", "hunt@r2 pw'@db.example.com/app"),
+      'r2 pw',
+    ],
+    ['password with a raw slash', fixture('redis://:', 'hunt/er2pw@cache.example.com/0'), 'er2pw'],
+    ['all-digit password', fixture('redis://app:', '12345678@cache.example.com/0'), '12345678'],
+    ['password before a quoted host', fixture('postgres://app:', 'hunter2pw@"$HOST"'), 'hunter2pw'],
+    ['IPv6 host with empty user', fixture('redis://:', 'hunter2pw@[::1]:6379/0'), 'hunter2pw'],
+    ['digits then a raw slash with an empty user', fixture('redis://:', '4821/Kx9w@h.example.com/0'), 'Kx9w'],
+    ['password with ://', fixture('redis://app:', 'pa://ssw0rd@h.example.com/0'), 'ssw0rd'],
+    ['host named sha256 with a port', fixture('postgres://app:', 'hunter2pw@sha256:5432/app'), 'hunter2pw'],
+    ['Azure-style user with an at sign', fixture('mysql://admin@srv:', 'hunter2pw@srv.example.com/db'), 'hunter2pw'],
+    [
+      'second URL after a URL with only a port',
+      fixture('http://host.example.com:8080 and redis://:', 'hunter2pw@cache.example.com/0'),
+      'hunter2pw',
+    ],
+  ];
+
+  it.each(caught)('catches %s', (_name, url, password) => {
+    const text = `before ${url} after`;
+    expect(credentialScrubberBlocker(text)).toBe('URL password');
+    expect(scrubberBlocker(text)).toBe('URL password');
+    expect(detectSecretMatches(text)).toContain('URL password');
+    for (const redacted of [redactSensitiveText(text), redactCredentialText(text)]) {
+      expect(redacted).not.toContain(password);
+      expect(redacted).toMatch(/^before .* after$/);
+    }
+  });
+
+  const harmless: readonly string[] = [
+    'http://localhost:8080/@vite/client',
+    'https://host.example.com:8080/p?x=a:b@c',
+    'https://host.example.com:8080?x=@y',
+    'https://host.example.com:8080#@y',
+    'git remote add origin git@github.com:org/repo.git',
+    'ssh://git@host.example.com:22/path@x',
+    'https://user@host.example.com/path',
+    'https://user:@host.example.com/path',
+    'https://host.example.com/a:b@c',
+    'https://host.example.com?x=a:b@c',
+    'http://[::1]:8080/a@b',
+    'docker://registry.example.com:5000/img:tag@sha256:0123456789abcdef',
+    'redis://host.example.com:6379/0',
+    'docker://alpine:3.19@sha256:0123456789abcdef0123456789abcdef',
+    'git+ssh://git@github.com:org/repo.git@main',
+  ];
+
+  it.each(harmless)('leaves %s unchanged', text => {
+    expect(redactSensitiveText(text)).toBe(text);
+    expect(redactCredentialText(text)).toBe(text);
+    expect(credentialScrubberBlocker(text)).toBeUndefined();
+    expect(scrubberBlocker(text)).toBeUndefined();
+    expect(detectSecretMatches(text)).toEqual([]);
+  });
+
+  it('scans long adversarial input in linear time', () => {
+    // The old rules scan quadratically over repeated 'http://b:c,' (seconds to minutes at this size).
+    const inputs = [
+      Effect.pipe('http://b:c,', EffectString.repeat(100_000)),
+      Effect.pipe('a', EffectString.repeat(1_000_000)),
+      Effect.pipe('a+.-', EffectString.repeat(250_000)),
+    ];
+    for (const input of inputs) {
+      expect(credentialScrubberBlocker(input)).toBeUndefined();
+      expect(redactCredentialText(input)).toBe(input);
+    }
+  }, 30_000);
+
+  it('still catches a URL password after a million colons', () => {
+    const text = fixture(
+      'http://b',
+      Effect.pipe(':', EffectString.repeat(1_000_000)),
+      ' redis://:',
+      'hunter2pw@h.example.com/0',
+    );
+    expect(credentialScrubberBlocker(text)).toBe('URL password');
   });
 });

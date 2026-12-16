@@ -490,7 +490,7 @@ describe('runSeed', () => {
 
       const output = yield* captureConsole(runSeed(config, {dryRun: true}));
 
-      expect(output).toContain('SKIP sample-repo/README.md: possible secret (database URI)');
+      expect(output).toContain('SKIP sample-repo/README.md: possible secret (URL password)');
       expect(output).toContain(
         'Seed complete: 0 candidate(s), 0 unchanged, 0 stale removed, 1 skipped for safety, 0 project(s) failed.',
       );

@@ -559,6 +559,10 @@ describe('lexical vector preparation source', () => {
         'threadnote://user/test/memories/durable/projects/threadnote/golden-secret.md',
         memory('Rotate password=hunter2-correct-horse before release.'),
       ],
+      [
+        'threadnote://user/test/memories/durable/projects/threadnote/golden-url.md',
+        memory(EffectArray.join(['Cache at redis://:', 'hunter2pw@cache.example.com:6379/0 is private.'], '')),
+      ],
       [externalResourceUri(externalMetadata), renderExternalResource(externalMetadata, 'External body text.')],
       [
         'threadnote://user/test/memories/durable/projects/threadnote/workflow-golden-plan.md',
@@ -578,12 +582,13 @@ describe('lexical vector preparation source', () => {
       },
       'The stored candidate text changed: increase RECALL_CANDIDATE_TEXT_VERSION, then pin the new texts here.',
     ).toEqual({
-      version: 2,
+      version: 3,
       texts: [
         '# Plain\n\nPlain resource text.\n',
         '# Config\n\napi_key = [REDACTED]\nGITHUB_TOKEN=[REDACTED]\n',
         'A memory body.\n\nWith a second paragraph.',
         'Rotate password=[REDACTED] before release.',
+        'Cache at <secret> is private.',
         'External body text.',
         '# Golden plan\n\nVisible plan text.\n',
         '',
