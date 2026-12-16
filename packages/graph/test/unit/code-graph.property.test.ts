@@ -453,6 +453,7 @@ describe('native code graph traversal properties', () => {
               at(3, 'variable', 25, 25),
               at(4, 'type', 24, 26),
               inner,
+              at(5, 'function', 65, 65),
             ]);
           }),
         searchSymbolsMany: () => Effect.succeed([]),
@@ -477,9 +478,12 @@ describe('native code graph traversal properties', () => {
           seedQueries,
         );
 
-      yield* impact(['src/build.ts#L25', 'src/build.ts#L40']);
-      expect(requested).toEqual([['src/build.ts', 'src/build.ts']]);
-      expect(seeds[0]).toEqual([inner.id, outer.id]);
+      yield* impact(['src/build.ts#L25']);
+      yield* impact(['src/build.ts#L40']);
+      yield* impact(['src/build.ts#L65']);
+      expect(requested[0]).toEqual(['src/build.ts']);
+      // A one-line function holds the use; a one-line variable does not.
+      expect(seeds).toEqual([[inner.id], [outer.id], ['node-5']]);
       // No callable contains the line, so the impact starts nowhere.
       expect((yield* impact(['src/build.ts#L70'])).nodes).toEqual([]);
     }),

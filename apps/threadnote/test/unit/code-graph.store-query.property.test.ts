@@ -314,12 +314,26 @@ describe('code graph indexed query properties', () => {
     {fastCheck: {numRuns: 200}},
   );
 
-  it('classes example projects apart from source below a reserved example domain', () => {
+  it('classes example projects above the source root only and never below tests or documents', () => {
     expect(codeGraphSymbolPathClass('playground/assets/vite.config.js')).toBe('example');
     expect(codeGraphSymbolPathClass('packages/demo/src/main.ts')).toBe('example');
     expect(codeGraphSymbolPathClass('examples/app/app.test.ts')).toBe('test');
-    expect(codeGraphSymbolPathClass('src/main/java/com/example/App.java')).toBe('implementation');
-    expect(codeGraphSymbolPathClass('src/sampler/sample.ts')).toBe('implementation');
+    for (const path of [
+      'src/main/java/org/springframework/samples/petclinic/owner/Owner.java',
+      'src/main/java/com/example/demo/App.java',
+      'app/src/main/kotlin/io/example/App.kt',
+      'src/audio/sample/decode.ts',
+    ])
+      expect(codeGraphSymbolPathClass(path)).toBe('implementation');
+    const score = (path: string) => codeGraphSymbolPathScoreMultiplier(path, ['owner']);
+    expect(score('playground/a.ts')).toBeLessThan(score('src/a.ts'));
+    expect(score('playground/a.ts')).toBeGreaterThan(Math.max(score('test/a.ts'), score('docs/a.md')));
+  });
+
+  it('gives product source no owner bonus over an example that the query asks for', () => {
+    const score = (path: string) =>
+      codeGraphSymbolSearchScoreMultiplier(path, 'function', 'resetState', ['playground', 'reset', 'state']);
+    expect(score('playground/a.ts')).toBe(score('src/a.ts'));
   });
 
   fcProp(

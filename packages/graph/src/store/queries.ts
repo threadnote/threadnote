@@ -1595,24 +1595,32 @@ export function codeGraphTermCandidateQueryStatement(
  * and agent-instruction documents as well as in the code that implements them.
  * Those copies match a bare symbol query just as strongly, so they are demoted
  * unless the query itself asks for a test or a document.
- */
-
-/**
- * An example project can also be the whole product of a package (`examples/jsm`), so its demotion lowers the match
- * score only. It never orders every example row after every implementation row, which would cut them from a page.
+ *
+ * An example project can also be the whole product of a package (`examples/jsm`),
+ * so its demotion lowers the match score only. It never orders every example row
+ * after every implementation row, which would cut them from a page.
  */
 function searchSymbolRowComparator(
   queryTerms: readonly string[],
 ): (left: SearchSymbolRow, right: SearchSymbolRow) => number {
-  const isExample = (row: SearchSymbolRow) => codeGraphSymbolPathClass(row.path) === 'example';
-  const multiplier = (row: SearchSymbolRow) =>
-    codeGraphSymbolSearchScoreMultiplier(row.path, row.kind, row.name, queryTerms);
-  const pathOrder = (row: SearchSymbolRow) => (isExample(row) ? 1 : multiplier(row));
-  const matchScore = (row: SearchSymbolRow) => (row.rankingScore ?? row.score) * (isExample(row) ? multiplier(row) : 1);
+  const orders = new Map<SearchSymbolRow, {readonly match: number; readonly path: number}>();
+  const orderOf = (row: SearchSymbolRow) => {
+    let order = orders.get(row);
+    if (order === undefined) {
+      const multiplier = codeGraphSymbolSearchScoreMultiplier(row.path, row.kind, row.name, queryTerms);
+      const match = row.rankingScore ?? row.score;
+      order =
+        codeGraphSymbolPathClass(row.path) === 'example'
+          ? {match: match * multiplier, path: 1}
+          : {match, path: multiplier};
+      orders.set(row, order);
+    }
+    return order;
+  };
   return (left, right) =>
-    pathOrder(right) - pathOrder(left) ||
+    orderOf(right).path - orderOf(left).path ||
     right.exact_rank - left.exact_rank ||
-    matchScore(right) - matchScore(left) ||
+    orderOf(right).match - orderOf(left).match ||
     right.exported - left.exported ||
     searchSymbolKindOrder(left.kind) - searchSymbolKindOrder(right.kind) ||
     compareCodeUnits(left.name, right.name) ||

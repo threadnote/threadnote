@@ -1,6 +1,6 @@
 import {it as effectIt} from '@effect/vitest';
 import * as BunServices from '@effect/platform-bun/BunServices';
-import {Array as EffectArray, Effect, Fiber, Layer} from 'effect';
+import {Array as EffectArray, Effect, Fiber, FileSystem, Layer} from 'effect';
 import {TestClock} from 'effect/testing';
 import * as EffectString from 'effect/String';
 import {describe, expect, it} from 'vitest';
@@ -19,6 +19,7 @@ import {
   contextBriefLexicalPatterns,
   contextBriefLexicalRevParseFailure,
   contextBriefLexicalTaskWords,
+  contextBriefLexicalUseLine,
   parseContextBriefLexicalGrepOutput,
   rankContextBriefLexicalHits,
   readContextBriefLexicalEvidence,
@@ -153,7 +154,7 @@ describe('Context Brief lexical hits', () => {
       ),
     );
     const words = ['extension-data', 'sandbox', 'box', 'block', 'writer'];
-    const hits = rankContextBriefLexicalHits(matches, words, ['extension-data']);
+    const hits = rankContextBriefLexicalHits(matches, words, {explicit: ['extension-data']});
     expect(EffectArray.map(hits, hit => [hit.path, hit.anchored === true] as const).sort()).toEqual([
       ['src/explicit.ts', true],
       ['src/nested.ts', false],
@@ -163,59 +164,92 @@ describe('Context Brief lexical hits', () => {
     ]);
   });
 
-  it('ranks an example project below product source unless the task names the example', () => {
-    const matches = parseContextBriefLexicalGrepOutput(
-      EffectArray.join(
-        [
-          'playground/assets/config.js\x0026\x00filename.include',
-          'playground/assets/config.js\x0045\x00renderBuiltUrl',
-          'src/node/build.ts\x0069\x00renderBuiltUrl',
-          '',
-        ],
-        '\n',
+  const rankTask = (task: string, matches: readonly (readonly [string, number, string])[]) => {
+    const words = contextBriefLexicalTaskWords(task);
+    return EffectArray.map(
+      rankContextBriefLexicalHits(
+        EffectArray.map(matches, ([path, line, text]) => ({line, path, text})),
+        [...words.explicit, ...words.words],
+        words,
       ),
+      hit => `${hit.path}:${hit.line}`,
     );
-    const ranked = (task: string) => {
-      const {explicit, words} = contextBriefLexicalTaskWords(task);
-      return EffectArray.map(
-        rankContextBriefLexicalHits(matches, [...explicit, ...words], explicit),
-        hit => `${hit.path}:${hit.line}`,
-      );
-    };
-    expect(ranked('renderBuiltUrl filename should include queries')).toEqual([
-      'src/node/build.ts:69',
-      'playground/assets/config.js:45',
-    ]);
-    expect(ranked('renderBuiltUrl filename should include queries in the playground')).toEqual([
-      'playground/assets/config.js:45',
-      'src/node/build.ts:69',
-    ]);
-    // Both files match the same one term, so only the named project separates them.
-    expect(ranked('playground project that uses renderBuiltUrl')).toEqual([
-      'playground/assets/config.js:45',
-      'src/node/build.ts:69',
+  };
+
+  it('ranks an example project between product source and tests unless the task names the example', () => {
+    const matches = [
+      ['playground/assets/config.js', 26, 'filename.include'],
+      ['playground/assets/config.js', 45, 'renderBuiltUrl'],
+      ['src/node/build.ts', 68, 'filename.include'],
+      ['src/node/build.ts', 69, 'renderBuiltUrl'],
+      ['test/build.ts', 4, 'filename.include'],
+      ['test/build.ts', 5, 'renderBuiltUrl'],
+    ] as const;
+    const ranked = ['src/node/build.ts:69', 'playground/assets/config.js:45', 'test/build.ts:5'];
+    expect(rankTask('renderBuiltUrl filename should include queries', matches)).toEqual(ranked);
+    // A word, a quoted word and a path each name the example. All files match the same terms, so only that separates them.
+    for (const task of [
+      'renderBuiltUrl filename should include queries in the playground',
+      'renderBuiltUrl filename should include queries in `playground`',
+      'fix playground/assets/config.js renderBuiltUrl filename include',
+    ])
+      expect(rankTask(task, matches)[0]).toBe('playground/assets/config.js:45');
+  });
+
+  it('puts the file that the task names by its path first on a tie', () => {
+    expect(
+      rankTask('fix playground/b.config.js, renderBuiltUrl is ignored', [
+        ['packages/a.ts', 1, 'renderBuiltUrl'],
+        ['playground/a.config.js', 1, 'renderBuiltUrl'],
+        ['playground/b.config.js', 1, 'renderBuiltUrl'],
+      ])[0],
+    ).toBe('playground/b.config.js:1');
+  });
+
+  it('keeps a product whose package path holds an example word above its tests and documents', () => {
+    const owner = 'java/org/springframework/samples/petclinic/owner';
+    expect(
+      rankTask('OwnerController pet visit fails', [
+        ['docs/notes.md', 4, 'OwnerController'],
+        [`src/test/${owner}/OwnerControllerTests.java`, 60, 'OwnerController'],
+        [`src/main/${owner}/OwnerController.java`, 60, 'OwnerController'],
+      ]),
+    ).toEqual([
+      `src/main/${owner}/OwnerController.java:60`,
+      `src/test/${owner}/OwnerControllerTests.java:60`,
+      'docs/notes.md:4',
     ]);
   });
 
-  it('ranks a match of a named identifier above words that only join by chance, and shows its line', () => {
-    const matches = parseContextBriefLexicalGrepOutput(
-      EffectArray.join(
-        [
-          'src/css.ts\x001\x00fileName.include',
-          'src/css.ts\x002\x00includeQuery',
-          'src/build.ts\x003\x00fileName.include',
-          'src/build.ts\x0070\x00renderBuiltUrl',
-          '',
-        ],
-        '\n',
-      ),
-    );
-    const words = ['renderbuilturl', 'filename', 'include', 'query'];
-    const hits = rankContextBriefLexicalHits(matches, words, ['renderbuilturl']);
-    expect(EffectArray.map(hits, hit => [hit.path, hit.line])).toEqual([
-      ['src/build.ts', 70],
-      ['src/css.ts', 2],
-    ]);
+  it('counts only code-shaped identifiers as named', () => {
+    expect(
+      contextBriefLexicalTaskWords(
+        'TypeScript GitHub `true` "name" package.json popupMenu.ts v5.1.0 renderBuiltUrl max_size OwnerController',
+      ).named,
+    ).toEqual(['renderbuilturl', 'max_size', 'ownercontroller']);
+  });
+
+  it('weighs a named identifier above words that only join by chance, never above much better coverage', () => {
+    expect(
+      rankTask('renderBuiltUrl filename should include queries', [
+        ['src/css.ts', 1, 'fileName.include'],
+        ['src/css.ts', 2, 'includeQuery'],
+        ['src/build.ts', 3, 'fileName.include'],
+        ['src/build.ts', 70, 'renderBuiltUrl'],
+      ]),
+    ).toEqual(['src/build.ts:70', 'src/css.ts:2']);
+    const common = EffectArray.makeBy(6, index => [`src/util${index}.ts`, 40, 'editorGroup'] as const);
+    expect(
+      rankTask('editorGroup popup menu limit is ignored', [['src/popupMenu.ts', 12, 'popupMenuLimit'], ...common])[0],
+    ).toBe('src/popupMenu.ts:12');
+    // A change log that names the identifier stays below the source that uses it.
+    expect(
+      rankTask('renderBuiltUrl filename', [
+        ['CHANGELOG.md', 900, 'renderBuiltUrl'],
+        ['CHANGELOG.md', 901, 'filename'],
+        ['src/build.ts', 70, 'renderBuiltUrl'],
+      ])[0],
+    ).toBe('src/build.ts:70');
   });
 
   it('puts code before its tests and documentation when the text matches tie', () => {
@@ -332,6 +366,7 @@ const fakeGit = (outcomes: {
   readonly index?: FakeOutcome;
   readonly config: FakeOutcome;
   readonly code: FakeOutcome;
+  readonly codeOutput?: string;
   readonly revParseOutput?: string;
 }) => {
   const calls: string[] = [];
@@ -380,7 +415,7 @@ const fakeGit = (outcomes: {
       calls.push(config ? 'config' : 'code');
       return config
         ? answer(outcomes.config, args, 'res/actions.xml\x003\x00EditorPopupMenu\n')
-        : answer(outcomes.code, args, 'src/menu.ts\x009\x00editorPopupMenu\n');
+        : answer(outcomes.code, args, outcomes.codeOutput ?? 'src/menu.ts\x009\x00editorPopupMenu\n');
     },
     executeStreaming: () => Effect.die('not used'),
   });
@@ -388,6 +423,28 @@ const fakeGit = (outcomes: {
 };
 
 describe('Context Brief lexical scan outcomes', () => {
+  it('shows a use inside code in place of an import or a type declaration', () => {
+    const source = EffectArray.join(
+      [
+        "import {renderAssetUrl} from './options.js';",
+        'import {',
+        '  renderAssetUrl,',
+        "} from './other.js';",
+        'interface Options {',
+        '  renderAssetUrl?: () => string;',
+        '}',
+        '// renderAssetUrl adds the prefix',
+        'export function toOutput() {',
+        '  return renderAssetUrl();',
+        '}',
+      ],
+      '\n',
+    );
+    expect(contextBriefLexicalUseLine(source, [1, 3, 6, 8, 10])).toBe(10);
+    // Without a use the first match stays.
+    expect(contextBriefLexicalUseLine(source, [3, 6])).toBe(3);
+  });
+
   const read = (git: ReturnType<typeof fakeGit>, task = 'Add an action to the Editor popup menu') =>
     makeReadDeadline(5_000).pipe(
       Effect.flatMap(deadline => readContextBriefLexicalEvidence('/workspace/editor', task, deadline)),
@@ -407,6 +464,25 @@ describe('Context Brief lexical scan outcomes', () => {
         );
         expect(patterns.length).toBeGreaterThan(0);
         expect(EffectArray.some(patterns, pattern => EffectString.includes('intellij')(pattern))).toBe(false);
+      }),
+    );
+    effectIt.effect('reads the matched file to show the use of the identifier, not its import', () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const root = yield* fs.makeTempDirectoryScoped();
+        yield* fs.makeDirectory(`${root}/src`);
+        yield* fs.writeFileString(
+          `${root}/src/build.ts`,
+          "import {renderAssetUrl} from './options.js';\nexport const toOutput = () => renderAssetUrl();\n",
+        );
+        const git = fakeGit({
+          config: 'none',
+          code: 'matches',
+          codeOutput: 'src/build.ts\x001\x00renderAssetUrl\nsrc/build.ts\x002\x00renderAssetUrl\n',
+          revParseOutput: `/missing/lexical/index\n/x/editor/.git\n${root}\n`,
+        });
+        const {hits} = yield* read(git, 'renderAssetUrl ignores the file prefix');
+        expect(EffectArray.map(hits, hit => [hit.path, hit.line])).toEqual([['src/build.ts', 2]]);
       }),
     );
     effectIt.effect('maps a timed-out or oversized code scan to its gap and keeps the configuration hits', () =>

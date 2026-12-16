@@ -641,22 +641,6 @@ describe('Context Brief exact-anchor graph evidence', () => {
     expect(evidence.cards[0]).toMatchObject({ref: anchorId, symbol: {kind: 'module', path: PATH_ANCHOR}});
   });
 
-  it('resolves several lines with one impact read', () => {
-    const plan = planContextBrief({
-      mode: 'impact',
-      scope: {callerCwd: '/workspace/effect', kind: 'repository'},
-      task: 'Assess the named use.',
-    });
-    const codeRefs = [`${PATH_ANCHOR}#L12`, 'packages/platform/node/src/Undici.ts#L4'];
-    const requests = contextBriefAnchoredRepositoryGraphRequests({...plan.graph, codeRefs});
-    expect(requests).toHaveLength(1);
-    expect(requests[0]).toMatchObject({operation: 'impact', query: codeRefs[0], seedQueries: codeRefs});
-    const nodes = [sourceNode(stableId(1), 'request', PATH_ANCHOR, 'function')];
-    const result = queryResult({edges: [], nodes, operation: 'impact'});
-    expect(contextBriefAnchoredRepositoryGraphResultMatches(requests[0], result)).toBe(true);
-    expect(contextBriefAnchoredRepositoryGraphResultMatches(requests[0], {...result, nodes: []})).toBe(false);
-  });
-
   it.each(['trace', 'impact'] as const)(
     'keeps the five-anchor Effect source neighborhood actionable in %s mode',
     mode => {

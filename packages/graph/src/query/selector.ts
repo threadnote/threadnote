@@ -96,24 +96,10 @@ export function parseCodeGraphSeedPath(value: string): {readonly line?: number; 
 const LOCATED_SEED_SYMBOL_LIMIT = 500;
 const CALLABLE_SEED_KINDS = new Set(['constructor', 'function', 'method', 'variable']);
 
-/** The smallest multi-line callable that contains the line. A one-line variable that reads a value has no callers. */
-export function codeGraphSymbolsEnclosingLine(
-  symbols: readonly CodeGraphQueryNode[],
-  line: number,
-): readonly CodeGraphQueryNode[] {
-  return EffectArray.filter(
-    symbols,
-    ({kind, span}) =>
-      CALLABLE_SEED_KINDS.has(kind) && span.line <= line && span.endLine >= line && span.endLine > span.line,
-  )
-    .sort(
-      (left, right) =>
-        left.span.endLine - left.span.line - (right.span.endLine - right.span.line) || compareIds(left, right),
-    )
-    .slice(0, 1);
-}
-
-/** Symbols of each changed path. A path with a line gives only the callable that contains the line. */
+/**
+ * Symbols of each changed path. A path with a line gives only the smallest callable that contains the line; a
+ * one-line variable there only reads a value, so it has no callers.
+ */
 export const searchCodeGraphSeedPaths = Effect.fn('codeGraph.searchSeedPaths')(function* (
   store: Pick<CodeGraphStoreShape, 'searchSymbolsByPaths'>,
   databasePath: string,
@@ -122,21 +108,27 @@ export const searchCodeGraphSeedPaths = Effect.fn('codeGraph.searchSeedPaths')(f
   limitPerPath: number,
 ) {
   const seeds = EffectArray.map(seedPaths, parseCodeGraphSeedPath);
-  const located = EffectArray.some(seeds, seed => seed.line !== undefined);
   const groups = yield* store.searchSymbolsByPaths(
     databasePath,
     snapshotId,
     EffectArray.map(seeds, seed => seed.path),
-    located ? LOCATED_SEED_SYMBOL_LIMIT : limitPerPath,
+    EffectArray.some(seeds, seed => seed.line !== undefined) ? LOCATED_SEED_SYMBOL_LIMIT : limitPerPath,
   );
   return EffectArray.map(groups, (group, index) => {
     const line = seeds[index]?.line;
-    return line === undefined ? group.slice(0, limitPerPath) : codeGraphSymbolsEnclosingLine(group, line);
+    if (line === undefined) return group;
+    return EffectArray.filter(
+      group,
+      ({kind, span}) =>
+        CALLABLE_SEED_KINDS.has(kind) &&
+        span.line <= line &&
+        span.endLine >= line &&
+        (kind !== 'variable' || span.endLine > span.line),
+    )
+      .sort((left, right) => left.span.endLine - left.span.line - (right.span.endLine - right.span.line))
+      .slice(0, 1);
   });
 });
-
-const compareIds = (left: CodeGraphQueryNode, right: CodeGraphQueryNode) =>
-  left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
 
 export function exactCodeGraphImpactSelectorMatches(
   selector: CodeGraphEndpointSelector,

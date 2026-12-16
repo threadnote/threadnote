@@ -436,6 +436,7 @@ export const compileContextBriefWith = Effect.fn('contextBrief.compileWith')(fun
   ) {
     // Fuse the text scan into the graph lane: resolve the best text matches to indexed files, then order cards
     // by both lanes. A failed or foreign follow-up read only leaves the task read's cards in fused order.
+    const {named, terms} = contextBriefLexicalTaskWords(plan.task);
     const anchorPaths = contextBriefLexicalAnchorPaths(graph, lexical.hits);
     const taskGraph = graph;
     const anchored =
@@ -446,22 +447,21 @@ export const compileContextBriefWith = Effect.fn('contextBrief.compileWith')(fun
       taskGraph,
       anchored !== undefined && sameGraphValidationFence(taskGraph, anchored) ? anchored : undefined,
       lexical.hits,
-      contextBriefLexicalTaskWords(plan.task).words,
+      terms,
     );
+    const fused = graph;
+    const impactOf = Effect.fnUntraced(function* (codeRefs: readonly string[]) {
+      if (codeRefs.length === 0 || !(yield* followUpGraphRead)) return undefined;
+      const impact = yield* readGraph({...plan.graph, codeRefs, detail: 'compact', mode: 'impact'});
+      return sameGraphValidationFence(fused, impact) ? impact : undefined;
+    });
     // The callables around the uses of a named identifier are the likely change sites, with the files that call them.
-    const useSites = contextBriefUseSiteRefs(graph, lexical.hits);
-    // Without such a use, a card that encloses a text match owns the literal; its direct callers are the sites.
-    const owner = useSites.length > 0 ? undefined : contextBriefLiteralOwnerCard(graph, lexical.hits);
-    const impactRefs = owner === undefined ? useSites : [owner.ref];
-    if (impactRefs.length > 0 && (yield* followUpGraphRead)) {
-      const fused = graph;
-      const impact = yield* readGraph({...plan.graph, codeRefs: impactRefs, detail: 'compact', mode: 'impact'});
-      if (sameGraphValidationFence(fused, impact))
-        graph =
-          owner === undefined
-            ? withContextBriefUseSites(fused, useSites, impact)
-            : withContextBriefLiteralCallers(fused, owner, impact);
-    }
+    const useSites = contextBriefUseSiteRefs(fused, lexical.hits, named);
+    const uses = yield* impactOf(useSites);
+    if (uses !== undefined) graph = withContextBriefUseSites(fused, useSites, uses, terms);
+    // Without such a callable, a card that encloses a text match owns the literal; its direct callers are the sites.
+    const owner = graph === fused ? contextBriefLiteralOwnerCard(fused, lexical.hits) : undefined;
+    if (owner !== undefined) graph = withContextBriefLiteralCallers(fused, owner, yield* impactOf([owner.ref]));
   }
   graph = withContextBriefWeakMatch(graph, plan.mode === 'brief' || plan.mode === 'locate' ? lexical : undefined);
   if (lexical !== undefined) graph = withLexicalEvidence(graph, lexical);

@@ -1198,10 +1198,11 @@ export type CodeGraphSymbolPathClass = 'documentation' | 'example' | 'implementa
  * example projects and agent-instruction documents as well as in the code that
  * implements them. Those copies match a bare symbol query just as strongly, so
  * they are demoted unless the query itself asks for a test, an example or a document.
+ * An example shows a use of the product, so it stays above tests and documents.
  */
 const SYMBOL_PATH_CLASS_SCORE_MULTIPLIERS: Readonly<Record<CodeGraphSymbolPathClass, number>> = {
   documentation: 0.55,
-  example: 0.55,
+  example: 0.85,
   implementation: 1,
   test: 0.7,
 };
@@ -1221,11 +1222,6 @@ const EXAMPLE_PATH_DIRECTORIES = new Set([
   'sample',
   'samples',
 ]);
-
-const EXAMPLE_QUERY_TERMS = EXAMPLE_PATH_DIRECTORIES;
-
-/** `com/example` is a reserved package name of ordinary source, not a directory of example projects. */
-const RESERVED_DOMAIN_PARENTS = new Set(['com', 'net', 'org']);
 
 const TEST_PATH_DIRECTORIES = new Set([
   '__fixtures__',
@@ -1325,27 +1321,27 @@ export function codeGraphSymbolPathClass(path: string): CodeGraphSymbolPathClass
   ) {
     return 'test';
   }
+  // Below a source root, `com/example` or `audio/sample` is a package of the product.
   return EffectArray.some(
-    directories,
-    (segment, index) =>
-      EXAMPLE_PATH_DIRECTORIES.has(segment) &&
-      !(segment === 'example' && RESERVED_DOMAIN_PARENTS.has(directories[index - 1] ?? '')),
+    EffectArray.takeWhile(directories, segment => segment !== 'src'),
+    segment => EXAMPLE_PATH_DIRECTORIES.has(segment),
   )
     ? 'example'
     : 'implementation';
 }
 
-const PATH_CLASS_QUERY_TERMS = {
+const PATH_CLASS_QUERY_TERMS: Readonly<
+  Record<Exclude<CodeGraphSymbolPathClass, 'implementation'>, ReadonlySet<string>>
+> = {
   documentation: DOCUMENTATION_QUERY_TERMS,
-  example: EXAMPLE_QUERY_TERMS,
+  example: EXAMPLE_PATH_DIRECTORIES,
   test: TEST_QUERY_TERMS,
-} as const;
+};
 
 export function codeGraphSymbolPathScoreMultiplier(path: string, queryTerms: readonly string[]): number {
   const pathClass = codeGraphSymbolPathClass(path);
   if (pathClass === 'implementation') return 1;
-  const requestedTerms: ReadonlySet<string> = PATH_CLASS_QUERY_TERMS[pathClass];
-  if (EffectArray.some(queryTerms, term => requestedTerms.has(term))) return 1;
+  if (EffectArray.some(queryTerms, term => PATH_CLASS_QUERY_TERMS[pathClass].has(term))) return 1;
   return pathClass === 'test' && isCodeGraphFixturePath(path)
     ? FIXTURE_PATH_SCORE_MULTIPLIER
     : SYMBOL_PATH_CLASS_SCORE_MULTIPLIERS[pathClass];
@@ -1361,7 +1357,9 @@ export function codeGraphSymbolSearchScoreMultiplier(
   const pathMultiplier = codeGraphSymbolPathScoreMultiplier(path, queryTerms);
   if (
     codeGraphSymbolPathClass(path) !== 'implementation' ||
-    EffectArray.some(queryTerms, term => TEST_QUERY_TERMS.has(term) || DOCUMENTATION_QUERY_TERMS.has(term)) ||
+    EffectArray.some([DOCUMENTATION_QUERY_TERMS, EXAMPLE_PATH_DIRECTORIES, TEST_QUERY_TERMS], requested =>
+      EffectArray.some(queryTerms, term => requested.has(term)),
+    ) ||
     !SIDE_EFFECT_OWNER_KINDS.has(kind)
   ) {
     return pathMultiplier;
