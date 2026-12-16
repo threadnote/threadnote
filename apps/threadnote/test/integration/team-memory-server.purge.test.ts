@@ -386,7 +386,11 @@ describe('team memory purge', () => {
         expect(yield* gitIn(remote, 'log', '-1', '--format=%B', 'main')).not.toContain('leaked');
         expect(yield* writer.read(LEAKED_URI)).not.toContain('persimmon');
         expect(yield* leaksIn(bucket)).toEqual([]);
-        expect((yield* writer.role.writer.shareStatuses)[0]).toMatchObject({pendingRewrites: 1, state: 'degraded'});
+        expect((yield* writer.role.writer.shareStatuses)[0]).toMatchObject({
+          operatorHint: expect.stringContaining('rejected the forced push'),
+          pendingRewrites: 1,
+          state: 'degraded',
+        });
 
         // The share works: the next push is a fast-forward, and no purge runs for the old history, also when a new
         // start checks the whole history.
@@ -1072,7 +1076,8 @@ describe('team memory purge', () => {
             Effect.succeed(
               (
                 step === 'read'
-                  ? EffectArray.contains(args, '--glob=refs/threadnote/purge/*')
+                  ? // The start of a purge reads from HEAD; the steps after it read from the commit of the branch.
+                    EffectArray.contains(args, '--raw') && !EffectArray.contains(args, 'HEAD')
                   : args[0] === 'update-ref' && args[1] === 'refs/threadnote/purge/source'
               )
                 ? gitResult('', 128, 'fatal: no rewrite')
@@ -1088,7 +1093,10 @@ describe('team memory purge', () => {
           });
           expect(forcedPushes(git)).toEqual([]);
           expect(yield* remoteHas(remote, LEAKED)).toBe(false);
-          expect((yield* writer.role.writer.shareStatuses)[0]).toMatchObject({pendingRewrites: 1});
+          expect((yield* writer.role.writer.shareStatuses)[0]).toMatchObject({
+            operatorHint: expect.stringContaining('lastFailure'),
+            pendingRewrites: 1,
+          });
           expect(yield* writer.remember('durable', 'next-note', 'A note after the purge.')).toHaveProperty(
             'operationId',
           );
@@ -1132,6 +1140,81 @@ describe('team memory purge', () => {
         }).pipe(provideTestLayer(ApplicationLayer)),
       240_000,
     );
+
+  effectIt.live(
+    'a pull request that cannot be read stops no rewrite of the share branch',
+    () =>
+      Effect.gen(function* () {
+        const {git, remote, root, start} = yield* setup();
+        const writer = yield* start();
+        yield* writeLeakedNote(writer);
+        const laptop = yield* laptopClone(root, remote);
+        yield* laptopWrites(laptop, LEAKED, laptopNote('A draft with the zanzibar word.', 'leaked-note'));
+        yield* gitIn(laptop, 'push', '--quiet', 'origin', 'HEAD:refs/pull/7/head');
+        git.state.onRun = args =>
+          Effect.succeed(
+            EffectArray.contains(args, '--glob=refs/threadnote/purge/*')
+              ? gitResult('', 128, 'fatal: no read')
+              : undefined,
+          );
+        const partial = yield* purge(writer);
+        expect(partial).toMatchObject({
+          hint: expect.stringContaining('pull requests'),
+          state: 'partial',
+          steps: {push: 'done'},
+        });
+        expect(partial).not.toHaveProperty('lastFailure');
+        expect(yield* gitIn(remote, 'log', '--oneline', 'main', '--', LEAKED)).toBe('');
+        expect((yield* writer.role.writer.shareStatuses)[0]).toMatchObject({state: 'healthy'});
+        yield* gitIn(remote, 'update-ref', '-d', 'refs/pull/7/head');
+        expect(yield* purge(writer, partial?.id)).toMatchObject({state: 'success'});
+        expect(yield* gitLeaks(remote, 'reachable')).toEqual([]);
+      }).pipe(provideTestLayer(ApplicationLayer)),
+    240_000,
+  );
+
+  effectIt.live(
+    'an existing clone with large files turns the attribute rules off, and a failure of that leaves the share usable',
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const {git, remote, root, start} = yield* setup();
+        const laptop = yield* laptopClone(root, remote);
+        // Together more than the default output limit of a command, 5 MiB.
+        for (const topic of ['first-note', 'second-note', 'third-note'])
+          yield* laptopWrites(laptop, file(topic), laptopNote(EffectString.repeat(200_000)('a long line\n'), topic));
+        yield* laptopWrites(laptop, '.gitattributes', '* text=auto\n');
+        yield* gitIn(laptop, 'push', '--quiet', 'origin', 'HEAD:main');
+        const once = Effect.fnUntraced(function* (attributes: boolean) {
+          const writer = yield* start();
+          yield* eventually('the share to settle', settled(writer));
+          expect((yield* writer.role.writer.shareStatuses)[0]).toMatchObject({state: 'healthy'});
+          const found = yield* gitIn(
+            writer.worktree,
+            'rev-parse',
+            '--path-format=absolute',
+            '--git-path',
+            'info/attributes',
+          );
+          expect(yield* fs.exists(found)).toBe(attributes);
+          expect(yield* gitIn(writer.worktree, 'status', '--porcelain')).toBe('');
+          return {file: found, writer};
+        }, Effect.scoped);
+        // As a server without this step made it.
+        yield* fs.remove((yield* once(true)).file);
+        git.state.onRun = args =>
+          Effect.succeed(
+            args[0] === 'cat-file' && args[1] === '--batch' ? gitResult('', 128, 'fatal: no read') : undefined,
+          );
+        yield* once(false);
+        git.state.onRun = undefined;
+        yield* once(true);
+        const writer = yield* start();
+        expect(yield* writer.remember('durable', 'next-note', 'A note.')).toHaveProperty('operationId');
+        yield* eventually('the next note in Git', remoteHas(remote, file('next-note')));
+      }).pipe(provideTestLayer(ApplicationLayer)),
+    240_000,
+  );
 
   effectIt.live(
     'an old clone that forces the old history back, during or after a purge, is purged again',

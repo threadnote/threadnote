@@ -7,6 +7,8 @@ import {
   Effect,
   FileSystem,
   Option,
+  Order,
+  Predicate,
   Schema,
   String as EffectString,
 } from 'effect';
@@ -14,7 +16,12 @@ import {ResourceStore} from '@threadnote/store/resource-store';
 import {CommandOutputLimitExceeded} from '@threadnote/platform/command';
 import {sharePurgedVersion, sharePurgePathHash} from '@threadnote/threadnote/share/purge_tombstone';
 import {compactTeamMemoryIndexes} from '@threadnote/threadnote/team_memory_server/index_compaction';
-import {ignoreShareAttributes, makeDefaultShareGitRunner} from '@threadnote/threadnote/team_memory_server/lane';
+import {
+  ignoreShareAttributes,
+  makeDefaultShareGitRunner,
+  parseGitSha,
+  readGitBlobs,
+} from '@threadnote/threadnote/team_memory_server/lane';
 import {makeLane} from '@threadnote/threadnote/team_memory_server/reconcile';
 import {describe, expect} from 'vitest';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
@@ -937,6 +944,58 @@ describe('the proof of a rewrite', () => {
   );
 });
 
+describe('the reader of Git blobs', () => {
+  effectIt.live('reads the versions of a path in parts, and a large one alone', () =>
+    Effect.gen(function* () {
+      const {remote, root} = yield* setup();
+      const clone = yield* laptopClone(root, remote);
+      const mebibyte = 1024 * 1024;
+      for (const letter of ['a', 'b', 'c'])
+        yield* laptopWrites(clone, LEAKED, EffectString.repeat(5 * mebibyte)(letter));
+      const real = yield* makeDefaultShareGitRunner();
+      const outputs: number[] = [];
+      const git = yield* makePurgeGit({
+        ...real,
+        runBytes: (worktree, args, input, options) =>
+          Effect.tap(real.runBytes(worktree, args, input, options), result =>
+            Effect.sync(() => outputs.push(result.stdout.length)),
+          ),
+      });
+      const found = yield* git.versionsOf(clone, ['HEAD'], {path: LEAKED, uri: LEAKED_URI});
+      expect(found.blobs.size).toBe(3);
+      expect(Math.max(...outputs)).toBeLessThan(6 * mebibyte);
+
+      const ids: string[] = [];
+      for (const text of ['one', 'two', 'four-five', 'a text that is over the limit'])
+        ids.push(parseGitSha(yield* real.run(clone, ['hash-object', '-w', '--stdin'], text)) ?? '');
+      const read: (string | undefined)[] = [];
+      const calls: string[] = [];
+      const reader = {
+        ...real,
+        runBytes: (...call: Parameters<typeof real.runBytes>) => {
+          if (call[1][1] === '--batch') calls.push(String(call[2]));
+          return real.runBytes(...call);
+        },
+      };
+      yield* readGitBlobs(
+        reader,
+        clone,
+        ids,
+        (_blob, content) =>
+          Effect.sync(() => read.push(content === undefined ? undefined : new TextDecoder().decode(content))),
+        {blob: 20, group: 6},
+      );
+      expect(EffectArray.sort(EffectArray.filter(read, Predicate.isNotUndefined), Order.String)).toEqual([
+        'four-five',
+        'one',
+        'two',
+      ]);
+      expect(read).toContain(undefined);
+      expect(calls).toEqual([`${ids[0]}\n${ids[1]}\n`, `${ids[2]}\n`]);
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+});
+
 describe('the attributes of a share clone', () => {
   effectIt.live('an existing clone with a line ending rule gets the bytes of Git and no new change', () =>
     Effect.gen(function* () {
@@ -950,7 +1009,22 @@ describe('the attributes of a share clone', () => {
       const clone = yield* laptopClone(root, remote, 'clone');
       expect(yield* fs.readFileString(`${clone}/${file('kept-note')}`)).toContain('\r\n');
       yield* fs.writeFileString(`${clone}/${file('edited-note')}`, 'A local change.\n');
-      const git = yield* makeDefaultShareGitRunner();
+      const real = yield* makeDefaultShareGitRunner();
+      // The default output limit of a command, smaller here, must stop neither the file list nor the contents.
+      const limited = <A extends {readonly stdout: string | Uint8Array}>(
+        result: Effect.Effect<A, unknown>,
+        limit: number,
+      ) =>
+        Effect.filterOrFail(
+          result,
+          output => output.stdout.length <= limit,
+          () => 'output-limit',
+        );
+      const git = {
+        run: (...call: Parameters<typeof real.run>) => limited(real.run(...call), 150),
+        runBytes: (...call: Parameters<typeof real.runBytes>) =>
+          limited(real.runBytes(...call), call[3]?.maxOutputBytes ?? 150),
+      };
       yield* ignoreShareAttributes(git, clone);
       expect(yield* fs.readFileString(`${clone}/${file('kept-note')}`)).toBe(laptopNote('A note.'));
       expect(yield* fs.readFileString(`${clone}/${file('edited-note')}`)).toBe('A local change.\n');
