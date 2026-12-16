@@ -4,6 +4,7 @@ import {describe, expect, it} from '@effect/vitest';
 import {ConfigProvider, Effect, FileSystem, Path} from 'effect';
 import {TestClock} from 'effect/testing';
 import {CodeGraphIndexer} from '@threadnote/graph/indexer';
+import {CodeGraphStore} from '@threadnote/graph/store';
 import {runCommandEffect} from '@threadnote/platform/command';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {ApplicationLayer} from '../../src/effect/runtime.js';
@@ -288,7 +289,7 @@ describe('context prefinish over a real Git worktree and graph', () => {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
         const indexer = yield* CodeGraphIndexer;
-        const {commit, config, home, repo, write} = yield* fixtureRepository;
+        const {commit, config, git, home, repo, write} = yield* fixtureRepository;
         const index = indexer.index({cwd: repo, threadnoteHome: home, sourceOnly: true, vectorPolicy: 'off'});
         const check = Effect.map(readPrefinishCheck(config, {cwd: repo}), report);
         const lines = (...text: readonly string[]) => `${EffectArray.join(text, '\n')}\n`;
@@ -337,6 +338,13 @@ describe('context prefinish over a real Git worktree and graph', () => {
         yield* write('src/css.ts', fn('cssFile'));
         yield* write('src/css/index.ts', fn('cssIndex'));
         yield* write('src/css.py', 'def css_module():\n    return 1\n');
+        yield* write('src/lines.ts', `// \u2028\u2028\u2028\n${fn('drifted')}${fn('edited')}${fn('last')}`);
+        yield* write('src/uncached.ts', fn('uncached'));
+        yield* write('src/nul.ts', "export const nul = '\0';\n");
+        yield* write('src/image.png', 'PNG\0');
+        const fortran = (name: string) =>
+          lines('#include "x.h"', 'subroutine one', 'end subroutine', `subroutine ${name}`, 'end subroutine');
+        yield* write('src/solver.F90', fortran('two'));
         yield* write('test/package.json', '{"name": "app-tests", "type": "module"}\n');
         yield* write('test/css.spec.ts', "import {cssFile} from '../src/css';\ncssFile();\n");
         yield* commit('base');
@@ -379,6 +387,24 @@ describe('context prefinish over a real Git worktree and graph', () => {
         expect(EffectArray.map(newer.callers.sites, site => site.path)).toContain('src/use_over.ts');
         expect(newer.warnings).toContainEqual(expect.stringContaining('are not in the graph index'));
 
+        // Symbols that the index does not know cost only a bounded number of single reads.
+        const store = yield* CodeGraphStore;
+        let reads = 0;
+        const added = lines(...EffectArray.map(EffectArray.range(1, 300), item => `export const added${item} = 1;`));
+        yield* write('src/many.ts', `${added}${many('0')}`);
+        const bounded = yield* check.pipe(
+          Effect.provideService(CodeGraphStore, {
+            ...store,
+            findSymbolsByPathAndName: (...request) => {
+              reads += 1;
+              return store.findSymbolsByPathAndName(...request);
+            },
+          }),
+        );
+        expect(reads).toBeGreaterThan(0);
+        expect(reads).toBeLessThanOrEqual(200);
+        expect(bounded.warnings).toContainEqual(expect.stringContaining('were not looked up'));
+
         // Two links keep their own counts, and a file over the declaration limit gives the warning.
         yield* write('src/marks.ts', links('a ', 'b '));
         yield* write('src/many.ts', many('-1'));
@@ -390,9 +416,36 @@ describe('context prefinish over a real Git worktree and graph', () => {
         expect(linked.linked[1]?.uses.sites).toMatchObject([{path: 'src/second.ts', name: 'secondMarkRE'}]);
         expect(linked.warnings).toContainEqual(expect.stringContaining('have 500 or more declarations'));
 
-        // The specifier of the test names another file than the changed ones.
+        // Only different source lines of a declaration count: not where it is, nor how Git groups the changed lines.
         for (const file of ['over', 'order', 'gone', 'tag', 'broken', 'many', 'marks'])
-          yield* runCommandEffect('git', ['-C', repo, 'checkout', '--', `src/${file}.ts`]);
+          yield* git(['checkout', '--', `src/${file}.ts`]);
+        yield* git(['config', 'diff.interHunkContext', '20']);
+        yield* git(['rm', '-q', '--cached', 'src/uncached.ts']);
+        yield* write(
+          'src/lines.ts',
+          `// \u2028\u2028\u2028\n${fn('drifted', 'return 2;')}${fn('edited')}${EffectString.replace('export ', '')(fn('last'))}`,
+        );
+        yield* write(
+          'src/order.ts',
+          EffectString.replaceAll('\n', '\r\n')(`${fn('gamma')}\n${fn('alpha')}\n${fn('beta')}`),
+        );
+        yield* write('src/solver.F90', fortran('twoo'));
+        yield* write('src/nul.ts', "export const nul = '\0 ';\n");
+        yield* write('src/image.png', 'PNG\0\0');
+        const text = yield* check;
+        expect(symbolsOf(text)).toEqual([
+          'lines.ts drifted:5',
+          'lines.ts last:11',
+          'solver.F90 two:4 removed',
+          'solver.F90 twoo:4',
+        ]);
+        expect(EffectArray.filter(text.warnings, EffectString.includes('syntax errors'))).toEqual([]);
+        expect(EffectArray.filter(text.warnings, EffectString.includes('could not be compared'))).toEqual([
+          '1 changed source file(s) could not be compared, and the graph has no declarations for them: binary content.',
+        ]);
+        yield* git(['reset', '-q', '--hard']);
+
+        // The specifier of the test names another file than the changed ones.
         yield* write('src/css/index.ts', fn('cssIndex', 'return 2;'));
         yield* write('src/css.py', 'def css_module():\n    return 2\n');
         const css = yield* check;

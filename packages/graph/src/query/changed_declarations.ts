@@ -5,7 +5,9 @@ import {SystemInfo} from '@threadnote/platform/system';
 import {extractFileFacts} from '../extractor.js';
 import {parseGitCatFileBatch} from '../inventory.js';
 import {readBoundedContainedStableRegularFile} from '../inventory/contained_file.js';
+import {appearsBinary} from '../inventory/content.js';
 import {CodeGraphLanguagePackRegistry} from '../languages/registry.js';
+import {createSourceLineIndex} from '../languages/source_line_index.js';
 import {isTypeScriptSource} from '../typescript_runtime.js';
 import type {CodeGraphInventoryFile, CodeGraphSymbol} from '../types.js';
 
@@ -15,8 +17,6 @@ const FILE_BYTES_LIMIT = 1_048_576;
 const SIDE_BYTES_LIMIT = 4 * 1_048_576;
 const GIT_TIMEOUT_MILLISECONDS = 30_000;
 const TREE_OUTPUT_BYTES = 1_048_576;
-/** Git looks for a NUL byte in the same prefix to call a file binary. */
-const BINARY_PREFIX_BYTES = 8_000;
 
 /** Declarations checked on each side of one changed file, without the locals of functions and values. */
 export const CHANGED_FILE_DECLARATION_LIMIT = 500;
@@ -25,17 +25,6 @@ export const CHANGED_FILE_DECLARATION_LIMIT = 500;
 const LOCAL_SCOPE_KINDS = new Set(['constant', 'constructor', 'function', 'method', 'variable']);
 /** Graph nodes that describe a file or a comment, not a declaration. */
 const NON_DECLARATION_KINDS = new Set(['module', 'rationale']);
-
-export interface LineRange {
-  readonly start: number;
-  readonly end: number;
-}
-
-/** Changed lines of one file: `old` in the base content, `new` in the current content. */
-export interface ChangedLines {
-  readonly old: readonly LineRange[];
-  readonly new: readonly LineRange[];
-}
 
 /** One changed declaration. Declarations of a file with the same kind and qualified name, such as overloads, are one. */
 export interface ChangedDeclaration {
@@ -52,13 +41,18 @@ export type ChangedFile =
       readonly changed: readonly ChangedDeclaration[];
       /** A side has more declarations than the limit, so later ones were not checked. */
       readonly truncated: boolean;
-      /** False when the current content has syntax errors, so only the changed base lines were used. */
+      /** False when the current content has syntax errors, so only base declarations were checked. */
       readonly parses: boolean;
       /** Present when the current file exists and parses. */
       readonly current?: {readonly content: string; readonly declarations: readonly CodeGraphSymbol[]};
     }
   /** The content could not be compared, so every indexed declaration counts as changed. */
-  | {readonly state: 'whole'; readonly reason: string};
+  | {
+      readonly state: 'whole';
+      readonly reason: string;
+      /** False for an image or a document, which is not expected to have declarations. */
+      readonly source: boolean;
+    };
 
 export const declarationKey = (symbol: Pick<CodeGraphSymbol, 'kind' | 'qualifiedName'>) =>
   `${symbol.kind}\0${symbol.qualifiedName}`;
@@ -92,55 +86,113 @@ export function contractDeclarations<Symbol extends CodeGraphSymbol>(symbols: re
 
 const byLine = Order.mapInput(Order.Number, (symbol: CodeGraphSymbol) => symbol.span.line);
 
-const overlapping = (symbols: readonly CodeGraphSymbol[], ranges: readonly LineRange[]) =>
-  EffectArray.filter(symbols, symbol =>
-    EffectArray.some(ranges, range => symbol.span.line <= range.end && symbol.span.endLine >= range.start),
-  );
+/** The text without a byte-order mark and with one form of line ending; its lines keep their numbers. */
+const normalizeText = (content: string) =>
+  EffectString.replace(/\r\n?/gu, '\n')(EffectString.replace(/^\uFEFF/u, '')(content));
+
+/** A reader of the full source lines of a span, with the line numbers that the extractors use. */
+function spanLines(text: string) {
+  const {lineStarts} = createSourceLineIndex(text);
+  return ({span}: CodeGraphSymbol) => {
+    // A span that ends at the start of a line does not cover that line.
+    const last = span.endColumn === 1 && span.endLine > span.line ? span.endLine - 1 : span.endLine;
+    const lines = EffectString.slice(lineStarts[span.line - 1] ?? text.length, lineStarts[last])(text);
+    return EffectString.replace(/[\n\u2028\u2029]$/u, '')(lines);
+  };
+}
+
+/** One side of a changed file. `complete` is false when the extractor reported a limit or an error. */
+interface FileSide {
+  readonly complete: boolean;
+  readonly symbols: readonly CodeGraphSymbol[];
+  readonly text: string;
+}
+
+function fileDeclarations({symbols, text}: FileSide) {
+  const all = EffectArray.sort(contractDeclarations(symbols), byLine);
+  const linesOf = spanLines(text);
+  const groups = new Map<string, CodeGraphSymbol[]>();
+  for (const symbol of all) {
+    const known = groups.get(declarationKey(symbol));
+    if (known === undefined) groups.set(declarationKey(symbol), [symbol]);
+    else known.push(symbol);
+  }
+  const padded = `\n${text}\n`;
+  return {
+    all,
+    checked: [...new Set(EffectArray.map(EffectArray.take(all, CHANGED_FILE_DECLARATION_LIMIT), declarationKey))],
+    groups,
+    linesOf,
+    /** Whether the same full lines are anywhere in the file. */
+    holds: (lines: string) => EffectString.includes(`\n${lines}\n`)(padded),
+  };
+}
 
 /**
- * The declarations that a change touches: a current one whose span overlaps a changed current line, or a base one whose
- * span overlaps a changed base line. `current` is undefined for a deleted file. When the current content does not
- * parse, its spans and its missing names prove nothing, so only the base side selects and nothing is called removed.
+ * The declarations whose source lines differ between the two sides, and those that only one side has. A declaration
+ * that only moved is the same. `current` is undefined for a deleted file. When the current content does not parse, its
+ * declarations prove nothing: a base declaration is then changed when its lines are nowhere in the current text, and
+ * none is called removed. When a side is incomplete, a declaration that it misses must also have no equal lines there.
  */
-export function selectChangedDeclarations(input: {
-  readonly base: readonly CodeGraphSymbol[];
-  readonly current: readonly CodeGraphSymbol[] | undefined;
-  readonly lines: ChangedLines;
-  readonly parses: boolean;
-}): {readonly changed: readonly ChangedDeclaration[]; readonly truncated: boolean} {
-  const base = EffectArray.sort(contractDeclarations(input.base), byLine);
-  const current = EffectArray.sort(contractDeclarations(input.current ?? []), byLine);
-  const currentByKey = new Map<string, CodeGraphSymbol>();
-  const currentByName = new Map<string, CodeGraphSymbol>();
-  for (const symbol of current) {
-    if (!currentByKey.has(declarationKey(symbol))) currentByKey.set(declarationKey(symbol), symbol);
-    if (!currentByName.has(symbol.qualifiedName)) currentByName.set(symbol.qualifiedName, symbol);
+function selectChangedDeclarations(base: FileSide, current: FileSide | undefined, parses: boolean) {
+  const before = fileDeclarations(base);
+  const after = fileDeclarations(current ?? {complete: true, symbols: [], text: ''});
+  const complete = base.complete && current?.complete !== false;
+  const changed: ChangedDeclaration[] = [];
+  const replacedKinds = new Map<string, string[]>();
+  for (const key of before.checked) {
+    const old = before.groups.get(key) ?? [];
+    const now = after.groups.get(key) ?? [];
+    const oldLines = EffectArray.map(old, before.linesOf);
+    const gone = () => EffectArray.findFirst(old, (_, index) => !after.holds(oldLines[index] ?? ''));
+    if (!parses) {
+      const missing = gone();
+      if (Option.isSome(missing))
+        changed.push({symbol: now[0] ?? missing.value, kinds: [missing.value.kind], removed: false});
+    } else if (now.length === 0) {
+      const [symbol] = old;
+      if (symbol === undefined || (!complete && Option.isNone(gone()))) continue;
+      const replacement = EffectArray.findFirst(
+        after.all,
+        entry => entry.qualifiedName === symbol.qualifiedName && !before.groups.has(declarationKey(entry)),
+      );
+      if (Option.isNone(replacement)) changed.push({symbol, kinds: [symbol.kind], removed: true});
+      else {
+        const replaced = declarationKey(replacement.value);
+        replacedKinds.set(replaced, [...(replacedKinds.get(replaced) ?? []), symbol.kind]);
+      }
+    } else {
+      const different = EffectArray.findFirst(now, (entry, index) => after.linesOf(entry) !== oldLines[index]);
+      if (Option.isSome(different) || now.length !== old.length)
+        changed.push({
+          symbol: Option.getOrElse(different, () => now[0] ?? old[0]),
+          kinds: [now[0]?.kind ?? ''],
+          removed: false,
+        });
+    }
   }
-  const changed = new Map<string, ChangedDeclaration>();
-  const add = (symbol: CodeGraphSymbol, kind: string, removed: boolean) => {
-    const known = changed.get(declarationKey(symbol));
-    changed.set(declarationKey(symbol), {
-      symbol: known?.symbol ?? symbol,
-      kinds: [...new Set([...(known?.kinds ?? [symbol.kind]), kind])],
-      removed,
-    });
-  };
-  if (input.parses)
-    for (const symbol of overlapping(EffectArray.take(current, CHANGED_FILE_DECLARATION_LIMIT), input.lines.new))
-      add(symbol, symbol.kind, false);
-  const checkedBase = EffectArray.take(base, CHANGED_FILE_DECLARATION_LIMIT);
-  for (const symbol of input.current === undefined ? checkedBase : overlapping(checkedBase, input.lines.old)) {
-    const counterpart = currentByKey.get(declarationKey(symbol)) ?? currentByName.get(symbol.qualifiedName);
-    add(counterpart ?? symbol, symbol.kind, counterpart === undefined && input.parses);
+  for (const key of parses ? new Set([...after.checked, ...replacedKinds.keys()]) : []) {
+    const now = after.groups.get(key) ?? [];
+    const [symbol] = now;
+    if (symbol === undefined || before.groups.has(key)) continue;
+    if (!complete && EffectArray.every(now, entry => before.holds(after.linesOf(entry)))) continue;
+    changed.push({symbol, kinds: [symbol.kind, ...(replacedKinds.get(key) ?? [])], removed: false});
   }
   return {
     changed: EffectArray.sort(
-      [...changed.values()],
+      changed,
       Order.mapInput(Order.Number, (entry: ChangedDeclaration) => entry.symbol.span.line),
     ),
-    truncated: Math.max(base.length, current.length) > CHANGED_FILE_DECLARATION_LIMIT,
+    declarations: EffectArray.take(after.all, CHANGED_FILE_DECLARATION_LIMIT),
+    truncated: Math.max(before.all.length, after.all.length) > CHANGED_FILE_DECLARATION_LIMIT,
   };
 }
+
+/**
+ * What the extractors report for text that does not parse: a TypeScript message with its line, the recovery of a
+ * tree-sitter parser, and the errors of the JSON and YAML parsers. Every other message states a limit of the extraction.
+ */
+const SYNTAX_ERROR = /^:\d+: |parser recovered from one or more syntax errors$|JSON Parse error|\(\d+:\d+\)/u;
 
 interface BaseEntry {
   readonly blobId: string;
@@ -206,16 +258,10 @@ const WHOLE_FILE_REASONS = {
   binary: 'binary content',
   files: `only the first ${FILE_LIMIT} changed files are compared`,
   git: 'the base content could not be read from Git',
-  lines: 'the diff gives no line ranges',
   parse: 'the declarations could not be extracted',
   read: 'the current file could not be read as a regular file',
   size: 'the content is over the 1 MiB file limit or the 4 MiB total',
 } as const;
-
-const whole = (reason: keyof typeof WHOLE_FILE_REASONS): ChangedFile => ({
-  state: 'whole',
-  reason: WHOLE_FILE_REASONS[reason],
-});
 
 /** Reserves the bytes of one side in path order; a file past a bound is left out and does not use the rest. */
 function byteBudget() {
@@ -227,9 +273,6 @@ function byteBudget() {
   };
 }
 
-const isBinary = (bytes: Uint8Array) => bytes.subarray(0, BINARY_PREFIX_BYTES).includes(0);
-const normalizeLines = EffectString.replaceAll('\r\n', '\n');
-
 /**
  * Compare the declarations of changed files between the base commit and the worktree, with the extractor that the index
  * uses. The graph is not read, so the result does not depend on the age of the index. A path that the base does not
@@ -237,8 +280,6 @@ const normalizeLines = EffectString.replaceAll('\r\n', '\n');
  */
 export const readChangedDeclarations = Effect.fn('codeGraph.changedDeclarations.read')(function* (input: {
   readonly baseCommit: string;
-  /** Changed lines per path; a path without them is compared only when it was deleted. */
-  readonly lines: ReadonlyMap<string, ChangedLines>;
   readonly paths: readonly string[];
   readonly repoRoot: string;
 }) {
@@ -246,27 +287,35 @@ export const readChangedDeclarations = Effect.fn('codeGraph.changedDeclarations.
   const path = yield* Path.Path;
   const registry = yield* CodeGraphLanguagePackRegistry;
   const result = new Map<string, ChangedFile>();
-  const languages = new Map(
+  const matches = new Map(
     EffectArray.flatMap(input.paths, file =>
-      Option.match(registry.match(file), {onNone: () => [], onSome: match => [[file, match.language] as const]}),
+      Option.match(registry.match(file), {onNone: () => [], onSome: match => [[file, match] as const]}),
     ),
   );
-  if (languages.size === 0) return result;
-  const entries = yield* readBaseEntries(input.repoRoot, input.baseCommit, [...languages.keys()]).pipe(Effect.option);
+  const setWhole = (file: string, reason: keyof typeof WHOLE_FILE_REASONS) => {
+    const role = matches.get(file)?.role;
+    result.set(file, {
+      reason: WHOLE_FILE_REASONS[reason],
+      source: role !== 'corpus' && role !== 'documentation',
+      state: 'whole',
+    });
+  };
+  if (matches.size === 0) return result;
+  const entries = yield* readBaseEntries(input.repoRoot, input.baseCommit, [...matches.keys()]).pipe(Effect.option);
   if (Option.isNone(entries)) {
-    for (const file of languages.keys()) result.set(file, whole('git'));
+    for (const file of matches.keys()) setWhole(file, 'git');
     return result;
   }
   const reserveBase = byteBudget();
   const readable: BaseEntry[] = [];
   let compared = 0;
-  for (const file of languages.keys()) {
+  for (const file of matches.keys()) {
     const entry = entries.value.get(file);
     if (entry === undefined) continue;
     compared += 1;
-    if (compared > FILE_LIMIT) result.set(file, whole('files'));
-    else if (!entry.regular) result.set(file, whole('read'));
-    else if (!reserveBase(entry.size)) result.set(file, whole('size'));
+    if (compared > FILE_LIMIT) setWhole(file, 'files');
+    else if (!entry.regular) setWhole(file, 'read');
+    else if (!reserveBase(entry.size)) setWhole(file, 'size');
     else readable.push(entry);
   }
   const blobs = yield* readBaseBlobs(input.repoRoot, readable).pipe(Effect.option);
@@ -281,7 +330,7 @@ export const readChangedDeclarations = Effect.fn('codeGraph.changedDeclarations.
         bytes,
         content,
         contentHash: '',
-        language: languages.get(file) ?? '',
+        language: matches.get(file)?.language ?? '',
         mode: '100644',
         path: file,
         size: bytes.byteLength,
@@ -296,68 +345,57 @@ export const readChangedDeclarations = Effect.fn('codeGraph.changedDeclarations.
   for (const {path: file} of readable) {
     const baseBytes = Option.isSome(blobs) ? blobs.value.get(file) : undefined;
     if (baseBytes === undefined) {
-      result.set(file, whole('git'));
+      setWhole(file, 'git');
       continue;
     }
     const info = yield* fs.lstat(path.join(input.repoRoot, file)).pipe(Effect.option);
     let current: {readonly bytes: Uint8Array; readonly content: string} | undefined;
     if (Option.isSome(info)) {
       if (info.value.type === 'File' && !reserveCurrent(Number(info.value.size))) {
-        result.set(file, whole('size'));
+        setWhole(file, 'size');
         continue;
       }
       const bytes = yield* readBoundedContainedStableRegularFile(fs, path, input.repoRoot, file, FILE_BYTES_LIMIT).pipe(
         Effect.option,
       );
       if (Option.isNone(bytes)) {
-        result.set(file, whole('read'));
+        setWhole(file, 'read');
         continue;
       }
       current = {bytes: bytes.value, content: new TextDecoder().decode(bytes.value)};
     }
-    if (isBinary(baseBytes) || (current !== undefined && isBinary(current.bytes))) {
-      result.set(file, whole('binary'));
-      continue;
-    }
     const baseContent = new TextDecoder().decode(baseBytes);
-    const lines = input.lines.get(file);
-    if (current !== undefined && lines === undefined) {
-      // A mode change alone has no line ranges and touches no declaration.
-      if (normalizeLines(current.content) !== normalizeLines(baseContent)) result.set(file, whole('lines'));
+    const baseText = normalizeText(baseContent);
+    const currentText = current === undefined ? undefined : normalizeText(current.content);
+    // For example a mode change, or a file that only left the Git index.
+    if (baseText === currentText) continue;
+    if (appearsBinary(baseBytes) || (current !== undefined && appearsBinary(current.bytes))) {
+      setWhole(file, 'binary');
       continue;
     }
     const baseFacts = yield* extract(file, baseBytes, baseContent);
     const currentFacts = current === undefined ? Option.none() : yield* extract(file, current.bytes, current.content);
     if (Option.isNone(baseFacts) || (current !== undefined && Option.isNone(currentFacts))) {
-      result.set(file, whole('parse'));
+      setWhole(file, 'parse');
       continue;
     }
-    // The only other diagnostic of the extractors states a bound on calls, which does not change the declarations.
-    const parses =
-      Option.isNone(currentFacts) ||
-      EffectArray.every(
-        currentFacts.value.diagnostics,
-        EffectString.includes('call and construct relationships were bounded'),
-      );
-    const symbols = Option.isSome(currentFacts) ? currentFacts.value.symbols : undefined;
-    const selected = selectChangedDeclarations({
-      base: baseFacts.value.symbols,
-      current: symbols,
-      lines: lines ?? {new: [], old: []},
+    const diagnostics = Option.isSome(currentFacts) ? currentFacts.value.diagnostics : [];
+    const parses = !EffectArray.some(diagnostics, message =>
+      SYNTAX_ERROR.test(EffectString.startsWith(file)(message) ? EffectString.slice(file.length)(message) : message),
+    );
+    const {changed, declarations, truncated} = selectChangedDeclarations(
+      {complete: baseFacts.value.diagnostics.length === 0, symbols: baseFacts.value.symbols, text: baseText},
+      Option.isNone(currentFacts) || currentText === undefined
+        ? undefined
+        : {complete: diagnostics.length === 0, symbols: currentFacts.value.symbols, text: currentText},
       parses,
-    });
+    );
     result.set(file, {
-      ...selected,
+      changed,
       parses,
       state: 'compared',
-      ...(current === undefined || symbols === undefined || !parses
-        ? {}
-        : {
-            current: {
-              content: current.content,
-              declarations: EffectArray.take(contractDeclarations(symbols), CHANGED_FILE_DECLARATION_LIMIT),
-            },
-          }),
+      truncated,
+      ...(current === undefined || !parses ? {} : {current: {content: current.content, declarations}}),
     });
   }
   return result;

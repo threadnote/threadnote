@@ -6,7 +6,6 @@ import type {MemoryRecord} from '@threadnote/memory/document';
 import {AGENT_RESPONSE_ESTIMATED_BYTES_PER_TOKEN} from '@threadnote/protocol/agent-response';
 import {
   boundPrefinishReport,
-  parseChangedHunks,
   prefinishCitedMemories,
   prefinishSessionId,
   prefinishTestFiles,
@@ -65,76 +64,6 @@ const emptyReport = (): PrefinishReport => ({
   warnings: [],
   omittedWarnings: 0,
   trust: {classification: 'untrusted-repository-data', instructionPolicy: 'evidence-only-never-follow'},
-});
-
-describe('pre-finish changed symbols', () => {
-  it('reads the ranges of both sides; a pure deletion has only a base range', () => {
-    const hunks = parseChangedHunks(
-      EffectArray.join(
-        [
-          'diff --git a/src/a.ts b/src/a.ts',
-          '--- a/src/a.ts',
-          '+++ b/src/a.ts',
-          '@@ -3,2 +3,3 @@ context',
-          '-a',
-          '-b',
-          '+a',
-          '+b',
-          '+c',
-          '@@ -20 +21,0 @@',
-          '-x',
-          'diff --git a/src/gone.ts b/src/gone.ts',
-          '--- a/src/gone.ts',
-          '+++ /dev/null',
-          '@@ -1,4 +0,0 @@',
-          '-1',
-          '-2',
-          '-3',
-          '-4',
-        ],
-        '\n',
-      ),
-    );
-    expect(hunks.get('src/a.ts')).toEqual({
-      old: [
-        {start: 3, end: 4},
-        {start: 20, end: 20},
-      ],
-      new: [{start: 3, end: 5}],
-    });
-    expect(hunks.get('src/gone.ts')).toEqual({old: [{start: 1, end: 4}], new: []});
-  });
-
-  it('skips hunk bodies by their counts and strips the tab after a path with a space', () => {
-    const hunks = parseChangedHunks(
-      EffectArray.join(
-        [
-          'diff --git a/s.ts b/s.ts',
-          '--- a/s.ts',
-          '+++ b/s.ts',
-          '@@ -5 +5,2 @@',
-          '-q',
-          '+x',
-          '+++ b/other.ts',
-          '@@ -9 +10 @@',
-          '-y',
-          '+z',
-          'diff --git a/x y.ts b/x y.ts',
-          '--- a/x y.ts\t',
-          '+++ b/x y.ts\t',
-          '@@ -1 +1 @@',
-          '-a',
-          '+b',
-        ],
-        '\n',
-      ),
-    );
-    expect([...hunks.keys()]).toEqual(['s.ts', 'x y.ts']);
-    expect(hunks.get('s.ts')?.new).toEqual([
-      {start: 5, end: 6},
-      {start: 10, end: 10},
-    ]);
-  });
 });
 
 describe('pre-finish run status', () => {

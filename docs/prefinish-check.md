@@ -28,23 +28,30 @@ that Git does not ignore. Rename detection is off, so a renamed file is a delete
 ## Changed symbols
 
 The check reads each changed file at the base commit and in the worktree, and takes the declarations of both with the
-extractor that the index uses. A declaration is a changed symbol when its current span overlaps a changed line of the
-current file, or its base span overlaps a changed line of the base file. A base declaration that the current file no
-longer has is also listed, with the word `removed` and its base line. The graph does not decide what changed, so the
-age of the index does not change the list. The graph gives only the callers and users of these symbols. A changed
-symbol that the graph does not have is listed without users, and a note gives the count.
+extractor that the index uses. A declaration is a changed symbol when the full source lines of its span differ between
+the two. Kind and qualified name connect the two sides. A declaration that only the current file has is changed too. A
+declaration that only the base has is listed with the word `removed` and its base line. A declaration that moved with
+equal text is not changed, and neither is one that differs only in line endings or a byte-order mark. A file whose
+worktree text equals the base gives no changed symbols, also after `git rm --cached`.
+
+The graph does not decide what changed, so the age of the index does not change the list. The graph gives only the
+callers and users of these symbols. A changed symbol that the graph does not have is listed without users, and a note
+gives the count.
 
 - Declarations of one file with the same kind and qualified name, such as overloads, count as one symbol.
 - Locals inside a function or value are not listed. Class and namespace members are listed.
 - A deleted file gives all its base declarations as removed. An added or untracked file and a mode change give none.
-- When the current file has syntax errors, only the changed base lines select symbols and none is called removed. A note
-  says that the list can be incomplete.
+- When the current file has syntax errors, a base declaration is changed when its lines are nowhere in the current text,
+  and none is called removed. A note says that the list can be incomplete.
+- When the extractor reaches a limit in a file, a declaration that only one side has counts only when its lines are not
+  in the other side.
 - All indexed declarations of a file count as changed when its content cannot be compared: it is binary, over 1 MiB,
-  past the first 64 compared files or the first 4 MiB of a side, not a regular file, or cannot be extracted, or Git
-  quotes its path in the diff. A note gives the reason.
+  past the first 64 compared files or the first 4 MiB of a side, not a regular file, or cannot be extracted. A note
+  gives the reason, also for a source file without indexed declarations. Images and documents without them give no note.
 
 The check compares the first 256 changed files, and at most 500 declarations of one file on each side. It gets call
-sites and tests for the first 200 graph declarations of the changed symbols. It says so when it reaches any of these
+sites and tests for the first 200 graph declarations of the changed symbols. In files with 500 or more indexed
+declarations, it looks up at most 200 symbols one by one. It says so when it reaches any of these
 limits.
 
 ## Users in unchanged files
