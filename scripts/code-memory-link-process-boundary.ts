@@ -11,12 +11,9 @@ export interface CodeMemoryLinkProcessCaptureOptions {
   readonly environment: Readonly<NodeJS.ProcessEnv>;
   readonly label: string;
   readonly maxOutputBytes: number;
-  readonly stdin?: string | Uint8Array;
   readonly terminationGraceMilliseconds?: number;
   readonly timeoutMilliseconds: number;
 }
-
-export const CODE_MEMORY_LINK_MAX_STDIN_BYTES = 1 * 1_024 * 1_024;
 
 export interface CodeMemoryLinkProcessCaptureResult {
   readonly exitCode: number;
@@ -35,16 +32,12 @@ export async function captureCodeMemoryLinkProcessGroup(
   if (process.platform === 'win32') {
     throw new Error(`${options.label} process-group isolation requires macOS or Linux.`);
   }
-  const stdin = options.stdin === undefined ? undefined : Buffer.from(options.stdin);
-  if (stdin !== undefined && stdin.byteLength > CODE_MEMORY_LINK_MAX_STDIN_BYTES) {
-    throw new Error(`${options.label} stdin exceeded its byte limit.`);
-  }
   const child = spawn(options.command, [...options.arguments], {
     cwd: options.cwd,
     detached: true,
     env: {...options.environment},
     shell: false,
-    stdio: [stdin === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
+    stdio: ['ignore', 'pipe', 'pipe'],
   });
   let processError: unknown;
   const close = new Promise<number | null>(resolvePromise => {
@@ -94,7 +87,6 @@ export async function captureCodeMemoryLinkProcessGroup(
   }, options.timeoutMilliseconds);
   let exitCode: number | null;
   try {
-    if (stdin !== undefined) await writeCodeMemoryLinkProcessStdin(child, stdin, options.label);
     exitCode = await close;
     if (processError !== undefined) throw new Error(`${options.label} process failed to start.`, {cause: processError});
   } finally {
@@ -112,30 +104,6 @@ export async function captureCodeMemoryLinkProcessGroup(
     throw new Error(`${options.label} failed with exit code ${result.exitCode}.`);
   }
   return result;
-}
-
-async function writeCodeMemoryLinkProcessStdin(child: ChildProcess, stdin: Buffer, label: string): Promise<void> {
-  if (child.stdin === null) throw new Error(`${label} process stdin was not available.`);
-  const input = child.stdin;
-  await new Promise<void>((resolvePromise, rejectPromise) => {
-    let settled = false;
-    const settle = (error?: unknown): void => {
-      if (settled) return;
-      settled = true;
-      input.removeListener('error', onError);
-      if (error === undefined || error === null) resolvePromise();
-      else rejectPromise(new Error(`${label} stdin write failed.`, {cause: error}));
-    };
-    const onError = (error: unknown): void => settle(error);
-    input.once('error', onError);
-    input.write(stdin, (error?: Error | null) => {
-      if (error !== undefined && error !== null) {
-        settle(error);
-        return;
-      }
-      input.end(() => settle());
-    });
-  });
 }
 
 export async function terminateCodeMemoryLinkProcessGroup(
