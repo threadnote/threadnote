@@ -49,10 +49,13 @@ export const SCRUBBER_PATTERNS: readonly ScrubberPattern[] = [
   {name: 'Slack token', regex: /\bx(?:app|ox[abcdeprs])(?:-\d-)?[A-Za-z0-9._-]{10,}/i},
   {name: 'Slack webhook', regex: /https:\/\/hooks\.slack\.com\/services\/[A-Z0-9]+\/[A-Z0-9]+\/[A-Za-z0-9]+/i},
   {
-    name: 'database URI',
-    regex: /\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis):\/\/[^:\s/@]+:[^@\s]+@[^\s)>"'`,]+/i,
+    name: 'URL password',
+    // Any scheme, empty user allowed. The lookbehind starts a scheme only at a run start, which keeps scans linear.
+    // Skips an IPv6 host, an empty password, and a port before a path, query, or fragment. A password may be quoted
+    // and may hold a raw "/" or ":" but not "://", so repeated URLs cannot start a quadratic scan.
+    regex:
+      /(?<![a-z0-9+.-])[a-z0-9+.-]+:\/\/(?!\[[\da-f]*:)[^\s/?#:@]*:(?!@|\d{1,5}[/?#])(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s:@]*(?::(?!\/\/)[^\s:@]*)*)@[^\s)>"'`,]*/i,
   },
-  {name: 'URL basic auth', regex: /\bhttps?:\/\/[^:\s/@]+:[^@\s]+@[^\s)>"'`,]+/i},
 
   {
     name: 'macOS home path',
