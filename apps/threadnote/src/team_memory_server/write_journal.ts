@@ -176,7 +176,10 @@ export const makeTeamMemoryWriteJournal = Effect.fn('teamMemory.writeJournal')(f
   const resolvedConflicts = new Set<number>();
   const pushedThrough = new Map<string, number>();
   const lastByShare = new Map<string, number>();
+  /** The highest sequence whose records are durable and in memory. */
   let sequence = 0;
+  /** The highest sequence given to a batch; above `sequence` while its append runs or after it failed. */
+  let issued = 0;
   /**
    * The epoch of this journal, absent only for a journal from before epochs, and the recovery that started it,
    * absent before any volume recovery.
@@ -315,8 +318,8 @@ export const makeTeamMemoryWriteJournal = Effect.fn('teamMemory.writeJournal')(f
     )(
       Effect.gen(function* () {
         const at = yield* Clock.currentTimeMillis;
-        sequence += 1;
-        const batch = sequence;
+        issued = Math.max(issued, sequence) + 1;
+        const batch = issued;
         const records = EffectArray.map(entries, (entry): TeamMemoryWriteRecord => ({
           type: 'write',
           sequence: batch,
@@ -355,7 +358,7 @@ export const makeTeamMemoryWriteJournal = Effect.fn('teamMemory.writeJournal')(f
         if (recovered !== undefined) return;
         yield* writeLine({
           type: 'floor',
-          sequence: Math.max(floor, sequence),
+          sequence: Math.max(floor, sequence, issued),
           // The journal was just created with its epoch; the recovery keeps it.
           epoch: epoch ?? (yield* newWriterEpoch),
           ...(previousEpoch === undefined ? {} : {previousEpoch}),
@@ -484,7 +487,10 @@ export const makeTeamMemoryWriteJournal = Effect.fn('teamMemory.writeJournal')(f
       const remote = latestRemoteByUri.get(uri);
       return remote !== undefined && (local === undefined || remote.sequence > local.sequence) ? remote : local;
     },
-    /** The highest sequence of the share, or of every write when no share is given. */
+    /**
+     * The highest journaled sequence of the share, or of every write when no share is given. A batch counts only after
+     * its append, so the records of every sequence up to this one can be read.
+     */
     lastSequence: (share?: string) => (share === undefined ? sequence : (lastByShare.get(share) ?? 0)),
     operation: (operationSequence: number): TeamMemoryJournalOperation | undefined => {
       const record = retained.get(operationSequence);

@@ -1,6 +1,7 @@
 import {Array as EffectArray} from 'effect';
 import type {CallToolResult} from '@modelcontextprotocol/sdk/types.js';
 import type {CodeGraphCliFreshnessPolicy} from '@threadnote/graph/cli/freshness';
+import {codeGraphIndexCommand} from '@threadnote/graph/query/render';
 import type {CodeGraphStatus} from '@threadnote/graph/types';
 import type {CodeGraphAnalysisView} from '@threadnote/graph/analysis/render';
 import {
@@ -48,13 +49,18 @@ export function codeGraphAnalysisReadStateResponse(
     ...metadata,
     ...(result?.projectCoverage === undefined ? {} : {projectCoverage: result.projectCoverage}),
   });
+  // Only with a result: without one, the state text already names its next step.
+  const refresh =
+    result !== undefined && metadata.freshness === 'stale'
+      ? `The snapshot is stale; run \`${codeGraphIndexCommand(metadata.project)}\` to refresh it.\n`
+      : '';
   const formatted = {
     ...response,
     content: EffectArray.map(response.content, item =>
       item.type === 'text'
         ? {
             ...item,
-            text: `${agentProvenance}${item.text}`,
+            text: `${agentProvenance}${refresh}${item.text}`,
           }
         : item,
     ),

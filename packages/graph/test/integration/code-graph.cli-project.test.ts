@@ -159,6 +159,17 @@ describe('code graph CLI project selection', () => {
       const contract = (await runCli(['graph', 'contract', ...base, '--path', 'apps/a/index.ts'])).stdout;
       expect(contract).toContain('Project: a — selected from selector path apps/a/index.ts;');
 
+      const named = await runCli(['graph', 'contract', ...base, '--project', 'a', '--path', 'apps/a/index.ts']);
+      expect(named.stdout).toContain('\nProject: a.\n');
+      const missing = ['--project', 'b'];
+      for (const args of [
+        ['graph', 'status', ...base, ...missing],
+        ['graph', 'query', ...base, ...missing, '--query', 'b', '--freshness', 'allow-stale'],
+        ['graph', 'analyze', ...base, ...missing, '--freshness', 'allow-stale'],
+        ['context', 'brief', ...base, ...missing, '--task', 'find b'],
+      ])
+        expect((await runCli(args)).stdout).toContain('threadnote graph index --project b');
+
       const navigate = await runCli([...selected, '--mode', 'navigate']);
       expect(navigate.stdout).toContain('Project: a — selected from task path apps/a/index.ts;');
 

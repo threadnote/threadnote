@@ -879,7 +879,20 @@ describe('registered analyze_code_graph snapshot resolution', () => {
 
   for (const freshness of ['ready', 'allow-stale'] as const) {
     effectIt.effect(`analyzes the selected stale snapshot with ${freshness} and starts no watcher`, () => {
-      const stale = codeGraphStatus({ready: true, stale: true});
+      const stale: CodeGraphStatus = {
+        ...codeGraphStatus({ready: true, stale: true}),
+        projectCoverage: {
+          project: 'alpha',
+          kind: 'project',
+          configuredRoots: ['packages/alpha'],
+          rootComponents: 1,
+          dependencyComponents: 0,
+          completeness: 'complete',
+          negativeProof: 'selected-graph-only',
+          observedWorktreeCommit: 'commit',
+          reusedEquivalentSnapshot: false,
+        },
+      };
       const harness = analyzeHandlerHarness({attachResults: [], refresh: false, statuses: [stale]});
       return Effect.gen(function* () {
         const result = yield* harness.invoke({
@@ -894,6 +907,7 @@ describe('registered analyze_code_graph snapshot resolution', () => {
           snapshot: {id: stale.readySnapshot!.id},
           type: 'code-graph-analysis',
         });
+        expect(JSON.stringify(result.content)).toContain('`threadnote graph index --project alpha`');
         expect(harness.observation.analysisCalls).toBe(1);
         expect(harness.observation.ensureOptions).toEqual([]);
         expect(harness.observation.refreshOptions).toEqual([]);

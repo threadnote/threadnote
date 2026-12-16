@@ -46,6 +46,7 @@ import {
   withContextBriefLiteralCallers,
   withContextBriefWeakMatch,
 } from './lexical_fusion.js';
+import {CONTEXT_BRIEF_GRAPH_STATUS_DEADLINE_GAP} from './types.js';
 import type {
   ContextBriefGraphEvidenceV1,
   ContextBriefLexicalEvidenceV1,
@@ -114,6 +115,8 @@ export interface ContextBriefCompilerDependencies<
   readonly deadlines?: ContextBriefDeadlines;
   /** The graph project that the application chose from request evidence. `scope.project` of the request names it too. */
   readonly projectSelection?: ContextBriefPlanV1['projectSelection'];
+  /** The configured graph project that `scope.project` selects. Read only when the graph evidence has no project. */
+  readonly graphProject?: (requested: string) => Effect.Effect<string | undefined, never, GraphR>;
   readonly projection?: (
     logical: ContextBriefLogicalResultV1,
     maximumEstimatedTokens: number,
@@ -212,8 +215,11 @@ export const compileContextBriefWith = Effect.fn('contextBrief.compileWith')(fun
             plan.scope.kind !== 'repository'
               ? unavailableContextBriefGraphEvidence('graph-read-budget-exhausted', 0)
               : readBudget.statusObserved === true
-                ? budgetExhaustedContextBriefGraphEvidence(readBudget.statusReady === true)
-                : unavailableContextBriefGraphEvidence('graph-status-deadline-exceeded', 1),
+                ? budgetExhaustedContextBriefGraphEvidence(
+                    readBudget.statusReady === true,
+                    readBudget.statusStale === true,
+                  )
+                : unavailableContextBriefGraphEvidence(CONTEXT_BRIEF_GRAPH_STATUS_DEADLINE_GAP, 1),
           ),
         ),
       ),
@@ -502,11 +508,17 @@ export const compileContextBriefWith = Effect.fn('contextBrief.compileWith')(fun
     graph = {...graph, incomingUses: [...(graph.incomingUses ?? []), ...contextBriefContractUses(graph.contracts)]};
   graph = withContextBriefWeakMatch(graph, plan.mode === 'brief' || plan.mode === 'locate' ? lexical : undefined);
   if (lexical !== undefined) graph = withLexicalEvidence(graph, lexical);
+  const unresolvedProject =
+    plan.projectSelection === undefined && graph.projectCoverage === undefined ? plan.scope.project : undefined;
+  const graphProject =
+    unresolvedProject === undefined
+      ? undefined
+      : yield* dependencies.graphProject?.(unresolvedProject) ?? succeedUndefined;
   const logical = assembleContextBriefLogicalResult({
     graph,
     memory: withCitationBudgetGap(validatedMemory),
     observedAt,
-    plan,
+    plan: graphProject === undefined ? plan : {...plan, graphProject},
     verifiedProcedureGaps: procedureEvidence.gaps,
     verifiedProcedures: procedureEvidence.procedures,
   });

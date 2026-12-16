@@ -323,7 +323,67 @@ The hook uses it to find the changes:
   also never named as an unchanged place. The same is true for a file that differs from the start commit or from the
   merge base with the default branch.
 - Without a baseline the hook is silent. This is so in a worktree where the session did not start, with more than 2,000
-  dirty paths at the start, and when the baseline needs more than 3 seconds.
+  dirty paths at the start, after a Git timeout at the start, and when the baseline needs more than 3 seconds. Threadnote
+  does not try again in that session.
+- The message leaves out a path that is not plain, because a file name can hold instructions for the agent. A plain path
+  has only letters and digits of any script and the characters `/ . _ - @ + ~ $ ( ) [ ] # = ,`, but not `$(`. A path with
+  a space is left out too. A name or a shared text with an invisible character, or with one that looks like a space, is
+  also left out, with its places. When no place is left, the hook is silent.
 
 `threadnote install-hooks claude --remove --apply` removes the hook together with the other managed Claude hooks. Your
 own `Stop` hooks stay. [Security](security.md) describes the stored files and the Git commands.
+
+## Codex and Cursor stop hooks
+
+`threadnote install-hooks <codex|cursor> --apply` installs the same check for Codex and Cursor. The rules, the limits,
+the time limits and the message are the same as for [Claude Code](#claude-code-stop-hook).
+
+`threadnote repair` and an update, also an automatic one, rewrite the user hook files `~/.codex/hooks.json` and
+`~/.cursor/hooks.json` when these already have Threadnote entries. They add the new entries and keep your own hooks. An
+install, a repair and a removal refuse a hook file that is a symbolic link or that its owner cannot write. They keep the
+mode of an existing file.
+
+| Host and surface                                          | Support       | Evidence                                         |
+| --------------------------------------------------------- | ------------- | ------------------------------------------------ |
+| Codex CLI, `codex exec`                                   | supported     | measured with 0.144.5 and 0.177.4                |
+| Codex CLI, interactive                                    | supported     | inferred                                         |
+| Codex in the ChatGPT app window                           | supported     | inferred                                         |
+| Cursor desktop                                            | supported     | measured with 3.32.25                            |
+| Cursor CLI, interactive                                   | supported     | measured with 2026.12.15 only, see below         |
+| Cursor CLI, headless (`-p`)                               | not supported | measured with 2026.10.22: it runs no `stop` hook |
+| Grok Build CLI (`grok`, also installed as `cursor-agent`) | not proven    | no real run                                      |
+| Cursor Cloud                                              | not installed | none from a real run                             |
+
+Measured means that a temporary hook recorded real payloads and that the host used the hook output. The built Threadnote
+command also ran in real sessions. In `codex exec` with both versions it gave one message, and in 0.177.4 it was silent
+in a later turn. In Cursor desktop 3.32.25 it gave one message, and it was silent at the stop after the agent's answer;
+a later turn was not tested there.
+
+Cursor appends the payload to the command text as a heredoc, so the commands are wrapped in `sh -c '...'`. Cursor shows
+the message as Markdown, so a name such as `__NAME__` can appear in the chat without its underscores. The agent gets the
+exact text. Version 2026.12.15 of the Cursor CLI is no longer available: its command now starts the Grok Build CLI.
+
+The commands of this check need a POSIX `sh`. They are not tested on Windows.
+
+**Codex.** The entry is `Stop` in `~/.codex/hooks.json`. The hook returns a `block` decision with the message as the
+reason, so Codex continues the turn once. Codex skips a new or changed hook until you review it, and `codex exec` gives
+no warning. Review it with `/hooks` in the Codex CLI, or in Settings > Hooks in the app. An install or a repair does not
+move your own hooks. `threadnote install-hooks codex --remove --apply` removes the managed entries and keeps your own
+hooks. The hooks after a removed entry move, so Codex can ask you to review them again.
+
+**Cursor.** The entries are `beforeSubmitPrompt` and `stop` in `~/.cursor/hooks.json`, or in the project file with
+`--project`. Cursor sends the message as the next user prompt, so you see it in the chat as a prompt that you did not
+write. The `stop` entry has `loop_limit: 1`, so Cursor does not run it again for the turn that the message starts. Add
+`--remove` to the install command to remove the entries.
+
+Both hosts store the baseline at the first prompt of a session, not at the session start. Codex uses the existing
+`UserPromptSubmit` entry, whose command does not change, also when `THREADNOTE_CODEX_RESUME_PRELOAD=off`. The first
+prompt waits for the Git reads of the baseline, at most 3 seconds and the start of the process. Codex makes the baseline
+beside the preload. At a later prompt Threadnote runs no Git for the baseline, also when the first try failed. It tries
+again only in a repository without a commit, or when the first try was interrupted. The hook process still starts at each
+prompt.
+
+In a session that was already open when you installed the hooks, the first prompt after the installation stores the
+baseline. Earlier edits of that session count as old work, and the hook does not report them.
+
+The baseline is not a capture marker. The Codex [run status](#run-status) stays `unknown`.

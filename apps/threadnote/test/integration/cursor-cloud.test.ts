@@ -1045,7 +1045,15 @@ describe('Cursor Cloud integration', () => {
         };
         const completionFence = await armLexicalSyncCompletionFence(scope);
         try {
-          const firstRead = await callText(client, 'read_context', {uri: teamScopedRemoteUri});
+          // A read waits at most 100 ms for the durable demand, and a loaded host can pass that limit. The read then
+          // answers from local data and the next read asks again, so read until one demand is accepted.
+          let firstRead = '';
+          do {
+            firstRead = await raceLexicalFenceFailure(
+              callText(client, 'read_context', {uri: teamScopedRemoteUri}),
+              completionFence.failure,
+            );
+          } while ((await runEffect(readRecallLexicalDemand(scope))) === undefined);
           expect(
             EffectString.includes('REMOTE_TEAM_SCOPED_REFRESH_SENTINEL')(firstRead) ||
               EffectString.includes(`Memory resource does not exist: ${teamScopedRemoteUri}`)(firstRead),

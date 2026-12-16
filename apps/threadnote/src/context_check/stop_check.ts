@@ -88,6 +88,26 @@ export interface StopFinding {
   readonly more: boolean;
 }
 
+/**
+ * A file name is free text, and the host gives the message to the agent as a prompt. So only a plain path is shown:
+ * letters and digits of any script and the marks that real source paths use. It has no space, quote or control
+ * character. It has no `$(` either: the agent can copy the path into a shell command.
+ */
+const PLAIN_PATH = /^(?:(?!\$\()[\p{L}\p{M}\p{N}/._\-@+~$()[\]#=,])+$/u;
+/** Invisible characters, and letters that look like a space, such as U+3164. No shown text can have one. */
+const HIDDEN_CHARACTER = /\p{Default_Ignorable_Code_Point}/u;
+const isPlainPath = (path: string) => PLAIN_PATH.test(path) && !HIDDEN_CHARACTER.test(path);
+
+/** The findings without the paths that are not plain. A finding without a place or with a hidden character goes. */
+const plainFindings = (findings: readonly StopFinding[]): readonly StopFinding[] =>
+  EffectArray.flatMap(findings, finding => {
+    const places = EffectArray.filter(finding.places, ({path}) => isPlainPath(path));
+    const hidden = HIDDEN_CHARACTER.test(`${finding.literal} ${finding.changed} ${finding.qualifiedName}`);
+    return places.length === 0 || hidden || !isPlainPath(finding.path)
+      ? []
+      : [{...finding, places, more: finding.more || places.length < finding.places.length}];
+  });
+
 const bounded = (value: string, maximumBytes: number) => compactMcpUtf8Text(shown(value), maximumBytes);
 /** Quoted, so that a path cannot look like a part of the message. */
 const place = ({line, path}: StopPlace) => `${JSON.stringify(bounded(path, PATH_BYTES))}:${line}`;
@@ -108,12 +128,12 @@ function findingLines(finding: StopFinding, places: number): readonly string[] {
 
 /**
  * The message for the agent, without source lines. The first finding always fits the hard limit with one place; more
- * places and findings are added while the message stays near the target size.
+ * places and findings are added while the message stays near the target size. `undefined` when no finding can be shown.
  */
-export function renderStopMessage(findings: readonly StopFinding[]): string {
+export function renderStopMessage(findings: readonly StopFinding[]): string | undefined {
   const render = (lines: readonly string[]) => EffectArray.join([OPENING, ...lines, CLOSING], '\n');
   let lines: readonly string[] = [];
-  for (const finding of findings) {
+  for (const finding of plainFindings(findings)) {
     const most = Math.min(PLACE_LIMIT, finding.places.length);
     const fitting = EffectArray.findFirst(
       EffectArray.map(EffectArray.range(0, most - 1), index => [...lines, ...findingLines(finding, most - index)]),
@@ -122,7 +142,7 @@ export function renderStopMessage(findings: readonly StopFinding[]): string {
     if (Option.isSome(fitting)) lines = fitting.value;
     else if (lines.length === 0) lines = findingLines(finding, 1);
   }
-  return compactMcpUtf8Text(render(lines), MESSAGE_MAXIMUM_BYTES);
+  return lines.length === 0 ? undefined : compactMcpUtf8Text(render(lines), MESSAGE_MAXIMUM_BYTES);
 }
 
 interface StopSession {
@@ -280,10 +300,11 @@ const readStopMessage = Effect.fn('stopCheck.message')(function* (
   // Without a graph the next turn can do better.
   if (findings === undefined) return undefined;
   yield* files.write('checked', {state});
-  if (findings.length === 0) return undefined;
+  const message = renderStopMessage(findings);
+  if (message === undefined) return undefined;
   // The marker comes first: a lost message is better than a second one.
   yield* files.writeOnce('silent', {});
-  return renderStopMessage(findings);
+  return message;
 });
 
 const checkStop = Effect.fn('stopCheck.check')(function* (

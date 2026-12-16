@@ -1174,7 +1174,7 @@ describe('Effect CLI', () => {
       ]).catch(cause => processFailure(cause));
       expect(reportFailure).toMatchObject({code: 1});
       expect(String(reportFailure.stderr)).toContain('No analysis result was returned');
-      expect(String(reportFailure.stderr)).toContain('Run graph index explicitly');
+      expect(String(reportFailure.stderr)).toContain('Run `threadnote graph index`, then retry');
       expect(String(reportFailure.stderr)).toContain('report output was not created');
       await expect(access(report)).rejects.toMatchObject({code: 'ENOENT'});
 
@@ -1707,7 +1707,7 @@ describe('Effect CLI', () => {
         '--read-timeout-ms',
         '1',
       ]);
-      expect(humanTimedOut.stdout).toContain('Run graph index, then retry');
+      expect(humanTimedOut.stdout).toContain('Run `threadnote graph index`, then retry');
       expect(humanTimedOut.stdout).toContain('larger --read-timeout-ms');
 
       const timedOut = await runCli([

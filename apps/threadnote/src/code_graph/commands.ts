@@ -41,6 +41,7 @@ import {
   type ObsoleteCodeGraphStoreInventory,
 } from '@threadnote/graph/maintenance';
 import {CodeGraphQueryService, observationFromCodeGraphStatus, renderCodeGraphResult} from '@threadnote/graph/query';
+import {codeGraphIndexCommand} from '@threadnote/graph/query/render';
 import {neighborSeedNodeId} from '@threadnote/graph/query/selector';
 import {
   repositoryChangesSince,
@@ -119,6 +120,7 @@ import {
   renderCodeGraphBuildCounters as renderBuildCounters,
   renderCodeGraphBuildOwner as renderBuildOwner,
   renderCodeGraphReadySnapshotStatus as renderReadySnapshotStatus,
+  renderCodeGraphRefreshCommand,
 } from '@threadnote/graph/status/render';
 import {inspectAllCodeGraphsLocal, renderCodeGraphDiagnostics} from '@threadnote/graph/diagnostics';
 import {
@@ -226,16 +228,13 @@ function codeGraphCliReadState(
   };
 }
 
-function renderCodeGraphCliReadState(state: CodeGraphCliReadState): string {
+function renderCodeGraphCliReadState(state: CodeGraphCliReadState, project: string | undefined): string {
   if (state.state === 'unavailable') {
-    return (
-      'No ready code graph snapshot is available. Retry after indexing, or use --freshness ready/current to allow ' +
-      'this command to start a bounded refresh.\n'
-    );
+    return `No ready code graph snapshot is available. Run \`${codeGraphIndexCommand(project)}\`, then retry, or use --freshness ready/current to allow this command to start a bounded refresh.\n`;
   }
   const readyHint =
     state.snapshot === undefined
-      ? ' Run graph index, then retry, or rerun with a larger --read-timeout-ms.'
+      ? ` Run \`${codeGraphIndexCommand(project)}\`, then retry, or rerun with a larger --read-timeout-ms.`
       : ' A ready snapshot remains available; retry with --freshness ready to inspect it without waiting.';
   return (
     `Code graph ${state.freshnessPolicy} read exceeded Threadnote's ` +
@@ -475,7 +474,7 @@ export const runCodeGraphStatus = Effect.fn('codeGraph.command.status')(function
     if (!current) {
       yield* Console.log(`Build status: ${buildStatuses.length} other worktree build(s) observed.`);
       yield* renderReadySnapshotStatus(ready);
-      return;
+      return yield* renderCodeGraphRefreshCommand(ready);
     }
     // An active build of another worktree is that worktree's build, not this checkout's.
     const buildLabel =
@@ -774,8 +773,9 @@ export const runCodeGraphStatus = Effect.fn('codeGraph.command.status')(function
         `Waiters: ${selection.waiters.length} process(es) across ${queuedWorktreeIds.length} worktree(s)`,
       );
     }
-    if (!current.result) yield* renderReadySnapshotStatus(ready);
-    return;
+    if (!current.result || ready.stale) yield* renderReadySnapshotStatus(ready);
+    const building = current.observation.liveness === 'active' && current.identity.worktreeId === identity.worktreeId;
+    return yield* building ? Effect.void : renderCodeGraphRefreshCommand(ready);
   }
   const status = ready;
   yield* Console.log(`Repository: ${status.identity.displayName}`);
@@ -793,7 +793,7 @@ export const runCodeGraphStatus = Effect.fn('codeGraph.command.status')(function
   );
   if (!status.readySnapshot) {
     yield* Console.log('Ready snapshot: none');
-    return;
+    return yield* renderCodeGraphRefreshCommand(status);
   }
   yield* Console.log(
     `Ready snapshot: ${status.readySnapshot.id} · ${status.readySnapshot.fileCount} files · ` +
@@ -804,6 +804,7 @@ export const runCodeGraphStatus = Effect.fn('codeGraph.command.status')(function
       status.stale ? `stale (${status.staleReason ?? 'unknown'})` : 'current'
     }`,
   );
+  yield* renderCodeGraphRefreshCommand(status);
 });
 
 function renderObsoleteStoreStatus(inventory: ObsoleteCodeGraphStoreInventory): Effect.Effect<void> {
@@ -1227,7 +1228,7 @@ export const runCodeGraphAnalysis = Effect.fn('codeGraph.command.analysis')(func
     yield* writeFinalCliOutput(
       options.json
         ? JSON.stringify(state)
-        : `Code graph analysis ${state.state}: ${state.reason}${resolution?.state === 'failed' ? ` (${resolution.failure.code}; recovery: ${resolution.failure.recovery})` : ''}. No analysis result was returned. Retry graph analyze with --freshness ready/current or run graph index.`,
+        : `Code graph analysis ${state.state}: ${state.reason}${resolution?.state === 'failed' ? ` (${resolution.failure.code}; recovery: ${resolution.failure.recovery})` : ''}. No analysis result was returned. Retry graph analyze with --freshness ready/current or run \`${codeGraphIndexCommand(resolution?.status?.projectCoverage?.project ?? options.project)}\`.`,
     );
     return;
   }
@@ -1258,7 +1259,11 @@ export const runCodeGraphAnalysis = Effect.fn('codeGraph.command.analysis')(func
     EffectString.trimEnd,
     EffectString.split('\n'),
   );
-  rendered.splice(1, 0, `Snapshot freshness: ${status.freshness} (requested ${status.freshnessPolicy})`);
+  rendered.splice(
+    1,
+    0,
+    `Snapshot freshness: ${status.freshness} (requested ${status.freshnessPolicy})${status.freshness === 'stale' ? `; run \`${codeGraphIndexCommand(resolution.status.projectCoverage?.project)}\` to refresh it` : ''}`,
+  );
   yield* writeFinalCliOutput(EffectArray.join(rendered, '\n'));
 });
 
@@ -1293,14 +1298,13 @@ export const runCodeGraphReport = Effect.fn('codeGraph.command.report')(function
   }).pipe(
     Effect.mapError(() =>
       CodeGraphCommandError.make({
-        message:
-          'The bounded graph report read failed or timed out. No analysis result was returned. Run graph index explicitly, then retry, or rerun with a larger --read-timeout-ms. The report output was not created.',
+        message: `The bounded graph report read failed or timed out. No analysis result was returned. Run \`${codeGraphIndexCommand()}\`, then retry, or rerun with a larger --read-timeout-ms. The report output was not created.`,
       }),
     ),
   );
   if (resolution.state !== 'ready')
     return yield* CodeGraphCommandError.make({
-      message: `Graph report is ${resolution.state}: ${resolution.reason}${resolution.state === 'failed' ? ` (${resolution.failure.code}; recovery: ${resolution.failure.recovery})` : ''}. The report output was not created.`,
+      message: `Graph report is ${resolution.state}: ${resolution.reason}${resolution.state === 'failed' ? ` (${resolution.failure.code}; recovery: ${resolution.failure.recovery})` : ''}.${resolution.state === 'unavailable' ? ` Run \`${codeGraphIndexCommand(resolution.status.projectCoverage?.project)}\`, then retry.` : ''} The report output was not created.`,
     });
   const status = {
     repository: {
@@ -1452,7 +1456,7 @@ export const runCodeGraphInspect = Effect.fn('codeGraph.command.inspect')(functi
     yield* writeFinalCliOutput(
       options.json
         ? JSON.stringify(unavailable)
-        : Effect2.pipe(renderCodeGraphCliReadState(unavailable), EffectString.trimEnd),
+        : Effect2.pipe(renderCodeGraphCliReadState(unavailable, status.projectCoverage?.project), EffectString.trimEnd),
     );
     return;
   }
@@ -1501,7 +1505,7 @@ export const runCodeGraphInspect = Effect.fn('codeGraph.command.inspect')(functi
     yield* writeFinalCliOutput(
       options.json
         ? JSON.stringify(timedOut)
-        : Effect2.pipe(renderCodeGraphCliReadState(timedOut), EffectString.trimEnd),
+        : Effect2.pipe(renderCodeGraphCliReadState(timedOut, status.projectCoverage?.project), EffectString.trimEnd),
     );
     return;
   }
@@ -1510,7 +1514,7 @@ export const runCodeGraphInspect = Effect.fn('codeGraph.command.inspect')(functi
         ...result.value.result,
         warnings: [
           ...result.value.result.warnings,
-          'Serving compatible shared graph evidence. Run graph index to create a current snapshot for this worktree.',
+          `Serving compatible shared graph evidence. Run \`${codeGraphIndexCommand(status.projectCoverage?.project)}\` to create a current snapshot for this worktree.`,
         ],
       }
     : result.value.result;
@@ -1909,7 +1913,7 @@ export const runCodeGraphExport = Effect.fn('codeGraph.command.export')(function
   const snapshot = yield* store.readySnapshot(layout.databasePath, identity.worktreeId);
   if (!snapshot) {
     return yield* CodeGraphCommandError.make({
-      message: 'No ready native code graph snapshot exists. Run `threadnote graph index` before exporting.',
+      message: `No ready full-repository code graph snapshot exists, and export does not read project graphs. Run \`${codeGraphIndexCommand()}\` before exporting.`,
     });
   }
   const output = path.resolve(options.output);

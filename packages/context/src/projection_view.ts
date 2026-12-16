@@ -42,6 +42,7 @@ export function compactMinimumContextBriefScope(scope: ContextBriefV1['scope']):
   const name = jsonStringPrefix(scope.projectCoverage?.project ?? scope.name, 15);
   return {
     freshness: scope.freshness,
+    ...(scope.indexCommand === undefined ? {} : {indexCommand: scope.indexCommand}),
     kind: scope.kind,
     name,
     readyRepositories: scope.readyRepositories,
@@ -157,12 +158,22 @@ export const CONTEXT_BRIEF_AGENT_VIEW_SCOPE_FIELD_POLICY = {
   projectCoverage: 'agent-view',
   projectSelection: 'agent-view',
   freshness: 'agent-view',
+  indexCommand: 'agent-view',
   kind: 'audit-only',
   name: 'audit-only',
   nameTruncated: 'audit-only',
   readyRepositories: 'agent-view',
   requestedRepositories: 'agent-view',
 } as const satisfies Readonly<Record<keyof ContextBriefV1['scope'], AgentViewFieldDisposition>>;
+
+/** `project` exists only in the agent view; every other key comes from the policy. */
+export const CONTEXT_BRIEF_AGENT_VIEW_SCOPE_KEYS = [
+  'project',
+  ...EffectArray.filter(
+    EffectRecord.keys(CONTEXT_BRIEF_AGENT_VIEW_SCOPE_FIELD_POLICY),
+    key => CONTEXT_BRIEF_AGENT_VIEW_SCOPE_FIELD_POLICY[key] === 'agent-view',
+  ),
+];
 
 export const CONTEXT_BRIEF_AGENT_VIEW_OUTPUT_FIELD_POLICY = {
   omittedItems: 'represented',
@@ -351,6 +362,7 @@ export function projectContextBriefAgentView(brief: ContextBriefV1, includeAnswe
         : {projectCoverage: brief.scope.projectCoverage}),
       ...(brief.scope.projectSelection === undefined ? {} : {projectSelection: brief.scope.projectSelection}),
       freshness: brief.scope.freshness,
+      ...(brief.scope.indexCommand === undefined ? {} : {indexCommand: brief.scope.indexCommand}),
       readyRepositories: brief.scope.readyRepositories,
       requestedRepositories: brief.scope.requestedRepositories,
     },

@@ -28,6 +28,8 @@ import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import {ReadyRecallReadWorkerAdmission} from '../../src/recall/ready_read_boundary.js';
 import {
   CONTEXT_BRIEF_NATIVE_READ_STATUS_PROGRESS,
+  CONTEXT_BRIEF_NATIVE_READ_STATUS_READY_PROGRESS,
+  CONTEXT_BRIEF_NATIVE_READ_STATUS_STALE_PROGRESS,
   contextBriefNativeReadBinding,
   contextBriefNativeReadRequestSchema,
   ContextBriefNativeReadFailed,
@@ -103,7 +105,7 @@ const fixture = Effect.gen(function* () {
   return {fs, path, root, repo, home, file, config};
 });
 
-/** Stale scoped graph evidence that the parent accepts as a returned preview. */
+/** Scoped graph evidence without a finished status check, that the parent accepts as a returned preview. */
 const scopedPreviewValue: ContextBriefGraphEvidenceV1 = {
   cards: [
     {
@@ -128,9 +130,9 @@ const scopedPreviewValue: ContextBriefGraphEvidenceV1 = {
     consideredRepositories: 1,
     readyRepositories: 1,
     requestedRepositories: 1,
-    states: {stale: 1},
+    states: {deferred: 1},
   },
-  gaps: ['graph-scoped-applicability-unverified'],
+  gaps: ['graph-scoped-applicability-unverified', 'graph-status-deadline-exceeded'],
   projectCoverage: {
     project: 'fixture',
     kind: 'project',
@@ -146,7 +148,7 @@ const scopedPreviewValue: ContextBriefGraphEvidenceV1 = {
     {
       commit: 'commit',
       dirty: false,
-      freshness: 'stale',
+      freshness: 'unknown',
       repositoryId: 'repo',
       repositoryKey: 'fixture',
       snapshotId: 'snapshot',
@@ -668,7 +670,7 @@ describe('whole native Context Brief read boundary', () => {
       const f = yield* fixture;
       const command = yield* CommandExecutor;
       const progress = CONTEXT_BRIEF_NATIVE_READ_STATUS_PROGRESS;
-      const gapsFor = (lines: readonly string[]) =>
+      const briefFor = (lines: readonly string[]) =>
         Effect.gen(function* () {
           const native = yield* withNativeContextBriefReadSources(f.config, sources).pipe(
             Effect.provideService(CommandExecutor, {
@@ -690,9 +692,13 @@ describe('whole native Context Brief read boundary', () => {
             scope: {kind: 'repository', callerCwd: f.repo},
             task: 'answer',
           });
-          return brief.structuredContent.coverage.gaps;
+          return brief.structuredContent;
         });
+      const gapsFor = (lines: readonly string[]) => Effect.map(briefFor(lines), brief => brief.coverage.gaps);
       expect(yield* gapsFor([progress])).toContain('graph-read-budget-exhausted');
+      // Only a worker that found the graph stale makes the scope stale.
+      expect((yield* briefFor([CONTEXT_BRIEF_NATIVE_READ_STATUS_READY_PROGRESS])).scope.freshness).toBe('unknown');
+      expect((yield* briefFor([CONTEXT_BRIEF_NATIVE_READ_STATUS_STALE_PROGRESS])).scope.freshness).toBe('stale');
       for (const lines of [[], [''], ['{"protocol":1}'], [`${progress} `]]) {
         const gaps = yield* gapsFor(lines);
         expect(gaps).toContain('graph-status-deadline-exceeded');

@@ -1236,7 +1236,9 @@ describe('native task actions', () => {
       expect(yield* f.fs.readFileString(closeoutFile)).toBe(completedCloseoutBytes);
       expect(yield* f.fs.readFileString(f.statePath())).toBe(completedNativeState);
     }).pipe(run),
-    windowsRealGitFixtureTimeout,
+    // 38 passing Windows CI runs took 51 to 115 seconds. One run was still ending Git processes about every 50 ms in the
+    // closeout finish job at 120 seconds, at about four fifths of the test.
+    process.platform === 'win32' ? 240_000 : windowsRealGitFixtureTimeout,
   );
 
   effectIt.effect('records canonical commit delivery through MCP with exact replay and guarded refusal', () =>

@@ -1,13 +1,14 @@
 import * as BunServices from '@effect/platform-bun/BunServices';
 import {it as effectIt} from '@effect/vitest';
-import {Effect, FileSystem, Layer, Path} from 'effect';
+import {Array as EffectArray, Effect, FileSystem, Layer, Path} from 'effect';
 import {TestClock} from 'effect/testing';
 import * as EffectString from 'effect/String';
-import {describe, expect} from 'vitest';
+import {describe, expect, it} from 'vitest';
 import {CodeGraphIndexer} from '@threadnote/graph/indexer';
 import {
   CODE_GRAPH_EXPECTED_MANIFEST_REVISION_ENV,
   CODE_GRAPH_REFRESH_SCOPE_ROUTE_ENV,
+  requestedCodeGraphProjectName,
   resolveCodeGraphRefreshRoute,
   resolveCodeGraphScopeRoute,
 } from '@threadnote/graph/scope/routing';
@@ -59,6 +60,27 @@ const fixture = Effect.gen(function* () {
 });
 
 describe('graph scope manifest revision fencing', () => {
+  it('names the project of a requested name or of one graph root, and no project for another label', () => {
+    const projects = EffectArray.map(
+      [
+        ['alpha', 'services/api'],
+        ['beta', 'services/web'],
+        ['gamma', 'legacy/web'],
+      ] as const,
+      ([name, root]) => ({
+        name,
+        path: '/repo',
+        seed: [],
+        uri: `threadnote://resources/repos/${name}`,
+        graph: {roots: [root], closure: 'dependencies' as const},
+      }),
+    );
+    const names = EffectArray.map([' Alpha ', 'services/api', 'web', 'label'], requested =>
+      requestedCodeGraphProjectName(projects, requested),
+    );
+    expect(names).toEqual(['alpha', 'alpha', undefined, undefined]);
+  });
+
   effectIt.effect('routes from the exact bytes whose revision was selected', () =>
     Effect.gen(function* () {
       const {config, project, root, raw} = yield* fixture;
