@@ -243,6 +243,72 @@ const languageScenarios = (items: readonly (Scenario & {readonly text: string})[
 
 effectIt.layer(citationPlatformLayer)(it => {
   describe('contract evidence', () => {
+    it.effect(
+      'lists value uses apart from calls, with aliases, and skips shadowed names, types and unrelated files',
+      () =>
+        withIndexedFixture(
+          {
+            'src/marker.ts':
+              'export const marker = /a/g;\nexport function reset() {\n  marker.lastIndex = 0;\n}\nexport class Box {}\n',
+            'src/alias.ts':
+              "import {marker as found} from './marker';\nexport const strip = (text: string) =>\n  text.replace(\n    found,\n    '',\n  );\n",
+            'src/shadow.ts':
+              "import {marker} from './marker';\nexport const call = (marker: string) => marker.length;\nexport const inner = () => {\n  const marker = 'x';\n  return [marker];\n};\nexport type Marker = typeof marker;\n",
+            'src/box.tsx': "import {Box} from './marker';\nexport const make = (box: Box): Box => box;\n",
+            'src/lib.ts':
+              'export const limitValue = 1;\nexport const alpha = 1;\nexport const handler = 1;\nexport class Base {}\nexport interface Shape {}\n',
+            'src/other.ts': 'export const limitValue = 2;\n',
+            'src/two_limits.ts':
+              "import {limitValue} from './lib';\nimport {limitValue as otherLimit} from './other';\nsend(limitValue);\nsend(otherLimit);\n",
+            'src/namespace.ts':
+              "import * as lib from './lib';\nconst alpha = 2;\nexport const both = () => [lib.alpha(1), alpha];\n",
+            'src/hidden.ts':
+              "import {handler} from './lib';\nexport const own = function handler(): unknown {\n  return handler;\n};\nexport function hoisted(): unknown {\n  if (own) {\n    var handler = 1;\n  }\n  return handler;\n}\nexport type Handler = typeof handler;\n",
+            'src/derived.ts':
+              "import {Base, type Shape} from './lib';\nexport class Derived extends Base implements Shape {}\nexport interface Wide extends Shape {}\n",
+            'limits.py': 'def pick(name):\n    return name\n\n\ndef spell(pick):\n    return list(pick)\n',
+            'use_limits.py':
+              'from limits import pick\n\n\ndef names(items):\n    return sorted(items, key=pick)\n\n\ndef opened(path, value: pick):\n    with open(path) as pick:\n        return [pick]\n',
+            'go.mod': 'module example.com/m\n\ngo 1.22\n',
+            'gp/gp.go':
+              'package gp\n\nfunc Choose(a string) string { return a }\n\nfunc Run() string {\n\treturn Apply(Choose)\n}\n\ntype Options struct{ Choose string }\n\nvar defaults = Options{Choose: "a"}\n\nfunc Shadow(Choose string) []string {\n\treturn []string{Choose}\n}\n',
+            'Cargo.toml': '[package]\nname = "r"\nversion = "0.1.0"\nedition = "2021"\n',
+            'src/lib.rs':
+              'pub fn keep(a: u32) -> u32 { a }\npub fn run() -> Vec<u32> {\n    vec![1].into_iter().map(keep).collect()\n}\npub fn shadow(keep: u32) -> Vec<u32> {\n    Vec::from([keep])\n}\npub fn patterns(items: Vec<Option<u32>>) -> Vec<u32> {\n    for keep in items.iter() { show(&[keep]); }\n    if let Some(keep) = items[0] { show(&[keep]); }\n    match items[1] { Some(keep) => vec![keep], None => vec![] }\n}\n',
+          },
+          ({contract}) =>
+            Effect.gen(function* () {
+              const marker = yield* contract({symbol: 'marker'});
+              expect(marker.callers.total).toBe(0);
+              expect(marker.uses.sites).toEqual([
+                {path: 'src/alias.ts', line: 4, name: 'marker', text: 'text.replace(\n    found,'},
+                {path: 'src/marker.ts', line: 3, name: 'marker', text: 'marker.lastIndex = 0;'},
+              ]);
+              expect(marker.unresolvedReasons).toContain('value-reference');
+
+              const box = yield* contract({symbol: 'Box'});
+              expect(box.uses.total).toBe(0);
+              expect(box.importers).toEqual({total: 1, paths: ['src/box.tsx']});
+              expect(renderCodeGraphContractEvidence(box)).toContain('does not prove that nothing uses the target');
+
+              const placesOf = (symbol: string) =>
+                Effect.map(contract({symbol}), evidence =>
+                  EffectArray.map(evidence.uses.sites, use => `${use.path}:${use.line}`),
+                );
+              // A name belongs to the target only where its own import binds it.
+              expect(yield* placesOf('src/lib.ts#limitValue')).toEqual(['src/two_limits.ts:3']);
+              expect(yield* placesOf('src/lib.ts#alpha')).toEqual([]);
+              expect(yield* placesOf('src/lib.ts#handler')).toEqual([]);
+              expect(yield* placesOf('Base')).toEqual(['src/derived.ts:2']);
+              expect(yield* placesOf('Shape')).toEqual([]);
+              expect(yield* placesOf('pick')).toEqual(['use_limits.py:5']);
+              expect(yield* placesOf('Choose')).toEqual(['gp/gp.go:6']);
+              expect(yield* placesOf('keep')).toEqual(['src/lib.rs:3']);
+            }),
+        ),
+      120_000,
+    );
+
     for (const fixture of argumentScenarios([
       {
         language: 'Python',

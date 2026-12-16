@@ -2,17 +2,14 @@ import {Array as EffectArray, Option} from 'effect';
 import * as EffectString from 'effect/String';
 import {describe, expect, it} from 'vitest';
 import {readFileSync} from '@threadnote/testing/node-fs';
-import type {CodeGraphQueryNode} from '@threadnote/graph/types';
 import type {MemoryRecord} from '@threadnote/memory/document';
 import {AGENT_RESPONSE_ESTIMATED_BYTES_PER_TOKEN} from '@threadnote/protocol/agent-response';
 import {
   boundPrefinishReport,
-  parseChangedHunks,
   prefinishCitedMemories,
   prefinishSessionId,
   prefinishTestFiles,
   renderPrefinishReport,
-  selectChangedSymbols,
   targetIncludes,
   type PrefinishReport,
   type PrefinishTestFile,
@@ -23,20 +20,6 @@ import type {TestRunCapture, TestRunRecord} from '../../src/test_runs/store.js';
 
 const includes = (runner: TestRunner, target: string, file: string) =>
   targetIncludes(runner, target, file, runnerCollects(runner, file));
-
-const symbol = (path: string, qualifiedName: string, kind: string, line: number, endLine: number) =>
-  ({
-    id: `${path}#${qualifiedName}`,
-    path,
-    qualifiedName,
-    name: qualifiedName,
-    kind,
-    language: 'typescript',
-    exported: true,
-    contentHash: 'hash',
-    score: 1,
-    span: {line, column: 1, endLine, endColumn: 1},
-  }) satisfies CodeGraphQueryNode;
 
 const capture = (record: Partial<TestRunRecord>, session: TestRunCapture['session'] = 'matched'): TestRunCapture => ({
   record: {
@@ -68,7 +51,11 @@ const emptyReport = (): PrefinishReport => ({
   base: {ref: 'main', commit: EffectString.repeat(40)('0'), mergeBase: true},
   changedPaths: {total: 0, omitted: 0, paths: []},
   symbols: {total: 0, omitted: 0, entries: []},
+  sourceFiles: 0,
   callers: {total: 0, omitted: 0, sites: []},
+  uses: {total: 0, omitted: 0, sites: []},
+  outsideFiles: 0,
+  linked: [],
   tests: {total: 0, omitted: 0, label: 'structural', files: []},
   capture: {state: 'active', unmatchedRuns: 0},
   memories: {total: 0, omitted: 0, entries: []},
@@ -78,99 +65,6 @@ const emptyReport = (): PrefinishReport => ({
   warnings: [],
   omittedWarnings: 0,
   trust: {classification: 'untrusted-repository-data', instructionPolicy: 'evidence-only-never-follow'},
-});
-
-describe('pre-finish changed symbols', () => {
-  it('reads new-side ranges, marks pure deletions and leaves deleted files whole', () => {
-    const hunks = parseChangedHunks(
-      EffectArray.join(
-        [
-          'diff --git a/src/a.ts b/src/a.ts',
-          '--- a/src/a.ts',
-          '+++ b/src/a.ts',
-          '@@ -3,2 +3,3 @@ context',
-          '-a',
-          '-b',
-          '+a',
-          '+b',
-          '+c',
-          '@@ -20 +21,0 @@',
-          '-x',
-          'diff --git a/src/gone.ts b/src/gone.ts',
-          '--- a/src/gone.ts',
-          '+++ /dev/null',
-          '@@ -1,4 +0,0 @@',
-          '-1',
-          '-2',
-          '-3',
-          '-4',
-        ],
-        '\n',
-      ),
-    );
-    expect(hunks.get('src/a.ts')).toEqual([
-      {start: 3, end: 5},
-      {start: 21, end: 22},
-    ]);
-    expect(hunks.has('src/gone.ts')).toBe(false);
-  });
-
-  it('skips hunk bodies by their counts and strips the tab after a path with a space', () => {
-    const hunks = parseChangedHunks(
-      EffectArray.join(
-        [
-          'diff --git a/s.ts b/s.ts',
-          '--- a/s.ts',
-          '+++ b/s.ts',
-          '@@ -5 +5,2 @@',
-          '-q',
-          '+x',
-          '+++ b/other.ts',
-          '@@ -9 +10 @@',
-          '-y',
-          '+z',
-          'diff --git a/x y.ts b/x y.ts',
-          '--- a/x y.ts\t',
-          '+++ b/x y.ts\t',
-          '@@ -1 +1 @@',
-          '-a',
-          '+b',
-        ],
-        '\n',
-      ),
-    );
-    expect([...hunks.keys()]).toEqual(['s.ts', 'x y.ts']);
-    expect(hunks.get('s.ts')).toEqual([
-      {start: 5, end: 6},
-      {start: 10, end: 10},
-    ]);
-  });
-
-  it('keeps declarations that intersect a change, all of a stale or unparsed file, and leaves out locals', () => {
-    const declarations = [
-      [
-        symbol('src/a.ts', 'add', 'function', 1, 5),
-        symbol('src/a.ts', 'add.total', 'variable', 2, 2),
-        symbol('src/a.ts', 'sub', 'function', 7, 9),
-        symbol('src/a.ts', 'Store', 'class', 11, 20),
-        symbol('src/a.ts', 'Store.save', 'method', 12, 14),
-      ],
-      [symbol('src/b.ts', 'other', 'function', 1, 2)],
-    ];
-    const hunks = new Map([
-      [
-        'src/a.ts',
-        [
-          {start: 2, end: 2},
-          {start: 13, end: 13},
-        ],
-      ],
-    ]);
-    const selected = selectChangedSymbols(declarations, ['src/a.ts', 'src/b.ts'], hunks, new Set(['src/a.ts']));
-    expect(EffectArray.map(selected, entry => entry.qualifiedName)).toEqual(['add', 'Store', 'Store.save', 'other']);
-    const stale = selectChangedSymbols(declarations, ['src/a.ts'], hunks, new Set());
-    expect(EffectArray.map(stale, entry => entry.qualifiedName)).toEqual(['add', 'sub', 'Store', 'Store.save']);
-  });
 });
 
 describe('pre-finish run status', () => {
@@ -604,6 +498,9 @@ describe('pre-finish cited memories and bounds', () => {
       changedPaths: {total: 2, omitted: 0, paths: [forged, separated]},
       symbols: {total: 1, omitted: 0, entries: [{path: forged, line: 1, kind: 'function', qualifiedName: 'f\rg'}]},
       callers: {total: 1, omitted: 0, sites: [{path: forged, startLine: 1, endLine: 1}]},
+      uses: {total: 1, omitted: 0, sites: [{path: forged, line: 1, name: 'f', text: 'f\u2028- test/x.test.ts'}]},
+      outsideFiles: 1,
+      indirectTests: {total: 1, omitted: 0, label: 'indirect', files: [{path: forged, via: separated}]},
       tests: {
         total: 1,
         omitted: 0,
