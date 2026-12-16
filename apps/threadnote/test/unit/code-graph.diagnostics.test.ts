@@ -24,6 +24,7 @@ const diagnosticsProjectionSchema = Schema.StructWithRest(
 
 import {runCodeGraphDiagnostics} from '@threadnote/threadnote/code_graph/commands';
 import {deepDiagnosticsWorkerEnvironment} from '@threadnote/graph/deep_diagnostics';
+import {codeGraphDoctorCheck} from '@threadnote/graph/maintenance';
 import {CodeGraphStore} from '@threadnote/graph/store';
 import {recordVerifiedCodeGraphLocalAssociation} from '@threadnote/graph/local_provenance';
 import {observeManagerGraphCatalogRevision} from '@threadnote/graph/manager/catalog_revision';
@@ -423,6 +424,9 @@ describe('all-code-graph diagnostics', () => {
         `threadnote graph remove-view --checkout-id ${linkedIdentity.checkoutId} --worktree-id ${linkedIdentity.worktreeId} --snapshot-id ${linkedSnapshot.id}`,
       );
 
+      // One verified folder remains, so the database is not offered for purge.
+      expect(renderCodeGraphDiagnostics(stale)).not.toContain('every worktree folder');
+
       const activeViews = yield* store.loadActiveViewIdentities(database, 8);
       expect(activeViews).toHaveLength(1);
       expect(activeViews[0]?.worktreeId).toBe(mainIdentity.worktreeId);
@@ -439,6 +443,37 @@ describe('all-code-graph diagnostics', () => {
       expect(refreshed.summary.viewCount).toBe(1);
       expect(refreshed.databases[0]?.views[0]?.viewWorktreeId).toBe(mainIdentity.worktreeId);
       yield* releaseManagerGraphSnapshotLeases();
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('names a database whose worktree folders are all missing without deleting it', () =>
+    Effect.gen(function* () {
+      const temporaryHome = yield* Effect.promise(() => mkdtemp('threadnote-graph-all-missing-'));
+      const home = yield* (yield* FileSystem.FileSystem).realPath(temporaryHome);
+      const repository = yield* Effect.sync(localRepository);
+      homes.push(home, repository);
+      const identity = yield* resolveRepositoryIdentity(repository);
+      const snapshot = readySnapshot(identity, 'd');
+      const database = join(
+        home,
+        'indexes',
+        'code-graph',
+        'repositories',
+        identity.checkoutId,
+        `graph-v${CODE_GRAPH_SCHEMA_VERSION}.sqlite`,
+      );
+      const store = yield* CodeGraphStore;
+      yield* store.activate(database, identity, snapshot, [], [], []);
+      yield* store.promote(database, identity, snapshot.id);
+      yield* recordVerifiedCodeGraphLocalAssociation(home, identity);
+      yield* Effect.promise(() => rm(repository, {force: true, recursive: true}));
+
+      const command = `threadnote graph purge --checkout-id ${identity.checkoutId}`;
+      expect(renderCodeGraphDiagnostics(yield* inspectAllCodeGraphsLocal(home))).toContain(command);
+      const doctor = yield* codeGraphDoctorCheck(home);
+      expect(doctor).toMatchObject({status: 'warn'});
+      expect(doctor.detail).toContain(command);
+      expect(yield* FileSystem.FileSystem.pipe(Effect.flatMap(fs => fs.exists(database)))).toBe(true);
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 });

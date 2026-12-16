@@ -9,7 +9,7 @@ import {CodeGraphStoreError} from '../types.js';
 import {CODE_GRAPH_FULL_REPOSITORY_SCOPE_KEY} from '../index_scope.js';
 import {codeGraphScopeAuthorityInstalled} from './scope/schema.js';
 
-const ACTIVE_VIEW_IDENTITY_LIMIT_MAXIMUM = 64;
+const ACTIVE_VIEW_IDENTITY_LIMIT_MAXIMUM = 1_024;
 
 /** Advance a canonical wall-clock candidate past every durable view generation. */
 export function nextCodeGraphActiveViewActivationTimestamp(

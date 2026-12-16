@@ -1,5 +1,8 @@
 import {cryptoLayer} from '@threadnote/platform/crypto';
-import {TestSystemInfoLayer} from '../helpers/system-layer.js';
+import {TestCommandExecutorLayer, TestSystemInfoLayer} from '../helpers/system-layer.js';
+import {execFileSync} from '@threadnote/testing/node-child-process';
+import {mkdirSync, rmSync, writeFileSync} from '@threadnote/testing/node-fs';
+import {join} from '@threadnote/testing/node-path';
 import {TestError} from '@threadnote/testing/test-error';
 import * as BunServices from '@effect/platform-bun/BunServices';
 import {it as effectIt} from '@effect/vitest';
@@ -11,6 +14,7 @@ import {
   CODE_GRAPH_INDEX_COMPLETION_DRAIN_MILLISECONDS,
   drainCodeGraphAfterBuild,
   makeCodeGraphLifecycleOpportunityRunner,
+  releaseRemovedWorktreeViews,
   runCodeGraphLifecycleOpportunity,
   type CodeGraphLifecycleOpportunityTarget,
 } from '@threadnote/graph/lifecycle/opportunity';
@@ -19,12 +23,128 @@ import type {
   CodeGraphRoutineMaintenanceTick,
 } from '@threadnote/graph/maintenance/coordinator';
 import type {CodeGraphRoutineMaintenanceResult} from '@threadnote/graph/store/models';
+import {recordVerifiedCodeGraphLocalAssociation} from '@threadnote/graph/local_provenance';
+import {resolveRepositoryIdentity} from '@threadnote/graph/repository';
+import {CodeGraphStore, type CodeGraphStoreShape} from '@threadnote/graph/store';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
 
 const platformServicesLayer = Layer.merge(BunServices.layer, cryptoLayer);
 
 describe('code graph lifecycle opportunities', () => {
+  effectIt.layer(
+    Layer.merge(cryptoLayer, TestCommandExecutorLayer).pipe(
+      Layer.provideMerge(TestSystemInfoLayer),
+      Layer.provideMerge(BunServices.layer),
+    ),
+  )(layerIt => {
+    /** One repository whose recorded folder is missing or present, with a store double that lists its view. */
+    const releaseFixture = (prefix: string, folder: 'missing' | 'present') =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const root = yield* fs.makeTempDirectoryScoped({prefix});
+        const home = join(root, 'home');
+        const repository = join(root, 'repository');
+        mkdirSync(home, {recursive: true});
+        mkdirSync(repository, {recursive: true});
+        const git = (...args: string[]) => execFileSync('git', ['-C', repository, ...args], {stdio: 'pipe'});
+        git('init', '-q');
+        git('config', 'user.name', 'Threadnote Test');
+        git('config', 'user.email', 'threadnote-test@example.invalid');
+        writeFileSync(join(repository, 'file.txt'), 'source\n');
+        git('add', 'file.txt');
+        git('commit', '-qm', 'initial');
+        const identity = yield* resolveRepositoryIdentity(repository);
+        yield* recordVerifiedCodeGraphLocalAssociation(home, identity);
+        if (folder === 'missing') rmSync(repository, {force: true, recursive: true});
+        const views = yield* Ref.make([
+          {repositoryId: identity.repositoryId, snapshotId: 'cgsn_view', worktreeId: identity.worktreeId},
+        ]);
+        const store = viewListingStore({loadActiveViewIdentities: () => Ref.get(views)});
+        const calls = yield* Ref.make(0);
+        const maintenance = (next: (call: number) => CodeGraphRoutineMaintenanceResult) =>
+          ({
+            kickOrdinary: () => Effect.die('unexpected lane'),
+            kickReconciliation: () =>
+              Ref.updateAndGet(calls, count => count + 1).pipe(
+                Effect.tap(call => (next(call).state === 'completed' ? Ref.set(views, []) : Effect.void)),
+                Effect.map(next),
+              ),
+            kickResidual: () => Effect.die('unexpected lane'),
+            request: () => Effect.die('unexpected lane'),
+            tick: () => Effect.die('unexpected lane'),
+          }) satisfies CodeGraphMaintenanceCoordinatorShape;
+        const release = (coordinator: CodeGraphMaintenanceCoordinatorShape) =>
+          releaseRemovedWorktreeViews(
+            coordinator,
+            {anchorPath: '/anchor', checkoutId: identity.checkoutId, databasePath: join(home, 'graph.sqlite')},
+            home,
+          ).pipe(Effect.provideService(CodeGraphStore, store));
+        return {calls, maintenance, release, views};
+      });
+    const removedPage = {
+      cleanup: 'removed-worktree-view',
+      expiredLeases: 0,
+      remaining: true,
+      retiredSnapshots: 1,
+      rowsDeleted: 0,
+      state: 'completed',
+    } as const;
+
+    layerIt.effect('makes no maintenance call when no worktree folder is missing', () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fixture = yield* releaseFixture('threadnote-release-present-', 'present');
+          yield* fixture.release(fixture.maintenance(() => removedPage));
+          expect(yield* Ref.get(fixture.calls)).toBe(0);
+        }),
+      ),
+    );
+
+    layerIt.effect('retries a busy writer inside the budget and stops once nothing is missing', () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fixture = yield* releaseFixture('threadnote-release-busy-', 'missing');
+          const fiber = yield* fixture
+            .release(
+              fixture.maintenance(call =>
+                call < 3 ? ({reason: 'writer-busy', state: 'deferred'} as const) : removedPage,
+              ),
+            )
+            .pipe(Effect.forkChild);
+          // The fiber reads real files between gaps, so give it real time before each clock step.
+          for (let step = 0; step < 6; step += 1) {
+            yield* TestClock.withLive(Effect.sleep('20 millis'));
+            yield* TestClock.adjust(`${CODE_GRAPH_INDEX_COMPLETION_DRAIN_GAP_MILLISECONDS} millis`);
+          }
+          yield* Fiber.join(fiber);
+          expect(yield* Ref.get(fixture.calls)).toBe(3);
+          expect(yield* Ref.get(fixture.views)).toEqual([]);
+        }),
+      ),
+    );
+
+    layerIt.effect('stops after the bounded idle pages when the missing view is preserved', () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fixture = yield* releaseFixture('threadnote-release-preserved-', 'missing');
+          const idlePage = {...emptyMaintenanceResult(), remaining: false};
+          // The page release marks views as gone, so use a coordinator that never changes the list.
+          const calls = fixture.calls;
+          yield* fixture.release({
+            kickOrdinary: () => Effect.die('unexpected lane'),
+            kickReconciliation: () => Ref.update(calls, count => count + 1).pipe(Effect.as(idlePage)),
+            kickResidual: () => Effect.die('unexpected lane'),
+            request: () => Effect.die('unexpected lane'),
+            tick: () => Effect.die('unexpected lane'),
+          });
+          // One view fits one page, so one idle page ends the loop.
+          expect(yield* Ref.get(calls)).toBe(1);
+        }),
+      ),
+    );
+  });
+
   effectIt.layer(Layer.merge(platformServicesLayer, TestSystemInfoLayer))(layerIt => {
     layerIt.effect('services a pending reconciliation directly on a cold one-shot opportunity', () =>
       Effect.scoped(
@@ -473,6 +593,11 @@ describe('code graph lifecycle opportunities', () => {
     );
   });
 });
+
+function viewListingStore(adapter: Pick<CodeGraphStoreShape, 'loadActiveViewIdentities'>): CodeGraphStoreShape {
+  // @ts-expect-error -- The effect under test reads only loadActiveViewIdentities from this store test double.
+  return adapter;
+}
 
 function emptyMaintenanceResult() {
   return {

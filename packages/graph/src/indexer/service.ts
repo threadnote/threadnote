@@ -110,7 +110,7 @@ import {
 } from '../inventory.js';
 import {CodeGraphLanguagePackRegistry} from '../languages/registry.js';
 import {codeGraphLayout} from '../layout.js';
-import {drainCodeGraphAfterBuild, runCodeGraphIndexCompletionOpportunity} from '../lifecycle/opportunity.js';
+import {releaseAndDrainCodeGraphAfterBuild, runCodeGraphIndexCompletionOpportunity} from '../lifecycle/opportunity.js';
 import {resolveAndRecordCodeGraphLocalAssociation} from '../local_provenance.js';
 import {CodeGraphMaintenanceCoordinator} from '../maintenance/coordinator.js';
 import {
@@ -1595,7 +1595,7 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
               requestedOverlay,
               threadnoteHome: options.threadnoteHome,
             });
-            yield* drainCodeGraphAfterBuild(maintenance, layout, request.threadnoteHome).pipe(Effect.ignore);
+            yield* releaseAndDrainCodeGraphAfterBuild(maintenance, layout, initialIdentity, request.threadnoteHome);
             if (!options.sourceOnly && !summary.snapshot.dirty)
               yield* finalizeGraphShareSignedCandidates({
                 databasePath: layout.databasePath,
@@ -1925,7 +1925,7 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
                 ).pipe(Effect.ignore),
               ),
             );
-            yield* drainCodeGraphAfterBuild(maintenance, layout, request.threadnoteHome).pipe(Effect.ignore);
+            yield* releaseAndDrainCodeGraphAfterBuild(maintenance, layout, initialIdentity, request.threadnoteHome);
             if (!options.sourceOnly)
               yield* finalizeGraphShareSignedCandidates({
                 databasePath: layout.databasePath,
