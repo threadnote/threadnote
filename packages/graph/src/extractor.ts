@@ -69,6 +69,7 @@ import type {
   CodeGraphProvenance,
   CodeGraphReference,
   CodeGraphRelation,
+  CodeGraphRelativeTarget,
   CodeGraphSymbol,
 } from './types.js';
 import * as EffectRecord from 'effect/Record';
@@ -389,7 +390,7 @@ function referenceForLegacyEdge(
           [typescriptCallableKey(targetPath, binding.imported, 'name', 'implementation')],
           [typescriptNameKey(targetPath, binding.imported)],
         ],
-        {aliasLookupKeys, exportedOnly: true, relativeTargetPaths: relativeTargets(binding.specifier, targetPath)},
+        {aliasLookupKeys, exportedOnly: true, relativeTargets: relativeTargets(binding.specifier, targetPath)},
       ),
     ];
   }
@@ -399,7 +400,7 @@ function referenceForLegacyEdge(
       ? []
       : [
           referenceForEdge(edge, 'typescript', [[`typescript:module:${lookupComponent(targetPath)}`]], {
-            relativeTargetPaths: relativeTargets(edge.targetName, targetPath),
+            relativeTargets: relativeTargets(edge.targetName, targetPath),
           }),
         ];
   }
@@ -425,17 +426,16 @@ function referenceForLegacyEdge(
     if (targetPath === undefined) return [];
     const reexportTargets = (name: string): readonly TypeScriptReexportTarget[] =>
       factsByPath === undefined
-        ? [{name, path: targetPath, relative: true}]
+        ? [{bareHops: [], name, path: targetPath}]
         : transitiveTypeScriptReexportTargets(targetPath, name, factsByPath, (from, specifier) =>
             resolveModulePath(from, specifier, existingPaths, packages, aliases, cache),
           );
-    const relativeTargetPaths = new Set<string>();
+    const reached: CodeGraphRelativeTarget[] = [];
     const lookupTiers = Namespaces.namespaceMemberLookupTiers(
       imported.imported,
       name => {
         const targets = reexportTargets(name);
-        if (isRelativeSpecifier(imported.specifier))
-          for (const target of targets) if (target.relative) relativeTargetPaths.add(target.path);
+        if (isRelativeSpecifier(imported.specifier)) reached.push(...targets);
         return targets;
       },
       targets => typescriptReferenceLookupTiersForTargets(targets, edge.relation, arity),
@@ -444,7 +444,7 @@ function referenceForLegacyEdge(
       referenceForEdge(edge, 'typescript', lookupTiers, {
         arity,
         exportedOnly: true,
-        relativeTargetPaths: [...relativeTargetPaths],
+        relativeTargets: reached,
       }),
     ];
   }
@@ -467,8 +467,8 @@ function referenceForLegacyEdge(
   ];
 }
 
-function relativeTargets(specifier: string, targetPath: string): readonly string[] {
-  return isRelativeSpecifier(specifier) ? [targetPath] : [];
+function relativeTargets(specifier: string, targetPath: string): readonly CodeGraphRelativeTarget[] {
+  return isRelativeSpecifier(specifier) ? [{bareHops: [], path: targetPath}] : [];
 }
 
 function typescriptReferenceLookupTiersForTargets(
@@ -496,7 +496,7 @@ function referenceForEdge(
     readonly aliasLookupKeys?: readonly string[];
     readonly arity?: number;
     readonly exportedOnly?: boolean;
-    readonly relativeTargetPaths?: readonly string[];
+    readonly relativeTargets?: readonly CodeGraphRelativeTarget[];
   } = {},
 ): CodeGraphReference {
   return {
@@ -509,7 +509,7 @@ function referenceForEdge(
     lookupTiers,
     provenance: edge.provenance,
     relation: edge.relation,
-    ...(options.relativeTargetPaths?.length ? {relativeTargetPaths: options.relativeTargetPaths} : {}),
+    ...(options.relativeTargets?.length ? {relativeTargets: options.relativeTargets} : {}),
     resolutionDomain,
     sourceId: edge.sourceId,
     sourceName: edge.sourceName,

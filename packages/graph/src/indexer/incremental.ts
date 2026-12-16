@@ -65,7 +65,6 @@ import {
   type CodeGraphSnapshot,
 } from '../types.js';
 import {createWorkspaceAttributor} from '../workspace.js';
-import {isTypeScriptSource} from '../typescript_runtime.js';
 import {readRelativeImporters} from './relative_importers.js';
 import {assessCodeGraphWorkspaceCompatibility, sameWorkspaceInventoryFile} from '../workspace/compatibility.js';
 import {isRepositoryFactAttributionContextPath} from '../extractor_context.js';
@@ -94,14 +93,8 @@ export const assessIncrementalOverlay = Effect.fn('codeGraph.assessIncrementalOv
     return {mode: 'fallback', reason: 'disabled'} satisfies IncrementalOverlayAssessment;
   }
   if (input.force) return {mode: 'fallback', reason: 'forced-full-rebuild'} satisfies IncrementalOverlayAssessment;
-  const supplied =
-    suppliedPreassessment?.mode === 'compatible' &&
-    suppliedPreassessment.relativeImportersUnread === true &&
-    input.committedBase !== undefined
-      ? undefined
-      : suppliedPreassessment;
   const preassessment: IncrementalOverlayPreassessment =
-    supplied ??
+    suppliedPreassessment ??
     (yield* assessIncrementalOverlayCompatibility(
       {
         ...(input.committedBase === undefined
@@ -116,7 +109,7 @@ export const assessIncrementalOverlay = Effect.fn('codeGraph.assessIncrementalOv
       workspace,
     ));
   if (preassessment.mode === 'fallback') return preassessment;
-  if (!input.committedBase || preassessment.relativeImportersUnread === true)
+  if (!input.committedBase)
     return {mode: 'fallback', reason: 'staging-unavailable'} satisfies IncrementalOverlayAssessment;
   if (
     input.building.extractorSet !== input.committedBase.snapshot.extractorSet &&
@@ -858,11 +851,7 @@ const assessProjectFileSetIncrementalClosureCompatibility = Effect.fn(
         deletedPaths: EffectArray.map(input.deletedFiles, file => file.path),
         store: input.store,
       });
-      if (candidate.mode === 'compatible') {
-        return planned.mode === 'compatible' && planned.relativeImportersUnread === true
-          ? {...candidate, relativeImportersUnread: true as const}
-          : candidate;
-      }
+      if (candidate.mode === 'compatible') return candidate;
       if (unownedResolutionDomains.length === 0 || candidate.reason !== 'project-closure-incomplete') {
         return candidate;
       }
@@ -1133,7 +1122,7 @@ const assessPlannedProjectIncrementalClosure = Effect.fn('codeGraph.assessPlanne
   function* (input: {
     readonly addedPaths?: readonly string[];
     readonly baseFileSetFingerprint: string;
-    /** Ready snapshot of the base files, which holds the imports of unchanged files. */
+    /** Ready snapshot of the base files. Without it, the result lacks the relative importers outside the closure. */
     readonly baseSnapshotId?: string;
     readonly committedWorkspace: CodeGraphWorkspace;
     readonly currentChangedFiles: readonly CodeGraphInventoryFile[];
@@ -1162,7 +1151,7 @@ const assessPlannedProjectIncrementalClosure = Effect.fn('codeGraph.assessPlanne
     const deletedPaths = input.deletedPaths ?? [];
     const importers =
       input.baseSnapshotId === undefined
-        ? undefined
+        ? ({mode: 'complete', paths: []} as const)
         : yield* readRelativeImporters({
             addedPaths: input.addedPaths ?? [],
             closurePaths: declared.affectedPaths,
@@ -1172,16 +1161,14 @@ const assessPlannedProjectIncrementalClosure = Effect.fn('codeGraph.assessPlanne
             snapshotId: input.baseSnapshotId,
             store: input.store,
           });
-    if (importers?.mode === 'unavailable') {
+    if (importers.mode === 'unavailable') {
       return {mode: 'fallback', reason: 'project-closure-incomplete'} satisfies IncrementalOverlayPreassessment;
     }
-    if (importers?.mode === 'overflow') {
+    if (importers.mode === 'overflow') {
       return projectClosureFilesFallback(input.currentChangedFiles.length, importers.observed, limits);
     }
-    const relativeImportersUnread =
-      importers === undefined && EffectArray.some([...declared.affectedPaths, ...deletedPaths], isTypeScriptSource);
     // The base can still name a file that the current inventory no longer has.
-    const relativeImporterPaths = EffectArray.filter(importers?.paths ?? [], path => currentByPath.has(path));
+    const relativeImporterPaths = EffectArray.filter(importers.paths, path => currentByPath.has(path));
     const closureInput = {...selectionInput, relativeImporterPaths};
     const selection = relativeImporterPaths.length === 0 ? declared : selectProjectIncrementalClosure(closureInput);
     if (selection.mode === 'fallback') {
@@ -1225,7 +1212,6 @@ const assessPlannedProjectIncrementalClosure = Effect.fn('codeGraph.assessPlanne
       facts: currentFacts,
       files: affectedFiles,
       mode: 'compatible',
-      ...(relativeImportersUnread ? {relativeImportersUnread: true as const} : {}),
       resolutionClosure: 'project',
     } satisfies IncrementalOverlayPreassessment;
   },

@@ -4,27 +4,21 @@ import type {CodeGraphWorkspace} from '../languages/types.js';
 import {isRelativeSpecifier} from '../relative_modules.js';
 import type {CodeGraphReusableReexport, CodeGraphReusableReexportSeed} from '../store.js';
 import type {CodeGraphFileFacts, CodeGraphReference} from '../types.js';
-import {createWorkspaceProjectLookup} from '../workspace.js';
+import {canAccess, createWorkspaceProjectLookup} from '../workspace.js';
 
 /**
  * Gives a reexported declaration the lookup scope that the workspace attributor gives it in a full index: its owning
- * project when the importing project can access that project, or when every step to the file is relative. `undefined`
- * means that the stored reexports cannot tell a relative step from a bare one.
+ * project when the importing project can access that project, or when the import is relative. A stored reexport between
+ * two projects is one that its own project can use. One between a project and a file without a project can also be an
+ * alias that gives no access, and the stored row does not say which: that gives `undefined`.
  */
-export type ReexportTerminalScope = (input: {
-  readonly file: CodeGraphFileFacts;
-  readonly reference: CodeGraphReference;
-  readonly target: CodeGraphReusableReexportSeed & {readonly lookupPrefix: string};
-  readonly terminalPath: string;
-}) => string | undefined;
-
 export function createReexportTerminalScope(
   workspace: CodeGraphWorkspace,
   reexportsOf: (seed: CodeGraphReusableReexportSeed) => readonly CodeGraphReusableReexport[],
-): ReexportTerminalScope {
+) {
   const lookup = createWorkspaceProjectLookup(workspace.projects);
   const owner = (path: string) => Option.getOrUndefined(lookup(path, 'typescript'));
-  const crossesDeclaredDependency = (target: CodeGraphReusableReexportSeed) => {
+  const crossesProjectEdge = (target: CodeGraphReusableReexportSeed) => {
     const pending = [target];
     const visited = new Set<string>();
     for (let seed = pending.pop(); seed !== undefined; seed = pending.pop()) {
@@ -32,23 +26,24 @@ export function createReexportTerminalScope(
       if (visited.has(key)) continue;
       visited.add(key);
       for (const {importedName, sourcePath, targetPath} of reexportsOf(seed)) {
-        const targetOwner = owner(targetPath);
-        if (targetOwner !== undefined && owner(sourcePath)?.dependencies.includes(targetOwner.id)) return true;
+        if ((owner(sourcePath) === undefined) !== (owner(targetPath) === undefined)) return true;
         pending.push({name: importedName, path: targetPath});
       }
     }
     return false;
   };
-  return ({file, reference, target, terminalPath}) => {
+  return (
+    file: CodeGraphFileFacts,
+    reference: CodeGraphReference,
+    target: CodeGraphReusableReexportSeed & {readonly lookupPrefix: string},
+    terminalPath: string,
+  ): string | undefined => {
     if (terminalPath === target.path) return target.lookupPrefix;
     const terminal = owner(terminalPath);
     const scope = terminal === undefined ? 'typescript:' : `typescript:${terminal.id}:`;
-    if (scope === target.lookupPrefix) return scope;
-    const importer = owner(reference.evidencePath);
-    if (terminal?.id === importer?.id || (terminal !== undefined && importer?.dependencies.includes(terminal.id)))
-      return scope;
+    if (scope === target.lookupPrefix || canAccess(owner(reference.evidencePath), terminal)) return scope;
     if (!importsRelatively(file, reference)) return target.lookupPrefix;
-    return crossesDeclaredDependency(target) ? undefined : scope;
+    return crossesProjectEdge(target) ? undefined : scope;
   };
 }
 

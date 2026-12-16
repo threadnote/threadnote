@@ -62,12 +62,12 @@ export const readNearestImportingTests = Effect.fn('codeGraph.importTests.read')
             ['imports', 'reexports'],
           );
     const importers = new Map<string, string>();
-    const add = (path: string, via: string | undefined) => {
-      if (via === undefined || visited.has(path)) return;
-      const known = importers.get(path);
-      if (known === undefined || byPreference(via, known) < 0) importers.set(path, via);
-    };
-    for (const edge of edges) if (edge.targetId !== undefined) add(edge.evidencePath, modulePaths.get(edge.targetId));
+    for (const {evidencePath, targetId} of edges) {
+      const via = targetId === undefined ? undefined : modulePaths.get(targetId);
+      if (via === undefined || visited.has(evidencePath)) continue;
+      const known = importers.get(evidencePath);
+      if (known === undefined || byPreference(via, known) < 0) importers.set(evidencePath, via);
+    }
     const tests = EffectArray.sort(
       EffectArray.filter(
         EffectArray.map([...importers], ([path, via]) => ({path, via})),

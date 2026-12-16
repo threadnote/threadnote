@@ -1,6 +1,6 @@
 import {Array as EffectArray, Effect} from 'effect';
 import * as EffectString from 'effect/String';
-import {isRelativeSpecifier, moduleCandidates, relativeModuleBase} from '../relative_modules.js';
+import {moduleCandidates, relativeModuleBase} from '../relative_modules.js';
 import type {CodeGraphStoreShape} from '../store.js';
 import {isTypeScriptSource} from '../typescript_runtime.js';
 
@@ -9,7 +9,7 @@ const SOURCE_EXTENSION = /\.(?:[cm]?[jt]s|[jt]sx)$/u;
 // Resolution ignores the case of a runtime extension, but the name index does not.
 const RUNTIME_EXTENSIONS = ['.js', '.jsx', '.mjs', '.cjs', '.JS', '.JSX', '.MJS', '.CJS'];
 
-export interface RelativeImportersInput {
+interface RelativeImportersInput {
   /** Added files: a relative import that had another target, or none, can now name one of them. */
   readonly addedPaths: readonly string[];
   readonly closurePaths: readonly string[];
@@ -18,7 +18,7 @@ export interface RelativeImportersInput {
   readonly maximumFiles: number;
   /** The ready snapshot that the incremental index starts from. */
   readonly snapshotId: string;
-  readonly store: Pick<CodeGraphStoreShape, 'lookupUnresolvedEdgeToNames' | 'moduleImporters' | 'unresolvedImporters'>;
+  readonly store: Pick<CodeGraphStoreShape, 'moduleImporters' | 'unresolvedImporters'>;
 }
 
 /**
@@ -44,26 +44,26 @@ export const readRelativeImporters = Effect.fn('codeGraph.readRelativeImporters'
   while (frontier.length > 0) {
     if (importers.size > 0 && importers.size + closure.size > input.maximumFiles)
       return {mode: 'overflow', observed: importers.size + closure.size} as const;
-    const excluded = new Set([...closure, ...EffectArray.filter([...importers], path => propagating.has(path))]);
     const next = new Set<string>();
     for (const propagates of [true, false]) {
+      const targets = EffectArray.filter(frontier, path => propagating.has(path) === propagates);
+      if (targets.length === 0) continue;
       const rows = yield* input.store.moduleImporters(
         input.databasePath,
         input.snapshotId,
-        EffectArray.filter(frontier, path => propagating.has(path) === propagates),
-        [...excluded],
+        targets,
+        [...closure, ...EffectArray.filter([...importers], path => propagating.has(path))],
+        propagates ? ['imports', 'reexports'] : ['reexports'],
         ROW_LIMIT + 1,
       );
       if (rows.length > ROW_LIMIT) return {mode: 'overflow', observed: rows.length} as const;
       for (const {path, relation} of rows) {
-        const reexports = relation === 'reexports';
-        if (!reexports && (!propagates || importers.has(path))) continue;
+        if (relation === 'reexports') propagating.add(path);
+        else if (importers.has(path)) continue;
         importers.add(path);
         next.add(path);
-        if (reexports) excluded.add(path);
       }
     }
-    for (const path of excluded) if (next.has(path)) propagating.add(path);
     frontier = [...next];
   }
   return {mode: 'complete', paths: [...importers]} as const;
@@ -76,18 +76,13 @@ const readUnresolvedImporters = Effect.fn('codeGraph.readUnresolvedRelativeImpor
   bases: readonly string[],
 ) {
   const names = [...new Set(EffectArray.flatMap(bases, specifierSimpleNames))];
-  const found = yield* input.store.lookupUnresolvedEdgeToNames(input.databasePath, input.snapshotId, names, [
-    'imports',
-    'reexports',
-  ]);
-  if (found === 'absent') return {mode: 'complete', paths: []} as const;
-  if (found === 'index-pending') return {mode: 'unavailable'} as const;
   const rows = yield* input.store.unresolvedImporters(input.databasePath, input.snapshotId, names, ROW_LIMIT + 1);
+  if (rows === 'index-pending') return {mode: 'unavailable'} as const;
   if (rows.length > ROW_LIMIT) return {mode: 'overflow', observed: rows.length} as const;
   return {
     mode: 'complete',
     paths: EffectArray.flatMap(rows, ({path, specifier}) => {
-      const base = isRelativeSpecifier(specifier) ? relativeModuleBase(path, specifier) : undefined;
+      const base = relativeModuleBase(path, specifier);
       return base !== undefined && EffectArray.some(moduleCandidates(base), candidate => added.has(candidate))
         ? [path]
         : [];

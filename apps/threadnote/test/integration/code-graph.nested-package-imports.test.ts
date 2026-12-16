@@ -18,7 +18,12 @@ const TESTS = `${LIB}/__tests__`;
 /** A package whose test folder has its own manifest that declares no dependency on the package. */
 const NESTED_PACKAGE = {
   'package.json': '{"name":"@fixture/root","private":true,"workspaces":["packages/*"]}',
-  'packages/lib/package.json': '{"name":"@fixture/lib"}',
+  'packages/lib/package.json':
+    '{"name":"@fixture/lib","main":"src/build.ts","dependencies":{"@fixture/other":"workspace:*"}}',
+  'packages/lib/tsconfig.json': '{"compilerOptions":{"baseUrl":".","paths":{"~/*":["src/*"]}}}',
+  // These imports resolve only with the content of the manifests.
+  [`${LIB}/uses.ts`]:
+    'import {other} from "@fixture/other";\nimport {kept} from "~/build";\nexport function declared() { return other(); }\nexport function aliased() { return kept(); }\n',
   [`${LIB}/build.ts`]: 'export function build() { return 1; }\nexport function kept() { return 2; }\n',
   [`${LIB}/index.ts`]: 'export {build} from "./build";\n',
   [`${TESTS}/package.json`]: '{"name":"@fixture/unit"}',
@@ -44,6 +49,23 @@ const UNOWNED_FILES = {
   'app/main.ts': 'import {shared} from "../shared/util";\nexport function main() { return shared(); }\n',
   'shared/util.ts': 'export function shared() { return 1; }\n',
   'scripts/run.ts': 'import {main} from "../app/main";\nexport function run() { return main(); }\n',
+};
+
+/** A test in another project uses barrels that reexport by a path alias, by their own package name and by other packages. */
+const BARRELS = {
+  ...NESTED_PACKAGE,
+  'packages/third/package.json': '{"name":"@fixture/third","main":"index.ts"}',
+  'packages/third/index.ts': 'export function third() { return 4; }\n',
+  [`${LIB}/alias.ts`]: 'export {build as viaAlias} from "~/build";\n',
+  [`${LIB}/self.ts`]: 'export {build as viaSelf} from "@fixture/lib";\n',
+  [`${LIB}/dependency.ts`]: 'export {other as viaDependency} from "@fixture/other";\n',
+  [`${LIB}/undeclared.ts`]: 'export {third as viaUndeclared} from "@fixture/third";\n',
+  [`${TESTS}/alias.spec.ts`]: 'import {viaAlias} from "../alias";\nexport function alias() { return viaAlias(); }\n',
+  [`${TESTS}/self.spec.ts`]: 'import {viaSelf} from "../self";\nexport function self() { return viaSelf(); }\n',
+  [`${TESTS}/dependency.spec.ts`]:
+    'import {viaDependency} from "../dependency";\nexport function dependency() { return viaDependency(); }\n',
+  [`${TESTS}/undeclared.spec.ts`]:
+    'import {viaUndeclared} from "../undeclared";\nexport function undeclared() { return viaUndeclared(); }\n',
 };
 
 const RENAMED = 'export function compile() { return 1; }\nexport function kept() { return 2; }\n';
@@ -108,9 +130,11 @@ describe('relative imports across a nested package.json', () => {
       Effect.gen(function* () {
         const {graph} = yield* indexGraph(root, '.threadnote-full');
         expect(calls(graph)).toEqual([
+          `aliased -> ${LIB}/build.ts#kept`,
           'bare -> unresolved',
           'bare -> unresolved',
           `barrel -> ${LIB}/build.ts#build`,
+          'declared -> packages/other/index.ts#other',
           `direct -> ${LIB}/build.ts#build`,
           'early -> unresolved',
           `helper -> ${LIB}/build.ts#build`,
@@ -136,14 +160,53 @@ describe('relative imports across a nested package.json', () => {
     ),
   );
 
+  native(it.effect)('follow a barrel that reexports by any specifier its own project can use', () =>
+    inRepository(BARRELS, root =>
+      Effect.gen(function* () {
+        const routes = (graph: StoredCodeGraph) =>
+          EffectArray.filter(calls(graph), call => /^(?:alias|self|dependency|undeclared) /u.test(call));
+        const resolved = [
+          `alias -> ${LIB}/build.ts#build`,
+          'dependency -> packages/other/index.ts#other',
+          `self -> ${LIB}/build.ts#build`,
+          'undeclared -> unresolved',
+        ];
+        expect(routes((yield* indexGraph(root, '.threadnote-incremental')).graph)).toEqual(resolved);
+        const importers = EffectArray.filter(EffectRecord.toEntries(BARRELS), ([path]) =>
+          /\/(?:alias|self|dependency|undeclared)\.spec\.ts$/u.test(path),
+        );
+        writeFiles(
+          root,
+          EffectRecord.fromEntries(EffectArray.map(importers, ([path, text]) => [path, `// edited\n${text}`])),
+        );
+        const incremental = yield* indexGraph(root, '.threadnote-incremental');
+        const full = yield* indexGraph(root, '.threadnote-fresh', false);
+        expect(incremental.summary.materialization?.mode).toMatch(/^incremental-/u);
+        expect(routes(incremental.graph)).toEqual(resolved);
+        expect(comparable(incremental.graph)).toEqual(comparable(full.graph));
+      }),
+    ),
+  );
+
   const CHANGES = [
     {
+      label: 'an edited function body',
+      files: {[`${LIB}/build.ts`]: 'export function build() { return 9; }\nexport function kept() { return 2; }\n'},
+      expected: [
+        `aliased -> ${LIB}/build.ts#kept`,
+        'declared -> packages/other/index.ts#other',
+        `direct -> ${LIB}/build.ts#build`,
+      ],
+    },
+    {
       label: 'a renamed export',
+      everyMode: true,
       files: {[`${LIB}/build.ts`]: RENAMED},
       expected: ['barrel -> unresolved', 'direct -> unresolved', 'helper -> unresolved'],
     },
     {
       label: 'an added target file',
+      everyMode: true,
       files: {[`${LIB}/late.ts`]: 'export function late() { return 4; }\n'},
       expected: EffectArray.map(['early', 'loud', 'spaced'], name => `${name} -> ${LIB}/late.ts#late`),
     },
@@ -168,7 +231,8 @@ describe('relative imports across a nested package.json', () => {
   ] as const;
 
   for (const change of CHANGES) {
-    for (const mode of ['dirty', 'committed', 'dirty before the first index'] as const) {
+    const modes = ['dirty', 'committed', 'dirty before the first index'] as const;
+    for (const mode of 'everyMode' in change ? modes : EffectArray.take(modes, 1)) {
       native(it.effect)(
         `follow ${change.label} in an incremental index (${mode})`,
         () =>

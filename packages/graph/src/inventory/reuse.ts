@@ -56,6 +56,22 @@ export function codeGraphAttributionContextFilesForReceipt(
   return context.sort((left, right) => compareCodeUnits(left.path, right.path));
 }
 
+/** A stored base has no file content, but package and path-alias discovery reads the manifests that the receipt keeps. */
+export function withAttributionContent(
+  files: readonly CodeGraphInventoryFile[],
+  attributionFiles: readonly CodeGraphAttributionContextFile[],
+): readonly CodeGraphInventoryFile[] {
+  const manifests = new Map(EffectArray.map(attributionFiles, file => [file.path, file]));
+  return EffectArray.map(files, file => {
+    const manifest = manifests.get(file.path);
+    return manifest?.contentHash === file.contentHash ? {...file, content: manifest.content} : file;
+  });
+}
+
+export function sameInventoryPathSet(left: ReadonlySet<string>, right: ReadonlySet<string>): boolean {
+  return left.size === right.size && EffectArray.every([...left], value => right.has(value));
+}
+
 /**
  * Bump when admission behavior changes without a corresponding language-pack
  * matcher or inventory policy revision. Persisted inventory reuse is denied

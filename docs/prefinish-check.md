@@ -97,9 +97,8 @@ when it calls or references it. A changed test file is also listed. Covering tes
 When no test references a changed symbol, the output names at most 3 test files that reach a changed file through
 imports, with the file that each imports. It stops at the first distance that has tests, up to 3 import steps, and
 prefers tests of the unchanged users. These tests are `indirect`: they may not run the changed code, and they have no
-run status. A test that the diff changes or deletes is not offered here. A relative TypeScript or JavaScript import
-counts even when the graph did not resolve it, for example across a nested `package.json`. It names the first file that
-the graph has in the order in which the extractor resolves modules.
+run status. A test that the diff changes or deletes is not offered here. Only imports that the graph resolved count. A
+relative import resolves across a nested `package.json`; a package import needs a declared dependency.
 
 ## Run status
 

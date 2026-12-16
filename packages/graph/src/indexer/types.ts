@@ -284,8 +284,6 @@ export type IncrementalOverlayPreassessment =
       readonly files: readonly CodeGraphInventoryFile[];
       readonly closureProjects?: number;
       readonly mode: 'compatible';
-      /** No ready base could be read for relative importers outside the closure; assess again when one exists. */
-      readonly relativeImportersUnread?: true;
       readonly proportionalWork?: CodeGraphIncrementalWorkObservation;
       readonly deletedPaths?: readonly string[];
       readonly resolutionClosure?: 'changed' | 'full' | 'project';

@@ -41,6 +41,8 @@ import {
   codeGraphAttributionContextFilesForReceipt,
   codeGraphInventoryReuseContract,
   readCodeGraphInventoryReuseEnvironment,
+  sameInventoryPathSet,
+  withAttributionContent,
 } from './inventory/reuse.js';
 import {BUILTIN_LANGUAGE_PACK_REGISTRY, type CodeGraphLanguagePackRegistryShape} from './languages/registry.js';
 import {CORPUS_EXTRACTION_SOURCE_BYTES_LIMIT, isOpaqueCorpusMediaPath} from './languages/corpus/policy.js';
@@ -487,7 +489,8 @@ export const inventoryRepositoryFromReusableCleanBase = Effect.fn('codeGraph.inv
     ) {
       return Option.none<CodeGraphInventory>();
     }
-    const baseByPath = new Map(EffectArray.map(base.files, file => [file.path, file]));
+    const committedFiles = withAttributionContent(base.files, receipt.attributionFiles);
+    const baseByPath = new Map(EffectArray.map(committedFiles, file => [file.path, file]));
     const requestedChanged = new Set([...observation.changedPaths, ...observation.deletedPaths]);
     if (
       requestedChanged.size !== observation.changedPaths.length + observation.deletedPaths.length ||
@@ -577,7 +580,7 @@ export const inventoryRepositoryFromReusableCleanBase = Effect.fn('codeGraph.inv
     const files = [...filesByPath.values()].sort((left, right) => compareCodeUnits(left.path, right.path));
     return Option.some({
       ...options.scopeObservation,
-      committedFiles: base.files,
+      committedFiles,
       committedParsedFiles: 0,
       diagnostics: [
         ...receipt.diagnostics,
@@ -593,10 +596,6 @@ export const inventoryRepositoryFromReusableCleanBase = Effect.fn('codeGraph.inv
     } satisfies CodeGraphInventory);
   },
 );
-
-export function sameInventoryPathSet(left: ReadonlySet<string>, right: ReadonlySet<string>): boolean {
-  return left.size === right.size && EffectArray.every([...left], value => right.has(value));
-}
 
 /**
  * Preview the current admission inventory without hydrating ordinary source

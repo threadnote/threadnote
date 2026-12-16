@@ -1061,13 +1061,13 @@ function parsedReusableReexportKeys(reexport: ProjectResolutionReexportKeys):
 }
 
 /**
- * Follows stored reexports to their declarations, as a full index does for files in one batch. Without a workspace,
- * every key keeps its scope. `undefined` means that the traversal is too large or that a scope is undecided.
+ * Follows stored reexports to their declarations, as a full index does for files in one batch. `undefined` means that
+ * the traversal is too large or that a scope is undecided.
  */
 export function enrichPersistedTypeScriptReexports(
   facts: readonly CodeGraphFileFacts[],
   reexports: readonly CodeGraphReusableReexport[],
-  workspace?: CodeGraphWorkspace,
+  workspace: CodeGraphWorkspace,
 ): readonly CodeGraphFileFacts[] | undefined {
   if (reexports.length === 0) return facts;
   const provenance = new Map<string, CodeGraphReusableReexport[]>();
@@ -1078,10 +1078,10 @@ export function enrichPersistedTypeScriptReexports(
     provenance.set(key, values);
   }
   const terminalResolver = createPersistedReexportTerminalResolver(provenance);
-  const terminalScope =
-    workspace === undefined
-      ? undefined
-      : createReexportTerminalScope(workspace, seed => provenance.get(reusableReexportSeedKey(seed)) ?? []);
+  const terminalScope = createReexportTerminalScope(
+    workspace,
+    seed => provenance.get(reusableReexportSeedKey(seed)) ?? [],
+  );
   let undecidedScope = false;
   const enriched = EffectArray.map(facts, file => {
     if (!file.references) return file;
@@ -1089,8 +1089,7 @@ export function enrichPersistedTypeScriptReexports(
       ...file,
       references: EffectArray.map(file.references, reference =>
         enrichPersistedTypeScriptReference(reference, provenance, terminalResolver, (target, terminalPath) => {
-          if (terminalScope === undefined) return target.lookupPrefix;
-          const scope = terminalScope({file, reference, target, terminalPath});
+          const scope = terminalScope(file, reference, target, terminalPath);
           if (scope === undefined) undecidedScope = true;
           return scope ?? target.lookupPrefix;
         }),
