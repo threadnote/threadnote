@@ -534,15 +534,22 @@ export const runCodeGraphIndexCompletionOpportunity = (
 
 /** A successful build drains superseded snapshot rows for at most this long. */
 export const CODE_GRAPH_INDEX_COMPLETION_DRAIN_MILLISECONDS = 30_000;
-/** Pause between drain pages; longer than the 100 ms lock retry, so a waiting writer takes the lock first. */
+/**
+ * The drain runs pages for this long between pauses. Pages are fast, so a pause after each one would make the drain
+ * mostly sleep. The slice is shorter than the pause, so the lock is free most of the time for callers that wait for it
+ * only briefly or not at all.
+ */
+export const CODE_GRAPH_INDEX_COMPLETION_DRAIN_SLICE_MILLISECONDS = 100;
+/** Pause between drain slices; longer than the 100 ms lock retry, so a waiting writer takes the lock first. */
 export const CODE_GRAPH_INDEX_COMPLETION_DRAIN_GAP_MILLISECONDS = 250;
 const CACHE_CLEANUP = new Set(['file-blob-cache', 'materialized-shard-cache']);
 
 /**
  * After a successful build, keep running ordinary maintenance pages while they report remaining work, so superseded
- * snapshots that a deferred build drain left behind do not build up. Each page takes the writer lock without waiting
- * and pauses between pages. The drain ends when work runs out, a page defers or is skipped, makes no progress, cache
- * cleanup starts, or the budget ends. The coordinator's automatic tail runs detached, so a short-lived CLI would exit before it drains.
+ * snapshots that a deferred build drain left behind do not build up. Each page takes the writer lock without waiting,
+ * and regular pauses let other writers in. The drain ends when work runs out, a page defers or is skipped, makes no
+ * progress, cache cleanup starts, or the budget ends. The coordinator's automatic tail runs detached, so a short-lived
+ * CLI would exit before it drains.
  */
 export const drainCodeGraphAfterBuild = Effect.fn('codeGraph.drainAfterBuild')(function* (
   maintenance: CodeGraphMaintenanceCoordinatorShape,
@@ -558,10 +565,11 @@ export const drainCodeGraphAfterBuild = Effect.fn('codeGraph.drainAfterBuild')(f
     threadnoteHome,
     writerLockPath: codeGraphDatabaseWriteLockPath(path, threadnoteHome, layout.checkoutId),
   } as const;
-  const drainUntil = (yield* Clock.currentTimeMillis) + CODE_GRAPH_INDEX_COMPLETION_DRAIN_MILLISECONDS;
+  const startedAt = yield* Clock.currentTimeMillis;
+  const drainUntil = startedAt + CODE_GRAPH_INDEX_COMPLETION_DRAIN_MILLISECONDS;
+  let pauseAt = startedAt + CODE_GRAPH_INDEX_COMPLETION_DRAIN_SLICE_MILLISECONDS;
   let pages = 0;
   while ((yield* Clock.currentTimeMillis) < drainUntil) {
-    if (pages > 0) yield* Effect.sleep(CODE_GRAPH_INDEX_COMPLETION_DRAIN_GAP_MILLISECONDS);
     const page = yield* maintenance
       .kickOrdinary(tick)
       .pipe(Effect.timeoutOption(CODE_GRAPH_LIFECYCLE_OPPORTUNITY_UNIT_MILLISECONDS));
@@ -574,6 +582,10 @@ export const drainCodeGraphAfterBuild = Effect.fn('codeGraph.drainAfterBuild')(f
       page.value.rowsDeleted + page.value.expiredLeases + page.value.retiredSnapshots === 0
     )
       break;
+    if ((yield* Clock.currentTimeMillis) >= pauseAt) {
+      yield* Effect.sleep(CODE_GRAPH_INDEX_COMPLETION_DRAIN_GAP_MILLISECONDS);
+      pauseAt = (yield* Clock.currentTimeMillis) + CODE_GRAPH_INDEX_COMPLETION_DRAIN_SLICE_MILLISECONDS;
+    }
   }
   return pages;
 });
