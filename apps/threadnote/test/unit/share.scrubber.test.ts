@@ -602,3 +602,60 @@ describe('quoted credential keys', () => {
     );
   });
 });
+
+describe('token counts', () => {
+  it.each([
+    'max_tokens: 4096',
+    'min-tokens = 1',
+    'budgetTokens=123456789',
+    '(maxOutputTokens=4096)',
+    '[min_new_tokens=2]',
+    'Use `input_tokens: 12`; `total-tokens=34`.',
+    'reasoningTokens: 5, then stop',
+    'token_count=1; token-limit=2. tokenBudget: 3',
+    'run --max-tokens=4096 --max-context-tokens=8 \\\n  --token-limit=9',
+    '{"max_tokens": 4096,"completionTokens":7}',
+    "{'prompt_tokens': 12}",
+    String.raw`{\n  \"max_thinking_tokens\": 4096\n}`,
+  ])('leaves %s unchanged', text => {
+    expect(redactSensitiveText(text)).toBe(text);
+  });
+
+  it.each([
+    ['a string', 'max_tokens: "4096"', 'max_tokens: [REDACTED]'],
+    ['a string under a quoted key', '{"max_tokens": "4096"}', '{"max_tokens": "[REDACTED]"}'],
+    ['token', 'token: 4096', 'token: [REDACTED]'],
+    ['tokens', '{"tokens": 4096}', '{"tokens": "[REDACTED]"}'],
+    ['password', 'password=4096', 'password=[REDACTED]'],
+    ['api_key', '{"api_key": 4096}', '{"api_key": "[REDACTED]"}'],
+    ['new_tokens', 'new_tokens: 4096', 'new_tokens: [REDACTED]'],
+    ['a prefixed key', 'session_max_tokens: 4096', 'session_max_tokens: [REDACTED]'],
+    ['a dotted key', 'secret.max_tokens=4096', 'secret.max_tokens=[REDACTED]'],
+    ['a key after other characters', 'secret/max_tokens=4096', 'secret/max_tokens=[REDACTED]'],
+    ['a quoted key with more words', '{"secret max_tokens": 4096}', '{"secret max_tokens": "[REDACTED]"}'],
+    ['a key with an escaped quote', String.raw`{"a\"max_tokens": 1}`, String.raw`{"a\"max_tokens": "[REDACTED]"}`],
+    ['10 digits', 'max_tokens: 1234567890', 'max_tokens: [REDACTED]'],
+    ['10 digits under a quoted key', '{"max_tokens":1234567890}', '{"max_tokens":"[REDACTED]"}'],
+    ['a signed number', '{"max_tokens":-4096}', '{"max_tokens":"[REDACTED]"}'],
+    ['a decimal', 'max_tokens: 1.5', 'max_tokens: [REDACTED]'],
+    ['an exponent', '{"max_tokens":1e5}', '{"max_tokens":"[REDACTED]"}'],
+    ['a separated number', 'max_tokens: 4_096', 'max_tokens: [REDACTED]'],
+    ['a letter tail', 'max_tokens=4096abc', 'max_tokens=[REDACTED]'],
+    ['a dash tail', 'max_tokens=4096-abc', 'max_tokens=[REDACTED]'],
+    ['a slash tail', 'max_tokens=4096/abc', 'max_tokens=[REDACTED]'],
+    ['a query tail', 'max_tokens=4096&token=x', 'max_tokens=[REDACTED]'],
+    ['a comma tail', 'max_tokens=4096,made-up', 'max_tokens=[REDACTED]'],
+    ['a no-break space tail', 'max_tokens=4096 made-up', 'max_tokens=[REDACTED]'],
+    ['text after a redacted string', 'password="made-up"max_tokens=4096', 'password=[REDACTED]max_tokens=[REDACTED]'],
+    [
+      'text after a quote in a redacted string',
+      '"password":"made"max_tokens": 4096',
+      '"password":"[REDACTED]"max_tokens": "[REDACTED]"',
+    ],
+    ['the end of a cut-off string', '"token": "a max_tokens:\n 12"', '"token": "[REDACTED]max_tokens:\n [REDACTED]'],
+    ['a later secret', 'max_tokens=4096, password=made-up', 'max_tokens=4096, password=[REDACTED]'],
+    ['a later JSON secret', '{"max_tokens":4096,"token":"made-up"}', '{"max_tokens":4096,"token":"[REDACTED]"}'],
+  ])('redacts %s', (_name, text, expected) => {
+    expect(redactCredentialText(text)).toBe(expected);
+  });
+});

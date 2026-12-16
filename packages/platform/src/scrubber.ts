@@ -191,6 +191,8 @@ function redactCredentialAssignments(content: string): string {
       if (content[valueStart] === '\n') onLaterLine = true;
       valueStart += 1;
     }
+    if (TOKEN_COUNT_KEY.test(key) && visibleTokenCount(content, cursor, keyStart, nameEnd, keyEnd, valueStart))
+      continue;
     let valueEnd: number | undefined;
     let delimiter = '';
     if (nameEnd === keyEnd) {
@@ -223,6 +225,36 @@ function redactCredentialAssignments(content: string): string {
 
 function isQuote(value: string | undefined): boolean {
   return value === '"' || value === "'";
+}
+
+// The complete key, in lower case, with one separator style. `new_tokens` alone is not a count.
+const TOKEN_COUNT_KEY =
+  /^-{0,2}(?:(?:max|min)([_-]?)(?:(?:input|output|prompt|completion|total|context|reasoning|thinking|new)\1)?tokens|(?:budget|input|output|prompt|completion|total|context|reasoning|thinking)[_-]?tokens|token[_-]?(?:count|limit|budget))$/;
+const TOKEN_COUNT_KEY_BOUNDARY = /[ \t\r\n\v\f([{,;`]/;
+// An unquoted value reads to the next whitespace, so only closing punctuation can follow the number.
+const UNQUOTED_TOKEN_COUNT = /\d{1,9}[,;.)\]}`"'\\]*(?![^ \t\r\n\v\f])/y;
+// The same end as JSON_NUMBER: the text after it is not part of the value.
+const QUOTED_TOKEN_COUNT = /\d{1,9}(?=[\s,}\]\\"']|$)/y;
+
+/** A short plain number under a token-count key stays visible when the key is complete and not part of a redacted value. */
+function visibleTokenCount(
+  content: string,
+  cursor: number,
+  keyStart: number,
+  nameEnd: number,
+  keyEnd: number,
+  valueStart: number,
+): boolean {
+  const quoting = Effect.pipe(content, EffectString.slice(nameEnd, keyEnd));
+  const opening = keyStart - quoting.length;
+  if (opening !== 0 && opening <= cursor) return false;
+  const completeKey =
+    quoting === ''
+      ? opening === 0 || TOKEN_COUNT_KEY_BOUNDARY.test(content[opening - 1])
+      : Effect.pipe(content, EffectString.slice(opening, keyStart)) === quoting && content[opening - 1] !== '\\';
+  const count = quoting === '' ? UNQUOTED_TOKEN_COUNT : QUOTED_TOKEN_COUNT;
+  count.lastIndex = valueStart;
+  return completeKey && count.test(content);
 }
 
 const JSON_NUMBER = /-?\d+(?:\.\d+)?(?:e[+-]?\d+)?(?=[\s,}\]\\"']|$)/iy;
