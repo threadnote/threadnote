@@ -63,6 +63,7 @@ interface RunRecord {
   wallMs: number;
   termination: string;
   infrastructureFailure: boolean;
+  threadnoteConnected?: boolean;
   stream: {
     turns: number;
     toolCalls: number;
@@ -129,19 +130,24 @@ function priceWeighted(u: Usage): number {
   );
 }
 
-/** Fixed prompt-token overhead per turn of a Threadnote arm, from results/fixed-cost/<task>.json (medians). */
-const fixedOverheadByTask = new Map<string, number>();
-function fixedOverheadPerTurn(taskId: string, arm: Arm): number | null {
-  const key = `${taskId}\n${arm}`;
-  if (!fixedOverheadByTask.has(key)) {
-    const path = join(studyDir, 'results', 'fixed-cost', `${taskId.replace(/[^a-z0-9]+/gi, '-')}.json`);
-    if (!existsSync(path)) return null;
-    const arms = readJson<{arms: Partial<Record<Arm, {medianPromptTokens: number}>>}>(path).arms;
-    const measured = arms[arm];
-    if (arms.bare === undefined || measured === undefined) return null;
-    fixedOverheadByTask.set(key, measured.medianPromptTokens - arms.bare.medianPromptTokens);
+/** Fixed prompt-token overhead per turn of a Threadnote arm: one measured task for each repository (medians). */
+const fixedOverheadByRepository = new Map<string, number>();
+const fixedCostDir = join(studyDir, 'results', 'fixed-cost');
+for (const name of existsSync(fixedCostDir) ? readdirSync(fixedCostDir).sort() : []) {
+  if (!name.endsWith('.json')) continue;
+  const cost = readJson<{taskId?: string; arms?: Partial<Record<Arm, {medianPromptTokens: number}>>}>(
+    join(fixedCostDir, name),
+  );
+  const repositoryId = pool.tasks.find(t => t.id === cost.taskId)?.repository;
+  if (repositoryId === undefined || cost.arms?.bare === undefined) continue;
+  for (const arm of study.arms.filter(isThreadnoteArm)) {
+    const measured = cost.arms[arm];
+    if (measured !== undefined)
+      fixedOverheadByRepository.set(
+        `${repositoryId}\n${arm}`,
+        measured.medianPromptTokens - cost.arms.bare.medianPromptTokens,
+      );
   }
-  return fixedOverheadByTask.get(key) ?? null;
 }
 
 /**
@@ -150,8 +156,8 @@ function fixedOverheadPerTurn(taskId: string, arm: Arm): number | null {
  */
 function fixedOverhead(record: RunRecord): {tokens: number; priceWeighted: number} | null {
   if (record.arm === 'bare') return {tokens: 0, priceWeighted: 0};
-  const perTurn = fixedOverheadPerTurn(record.taskId, record.arm);
-  if (perTurn === null) return null;
+  const perTurn = fixedOverheadByRepository.get(`${record.repository}\n${record.arm}`);
+  if (perTurn === undefined) return null;
   const turns = record.stream.turns;
   return {
     tokens: perTurn * turns,
@@ -193,7 +199,8 @@ for (const dir of attemptDirectories(runsDir)) {
     tokens: totalTokens(record.stream.usage),
     wallMs: record.wallMs,
     costUsd: costOf(record.stream.usageByModel, study.pricingTable),
-    verified: verified && !record.infrastructureFailure,
+    // Section 5: a run that reaches a budget or ends with an error is a failure, also when its diff is correct.
+    verified: verified && record.termination === 'completed',
     record,
     path: relative(studyDir, dir),
     counted: false,
@@ -250,6 +257,7 @@ function describe(rows: readonly Row[], arm: Arm) {
     runsWithPrefinishCheck: mine.filter(r => r.evidence.prefinish > 0).length,
     runsWithCapturedTests: mine.filter(r => r.evidence.capturedTestRuns > 0).length,
     runsWithActiveCapture: mine.filter(r => r.evidence.captureActive).length,
+    runsWithThreadnoteConnected: mine.filter(r => r.record.threadnoteConnected === true).length,
   };
 }
 
@@ -299,6 +307,7 @@ const perTask = [...new Set(counted.map(r => r.taskId))].sort().map(taskId => {
   const rows = counted.filter(r => r.taskId === taskId);
   return {
     taskId,
+    mergedAt: pool.tasks.find(t => t.id === taskId)?.pr.mergedAt ?? null,
     ...describeArms(rows),
     effects: effects(rows, primary),
     secondary: Object.fromEntries(comparisons.filter(c => c !== primary).map(c => [c.id, effects(rows, c)])),
@@ -306,11 +315,19 @@ const perTask = [...new Set(counted.map(r => r.taskId))].sort().map(taskId => {
 });
 const cross = analyses.find(a => a.subset === 'cross-file');
 const everything = analyses.find(a => a.subset === 'all')!;
+// H1 to H4 are read one time, when every scheduled run is recorded.
+const schedulePath = join(studyDir, 'tasks', 'schedule.json');
+const scheduled = existsSync(schedulePath)
+  ? readJson<{runs: {taskId: string; arm: Arm; repetition: number}[]}>(schedulePath).runs
+  : null;
+const missingRuns =
+  scheduled === null ? null : scheduled.filter(r => !latest.has(`${r.taskId}\n${r.arm}\n${r.repetition}`)).length;
+const complete = missingRuns === 0;
 const hypotheses = {
-  H1: cross ? cross.effects.completionRateDifference.lower > 0 : null,
-  H2: cross ? cross.effects.tokensPerCompletionRatio.upper < 1 : null,
-  H3: cross ? cross.effects.wallTimePerCompletionRatio.upper < 1 : null,
-  H4: everything.effects.completionRateDifference.lower > -0.1,
+  H1: complete && cross ? cross.effects.completionRateDifference.lower > 0 : null,
+  H2: complete && cross ? cross.effects.tokensPerCompletionRatio.upper < 1 : null,
+  H3: complete && cross ? cross.effects.wallTimePerCompletionRatio.upper < 1 : null,
+  H4: complete ? everything.effects.completionRateDifference.lower > -0.1 : null,
 };
 const runs = all.map(r => ({
   path: r.path,
@@ -334,7 +351,17 @@ const runs = all.map(r => ({
   firstReferenceTurn: r.firstReferenceTurn,
   evidence: r.evidence,
 }));
-writeJson(join(outDir, 'report.json'), {schema: 1, seed, resamples, hypotheses, analyses, perTask, runs});
+writeJson(join(outDir, 'report.json'), {
+  schema: 1,
+  seed,
+  resamples,
+  missingRuns,
+  modelTrainingCutoff: study.model.trainingCutoff ?? null,
+  hypotheses,
+  analyses,
+  perTask,
+  runs,
+});
 
 const fmt = (x: number | null | undefined, digits = 3) =>
   x === null || x === undefined ? 'n/a' : Number.isFinite(x) ? x.toFixed(digits) : String(x);
@@ -348,8 +375,14 @@ const lines = [
   `- H1 (cross-file completion rate difference, lower bound > 0): ${hypotheses.H1 ?? 'n/a'}`,
   `- H2 (cross-file tokens per completion, upper bound < 1): ${hypotheses.H2 ?? 'n/a'}`,
   `- H3 (cross-file wall time per completion, upper bound < 1): ${hypotheses.H3 ?? 'n/a'}`,
-  `- H4 (completion rate difference, lower bound > -0.10): ${hypotheses.H4}`,
+  `- H4 (completion rate difference, lower bound > -0.10): ${hypotheses.H4 ?? 'n/a'}`,
   '',
+  ...(complete
+    ? []
+    : [`**Incomplete:** ${missingRuns ?? 'unknown'} scheduled runs are missing, so H1 to H4 have no result.`, '']),
+  `Model training cutoff: ${study.model.trainingCutoff ?? 'not recorded'}. Merge dates of the tasks are in report.json.`,
+  '',
+  'H1 is the primary hypothesis. H2 to H4 are secondary.',
   'H1 to H4 use `threadnote-vs-bare`. The other comparisons are estimates with no pass rule.',
   '',
   '| Subset | Tasks | Comparison | Tokens ratio | Wall ratio | Cost ratio | Rate difference | Rate control | Rate treatment |',
@@ -369,11 +402,11 @@ const lines = [
   '',
   'Counted runs of each Threadnote arm that used the feature at least once.',
   '',
-  '| Arm | Runs | Contract evidence | Pre-finish check | Captured a test run | Capture active |',
-  '| --- | ---: | ---: | ---: | ---: | ---: |',
+  '| Arm | Runs | Contract evidence | Pre-finish check | Captured a test run | Capture active | Server connected at start |',
+  '| --- | ---: | ---: | ---: | ---: | ---: | ---: |',
   ...study.arms.filter(isThreadnoteArm).map(arm => {
     const d = describe(counted, arm);
-    return `| ${arm} | ${d.runs} | ${d.runsWithContractEvidence} | ${d.runsWithPrefinishCheck} | ${d.runsWithCapturedTests} | ${d.runsWithActiveCapture} |`;
+    return `| ${arm} | ${d.runs} | ${d.runsWithContractEvidence} | ${d.runsWithPrefinishCheck} | ${d.runsWithCapturedTests} | ${d.runsWithActiveCapture} | ${d.runsWithThreadnoteConnected} |`;
   }),
   '',
   '## Token breakdown',

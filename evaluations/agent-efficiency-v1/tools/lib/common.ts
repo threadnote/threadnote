@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync} from 'node:fs';
+import {chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync} from 'node:fs';
 import {cpus, homedir, release, totalmem} from 'node:os';
 import {basename, dirname, join, resolve} from 'node:path';
 import {parseArgs, type ParseArgsConfig} from 'node:util';
@@ -78,6 +78,8 @@ export interface Study {
   };
   readonly model: {
     readonly id: string | null;
+    /** Training cutoff that the provider gives, for the leakage note of the report. */
+    readonly trainingCutoff?: string | null;
     readonly parameters: {
       readonly arguments: readonly string[];
       readonly environment: Readonly<Record<string, string>>;
@@ -99,7 +101,14 @@ export interface PoolTask {
   readonly id: string;
   readonly repository: string;
   readonly pr: {readonly number: number; readonly url: string; readonly mergedAt: string; readonly mergeCommit: string};
-  readonly issue: {readonly number: number; readonly url: string; readonly title: string; readonly body: string};
+  readonly issue: {
+    readonly number: number;
+    readonly url: string;
+    readonly title: string;
+    readonly body: string;
+    /** Title and body as the agent gets them (section 4.5); the issue review reads this text. */
+    readonly agentText?: string;
+  };
   readonly parentCommit: string;
   readonly files: {readonly tests: string[]; readonly source: string[]; readonly excluded: string[]};
   readonly nonTestChangedLines: number;
@@ -171,7 +180,20 @@ export function workspaceDir(requested: string | undefined, studyDir: string): s
       fail(`workspace ${real} is below ${join(dir, marker)}; choose a directory outside any repository`);
     if (dirname(dir) === dir) break;
   }
+  // A run that was killed can leave the task material locked.
+  setTaskMaterialLock(real, false);
   return real;
+}
+
+/**
+ * The slot is beside the prepared tasks and the mirrors, which hold the reference tests and the merge commit. They are
+ * unreadable while an agent runs, so a search outside the checkout cannot find them by accident (protocol section 4.5).
+ */
+export function setTaskMaterialLock(workspace: string, locked: boolean): void {
+  for (const name of ['tasks', 'mirrors', 'verify']) {
+    const path = join(workspace, name);
+    if (existsSync(path)) chmodSync(path, locked ? 0o000 : 0o755);
+  }
 }
 
 export function fail(message: string): never {

@@ -31,6 +31,22 @@ interface IssueMatch {
   readonly taskId: string;
   readonly decision: 'accepted' | 'rejected';
   readonly reason: string;
+  /** A person, or the ID of the model that made the review. */
+  readonly reviewer: string;
+  /** Whether the issue names the code to change; recorded, not a reason to reject. */
+  readonly namesCode: boolean;
+}
+
+function issueMatch(taskId: string): IssueMatch | null {
+  const path = join(studyDir, 'tasks', 'issue-match', `${taskSlug(taskId)}.json`);
+  if (!existsSync(path)) return null;
+  const match = readJson<IssueMatch>(path);
+  if (match.taskId !== taskId) fail(`${path}: taskId must be ${taskId}`);
+  if (match.decision !== 'accepted' && match.decision !== 'rejected')
+    fail(`${path}: decision must be accepted or rejected`);
+  if (!match.reason || !match.reviewer || typeof match.namesCode !== 'boolean')
+    fail(`${path}: reason, reviewer and namesCode are required`);
+  return match;
 }
 
 interface Qualification {
@@ -80,10 +96,7 @@ for (const stratum of order.strata) {
   let taken = 0;
   for (const [index, taskId] of stratum.order.entries()) {
     if (taken === stratum.quota) break;
-    const matchPath = join(studyDir, 'tasks', 'issue-match', `${taskSlug(taskId)}.json`);
-    const match = existsSync(matchPath) ? readJson<IssueMatch>(matchPath) : null;
-    if (match !== null && match.decision !== 'accepted' && match.decision !== 'rejected')
-      fail(`${matchPath}: decision must be accepted or rejected`);
+    const match = issueMatch(taskId);
     if (match?.decision === 'rejected') {
       skipped.push({taskId, rule: '4.2.7', reason: match.reason, replacement: false});
       continue;
@@ -91,7 +104,8 @@ for (const stratum of order.strata) {
     const path = join(studyDir, 'tasks', 'qualification', `${taskSlug(taskId)}.json`);
     if (!existsSync(path)) {
       // Qualify in order: the next unqualified tasks, as many as the stratum still needs.
-      needed.push(...stratum.order.slice(index, index + stratum.quota - taken));
+      const open = stratum.order.slice(index).filter(id => issueMatch(id)?.decision !== 'rejected');
+      needed.push(...open.slice(0, stratum.quota - taken));
       break;
     }
     const record = readJson<Qualification>(path);

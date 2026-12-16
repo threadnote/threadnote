@@ -170,6 +170,8 @@ writeJson(join(studyDir, 'tasks', 'issue-match', 'fixture-1.json'), {
   taskId: 'fixture#1',
   decision: 'accepted',
   reason: 'The issue gives the wrong sum that the test checks.',
+  reviewer: 'smoke test',
+  namesCode: true,
 });
 check(tool('sample', ['--seed', 'smoke', '--finalize']).code === 0, 'finalize');
 const schedule = readJson<{runs: {taskId: string; arm: string; repetition: number}[]}>(

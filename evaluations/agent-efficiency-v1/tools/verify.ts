@@ -21,6 +21,7 @@ import {
 import {
   applyReferenceTests,
   build,
+  corepackHome,
   resolveIsolation,
   stepRunner,
   taskPaths,
@@ -50,11 +51,13 @@ const repo = repository(study, record.repository);
 const slug = taskSlug(record.taskId);
 const workspace = workspaceDir(values.workspace, studyDir);
 const paths = taskPaths(workspace, slug);
+process.env.COREPACK_HOME = corepackHome(workspace);
 const qualification = readJson<QualificationRecord>(join(studyDir, 'tasks', 'qualification', `${slug}.json`));
 if (qualification.status !== 'qualified') fail(`${record.taskId} is not a qualified task`);
 const isolation = resolveIsolation(values.isolation);
 const identity = await toolIdentity(studyDir);
-const limitMs = study.budgets.verifierMinutes * 60_000;
+// Qualification measures a build that can come from a warm cache; a change of the agent can need a full build.
+const limitMs = 2 * study.budgets.verifierMinutes * 60_000;
 const diffPath = join(runDir, 'final.diff');
 const logPath = join(runDir, 'verify-output.txt');
 writeFileSync(logPath, '');

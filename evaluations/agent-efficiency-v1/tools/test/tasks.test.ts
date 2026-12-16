@@ -109,8 +109,16 @@ describe('issue text (protocol 4.2.6 and 4.5)', () => {
 
   test('leaves no comment or tag when removing one match forms another', () => {
     expect(sanitizeIssueText('<!<!-- x -->-- y --> a')).toBe('a');
-    expect(sanitizeIssueText('<<b>script>a</script>')).toBe('a');
+    expect(sanitizeIssueText('<<b>b>a</b>')).toBe('a');
     expect(sanitizeIssueText('a < b and c > d')).toBe('a < b and c > d');
+  });
+
+  test('keeps code and tags that are the subject of the issue', () => {
+    const code = '```vue\n<template>\n  <p>{{ a }}</p>\n</template>\n```';
+    expect(sanitizeIssueText(`<details><summary>Code</summary>\n\n${code}\n</details>`)).toBe(`Code\n\n${code}`);
+    for (const text of ['`Ref<string>` is lost', 'If a <b and c\nthen x => y fails', '<Transition> leaks', '`a[0](b)`'])
+      expect(sanitizeIssueText(text)).toBe(text);
+    expect(sanitizeIssueText("`fetch('https://x.test/pull/1')`")).toBe("`fetch('[URL]')`");
   });
 
   test('rejects an issue that contains a patch or names exact lines', () => {

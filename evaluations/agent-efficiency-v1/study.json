@@ -16,7 +16,12 @@
         "**/__tests__/**",
         "**/__mocks__/**",
         "**/__testfixtures__/**",
-        "test-storybooks/**"
+        "test-storybooks/**",
+        "**/__snapshots__/**",
+        "**/*.snap",
+        "**/__test__/**",
+        "**/__mockdata__/**",
+        "**/fixtures/**"
       ],
       "runnableTests": ["code/**/*.test.ts", "code/**/*.test.tsx"],
       "excludedFiles": [
@@ -26,10 +31,10 @@
         "**/yarn.lock",
         "**/tsconfig*.json",
         "**/vitest.config.*",
-        "**/*.snap",
         ".github/**",
         "docs/**",
-        "scripts/**"
+        "scripts/**",
+        "**/*.stories.*"
       ],
       "sourceRoots": [
         "code/core/src/",
@@ -66,7 +71,7 @@
       "github": "vitejs/vite",
       "cloneUrl": "https://github.com/vitejs/vite.git",
       "defaultBranch": "main",
-      "testFiles": ["**/__tests__/**", "**/__tests_dts__/**", "playground/**"],
+      "testFiles": ["**/__tests__/**", "**/__tests_dts__/**", "playground/**", "**/__snapshots__/**", "**/*.snap"],
       "runnableTests": ["packages/vite/src/**/__tests__/**/*.spec.ts"],
       "excludedFiles": [
         "**/*.md",
@@ -75,7 +80,6 @@
         "**/yarn.lock",
         "**/tsconfig*.json",
         "**/vitest.config.*",
-        "**/*.snap",
         ".github/**",
         "docs/**",
         "scripts/**"
@@ -101,7 +105,7 @@
       "github": "vuejs/core",
       "cloneUrl": "https://github.com/vuejs/core.git",
       "defaultBranch": "main",
-      "testFiles": ["**/__tests__/**", "packages-private/**"],
+      "testFiles": ["**/__tests__/**", "packages-private/**", "**/__snapshots__/**", "**/*.snap"],
       "runnableTests": ["packages/*/__tests__/**/*.spec.ts", "!**/e2e/**"],
       "excludedFiles": [
         "**/*.md",
@@ -110,7 +114,6 @@
         "**/yarn.lock",
         "**/tsconfig*.json",
         "**/vitest.config.*",
-        "**/*.snap",
         ".github/**",
         "docs/**",
         "scripts/**"
@@ -173,7 +176,7 @@
       "DISABLE_AUTOUPDATER": "1",
       "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"
     },
-    "passEnvironment": ["PATH", "LANG", "LC_ALL", "TMPDIR", "ANTHROPIC_API_KEY"],
+    "passEnvironment": ["PATH", "LANG", "LC_ALL", "TMPDIR"],
     "promptTemplate": "Resolve the issue below in the repository in the current directory. Change the code so that the issue is fixed, and check your change as you would before you open a pull request. Do not commit.\n\n{testInstructions}\nBefore you finish, run the tests that cover your change this way and make them pass.\n\n# {title}\n\n{body}\n",
     "fixedCostPrompt": "Reply with the single word OK."
   },
@@ -182,7 +185,8 @@
     "parameters": {
       "arguments": [],
       "environment": {}
-    }
+    },
+    "trainingCutoff": null
   },
   "threadnote": {
     "version": null,

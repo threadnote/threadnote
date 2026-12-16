@@ -101,8 +101,35 @@ export async function snapshotRepository(dir: string): Promise<string> {
     must(['git', '-c', 'core.autocrlf=false', '-c', 'commit.gpgsign=false', ...args], {cwd: dir, env});
   await git('init', '--quiet', '--initial-branch=main');
   await git('add', '--all');
-  await git('commit', '--quiet', '--allow-empty', '--message', 'base');
+  await git('commit', '--quiet', '--no-verify', '--allow-empty', '--message', 'base');
   return git('rev-parse', 'HEAD');
+}
+
+/** Adds what the setup commands changed to the snapshot, so a final diff has only changes of the agent. */
+export async function amendSnapshot(dir: string): Promise<string> {
+  const env = {...process.env, ...SNAPSHOT_ENV};
+  await must(['git', '-c', 'core.autocrlf=false', 'add', '--all'], {cwd: dir, env});
+  await must(
+    [
+      'git',
+      '-c',
+      'commit.gpgsign=false',
+      'commit',
+      '--quiet',
+      '--no-verify',
+      '--amend',
+      '--reset-author',
+      '--no-edit',
+      '--allow-empty',
+    ],
+    {cwd: dir, env},
+  );
+  return must(['git', 'rev-parse', 'HEAD'], {cwd: dir});
+}
+
+/** One package-manager cache for setup, verifier and agent runs, so no run pays for the first download. */
+export function corepackHome(workspace: string): string {
+  return join(workspace, 'corepack');
 }
 
 export interface ChangedFile {

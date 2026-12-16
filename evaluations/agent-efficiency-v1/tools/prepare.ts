@@ -30,9 +30,11 @@ import {
 } from './lib/common.ts';
 import {categorize, classifyFile} from './lib/tasks.ts';
 import {
+  amendSnapshot,
   build,
   buildAndTest,
   changedFiles,
+  corepackHome,
   ensureMirror,
   exportTree,
   passToPassCandidates,
@@ -79,6 +81,7 @@ const study = loadStudy(studyDir);
 const task = poolTask(loadPool(studyDir), values.task ?? fail('--task is required'));
 const repo = repository(study, task.repository);
 const workspace = workspaceDir(values.workspace, studyDir);
+process.env.COREPACK_HOME = corepackHome(workspace);
 const slug = taskSlug(task.id);
 const paths = taskPaths(workspace, slug);
 const isolation = resolveIsolation(values.isolation);
@@ -107,9 +110,8 @@ if (firstParent !== task.parentCommit) fail(`pool parent ${task.parentCommit} is
 // The reference patch from git is authoritative; the pool used the GitHub file list.
 const changed = await changedFiles(mirror, task.parentCommit, task.pr.mergeCommit);
 const testFiles = changed.filter(f => classifyFile(repo, f.path) === 'test').map(f => f.path);
-const nonTestFiles = changed.filter(f => classifyFile(repo, f.path) !== 'test').map(f => f.path);
 const sourceFiles = changed.filter(f => classifyFile(repo, f.path) === 'source').map(f => f.path);
-const {category} = categorize(repo.sourceRoots, nonTestFiles);
+const {category} = categorize(repo.sourceRoots, sourceFiles);
 if (category !== task.category) fail(`git reference patch gives category ${category}, pool has ${task.category}`);
 
 async function setup(
@@ -131,11 +133,10 @@ async function setup(
 // 1. The agent checkout: the parent tree as a one-commit repository, with dependencies installed.
 rmSync(paths.root, {recursive: true, force: true});
 await exportTree(mirror, task.parentCommit, paths.base);
-const snapshotCommit = await snapshotRepository(paths.base);
+await snapshotRepository(paths.base);
 const setupSteps = await setup(paths.base, 'checkout');
 await restoreFiles(mirror, task.pr.mergeCommit, testFiles, paths.referenceTests);
-const dirty = await must(['git', 'status', '--porcelain'], {cwd: paths.base});
-if (dirty !== '') console.warn(`warning: setup left files that git does not ignore:\n${dirty.slice(0, 2000)}`);
+const snapshotCommit = await amendSnapshot(paths.base);
 
 // 2. Qualification: fail-to-pass and pass-to-pass tests and the verifier time, by a real test run.
 let qualified = true;
@@ -188,8 +189,14 @@ if (!values['skip-qualify']) {
       }
     }
     await restoreFiles(mirror, task.pr.mergeCommit, testFiles, parentDir);
-    if (await buildAndTest(parentRunner, repo, failToPass, 'parent fail-to-pass', Date.now() + limitMs)) {
+    const deadline = Date.now() + limitMs;
+    // Only a test failure shows that the tests need the fix; a failed build or a time limit does not.
+    if (!(await build(parentRunner, repo, 'parent with reference tests', deadline))) {
+      rejection = {rule: '4.2.2', reason: 'the parent commit does not build'};
+    } else if (await testOnly(parentRunner, repo, failToPass, 'parent fail-to-pass', deadline)) {
       rejection = {rule: '4.2.2', reason: 'the fail-to-pass tests pass on the parent commit'};
+    } else if (parentRunner.steps.at(-1)?.timedOut === true) {
+      rejection = {rule: '4.2.2', reason: 'the fail-to-pass tests reach the time limit on the parent commit'};
     } else if (verifierMs > limitMs) {
       rejection = {rule: '4.2.3', reason: `the verifier takes ${verifierMs} ms`};
     }

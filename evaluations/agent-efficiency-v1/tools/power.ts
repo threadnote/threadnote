@@ -1,12 +1,13 @@
 #!/usr/bin/env bun
-// Simulated power of H1 (protocol section 4.4): the chance that the 95% interval of the completion-rate difference is
-// above 0, for a number of tasks and repetitions. It uses no study data; the pilot gives the inputs.
+// Simulated power of H1 and H4 (protocol section 4.4): the chance that the 95% interval of the completion-rate
+// difference is above 0 (or above the margin of H4), for a number of tasks and repetitions. It uses no study data.
 import {cli, fail} from './lib/common.ts';
 import {generator} from './lib/stats.ts';
 
 const USAGE = `Usage: bun tools/power.ts [options]
 
   --bare RATE        Mean completion rate of the bare arm (default 0.5)
+  --margin RATE      Non-inferiority margin: pass when the lower bound is above -RATE (default 0, as in H1)
   --effect POINTS    Mean difference between the arms, as a rate (default 0.15)
   --task-sd SD       Standard deviation of task difficulty, in logits (default 1.5)
   --effect-sd SD     Standard deviation of the effect between tasks, in logits (default 0.5)
@@ -18,6 +19,7 @@ const {values} = cli(
   {
     bare: {type: 'string', default: '0.5'},
     effect: {type: 'string', default: '0.15'},
+    margin: {type: 'string', default: '0'},
     'task-sd': {type: 'string', default: '1.5'},
     'effect-sd': {type: 'string', default: '0.5'},
     tasks: {type: 'string', default: '12,24,36,48,72,96'},
@@ -33,6 +35,7 @@ const number = (name: string, text: string) => {
 const list = (name: string, text: string) => text.split(',').map(part => number(name, part));
 const bare = number('bare', values.bare);
 const effect = number('effect', values.effect);
+const margin = number('margin', values.margin);
 if (bare <= 0 || bare + effect >= 1 || bare + effect <= 0) fail('--bare and --bare + --effect must be between 0 and 1');
 const taskSd = number('task-sd', values['task-sd']);
 const effectSd = number('effect-sd', values['effect-sd']);
@@ -78,12 +81,14 @@ function power(tasks: number, repetitions: number): number {
     const mean = sum / tasks;
     // The normal interval over tasks stands in for the task-clustered bootstrap, which has the same spread.
     const standardError = Math.sqrt(Math.max(0, squares / tasks - mean * mean) / tasks);
-    if (mean - 1.96 * standardError > 0) passes += 1;
+    if (mean - 1.96 * standardError > -margin) passes += 1;
   }
   return passes / simulations;
 }
 
-console.log(`bare ${bare}, effect ${effect}, task SD ${taskSd}, effect SD ${effectSd}, ${simulations} simulations`);
+console.log(
+  `bare ${bare}, effect ${effect}, margin ${margin}, task SD ${taskSd}, effect SD ${effectSd}, ${simulations} simulations`,
+);
 const repetitions = list('repetitions', values.repetitions);
 console.log(`| Tasks | ${repetitions.map(r => `${r} repetitions`).join(' | ')} |`);
 console.log(`| ---: | ${repetitions.map(() => '---:').join(' | ')} |`);

@@ -1,14 +1,16 @@
 #!/usr/bin/env bun
 // Runs the pilot: the fixed-cost turn in each arm, then the schedule in order, with a total spend cap on provider
 // tokens. A run gets at most the tokens left under the cap. Then it verifies every attempt and writes the report.
-//   bun pilot/run-pilot.ts --task ID --credentials-file PATH
+//   bun pilot/run-pilot.ts [--pilot-dir DIR] --task ID --credentials-file PATH
 import {existsSync, readdirSync} from 'node:fs';
 import {join, resolve} from 'node:path';
 import {parseArgs} from 'node:util';
 
-const {values} = parseArgs({options: {task: {type: 'string'}, 'credentials-file': {type: 'string'}}});
-const pilotDir = resolve(import.meta.dir);
-const tools = resolve(pilotDir, '..', 'tools');
+const {values} = parseArgs({
+  options: {task: {type: 'string'}, 'credentials-file': {type: 'string'}, 'pilot-dir': {type: 'string'}},
+});
+const pilotDir = resolve(values['pilot-dir'] ?? import.meta.dir);
+const tools = resolve(import.meta.dir, '..', 'tools');
 const credentials = values['credentials-file'] ?? '';
 if (credentials === '' || values.task === undefined) throw new Error('--task and --credentials-file are required');
 const study = (await Bun.file(join(pilotDir, 'study.json')).json()) as {pilot: {spendCapTokens: number}};

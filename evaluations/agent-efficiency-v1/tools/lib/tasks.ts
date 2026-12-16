@@ -21,13 +21,13 @@ export function topLevelDirectory(sourceRoots: readonly string[], path: string):
   return `${root ?? ''}${rest.includes('/') ? segment : '.'}`;
 }
 
-/** Protocol section 4.3: cross-file when the non-test change touches 3+ files or 2+ top-level source directories. */
+/** Protocol section 4.3: cross-file when the source change touches 3+ files or 2+ top-level source directories. */
 export function categorize(
   sourceRoots: readonly string[],
-  nonTestFiles: readonly string[],
+  sourceFiles: readonly string[],
 ): {category: Category; topLevelDirectories: string[]} {
-  const directories = [...new Set(nonTestFiles.map(f => topLevelDirectory(sourceRoots, f)))].sort();
-  const category: Category = nonTestFiles.length >= 3 || directories.length >= 2 ? 'cross-file' : 'local';
+  const directories = [...new Set(sourceFiles.map(f => topLevelDirectory(sourceRoots, f)))].sort();
+  const category: Category = sourceFiles.length >= 3 || directories.length >= 2 ? 'cross-file' : 'local';
   return {category, topLevelDirectories: directories};
 }
 
@@ -42,12 +42,39 @@ function removeAll(text: string, pattern: RegExp): string {
   return current;
 }
 
-/** Protocol section 4.5: issue text as plain text, with links, images and HTML comments removed. */
+/** HTML that only formats an issue. Other tags can be the subject of the issue, such as `<template>`. */
+const FORMATTING_TAG =
+  /<\/?(?:a|b|br|details|em|h[1-6]|hr|i|img|kbd|p|picture|source|strong|sub|summary|sup|u|video)(?:\s+[\w:-]+(?:=(?:"[^"]*"|'[^']*'|[^\s"'<>]+))?)*\s*\/?>/gi;
+
+/** Comments, fenced code and inline code, in the order in which they start. */
+const COMMENT_OR_CODE = /(<!--[\s\S]*?-->|```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`[^`\n]+`)/g;
+
+function sanitizeOnce(text: string): string {
+  return text
+    .split(COMMENT_OR_CODE)
+    .map((part, index) => {
+      if (index % 2 === 0) {
+        const withoutLinks = part.replace(/!\[[^\]]*\]\([^)]*\)/g, '').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1');
+        return removeAll(withoutLinks, FORMATTING_TAG).replace(/https?:\/\/\S+/g, '');
+      }
+      // Code stays as it is, except for its addresses.
+      return part.startsWith('<!--') ? '' : part.replace(/https?:\/\/[^\s'"`)<>]+/g, '[URL]');
+    })
+    .join('');
+}
+
+/**
+ * Protocol section 4.5: the issue text with links, images, HTML comments and formatting tags removed. Code keeps its
+ * tags, generics and comparisons. Removing one match can form another, so this repeats until nothing changes.
+ */
 export function sanitizeIssueText(text: string): string {
-  const withoutComments = removeAll(text.replace(/\r\n/g, '\n'), /<!--[\s\S]*?-->/g);
-  const withoutLinks = withoutComments.replace(/!\[[^\]]*\]\([^)]*\)/g, '').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1');
-  return removeAll(withoutLinks, /<\/?[a-z][^>]*>/gi)
-    .replace(/https?:\/\/\S+/g, '')
+  let current = text.replace(/\r\n/g, '\n');
+  let previous: string;
+  do {
+    previous = current;
+    current = sanitizeOnce(current);
+  } while (current !== previous);
+  return current
     .replace(/[ \t]+\n/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();

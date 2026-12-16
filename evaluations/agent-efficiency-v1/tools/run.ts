@@ -32,6 +32,7 @@ import {
   readJson,
   repository,
   run as runCommand,
+  setTaskMaterialLock,
   sha256Hex,
   taskSlug,
   toolIdentity,
@@ -113,6 +114,7 @@ for (let attempt = earlier.length + 1; attempt <= 2; attempt += 1) {
   // Host load (1, 5 and 15 minute averages): other work on the machine can slow the run.
   const loadAtStart = loadavg();
   let invocation: Invocation;
+  setTaskMaterialLock(workspace, true);
   try {
     invocation = await invokeAgent({
       claude: values.claude,
@@ -137,18 +139,15 @@ for (let attempt = earlier.length + 1; attempt <= 2; attempt += 1) {
       summary: parseStream(''),
     };
     writeFileSync(join(outDir, 'harness-error.txt'), String(error instanceof Error ? error.stack : error));
+  } finally {
+    setTaskMaterialLock(workspace, false);
   }
-  // The arm is what the agent saw at start: a Threadnote arm needs a connected Threadnote server and the bare arm
-  // none. Otherwise the run did not test its arm and counts as an infrastructure failure (protocol section 5).
+  // The bare arm must have no MCP server; otherwise the harness did not run the arm. A Threadnote server that does not
+  // connect is a product failure: the run counts, and the record shows it (protocol section 5).
   const servers = invocation.summary.mcpServers;
-  const armMismatch = isThreadnoteArm(arm)
-    ? !servers.some(s => s.name === 'threadnote' && s.status === 'connected')
-    : servers.length > 0;
-  if (armMismatch && invocation.termination !== 'infrastructure') {
-    writeFileSync(
-      join(outDir, 'harness-error.txt'),
-      `MCP servers at start do not match the arm: ${JSON.stringify(servers)}\n`,
-    );
+  const threadnoteConnected = servers.some(s => s.name === 'threadnote' && s.status === 'connected');
+  if (!isThreadnoteArm(arm) && servers.length > 0 && invocation.termination !== 'infrastructure') {
+    writeFileSync(join(outDir, 'harness-error.txt'), `The bare arm has MCP servers: ${JSON.stringify(servers)}\n`);
     invocation = {...invocation, termination: 'infrastructure', infrastructureFailure: true};
   }
   const strayProcesses = await killProcessesMentioning(slot.root);
@@ -182,6 +181,7 @@ for (let attempt = earlier.length + 1; attempt <= 2; attempt += 1) {
     signal: invocation.signal,
     termination: invocation.termination,
     infrastructureFailure: invocation.infrastructureFailure,
+    threadnoteConnected,
     strayProcessesEnded: strayProcesses,
     diffBytes: Buffer.byteLength(diff.stdout),
     diffSha256: sha256Hex(diff.stdout),

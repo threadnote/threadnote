@@ -18,7 +18,9 @@ them. Memory starts empty and is not tested here (section 11).
 
 ## 2. Hypotheses
 
-The hypotheses are fixed before any run. "The Threadnote arm" is the arm `threadnote` of section 3.
+The hypotheses are fixed before any run. H1 is the only primary hypothesis. H2, H3 and H4 are secondary: each has a pass
+rule, with no correction for several tests, so a pass of one of them alone is not a claim of the study. "The Threadnote
+arm" is the arm `threadnote` of section 3.
 
 - **H1 (primary):** On cross-file tasks, the verified completion rate of the Threadnote arm is higher than that of the
   bare arm.
@@ -27,8 +29,9 @@ The hypotheses are fixed before any run. "The Threadnote arm" is the arm `thread
 - **H4:** On all tasks, the verified completion rate of the Threadnote arm is not lower than the bare arm by more than
   10 percentage points (non-inferiority).
 
-The result comes first: more tokens for more correct fixes is an acceptable trade. The token and time hypotheses are
-per verified completion, so a failed run counts as a cost without a result (pilot change of 2026-12-13, see `DEVIATIONS.md`).
+The result comes first: more tokens for more correct fixes is an acceptable trade. The token and time hypotheses are per
+verified completion, so a failed run counts as a cost without a result (pilot change of 2026-12-13, see
+`DEVIATIONS.md`).
 
 The arm `threadnote-structural` has no hypothesis. Its difference from each of the other two arms is an estimate with an
 interval and has no pass rule, because this sample is too small to show that two similar arms are equal.
@@ -41,16 +44,16 @@ small loss there, because each turn carries the fixed cost of the tool definitio
 All arms use the same agent executable, the same model, the same parameters, the same task text, the same repository
 checkout and the same step and token budgets. Only the items in the table are different.
 
-| Item               | `bare`                                            | `threadnote-structural`                                       | `threadnote`                    |
-| ------------------ | ------------------------------------------------- | ------------------------------------------------------------- | ------------------------------- |
-| MCP servers        | None (`--strict-mcp-config` with an empty config) | Threadnote only, installed by `threadnote mcp-install claude` | Same as `threadnote-structural` |
-| Agent instructions | None beyond the agent default                     | The instructions and skills that `mcp-install` installs       | Same as `threadnote-structural` |
-| Agent hooks        | None                                              | Installed by `threadnote install-hooks claude`                | Same as `threadnote-structural` |
-| Code graph         | Not built                                         | Built and ready before the timer starts                       | Same as `threadnote-structural` |
-| Compiler queries   | Not set up                                        | Set up before the timer starts                                | Same as `threadnote-structural` |
-| Symbol vectors     | None                                              | None. No embedding model is installed.                        | Ready before the timer starts   |
-| Memory             | None                                              | Empty Threadnote home. No memory is seeded.                   | Same as `threadnote-structural` |
-| Built-in tools     | Read, search, edit, shell                         | The same                                                      | The same                        |
+| Item               | `bare`                                                       | `threadnote-structural`                                       | `threadnote`                    |
+| ------------------ | ------------------------------------------------------------ | ------------------------------------------------------------- | ------------------------------- |
+| MCP servers        | None (`--strict-mcp-config` with an empty config)            | Threadnote only, installed by `threadnote mcp-install claude` | Same as `threadnote-structural` |
+| Agent instructions | None beyond the agent default and the repository's own files | The instructions and skills that `mcp-install` installs       | Same as `threadnote-structural` |
+| Agent hooks        | None                                                         | Installed by `threadnote install-hooks claude`                | Same as `threadnote-structural` |
+| Code graph         | Not built                                                    | Built and ready before the timer starts                       | Same as `threadnote-structural` |
+| Compiler queries   | Not set up                                                   | Set up before the timer starts                                | Same as `threadnote-structural` |
+| Symbol vectors     | None                                                         | None. No embedding model is installed.                        | Ready before the timer starts   |
+| Memory             | None                                                         | Empty Threadnote home. No memory is seeded.                   | Same as `threadnote-structural` |
+| Built-in tools     | Read, search, edit, shell                                    | The same                                                      | The same                        |
 
 The hooks record test runs. Without them, the pre-finish check cannot know whether a test ran.
 
@@ -60,15 +63,15 @@ The hooks record test runs. Without them, the pre-finish check cannot know wheth
 
 | Repository              | Cross-file candidates | Local candidates |
 | ----------------------- | --------------------: | ---------------: |
-| `storybookjs/storybook` |                    86 |               62 |
-| `vitejs/vite`           |                    18 |               36 |
-| `vuejs/core`            |                     9 |               54 |
+| `storybookjs/storybook` |                    76 |               71 |
+| `vitejs/vite`           |                    17 |               37 |
+| `vuejs/core`            |                     8 |               55 |
 
 The counts come from `build-pool` for pull requests merged from 2026-07-01 to 2026-12-15, before rules 2, 3 and 7 of
 section 4.2. Each repository is pinned to one clone URL. Each task pins its own base commit.
 
-The repositories use TypeScript and Vitest, run one test file from the repository root with `npx vitest run <file>`,
-and need no browser or network for these tests. Test-run capture records that command.
+The repositories use TypeScript and Vitest, run one test file from the repository root with `npx vitest run <file>`, and
+need no browser or network for these tests. Test-run capture records that command.
 
 `microsoft/vscode`, the only repository of the first draft, is not used. Its test command is a package script that
 test-run capture does not recognize, so the pre-finish check could not see a test run there. Its graph and vectors took
@@ -85,8 +88,7 @@ A script builds the candidate pool from merged pull requests. A pull request is 
 conditions are true:
 
 1. It is merged into the default branch and links an issue that describes the defect or change.
-2. It adds or changes at least one test that fails on the parent commit and passes on the merge commit
-   (fail-to-pass).
+2. It adds or changes at least one test that fails on the parent commit and passes on the merge commit (fail-to-pass).
 3. The verifier for the task runs in less than 10 minutes on the reference machine (section 7).
 4. Its non-test change has between 5 and 400 changed lines.
 5. It does not change only documentation, generated files, dependencies or build configuration.
@@ -107,9 +109,9 @@ repository.
 - Rule 6 rejects an issue that contains a diff, or that names a changed file with a line number (`path:12` or
   `path#L12`).
 - Rule 7 is the only rule that needs a judgment. A reviewer reads the issue and the test diff of the pull request before
-  any run of the task. The reviewer accepts the task only when all of these are true: each test that fails on the
-  parent commit checks behavior that the issue describes; the issue allows only one correct behavior for these tests;
-  the tests use only names that exist at the parent commit or that the issue gives.
+  any run of the task. The reviewer accepts the task only when all of these are true: each test that fails on the parent
+  commit checks behavior that the issue describes; the issue allows only one correct behavior for these tests; the tests
+  use only names that exist at the parent commit or that the issue gives.
 - The reviewer writes `tasks/issue-match/<task>.json` with the fields `taskId`, `decision` (`accepted` or `rejected`),
   `reason`, `reviewer` (a person, or the model ID) and `namesCode` (whether the issue names the code to change).
   `namesCode` is not a reason to reject. `sample --finalize` stops until each task that it selects has an accepted
@@ -117,9 +119,10 @@ repository.
 
 ### 4.3 Categories
 
-The category of a task comes from its reference patch, not from a judgment:
+The category of a task comes from the source files of its reference patch, not from a judgment. Tests, documentation,
+stories, package manifests and other excluded files do not count:
 
-- **cross-file:** the non-test change touches 3 or more files, or it touches 2 or more top-level source directories.
+- **cross-file:** the change touches 3 or more source files, or source files in 2 or more top-level source directories.
   A top-level source directory is a source root from `study.json` and the next path segment (for example
   `code/core/src/csf` or `packages/runtime-core`), or the first path segment when no root matches.
 - **local:** all other tasks.
@@ -134,11 +137,12 @@ The draft sample is 36 cross-file tasks and 12 local tasks:
 | `vitejs/vite`           |          8 |     4 |
 | `vuejs/core`            |          4 |     4 |
 
-The sampler is deterministic. Its seed is the SHA-256 of the frozen protocol commit ID, as lowercase hexadecimal text.
-In each repository and category, the tasks are sorted by the SHA-256 of the seed, a line feed and the task ID. A
-different seed or a replacement task is a deviation. The only allowed replacement is a task whose verifier fails on the
-merge commit in the reference environment. That task is replaced by the next task from the same sampled order, and the
-replacement is recorded.
+Before the freeze, every cross-file candidate is qualified (rules 2 and 3) and reviewed (rule 7), so the number of
+accepted tasks is known. A quota is never larger than that number. The sampler is deterministic. Its seed is the SHA-256
+of the frozen protocol commit ID, as lowercase hexadecimal text. In each repository and category, the tasks are sorted
+by the SHA-256 of the seed, a line feed and the task ID. The sampler takes the first tasks in this order that qualify
+and have an accepted review, and records each task that it skips with the rule. A different seed, or a change of the
+selected tasks after the first run, is a deviation.
 
 **Sample size.** H1 compares completion rates, which needs many tasks. `tools/power.ts` simulates the chance that H1
 passes when the effect is real. With 3 repetitions, a completion rate of 50% in the bare arm, and assumed differences
@@ -153,26 +157,34 @@ between tasks (standard deviation of 1.5 logits for difficulty and 0.5 for the e
 |               72 |                  0.66 |      0.95 |      1.00 |
 
 So 36 tasks can show an effect of about 20 points, and probably not one of 10 points. The final size is set one time,
-after the pilot (section 5.1) and before the freeze, with the bare completion rate of the pilot as input. If the pool
-cannot supply it, the merge window or the list of repositories is made larger before the freeze. It is not changed
-after the freeze.
+before the freeze: as many accepted cross-file tasks as the budget allows. The pilot is too small to estimate the
+completion rate or the spread between tasks, so it does not set the size. If there are fewer than 36 accepted cross-file
+tasks, the merge window or the list of repositories is made larger before the freeze. The size is not changed after the
+freeze.
+
+H4 has little power: with 48 tasks and no real difference, it passes in about 50% of the simulated studies, and with a
+real gain of 5 points in about 83%. A failed H4 does not show harm.
 
 ### 4.5 Task input
 
-The agent gets the issue title and body, as plain text, with links and images removed. The agent gets no file names,
-no test names and no patch hints from the pull request. The checkout is the parent commit with the fail-to-pass tests
-removed. The verifier adds those tests again after the run.
+The agent gets the issue title and body, with links, images, comments and formatting tags removed. Code keeps its text,
+with each address replaced by `[URL]`. `tasks/pool.json` has this text in `issue.agentText`, and the review of rule 7
+reads it. The agent gets no file names, no test names and no patch hints from the pull request. The checkout is the
+parent commit with the fail-to-pass tests removed. The verifier adds those tests again after the run.
 
 - The prompt is `agent.promptTemplate` in `study.json` with the issue title and body.
-- The checkout is a repository with one commit: the tree of the parent commit. It has no git history, so the agent
-  cannot read the merge commit. A test file that the reference pull request changes keeps its parent content; the
-  verifier replaces it with the merge-commit content.
+- The checkout is a repository with one commit: the tree of the parent commit. It has no git history, so it does not
+  contain the merge commit. The folders that hold the merge commit and the reference tests are unreadable while an agent
+  runs. The agent runs as the same user, so this stops a search, not an agent that changes the permissions. A test file
+  that the reference pull request changes keeps its parent content; the verifier replaces it with the merge-commit
+  content.
 - The repository setup commands (the package install and, for Storybook and Vite, the package build that their tests
-  load) run in the checkout before the run.
+  load) run in the checkout before the run. What they change is part of the one commit, so the final diff has only
+  changes of the agent.
 - The prompt names the command that runs one test file and says where test files are (`testInstructions` of the
   repository), and it requires the agent to run the tests that cover its change. The text is the same in all arms. It
-  names no test file of the task. Without it, the agents of the first pilot iterations ran no test, so the runs
-  measured the first edit only.
+  names no test file of the task. Without it, the agents of the first pilot iterations ran no test, so the runs measured
+  the first edit only.
 
 ## 5. Runs
 
@@ -180,20 +192,22 @@ removed. The verifier adds those tests again after the run.
   this is about 106 million provider tokens.
 - The run order is a random permutation from the same seed. Arms of the same task run next to each other in random
   order, so changes in provider latency affect all arms equally. A block is one task and one repetition. Blocks are
-  sorted by the SHA-256 of the seed and the block. In a block, the arms are
-  sorted by the SHA-256 of the seed, the block and the arm.
+  sorted by the SHA-256 of the seed and the block. In a block, the arms are sorted by the SHA-256 of the seed, the block
+  and the arm.
 - All runs use the same checkout path and the same home path, so the prompts of the arms are equal.
 - All arms run with `--dangerously-skip-permissions` and without the `WebFetch` and `WebSearch` tools, so the agent
   cannot read the pull request on the web. The shell can still reach the network; this is a known limit.
 - Each run uses a fresh agent configuration directory, a fresh Threadnote home (Threadnote arms) and a fresh checkout.
-  No state crosses between runs.
+  The only shared state is the package-manager cache and the temporary directory of the system.
 - Budgets for each run: 150 agent steps, 5,000,000 provider tokens and 45 minutes wall time. A run that reaches a
-  budget ends as a failure and its usage counts.
+  budget, or that ends with an agent error, is a failure, also when its diff is correct. Its usage counts.
 - The step budget is `--max-turns`. The harness stops the agent when the counted tokens pass the token budget or when
   the wall time passes the time budget.
 - An infrastructure failure (provider error before the first agent turn, or a crash of the harness) is run again one
-  time. Every run again is logged. A second infrastructure failure is a failed run. The harness records a provider
-  error before the first agent turn when the stream has no assistant message and the agent exits with an error.
+  time. Every run again is logged. A second infrastructure failure is a failed run. The harness records a provider error
+  before the first agent turn when the stream has no assistant message and the agent exits with an error. A bare run
+  that starts with an MCP server is also an infrastructure failure. A Threadnote server that is not connected at the
+  start is not: the run counts, because a user would have the same failure. The report shows the number.
 
 ### 5.1 Pilot
 
@@ -204,7 +218,6 @@ the study cannot sample them. The pilot gives no effect claim. The protocol is f
 - Each run starts with the MCP servers of its arm, and test-run capture is active in each Threadnote run.
 - A test run with the command of the prompt is captured in each repository.
 - The bare arm completes some runs and fails some runs, so there is room for a difference in both directions.
-- The sample size is set again from the pilot (section 4.4).
 
 ## 6. Measurements
 
@@ -215,38 +228,38 @@ the study cannot sample them. The pilot gives no effect claim. The protocol is f
 ### 6.2 Secondary metrics
 
 - **Provider tokens per verified completion** for each arm: the sum of all tokens of all runs in the arm (input, cache
-  read, cache write and output), divided by the number of verified completions. Failed runs count in the numerator. The tokens of a run come from the per-model usage in the final `result` event of
-  the stream, which includes background models. When a run has no `result` event (a budget stop), the tokens are the sum
-  of the usage of each distinct assistant message.
-- **Price-weighted tokens** per verified completion: each token counted at its relative list price, in input-token
-  units (`tokenPriceWeights` in `study.json`). Cache reads cost a fraction of fresh input, so this is close to the
-  money cost.
+  read, cache write and output), divided by the number of verified completions. Failed runs count in the numerator. The
+  tokens of a run come from the per-model usage in the final `result` event of the stream, which includes background
+  models. When a run has no `result` event (a budget stop), the tokens are the sum of the usage of each distinct
+  assistant message.
+- **Price-weighted tokens** per verified completion: each token counted at its relative list price, in input-token units
+  (`tokenPriceWeights` in `study.json`). Cache reads cost a fraction of fresh input, so this is close to the money cost.
 - **Fail-to-pass fraction** for each run: the share of fail-to-pass tests (section 6.4) that pass. It shows partial
   fixes, which the pass or fail result hides. It counts only the tests that qualification matched to the issue text.
 - Wall time per verified completion (from the start to the end of the agent process).
 - Cache-adjusted cost per verified completion, with the provider's public price table on the freeze date.
 - Agent turns and tool calls for each run.
-- Turns until the agent first reads a file from the reference patch: the turn of the first tool call whose input
-  names a non-test file of the reference patch.
+- Turns until the agent first reads a file from the reference patch: the turn of the first tool call whose input names a
+  non-test file of the reference patch.
 - Threadnote tool calls by tool (Threadnote arms only).
 - **Use of evidence features** (Threadnote arms only): the number of runs that asked for contract evidence, that asked
-  for the pre-finish check, and that have a captured test run. MCP and CLI requests both count. The report also shows
-  in how many runs capture was active. These numbers show whether the agent used the features. They do not show that a
+  for the pre-finish check, and that have a captured test run. MCP and CLI requests both count. The report also shows in
+  how many runs capture was active. These numbers show whether the agent used the features. They do not show that a
   feature caused a result.
 
 ### 6.3 Costs reported apart
 
 These costs are reported apart and are not in the primary metric:
 
-- **Fixed cost for each turn:** the tokens of the system prompt and tool definitions in each arm, measured with a
-  one-turn run that asks for the reply `OK`. The value is the input, cache-write and cache-read tokens of that run,
-  median of 3 measurements. The report also shows the estimated fixed overhead of each Threadnote run (the
-  difference from the bare arm times the turns of the run, raw and price-weighted). The overhead stays in the
-  token metrics; it is shown apart only to explain them.
+- **Fixed cost for each turn:** the tokens of the system prompt and tool definitions in each arm, measured on one task
+  of each repository with a one-turn run that asks for the reply `OK`. The value is the input, cache-write and
+  cache-read tokens of that run, median of 3 measurements. The report also shows the estimated fixed overhead of each
+  Threadnote run (the difference from the bare arm times the turns of the run, raw and price-weighted). The overhead
+  stays in the token metrics; it is shown apart only to explain them.
 - **Index cost:** the wall time, CPU time and disk use to build the code graph, with and without symbol vectors,
   measured one time for each base commit and Threadnote arm. The wall time includes the wait until the graph (and its
-  vectors, in the arm that has them) is ready. Semantic setup only turns on the compiler-backed analysis (TypeScript only in this release); the compiler
-  starts at the first semantic query, so that start is in the run.
+  vectors, in the arm that has them) is ready. Semantic setup only turns on the compiler-backed analysis (TypeScript
+  only in this release); the compiler starts at the first semantic query, so that start is in the run.
 
 ### 6.4 Verification
 
@@ -258,30 +271,31 @@ A run is a verified completion only when the verifier passes:
 3. Run the fail-to-pass tests. All must pass.
 4. Run the pass-to-pass tests recorded for the task. All must pass.
 
-The verifier runs without the agent and without network access. A model does not judge the result.
+The time limit is 20 minutes, two times the limit of rule 3, because a change of the agent can need a full build. The
+verifier runs without the agent and without network access. A model does not judge the result.
 
 - A test unit is one test file that matches `runnableTests` of the repository in `study.json`.
 - The fail-to-pass units are the runnable test units that the reference pull request changes.
-- The pass-to-pass units are existing test units next to the changed source files that pass on the parent commit and
-  on the merge commit: the test files beside a changed file, and those in a `test/` or `__tests__/` folder in its
-  directory or up to two levels above it. The nearest files come first. At most 10 units.
-- The build and test steps run in a sandbox that blocks all network access except loopback (`sandbox-exec` on macOS,
-  a network namespace on Linux).
+- The pass-to-pass units are existing test units next to the changed source files that pass on the parent commit and on
+  the merge commit: the test files beside a changed file, and those in a `test/` or `__tests__/` folder in its directory
+  or up to two levels above it. The nearest files come first. At most 10 units.
+- The build and test steps run in a sandbox that blocks all network access except loopback (`sandbox-exec` on macOS, a
+  network namespace on Linux).
 
 ## 7. Environment
 
-- Agent: Claude Code CLI in headless mode (`claude -p --output-format stream-json`). The stream gives the provider
-  usage for each turn. The exact CLI version and its SHA-256 are pinned in `study.json`.
+- Agent: Claude Code CLI in headless mode (`claude -p --output-format stream-json`). The stream gives the provider usage
+  for each turn. The exact CLI version and its SHA-256 are pinned in `study.json`.
 - Model: one model ID and one set of parameters, pinned in `study.json`.
 - Threadnote: one release, 6.0.0-beta.3 or later, pinned by version and binary SHA-256 in `study.json`. It must have
   test-run capture, contract evidence and the pre-finish check; `prepare` stops when the release has no capture hook.
-  The Threadnote home of the arm `threadnote` is made with `threadnote install --no-start --no-model-setup` (run from a copy of the
-  pinned version folder in the home's own installation root), `threadnote models install` and `models select` (the bundled embedding
-  model), `threadnote mcp-install claude --apply`, `threadnote install-hooks claude --apply`, `threadnote graph index
---wait-vectors` and `threadnote semantic setup --yes`. The home of `threadnote-structural` has the same steps without
-  the two `models` steps, and with `--no-vectors` in place of `--wait-vectors`.
-  The index cost (section 6.3) is the full build, structure plus embedding. The time until the structure is ready for
-  queries is recorded as a second number.
+  The Threadnote home of the arm `threadnote` is made with `threadnote install --no-start --no-model-setup` (run from a
+  copy of the pinned version folder in the home's own installation root), `threadnote models install` and
+  `models select` (the bundled embedding model), `threadnote mcp-install claude --apply`,
+  `threadnote install-hooks claude --apply`, `threadnote graph index --wait-vectors` and
+  `threadnote semantic setup --yes`. The home of `threadnote-structural` has the same steps without the two `models`
+  steps, and with `--no-vectors` in place of `--wait-vectors`. The index cost (section 6.3) is the full build, structure
+  plus embedding. The time until the structure is ready for queries is recorded as a second number.
 - Reference machine: recorded in `study.json` (CPU, memory, OS, disk). Evaluators on other machines report their
   machine. They compare ratios between arms, not absolute times.
 
@@ -294,15 +308,16 @@ The verifier runs without the agent and without network access. A model does not
 - H1 passes when the lower bound of the completion-rate difference for cross-file tasks is above 0.
 - H2 and H3 pass when the upper bound of the interval for cross-file tasks is below 1.0.
 - H4 passes when the lower bound of the completion-rate difference for all tasks is above −10 percentage points.
-- The fail-to-pass fraction is reported as the mean difference between the arms, with the same bootstrap. It has no
-  pass rule.
+- The fail-to-pass fraction is reported as the mean difference between the arms, with the same bootstrap. It has no pass
+  rule.
 - Results are reported for cross-file tasks, local tasks and all tasks, for each repository, and for each task.
-- The report shows every run, including failures and runs again.
+- The report shows every run, including failures and runs again. It gives no result for H1 to H4 until every scheduled
+  run is recorded.
 
 ## 9. Threats to validity
 
-- **Task leakage:** the model can know a fixed public defect from training data. All arms have the same risk. The
-  report gives the date of each merge commit and the training cutoff of the model.
+- **Task leakage:** the model can know a fixed public defect from training data. All arms have the same risk. The report
+  gives the date of each merge commit and the training cutoff of the model.
 - **Agent choice:** the result applies to the tested agent and model. Other agents can use the tools differently.
 - **Prompt caching:** caching can hide the fixed cost of tool definitions. The report gives raw and cache-adjusted
   values.
@@ -320,17 +335,16 @@ The verifier runs without the agent and without network access. A model does not
 ## 10. Reproduction
 
 An external evaluator follows [README.md](README.md). The evaluator needs only the items in this directory, the pinned
-releases and a provider API key. The study publishes these records for each run: the task input, the agent stream
-with usage, the final diff, the verifier log and the timing. The records contain no credentials and no machine-local
-secrets.
+releases and a provider API key. The study publishes these records for each run: the task input, the agent stream with
+usage, the final diff, the verifier log and the timing. The records contain no credentials and no machine-local secrets.
 
 ## 11. Memory is a separate study
 
 Memory cannot help in this study, because each run starts with an empty home and there is one session for each task. A
 second study tests it, with its own protocol, hypotheses and freeze:
 
-- Each item is a pair of merged pull requests of one repository that change the same files. The first session solves
-  the first issue. The follow-up session solves the second issue in the same code.
+- Each item is a pair of merged pull requests of one repository that change the same files. The first session solves the
+  first issue. The follow-up session solves the second issue in the same code.
 - The two arms start the follow-up from the same checkout. One arm keeps the memory that the first session stored. The
   other arm has the same Threadnote with that memory removed.
 - The result is the verified completion rate and the tokens of the follow-up session only. The report shows whether a

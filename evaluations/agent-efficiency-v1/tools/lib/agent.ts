@@ -329,15 +329,18 @@ export function redactDirectory(dir: string, slot: Slot, credentials: Record<str
     ...Object.values(credentials).map((value): [string, string] => [value, '<credential>']),
     [slot.root, '<slot>'],
     [realpathSync(slot.root), '<slot>'],
+    [dirname(slot.root), '<workspace>'],
+    [realpathSync(dirname(slot.root)), '<workspace>'],
     [homedir(), '<home>'],
     [user, '<user>'],
   ];
   for (const entry of readdirSync(dir, {recursive: true, withFileTypes: true})) {
-    // The final diff is repository content; changing it would break verification.
-    if (!entry.isFile() || entry.name === 'final.diff') continue;
+    if (!entry.isFile()) continue;
     const path = join(entry.parentPath, entry.name);
     let text = readFileSync(path, 'utf8');
-    for (const [from, to] of replacements) if (from.length > 2) text = text.split(from).join(to);
+    // The final diff is repository content that the verifier applies, so only credentials are replaced in it.
+    const active = entry.name === 'final.diff' ? replacements.slice(0, Object.keys(credentials).length) : replacements;
+    for (const [from, to] of active) if (from.length > 2) text = text.split(from).join(to);
     writeFileSync(path, text);
   }
 }

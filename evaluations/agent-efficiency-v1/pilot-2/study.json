@@ -1,0 +1,210 @@
+{
+  "studyId": "agent-efficiency-v1-pilot-2",
+  "status": "pilot",
+  "protocol": "PROTOCOL.md",
+  "freezeTag": "agent-efficiency-v1-protocol",
+  "arms": ["bare", "threadnote-structural", "threadnote"],
+  "repositories": [
+    {
+      "id": "storybook",
+      "github": "storybookjs/storybook",
+      "cloneUrl": "https://github.com/storybookjs/storybook.git",
+      "defaultBranch": "next",
+      "testFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**",
+        "**/__mocks__/**",
+        "**/__testfixtures__/**",
+        "test-storybooks/**",
+        "**/__snapshots__/**",
+        "**/*.snap",
+        "**/__test__/**",
+        "**/__mockdata__/**",
+        "**/fixtures/**"
+      ],
+      "runnableTests": ["code/**/*.test.ts", "code/**/*.test.tsx"],
+      "excludedFiles": [
+        "**/*.md",
+        "**/package.json",
+        "**/pnpm-lock.yaml",
+        "**/yarn.lock",
+        "**/tsconfig*.json",
+        "**/vitest.config.*",
+        ".github/**",
+        "docs/**",
+        "scripts/**",
+        "**/*.stories.*"
+      ],
+      "sourceRoots": [
+        "code/core/src/",
+        "code/addons/",
+        "code/builders/",
+        "code/frameworks/",
+        "code/lib/",
+        "code/renderers/"
+      ],
+      "verifier": {
+        "setup": [
+          "corepack yarn install --immutable",
+          "NX_DAEMON=false corepack yarn nx run-many --targets compile --no-cloud"
+        ],
+        "build": ["corepack yarn nx run-many --targets compile --no-cloud"],
+        "test": "npx vitest run {units}",
+        "unitArgument": "{unit}",
+        "environment": {
+          "CI": "1",
+          "NX_DAEMON": "false",
+          "STORYBOOK_DISABLE_TELEMETRY": "1"
+        }
+      },
+      "testInstructions": "To run tests, use `npx vitest run <path of a test file>` from the root of the repository. Test files are beside the source files and end in `.test.ts` or `.test.tsx`. The packages are already compiled. Run `corepack yarn nx run-many --targets compile --no-cloud` again only when you change a package that another package uses.",
+      "agentEnvironment": {
+        "COREPACK_HOME": "{workspace}/corepack",
+        "COREPACK_ENABLE_DOWNLOAD_PROMPT": "0",
+        "NX_DAEMON": "false",
+        "STORYBOOK_DISABLE_TELEMETRY": "1"
+      }
+    },
+    {
+      "id": "vite",
+      "github": "vitejs/vite",
+      "cloneUrl": "https://github.com/vitejs/vite.git",
+      "defaultBranch": "main",
+      "testFiles": ["**/__tests__/**", "**/__tests_dts__/**", "playground/**", "**/__snapshots__/**", "**/*.snap"],
+      "runnableTests": ["packages/vite/src/**/__tests__/**/*.spec.ts"],
+      "excludedFiles": [
+        "**/*.md",
+        "**/package.json",
+        "**/pnpm-lock.yaml",
+        "**/yarn.lock",
+        "**/tsconfig*.json",
+        "**/vitest.config.*",
+        ".github/**",
+        "docs/**",
+        "scripts/**"
+      ],
+      "sourceRoots": ["packages/vite/src/node/", "packages/vite/src/"],
+      "verifier": {
+        "setup": ["corepack pnpm install --frozen-lockfile", "corepack pnpm run build"],
+        "build": ["corepack pnpm run build"],
+        "test": "npx vitest run {units}",
+        "unitArgument": "{unit}",
+        "environment": {
+          "CI": "1"
+        }
+      },
+      "testInstructions": "To run tests, use `npx vitest run <path of a test file>` from the root of the repository. Test files are in `__tests__/` folders under `packages/vite/src/` and end in `.spec.ts`.",
+      "agentEnvironment": {
+        "COREPACK_HOME": "{workspace}/corepack",
+        "COREPACK_ENABLE_DOWNLOAD_PROMPT": "0"
+      }
+    },
+    {
+      "id": "vue",
+      "github": "vuejs/core",
+      "cloneUrl": "https://github.com/vuejs/core.git",
+      "defaultBranch": "main",
+      "testFiles": ["**/__tests__/**", "packages-private/**", "**/__snapshots__/**", "**/*.snap"],
+      "runnableTests": ["packages/*/__tests__/**/*.spec.ts", "!**/e2e/**"],
+      "excludedFiles": [
+        "**/*.md",
+        "**/package.json",
+        "**/pnpm-lock.yaml",
+        "**/yarn.lock",
+        "**/tsconfig*.json",
+        "**/vitest.config.*",
+        ".github/**",
+        "docs/**",
+        "scripts/**"
+      ],
+      "sourceRoots": ["packages/"],
+      "verifier": {
+        "setup": ["corepack pnpm install --frozen-lockfile"],
+        "build": [],
+        "test": "npx vitest run {units}",
+        "unitArgument": "{unit}",
+        "environment": {
+          "CI": "1"
+        }
+      },
+      "testInstructions": "To run tests, use `npx vitest run <path of a test file>` from the root of the repository. Test files are in the `__tests__/` folder of each package and end in `.spec.ts`.",
+      "agentEnvironment": {
+        "COREPACK_HOME": "{workspace}/corepack",
+        "COREPACK_ENABLE_DOWNLOAD_PROMPT": "0"
+      }
+    }
+  ],
+  "pool": {
+    "minNonTestChangedLines": 5,
+    "maxNonTestChangedLines": 400,
+    "minIssueTextCharacters": 40
+  },
+  "sampling": {
+    "crossFileTasks": 36,
+    "localTasks": 12,
+    "quotas": {
+      "storybook": {
+        "crossFile": 24,
+        "local": 4
+      },
+      "vite": {
+        "crossFile": 8,
+        "local": 4
+      },
+      "vue": {
+        "crossFile": 4,
+        "local": 4
+      }
+    },
+    "seed": "sha256 of the frozen protocol commit ID"
+  },
+  "repetitions": 3,
+  "budgets": {
+    "steps": 150,
+    "tokens": 5000000,
+    "wallTimeMinutes": 45,
+    "verifierMinutes": 10
+  },
+  "agent": {
+    "name": "claude-code",
+    "version": null,
+    "sha256": null,
+    "mode": "claude -p --output-format stream-json",
+    "disallowedTools": ["WebFetch", "WebSearch"],
+    "environment": {
+      "DISABLE_AUTOUPDATER": "1",
+      "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"
+    },
+    "passEnvironment": ["PATH", "LANG", "LC_ALL", "TMPDIR"],
+    "promptTemplate": "Resolve the issue below in the repository in the current directory. Change the code so that the issue is fixed, and check your change as you would before you open a pull request. Do not commit.\n\n{testInstructions}\nBefore you finish, run the tests that cover your change this way and make them pass.\n\n# {title}\n\n{body}\n",
+    "fixedCostPrompt": "Reply with the single word OK."
+  },
+  "model": {
+    "id": "claude-sonnet-5-5",
+    "parameters": {
+      "arguments": [],
+      "environment": {}
+    },
+    "trainingCutoff": null
+  },
+  "threadnote": {
+    "version": null,
+    "sha256": null,
+    "requires": "6.0.0 with test-run capture, contract evidence and the pre-finish check",
+    "embeddingModel": "bge-small-en-v1.5-q8",
+    "readyTimeoutMinutes": 120
+  },
+  "referenceMachine": null,
+  "pricingTable": null,
+  "tokenPriceWeights": {
+    "input": 1,
+    "cacheWrite": 1.25,
+    "cacheRead": 0.1,
+    "output": 5
+  },
+  "pilot": {
+    "note": "Exploratory quick tries on Threadnote 6.0.0: one task and one run per arm for each iteration. They find product gaps and do not count toward the study.",
+    "spendCapTokens": 25000000
+  }
+}

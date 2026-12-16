@@ -209,12 +209,12 @@ async function buildRepository(repo: RepositoryConfig) {
       reject('4.2.6', leak);
       continue;
     }
-    const {category, topLevelDirectories} = categorize(repo.sourceRoots, [...files.source, ...files.excluded]);
+    const {category, topLevelDirectories} = categorize(repo.sourceRoots, files.source);
     tasks.push({
       id,
       repository: repo.id,
       pr: {number: pr.number, url: pr.url, mergedAt: pr.mergedAt, mergeCommit: pr.mergeCommit.oid},
-      issue: {number: issue.number, url: issue.url, title: issue.title, body: issue.body},
+      issue: {number: issue.number, url: issue.url, title: issue.title, body: issue.body, agentText: text},
       parentCommit: pr.mergeCommit.parents.nodes[0].oid,
       files: {tests: files.tests.sort(), source: files.source.sort(), excluded: files.excluded.sort()},
       nonTestChangedLines,
