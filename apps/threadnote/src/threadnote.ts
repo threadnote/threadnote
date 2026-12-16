@@ -4,12 +4,13 @@ import {
   CODE_GRAPH_ISOLATED_BUILDER_ENV,
 } from '@threadnote/graph/scope/routing';
 import {Array as EffectArray, Console, Effect, Schema} from 'effect';
-import {Command} from 'effect/cli';
+import {CliOutput, Command} from 'effect/cli';
 import {errorMessage} from '@threadnote/platform/errors';
 import {getThreadnoteVersion} from '@threadnote/workspace/runtime-version';
 import {ApplicationError} from '@threadnote/platform/errors';
 import {codeGraphProjectRetryCommands} from './code_graph/commands/project_retry.js';
 import {CliError, inspectCliInvocation, normalizeCliArguments, threadnoteCommand} from './effect/cli.js';
+import {unknownSubcommandHelpPresenter} from './effect/cli/help.js';
 import {initializeCliUi} from './cli_ui.js';
 import {SystemInfo} from '@threadnote/platform/system';
 import {withProductionLogging} from './effect/production_log.js';
@@ -25,7 +26,19 @@ export const cliEffect = (arguments_: readonly string[]) => {
   const program = Effect.gen(function* () {
     yield* initializeCliUi();
     const version = yield* getThreadnoteVersion();
-    return yield* Command.runWith(threadnoteCommand, {version})(normalizeCliArguments(arguments_));
+    const presenter = yield* CliOutput.Presenter;
+    const system = yield* SystemInfo;
+    const normalized = normalizeCliArguments(arguments_);
+    return yield* Command.runWith(threadnoteCommand, {version})(normalized).pipe(
+      Effect.provideService(
+        CliOutput.Presenter,
+        unknownSubcommandHelpPresenter(
+          normalized,
+          presenter,
+          Effect.sync(() => system.setExitCode(failureExitCode)),
+        ),
+      ),
+    );
   });
   const loggedProgram = cliDiagnosticContext(arguments_).pipe(
     Effect.matchEffect({

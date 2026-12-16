@@ -106,6 +106,7 @@ import {
 } from '@threadnote/graph/storage';
 import {
   closeOutCodeGraphIndexStorage,
+  describeCodeGraphIndexCloseoutCompaction,
   describeCodeGraphIndexCloseoutNext,
 } from '@threadnote/graph/maintenance/index_closeout';
 import {
@@ -989,9 +990,7 @@ export const runCodeGraphIndex = Effect.fn('codeGraph.command.index')(function* 
     );
   }
   if (storage.compactionReason !== undefined) {
-    yield* Console.log(
-      `Storage compaction ${storage.compaction} (${storage.compactionReason}); next: ${describeCodeGraphIndexCloseoutNext(storage.compactionNext, 'compaction')}.`,
-    );
+    yield* Console.log(describeCodeGraphIndexCloseoutCompaction(storage));
   }
 });
 
@@ -1808,6 +1807,7 @@ function codeGraphCompactionRefusal(checkoutId: string, error: CodeGraphCompacti
     availableBytes: error.availableBytes,
     checkoutId,
     databaseVolumeBytes: error.databaseVolumeBytes,
+    directory: error.directory,
     message: error.message,
     next:
       error.volume === 'shared' && error.availableBytes >= error.databaseVolumeBytes
