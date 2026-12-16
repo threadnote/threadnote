@@ -1,6 +1,7 @@
 import {pipe as EffectArrayPipe} from 'effect';
 import {Array as EffectArray} from 'effect';
 import type {CodeGraphEdge, CodeGraphQueryNode, CodeGraphQueryResult} from '@threadnote/graph/types';
+import {parseCodeGraphSeedPath} from '@threadnote/graph/query/selector';
 import type {ContextBriefPlanV1} from '../types.js';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
@@ -147,6 +148,28 @@ export function mergeContextBriefAnchoredRepositoryGraphResults(
     version: first.version,
     warnings,
   };
+}
+
+/**
+ * A ref with lines asks who calls the callable around them: keep that callable, then its callers up to the limit, and
+ * their calls. Else its importers, or one callable with many calls, would fill the cut of the merged reads. The read
+ * of any other ref stays as it is.
+ */
+export function contextBriefLocatedCalls(
+  request: ContextBriefAnchoredRepositoryGraphRequestV1,
+  result: CodeGraphQueryResult,
+  nodeLimit: number,
+): CodeGraphQueryResult {
+  if (request.query === undefined || parseCodeGraphSeedPath(request.query).lines.length === 0) return result;
+  const calls = EffectArray.filter(result.edges, edge => edge.relation === 'calls');
+  const targets = new Set(EffectArray.map(calls, edge => edge.targetId));
+  const sources = new Set(EffectArray.map(calls, edge => edge.sourceId));
+  const nodes = [
+    ...EffectArray.filter(result.nodes, node => targets.has(node.id)),
+    ...EffectArray.filter(result.nodes, node => sources.has(node.id) && !targets.has(node.id)),
+  ].slice(0, nodeLimit);
+  const kept = new Set<string | undefined>(EffectArray.map(nodes, node => node.id));
+  return {...result, edges: EffectArray.filter(calls, edge => kept.has(edge.sourceId)), nodes};
 }
 
 /** Fail closed when a path trace fell through to an unrelated semantic match. */

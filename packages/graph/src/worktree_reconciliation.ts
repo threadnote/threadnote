@@ -1,5 +1,5 @@
 import {SecureRandom} from 'effect/crypto';
-import {Array as EffectArray, Option as EffectOption} from 'effect';
+import {Array as EffectArray} from 'effect';
 import {Clock, Effect, FileSystem, Path, Schema} from 'effect';
 import {CommandExecutor} from '@threadnote/platform/command';
 import {SystemInfo} from '@threadnote/platform/system';
@@ -34,6 +34,9 @@ import {reconcileCodeGraphScopeRetirements} from './scope/retirement.js';
 export {type CodeGraphWorktreeReconciliationCandidate} from './store.js';
 
 export const CODE_GRAPH_WORKTREE_RECONCILIATION_CANDIDATE_LIMIT = 32;
+
+/** One tick starts no further release target after this long, so the caller can continue with a new tick. */
+const CODE_GRAPH_WORKTREE_RELEASE_PAGE_MILLISECONDS = 5_000;
 
 /** Idle candidates tried per tick, so one preserved candidate cannot block the rest. */
 const CODE_GRAPH_WORKTREE_IDLE_ATTEMPT_LIMIT = 4;
@@ -191,7 +194,6 @@ export const makeCodeGraphWorktreeReconciler = Effect.fn('codeGraph.makeWorktree
               if (maintenanceIntent.value) {
                 return {nextCursor, reason: 'external-maintenance', state: 'preserved'} as const;
               }
-              // Read the use evidence last so a query during the anchor check keeps the view.
               const finalAnchor = yield* dependencies.resolveAnchor(expectedAnchor.repoRoot).pipe(Effect.option);
               if (
                 finalAnchor._tag === 'None' ||
@@ -200,6 +202,22 @@ export const makeCodeGraphWorktreeReconciler = Effect.fn('codeGraph.makeWorktree
               ) {
                 return {nextCursor, reason: 'anchor-unavailable', state: 'preserved'} as const;
               }
+              // A missing path that Git still registers (an unmounted disk) is never released as idle.
+              const finalAuthority = yield* dependencies
+                .observeAuthority(finalAnchor.value, [authorityTarget(idle.evidence)])
+                .pipe(Effect.option);
+              if (
+                finalAuthority._tag === 'None' ||
+                finalAuthority.value.state === 'unknown' ||
+                finalAuthority.value.pathStates.length !== 1 ||
+                finalAuthority.value.registryStates.length !== 1
+              ) {
+                return {nextCursor, reason: 'registry-unavailable', state: 'deferred'} as const;
+              }
+              if (finalAuthority.value.pathStates[0] !== 'present') {
+                return {nextCursor, reason: 'evidence-changed', state: 'preserved'} as const;
+              }
+              // Read the use evidence last so a query during the checks above keeps the view.
               const finalEvidence = yield* dependencies
                 .readEvidenceCandidate(input.threadnoteHome, {
                   checkoutId: input.checkoutId,
@@ -233,6 +251,132 @@ export const makeCodeGraphWorktreeReconciler = Effect.fn('codeGraph.makeWorktree
                 );
             }),
             idle.candidate.scopeId,
+          )
+          .pipe(Effect.match({onFailure: cause => lockFailure(nextCursor, cause), onSuccess: result => result}));
+
+      const releaseMissingTarget = (
+        input: CodeGraphWorktreeReconciliationTick,
+        target: MissingCandidate,
+        nextCursor: string,
+        initialAnchor: RepositoryIdentity,
+        initialAuthority: Extract<CodeGraphWorktreeReconciliationAuthorityObservation, {readonly state: 'complete'}>,
+      ) =>
+        dependencies
+          .withTargetLock(
+            input,
+            target.candidate.worktreeId,
+            Effect.gen(function* () {
+              const maintenanceIntent = yield* dependencies
+                .maintenanceIntentActive(input.threadnoteHome)
+                .pipe(Effect.option);
+              if (maintenanceIntent._tag === 'None') {
+                return {nextCursor, reason: 'catalog-unavailable', state: 'deferred'} as const;
+              }
+              if (maintenanceIntent.value) {
+                return {nextCursor, reason: 'external-maintenance', state: 'preserved'} as const;
+              }
+              const finalEvidence = yield* dependencies
+                .readEvidenceCandidate(input.threadnoteHome, {
+                  checkoutId: input.checkoutId,
+                  repositoryId: target.candidate.repositoryId,
+                  worktreeId: target.candidate.worktreeId,
+                })
+                .pipe(Effect.option);
+              if (
+                finalEvidence._tag === 'None' ||
+                finalEvidence.value.state !== 'candidate' ||
+                !sameCodeGraphWorktreeReconciliationEvidenceCandidate(finalEvidence.value, target.evidence)
+              ) {
+                return {nextCursor, reason: 'evidence-changed', state: 'preserved'} as const;
+              }
+              const finalAnchor = yield* dependencies.resolveAnchor(initialAnchor.repoRoot).pipe(Effect.option);
+              if (
+                finalAnchor._tag === 'None' ||
+                !sameLiveAnchor(finalAnchor.value, initialAnchor, input.checkoutId) ||
+                finalAnchor.value.worktreeId === target.candidate.worktreeId
+              ) {
+                return {nextCursor, reason: 'anchor-unavailable', state: 'preserved'} as const;
+              }
+              const finalAuthority = yield* dependencies
+                .observeAuthority(finalAnchor.value, [authorityTarget(finalEvidence.value)])
+                .pipe(Effect.option);
+              if (finalAuthority._tag === 'None' || finalAuthority.value.state === 'unknown') {
+                return {nextCursor, reason: 'registry-unavailable', state: 'deferred'} as const;
+              }
+              if (finalAuthority.value.pathStates.length !== 1 || finalAuthority.value.registryStates.length !== 1) {
+                return {nextCursor, reason: 'registry-unavailable', state: 'deferred'} as const;
+              }
+              if (finalAuthority.value.pathStates[0] !== 'missing') {
+                return {nextCursor, reason: 'evidence-changed', state: 'preserved'} as const;
+              }
+              if (finalAuthority.value.registryStates[0] === 'present') {
+                return {nextCursor, reason: 'registered', state: 'preserved'} as const;
+              }
+              if (
+                finalAuthority.value.registryRootKind !== initialAuthority.registryRootKind ||
+                finalAuthority.value.registryRootIdentity !== initialAuthority.registryRootIdentity
+              ) {
+                return {nextCursor, reason: 'registry-changed', state: 'preserved'} as const;
+              }
+              if (
+                !codeGraphWorktreeReconciliationAuthorized({
+                  anchorMatches: true,
+                  evidenceStable: true,
+                  finalRegistryState: finalAuthority.value.registryStates[0],
+                  initialRegistryState: 'absent',
+                  maintenanceActive: false,
+                  missingEvidence: true,
+                  registrationKind: finalEvidence.value.registration.kind,
+                  registryRootStable: true,
+                })
+              ) {
+                return {nextCursor, reason: 'evidence-changed', state: 'preserved'} as const;
+              }
+              const postAuthorityAnchor = yield* dependencies.resolveAnchor(initialAnchor.repoRoot).pipe(Effect.option);
+              if (
+                postAuthorityAnchor._tag === 'None' ||
+                !sameLiveAnchor(postAuthorityAnchor.value, finalAnchor.value, input.checkoutId) ||
+                postAuthorityAnchor.value.worktreeId === target.candidate.worktreeId
+              ) {
+                return {nextCursor, reason: 'anchor-unavailable', state: 'preserved'} as const;
+              }
+              const postAuthorityEvidence = yield* dependencies
+                .readEvidenceCandidate(input.threadnoteHome, {
+                  checkoutId: input.checkoutId,
+                  repositoryId: target.candidate.repositoryId,
+                  worktreeId: target.candidate.worktreeId,
+                })
+                .pipe(Effect.option);
+              if (
+                postAuthorityEvidence._tag === 'None' ||
+                postAuthorityEvidence.value.state !== 'candidate' ||
+                !sameCodeGraphWorktreeReconciliationEvidenceCandidate(postAuthorityEvidence.value, finalEvidence.value)
+              ) {
+                return {nextCursor, reason: 'evidence-changed', state: 'preserved'} as const;
+              }
+              const postAuthorityMaintenanceIntent = yield* dependencies
+                .maintenanceIntentActive(input.threadnoteHome)
+                .pipe(Effect.option);
+              if (postAuthorityMaintenanceIntent._tag === 'None') {
+                return {nextCursor, reason: 'catalog-unavailable', state: 'deferred'} as const;
+              }
+              if (postAuthorityMaintenanceIntent.value) {
+                return {nextCursor, reason: 'external-maintenance', state: 'preserved'} as const;
+              }
+              return yield* dependencies
+                .removeView(input, target.candidate, {
+                  recordDigest: postAuthorityEvidence.value.recordDigest,
+                  recordIdentity: postAuthorityEvidence.value.recordIdentity,
+                  repositoryId: postAuthorityEvidence.value.repositoryId,
+                })
+                .pipe(
+                  Effect.match({
+                    onFailure: cause => removalFailure(nextCursor, cause),
+                    onSuccess: removed => removalResult(nextCursor, target.candidate, removed),
+                  }),
+                );
+            }),
+            target.candidate.scopeId,
           )
           .pipe(Effect.match({onFailure: cause => lockFailure(nextCursor, cause), onSuccess: result => result}));
 
@@ -329,174 +473,78 @@ export const makeCodeGraphWorktreeReconciler = Effect.fn('codeGraph.makeWorktree
           ) {
             return {nextCursor, reason: 'registry-unavailable', state: 'deferred'} as const;
           }
-          const targetIndex = EffectOption.getOrElse(
-            EffectArray.findFirstIndex(
-              evidenceCandidates,
-              (_entry, index) =>
-                completeInitialAuthority.pathStates[index] === 'missing' &&
-                completeInitialAuthority.registryStates[index] === 'absent',
-            ),
-            () => -1,
+          const missingIndexes = EffectArray.filter(
+            EffectArray.range(0, evidenceCandidates.length - 1),
+            index =>
+              completeInitialAuthority.pathStates[index] === 'missing' &&
+              completeInitialAuthority.registryStates[index] === 'absent',
           );
-          if (targetIndex < 0) {
-            const cutoff = (yield* Clock.currentTimeMillis) - CODE_GRAPH_WORKTREE_IDLE_RELEASE_MILLISECONDS;
-            const idleTargets = EffectArray.take(
-              EffectArray.filter(evidenceCandidates, entry => {
-                const usedAt = entry.evidence.usedAt;
-                if (usedAt === undefined) return false;
-                const used = Date.parse(usedAt);
-                return Number.isFinite(used) && used <= cutoff;
-              }),
-              CODE_GRAPH_WORKTREE_IDLE_ATTEMPT_LIMIT,
-            );
-            let lastIdle: CodeGraphWorktreeReconciliationResult | undefined;
-            for (const idle of idleTargets) {
-              const attempt = yield* releaseIdleTarget(
+          if (missingIndexes.length > 0) {
+            // Release every proven target of the page. Each one repeats its own final proof under its own lock.
+            const startedAt = yield* Clock.currentTimeMillis;
+            // The stopping attempt replaces the first skipped one, so the result names why the page ended.
+            let skipped: CodeGraphWorktreeReconciliationResult | undefined;
+            let released: Extract<CodeGraphWorktreeReconciliationResult, {readonly state: 'removed'}> | undefined;
+            for (const index of missingIndexes) {
+              // Always try the first target; later ones only while the page is young.
+              if (skipped !== undefined || released !== undefined) {
+                if ((yield* Clock.currentTimeMillis) - startedAt >= CODE_GRAPH_WORKTREE_RELEASE_PAGE_MILLISECONDS)
+                  break;
+              }
+              const attempt = yield* releaseMissingTarget(
                 input,
-                idle,
-                cutoff,
+                evidenceCandidates[index],
                 nextCursor,
-                expectedAnchor,
                 initialAnchor.value,
+                completeInitialAuthority,
               );
-              if (attempt.state === 'removed' || attempt.state === 'deferred') return attempt;
-              lastIdle = attempt;
+              if (attempt.state === 'removed') {
+                released =
+                  released === undefined
+                    ? attempt
+                    : {...released, retiredSnapshots: released.retiredSnapshots + attempt.retiredSnapshots};
+                continue;
+              }
+              if (stopsReleasePage(attempt)) {
+                skipped = attempt;
+                break;
+              }
+              skipped ??= attempt;
             }
-            if (lastIdle !== undefined) return lastIdle;
-            return {
-              nextCursor,
-              reason: completeInitialAuthority.pathStates.includes('missing')
-                ? ('registered' as const)
-                : ('no-missing-candidates' as const),
-              state: 'preserved',
-            } as const;
+            return released ?? skipped!;
           }
-          const target = evidenceCandidates[targetIndex];
-
-          const locked = yield* dependencies
-            .withTargetLock(
+          const cutoff = (yield* Clock.currentTimeMillis) - CODE_GRAPH_WORKTREE_IDLE_RELEASE_MILLISECONDS;
+          const idleTargets = EffectArray.take(
+            EffectArray.filter(evidenceCandidates, (entry, index) => {
+              if (completeInitialAuthority.pathStates[index] !== 'present') return false;
+              const usedAt = entry.evidence.usedAt;
+              if (usedAt === undefined) return false;
+              const used = Date.parse(usedAt);
+              return Number.isFinite(used) && used <= cutoff;
+            }),
+            CODE_GRAPH_WORKTREE_IDLE_ATTEMPT_LIMIT,
+          );
+          let lastIdle: CodeGraphWorktreeReconciliationResult | undefined;
+          for (const idle of idleTargets) {
+            const attempt = yield* releaseIdleTarget(
               input,
-              target.candidate.worktreeId,
-              Effect.gen(function* () {
-                const maintenanceIntent = yield* dependencies
-                  .maintenanceIntentActive(input.threadnoteHome)
-                  .pipe(Effect.option);
-                if (maintenanceIntent._tag === 'None') {
-                  return {nextCursor, reason: 'catalog-unavailable', state: 'deferred'} as const;
-                }
-                if (maintenanceIntent.value) {
-                  return {nextCursor, reason: 'external-maintenance', state: 'preserved'} as const;
-                }
-                const finalEvidence = yield* dependencies
-                  .readEvidenceCandidate(input.threadnoteHome, {
-                    checkoutId: input.checkoutId,
-                    repositoryId: target.candidate.repositoryId,
-                    worktreeId: target.candidate.worktreeId,
-                  })
-                  .pipe(Effect.option);
-                if (
-                  finalEvidence._tag === 'None' ||
-                  finalEvidence.value.state !== 'candidate' ||
-                  !sameCodeGraphWorktreeReconciliationEvidenceCandidate(finalEvidence.value, target.evidence)
-                ) {
-                  return {nextCursor, reason: 'evidence-changed', state: 'preserved'} as const;
-                }
-                const finalAnchor = yield* dependencies.resolveAnchor(expectedAnchor.repoRoot).pipe(Effect.option);
-                if (
-                  finalAnchor._tag === 'None' ||
-                  !sameLiveAnchor(finalAnchor.value, initialAnchor.value, input.checkoutId) ||
-                  finalAnchor.value.worktreeId === target.candidate.worktreeId
-                ) {
-                  return {nextCursor, reason: 'anchor-unavailable', state: 'preserved'} as const;
-                }
-                const finalAuthority = yield* dependencies
-                  .observeAuthority(finalAnchor.value, [authorityTarget(finalEvidence.value)])
-                  .pipe(Effect.option);
-                if (finalAuthority._tag === 'None' || finalAuthority.value.state === 'unknown') {
-                  return {nextCursor, reason: 'registry-unavailable', state: 'deferred'} as const;
-                }
-                if (finalAuthority.value.pathStates.length !== 1 || finalAuthority.value.registryStates.length !== 1) {
-                  return {nextCursor, reason: 'registry-unavailable', state: 'deferred'} as const;
-                }
-                if (finalAuthority.value.pathStates[0] !== 'missing') {
-                  return {nextCursor, reason: 'evidence-changed', state: 'preserved'} as const;
-                }
-                if (finalAuthority.value.registryStates[0] === 'present') {
-                  return {nextCursor, reason: 'registered', state: 'preserved'} as const;
-                }
-                if (
-                  finalAuthority.value.registryRootKind !== completeInitialAuthority.registryRootKind ||
-                  finalAuthority.value.registryRootIdentity !== completeInitialAuthority.registryRootIdentity
-                ) {
-                  return {nextCursor, reason: 'registry-changed', state: 'preserved'} as const;
-                }
-                if (
-                  !codeGraphWorktreeReconciliationAuthorized({
-                    anchorMatches: true,
-                    evidenceStable: true,
-                    finalRegistryState: finalAuthority.value.registryStates[0],
-                    initialRegistryState: completeInitialAuthority.registryStates[targetIndex],
-                    maintenanceActive: false,
-                    missingEvidence: true,
-                    registrationKind: finalEvidence.value.registration.kind,
-                    registryRootStable: true,
-                  })
-                ) {
-                  return {nextCursor, reason: 'evidence-changed', state: 'preserved'} as const;
-                }
-                const postAuthorityAnchor = yield* dependencies
-                  .resolveAnchor(expectedAnchor.repoRoot)
-                  .pipe(Effect.option);
-                if (
-                  postAuthorityAnchor._tag === 'None' ||
-                  !sameLiveAnchor(postAuthorityAnchor.value, finalAnchor.value, input.checkoutId) ||
-                  postAuthorityAnchor.value.worktreeId === target.candidate.worktreeId
-                ) {
-                  return {nextCursor, reason: 'anchor-unavailable', state: 'preserved'} as const;
-                }
-                const postAuthorityEvidence = yield* dependencies
-                  .readEvidenceCandidate(input.threadnoteHome, {
-                    checkoutId: input.checkoutId,
-                    repositoryId: target.candidate.repositoryId,
-                    worktreeId: target.candidate.worktreeId,
-                  })
-                  .pipe(Effect.option);
-                if (
-                  postAuthorityEvidence._tag === 'None' ||
-                  postAuthorityEvidence.value.state !== 'candidate' ||
-                  !sameCodeGraphWorktreeReconciliationEvidenceCandidate(
-                    postAuthorityEvidence.value,
-                    finalEvidence.value,
-                  )
-                ) {
-                  return {nextCursor, reason: 'evidence-changed', state: 'preserved'} as const;
-                }
-                const postAuthorityMaintenanceIntent = yield* dependencies
-                  .maintenanceIntentActive(input.threadnoteHome)
-                  .pipe(Effect.option);
-                if (postAuthorityMaintenanceIntent._tag === 'None') {
-                  return {nextCursor, reason: 'catalog-unavailable', state: 'deferred'} as const;
-                }
-                if (postAuthorityMaintenanceIntent.value) {
-                  return {nextCursor, reason: 'external-maintenance', state: 'preserved'} as const;
-                }
-                return yield* dependencies
-                  .removeView(input, target.candidate, {
-                    recordDigest: postAuthorityEvidence.value.recordDigest,
-                    recordIdentity: postAuthorityEvidence.value.recordIdentity,
-                    repositoryId: postAuthorityEvidence.value.repositoryId,
-                  })
-                  .pipe(
-                    Effect.match({
-                      onFailure: cause => removalFailure(nextCursor, cause),
-                      onSuccess: removed => removalResult(nextCursor, target.candidate, removed),
-                    }),
-                  );
-              }),
-              target.candidate.scopeId,
-            )
-            .pipe(Effect.match({onFailure: cause => lockFailure(nextCursor, cause), onSuccess: result => result}));
-          return locked;
+              idle,
+              cutoff,
+              nextCursor,
+              expectedAnchor,
+              initialAnchor.value,
+            );
+            if (attempt.state === 'removed' || attempt.state === 'deferred') return attempt;
+            lastIdle = attempt;
+          }
+          if (lastIdle !== undefined) return lastIdle;
+          return {
+            nextCursor,
+            reason: completeInitialAuthority.pathStates.includes('missing')
+              ? ('registered' as const)
+              : ('no-missing-candidates' as const),
+            state: 'preserved',
+          } as const;
         });
 
       return {tick} satisfies CodeGraphWorktreeReconcilerShape;
@@ -574,7 +622,7 @@ function sameLiveAnchor(observed: RepositoryIdentity, expected: RepositoryIdenti
   );
 }
 
-function authorityTarget(
+export function authorityTarget(
   evidence: Extract<CodeGraphWorktreeReconciliationEvidenceCandidate, {readonly state: 'candidate'}>,
 ): CodeGraphWorktreeReconciliationAuthorityTarget {
   return {
@@ -582,6 +630,12 @@ function authorityTarget(
     canonicalWorktreePath: evidence.canonicalWorktreePath,
     evidenceToken: evidence.evidenceToken,
   };
+}
+
+/** After a deferral that is not about one target, later targets of the page cannot succeed either. */
+function stopsReleasePage(result: CodeGraphWorktreeReconciliationResult): boolean {
+  if (result.state === 'deferred') return result.reason !== 'target-busy';
+  return result.state === 'preserved' && result.reason === 'external-maintenance';
 }
 
 function lockFailure(nextCursor: string, cause: unknown) {

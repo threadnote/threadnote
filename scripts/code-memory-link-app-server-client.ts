@@ -62,7 +62,7 @@ interface PendingRequest {
 }
 
 /** Minimal JSONL JSON-RPC client for the versioned Codex app-server v2 surface. */
-export class CodeMemoryLinkAppServerClient {
+class CodeMemoryLinkAppServerClient {
   readonly #approvals: CodeMemoryLinkAppServerApprovalReceiptV1[] = [];
   readonly #approvedItemIds = new Set<string>();
   readonly #autoApprovalReviews = new Map<
@@ -541,7 +541,7 @@ function localEnvironment(cwd: string): {
   return {cwd, environmentId: 'local', runtimeWorkspaceRoots: [cwd]};
 }
 
-export function assertWithinTaskBudget(
+function assertWithinTaskBudget(
   events: readonly Record<string, unknown>[],
   budget: {readonly steps: number; readonly tokens: number},
 ): void {

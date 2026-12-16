@@ -62,6 +62,32 @@ export type CodeGraphIndexCloseoutNext =
   | 'rerun-graph-index'
   | 'retry-when-idle';
 
+/** Plain sentence with the exact command for one closed next step. The JSON output keeps the code. */
+export function describeCodeGraphIndexCloseoutNext(
+  next: CodeGraphIndexCloseoutNext | undefined,
+  after: 'cleanup' | 'compaction',
+): string {
+  switch (next) {
+    case 'detached-maintenance-continues':
+      return 'the cleanup resumes at the next `threadnote graph index`';
+    case 'free-disk-space':
+      return 'free disk space, then run `threadnote graph compact`';
+    case 'rerun-graph-compact':
+      return 'run `threadnote graph compact` again';
+    case 'rerun-graph-compact-with-temp-dir-on-another-volume':
+      return 'run `threadnote graph compact --temp-dir /path/on/another/volume`';
+    case 'run-graph-compact':
+      return 'run `threadnote graph compact`';
+    case 'rerun-graph-index':
+      return 'run `threadnote graph index` again';
+    case 'retry-when-idle':
+    case undefined:
+      return after === 'cleanup'
+        ? 'run `threadnote graph index` again later'
+        : 'wait for the build or maintenance to finish, then run `threadnote graph compact` again';
+  }
+}
+
 export interface CodeGraphIndexStorageCloseout {
   readonly compaction: CodeGraphCompactionSummary['action'] | 'failed';
   /** Present when compaction was deferred or failed. */

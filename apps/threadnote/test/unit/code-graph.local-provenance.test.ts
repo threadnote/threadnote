@@ -35,6 +35,7 @@ import {provideTestLayer} from '../helpers/effect-layer.js';
 import {
   parseCodeGraphLocalProvenanceRecordJson,
   privacySafeCodeGraphLocalAssociation,
+  readCodeGraphLocalFolderAssociation,
   readCodeGraphLocalReconciliationEvidence,
   readPersistedCodeGraphLocalAssociation,
   recordVerifiedCodeGraphLocalAssociation,
@@ -621,6 +622,32 @@ describe('code graph private local provenance', () => {
     expect(JSON.stringify(notDirectory)).not.toContain(regularPath);
     expect(gitInvocationCount).toBe(0);
   });
+
+  effectIt.effect('reads the folder state of an old record without Git and without a write', () =>
+    Effect.gen(function* () {
+      const fixture = yield* effectProvenanceFixture();
+      const fs = yield* FileSystem.FileSystem;
+      yield* recordVerifiedCodeGraphLocalAssociation(fixture.home, fixture.identity);
+      const record = parseValidRecord(yield* fs.readFileString(fixture.sidecar));
+      const old = `${JSON.stringify({...record, observedAt: '2020-01-01T00:00:00.000Z'})}\n`;
+      yield* fs.writeFileString(fixture.sidecar, old, {mode: 0o600});
+      const command = yield* CommandExecutor;
+      const execute = command.execute;
+      const executeBytes = command.executeBytes;
+      const noGit = () => Effect.die(TestError.make({message: 'the folder check started a command'}));
+
+      const read = Effect.acquireUseRelease(
+        Effect.sync(() => Object.assign(command, {execute: noGit, executeBytes: noGit})),
+        () => readCodeGraphLocalFolderAssociation(fixture.home, fixture.identity),
+        () => Effect.sync(() => Object.assign(command, {execute, executeBytes})),
+      );
+
+      expect(yield* read).toMatchObject({available: true, state: 'verified'});
+      expect(yield* fs.readFileString(fixture.sidecar)).toBe(old);
+      yield* fs.remove(fixture.root, {force: true, recursive: true});
+      expect(yield* read).toMatchObject({state: 'missing'});
+    }).pipe(provideTestLayer(provenancePlatformLayer), TestClock.withLive),
+  );
 
   effectIt.effect('refreshes an expired display observation once and reuses the newly published cadence', () =>
     Effect.gen(function* () {

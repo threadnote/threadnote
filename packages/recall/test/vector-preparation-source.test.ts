@@ -549,7 +549,7 @@ describe('lexical vector preparation source', () => {
       ['threadnote://resources/repos/threadnote/plain.md', '# Plain\n\nPlain resource text.\n'],
       [
         'threadnote://resources/repos/threadnote/secret.md',
-        '# Config\n\napi_key = "sk-live-0123456789abcdefghijklmnop"\nGITHUB_TOKEN=ghp_0123456789abcdefghijklmnopqrstuvwxyzAB\n',
+        '# Config\n\napi_key = "sk-live-0123456789abcdefghijklmnop"\nGITHUB_TOKEN=ghp_0123456789abcdefghijklmnopqrstuvwxyzAB\n{"password": "made-up-value"}\n',
       ],
       [
         'threadnote://user/test/memories/durable/projects/threadnote/golden.md',
@@ -558,6 +558,10 @@ describe('lexical vector preparation source', () => {
       [
         'threadnote://user/test/memories/durable/projects/threadnote/golden-secret.md',
         memory('Rotate password=hunter2-correct-horse before release.'),
+      ],
+      [
+        'threadnote://user/test/memories/durable/projects/threadnote/golden-url.md',
+        memory(EffectArray.join(['Cache at redis://:', 'hunter2pw@cache.example.com:6379/0 is private.'], '')),
       ],
       [externalResourceUri(externalMetadata), renderExternalResource(externalMetadata, 'External body text.')],
       [
@@ -578,12 +582,13 @@ describe('lexical vector preparation source', () => {
       },
       'The stored candidate text changed: increase RECALL_CANDIDATE_TEXT_VERSION, then pin the new texts here.',
     ).toEqual({
-      version: 2,
+      version: 4,
       texts: [
         '# Plain\n\nPlain resource text.\n',
-        '# Config\n\napi_key = [REDACTED]\nGITHUB_TOKEN=[REDACTED]\n',
+        '# Config\n\napi_key = [REDACTED]\nGITHUB_TOKEN=[REDACTED]\n{"password": "[REDACTED]"}\n',
         'A memory body.\n\nWith a second paragraph.',
         'Rotate password=[REDACTED] before release.',
+        'Cache at <secret> is private.',
         'External body text.',
         '# Golden plan\n\nVisible plan text.\n',
         '',

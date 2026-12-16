@@ -25,6 +25,12 @@ authority and `untrusted` trust; source frontmatter cannot elevate either value.
 Obsidian projections write only managed paths, preserve edited and unmanaged files by default, and secret-scan each
 generated note before atomic replacement. Inbox notes form review candidates but never silently create durable memory.
 
+A scoped graph status keeps the committed part of its repository scan in
+`~/.threadnote/indexes/code-graph/repositories/<checkout>/scope-basis`. Each file holds the paths, blob ids and sizes of
+the tracked files in one scope of one worktree, including files that the ignore policy excludes from the graph, and the
+resolved scope. It never holds file contents. Directories are `0700` and files are `0600`. A file has at most 4 MiB, and
+a checkout keeps the newest 32. `threadnote graph purge` removes them with the repository graph.
+
 The test-run capture hook (`threadnote test-run-hook`) stores only the runner, repo-relative targets, the whole-suite
 flag, the exit status and the observation time of a recognized test command. It never stores the command line,
 environment values or output. Records live under `~/.threadnote/test-runs` in `0700` directories and `0600` files,

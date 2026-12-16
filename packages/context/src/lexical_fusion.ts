@@ -1,8 +1,13 @@
 import {Array as EffectArray, Option} from 'effect';
+import * as EffectString from 'effect/String';
+import {parseCodeGraphSeedPath} from '@threadnote/graph/query/selector';
+import {codeGraphSymbolPathClass, codeGraphSymbolPathScoreMultiplier} from '@threadnote/graph/store/query/core';
+import {CONTEXT_BRIEF_LEXICAL_CONFIG_FILE} from './lexical_evidence.js';
 import {
   CONTEXT_BRIEF_GRAPH_WEAK_MATCH_GAP,
   CONTEXT_BRIEF_WEAK_MATCH_LEADS,
   type ContextBriefGraphCardV1,
+  type ContextBriefGraphContractV1,
   type ContextBriefGraphEvidenceV1,
   type ContextBriefLexicalEvidenceV1,
   type ContextBriefLexicalHitV1,
@@ -34,13 +39,15 @@ export function contextBriefLexicalAnchorPaths(
  * card (its module, else its first card in the anchored read). Cards are then ordered by file with reciprocal rank
  * fusion of the graph rank and the text rank. On a tie, a text match of two or more distinct terms ranks first,
  * because it joins task words that a graph search match names one at a time; a text match of one term yields to the
- * graph match, which often names the exact symbol. The order inside one file is kept. Only card order and the added
- * cards change: contracts, coverage, gaps and the validation fence stay those of the task read.
+ * graph match, which often names the exact symbol. Examples, tests and documents count less than product source, unless
+ * the words of the task (`taskTerms`) ask for that class. The order inside one file is kept. Only card order and the
+ * added cards change: contracts, coverage, gaps and the validation fence stay those of the task read.
  */
 export function fuseContextBriefLexicalGraphCards(
   graph: ContextBriefGraphEvidenceV1,
   anchored: ContextBriefGraphEvidenceV1 | undefined,
   hits: readonly ContextBriefLexicalHitV1[],
+  taskTerms: readonly string[] = [],
 ): ContextBriefGraphEvidenceV1 {
   if (hits.length === 0) return graph;
   const lexicalRank = new Map<string, number>();
@@ -71,8 +78,9 @@ export function fuseContextBriefLexicalGraphCards(
     const graphPosition = graphRank.get(path);
     const lexicalPosition = lexicalRank.get(path);
     return (
-      (graphPosition === undefined ? 0 : 1 / (FUSION_RANK_OFFSET + graphPosition)) +
-      (lexicalPosition === undefined ? 0 : 1 / (FUSION_RANK_OFFSET + lexicalPosition))
+      codeGraphSymbolPathScoreMultiplier(path, taskTerms) *
+      ((graphPosition === undefined ? 0 : 1 / (FUSION_RANK_OFFSET + graphPosition)) +
+        (lexicalPosition === undefined ? 0 : 1 / (FUSION_RANK_OFFSET + lexicalPosition)))
     );
   };
   const cards = [...graph.cards, ...added];
@@ -131,6 +139,117 @@ export function contextBriefLiteralOwnerCard(
   ).pipe(Option.getOrUndefined);
 }
 
+/** Text matches of a named identifier whose enclosing callable the brief resolves. */
+const CONTEXT_BRIEF_USE_SITES = 2;
+
+/**
+ * Places in product source where a text match holds a `named` identifier of the task, as `path#Lline,line` refs. The
+ * callable around such a line reads or implements what the task names. A file where a card already is the symbol of
+ * that name needs none.
+ */
+export function contextBriefUseSiteRefs(
+  graph: ContextBriefGraphEvidenceV1,
+  hits: readonly ContextBriefLexicalHitV1[],
+  named: readonly string[],
+): readonly string[] {
+  return EffectArray.flatMap(hits, hit =>
+    hit.useLines !== undefined &&
+    hit.anchored === true &&
+    codeGraphSymbolPathClass(hit.path) === 'implementation' &&
+    !CONTEXT_BRIEF_LEXICAL_CONFIG_FILE.test(hit.path) &&
+    !EffectArray.some(
+      graph.cards,
+      ({symbol}) => symbol.path === hit.path && named.includes(EffectString.toLowerCase(symbol.name)),
+    )
+      ? [`${hit.path}#L${EffectArray.join(EffectArray.map(hit.useLines, String), ',')}`]
+      : [],
+  ).slice(0, CONTEXT_BRIEF_USE_SITES);
+}
+
+/** Leading cards that keep their place before the callers of a use site. */
+const CONTEXT_BRIEF_USE_SITE_LEADS = 3;
+
+/**
+ * Let the callable around each use site stand for its file in place of the file's first card, which often is only a
+ * type that shares words with the name. Files that call it and have no card yet follow the leading cards, so they
+ * never displace a lead; product source comes before examples and tests. A callable without a resolved caller adds
+ * nothing.
+ */
+export function withContextBriefUseSites(
+  graph: ContextBriefGraphEvidenceV1,
+  refs: readonly string[],
+  impact: ContextBriefGraphEvidenceV1,
+  taskTerms: readonly string[] = [],
+): ContextBriefGraphEvidenceV1 {
+  const sitePaths = new Set(EffectArray.map(refs, ref => parseCodeGraphSeedPath(ref).path));
+  const calls = EffectArray.filter(
+    impact.contracts,
+    contract => contract.relation === 'calls' && contract.sourceRef !== contract.targetRef,
+  );
+  const owners = new Map<string, ContextBriefGraphCardV1>();
+  for (const card of impact.cards)
+    if (
+      sitePaths.has(card.symbol.path) &&
+      !owners.has(card.symbol.path) &&
+      EffectArray.some(calls, contract => contract.targetRef === card.ref)
+    )
+      owners.set(card.symbol.path, card);
+  if (owners.size === 0) return graph;
+  const ownerRefs = new Set(EffectArray.map([...owners.values()], owner => owner.ref));
+  const replaced: ContextBriefGraphCardV1[] = [];
+  const files = new Set<string>();
+  const leads = EffectArray.flatMap([...graph.cards, ...owners.values()], card => {
+    const owner = files.has(card.symbol.path) ? undefined : owners.get(card.symbol.path);
+    files.add(card.symbol.path);
+    if (owner === undefined) return ownerRefs.has(card.ref) ? [] : [card];
+    if (owner.ref !== card.ref) replaced.push(card);
+    return [owner];
+  });
+  const callers: ContextBriefGraphCardV1[] = [];
+  const ownerCalls = EffectArray.filter(calls, contract => ownerRefs.has(contract.targetRef)).sort(
+    (left, right) =>
+      codeGraphSymbolPathScoreMultiplier(right.evidence.path, taskTerms) -
+      codeGraphSymbolPathScoreMultiplier(left.evidence.path, taskTerms),
+  );
+  for (const contract of ownerCalls) {
+    const caller = Option.getOrUndefined(EffectArray.findFirst(impact.cards, card => card.ref === contract.sourceRef));
+    if (caller === undefined || files.has(caller.symbol.path) || callers.length === CONTEXT_BRIEF_LITERAL_CALLERS)
+      continue;
+    files.add(caller.symbol.path);
+    callers.push(caller);
+  }
+  const cards = [
+    ...leads.slice(0, CONTEXT_BRIEF_USE_SITE_LEADS),
+    ...callers,
+    ...leads.slice(CONTEXT_BRIEF_USE_SITE_LEADS),
+    ...replaced,
+  ];
+  const refsOfCards = new Set(EffectArray.map(cards, card => card.ref));
+  return withLeadingCalls(
+    graph,
+    cards,
+    EffectArray.filter(ownerCalls, contract => refsOfCards.has(contract.sourceRef)).slice(
+      0,
+      CONTEXT_BRIEF_LITERAL_CALLERS,
+    ),
+  );
+}
+
+/** The graph with these cards, and with these call contracts before its other contracts. */
+function withLeadingCalls(
+  graph: ContextBriefGraphEvidenceV1,
+  cards: readonly ContextBriefGraphCardV1[],
+  calls: readonly ContextBriefGraphContractV1[],
+): ContextBriefGraphEvidenceV1 {
+  const callIds = new Set(EffectArray.map(calls, contract => contract.id));
+  const contracts = [...calls, ...EffectArray.filter(graph.contracts, contract => !callIds.has(contract.id))];
+  return {
+    ...graph,
+    cards: EffectArray.map(cards, (card, rank) => ({...card, rank})),
+    contracts: EffectArray.map(contracts, (contract, rank) => ({...contract, rank})),
+  };
+}
+
 /**
  * Add the direct callers of the literal owner card from an incoming impact read. Each caller card follows the owner
  * card (a caller that the task read already found moves to that place), and each call contract into the owner leads the
@@ -162,13 +281,7 @@ export function withContextBriefLiteralCallers(
   const others = EffectArray.filter(graph.cards, card => !callerRefs.has(card.ref));
   const ownerIndex = EffectArray.findFirstIndex(others, card => card.id === owner.id).pipe(Option.getOrElse(() => 0));
   const cards = [...others.slice(0, ownerIndex + 1), ...callers, ...others.slice(ownerIndex + 1)];
-  const callIds = new Set(EffectArray.map(calls, contract => contract.id));
-  const contracts = [...calls, ...EffectArray.filter(graph.contracts, contract => !callIds.has(contract.id))];
-  return {
-    ...graph,
-    cards: EffectArray.map(cards, (card, rank) => ({...card, rank})),
-    contracts: EffectArray.map(contracts, (contract, rank) => ({...contract, rank})),
-  };
+  return withLeadingCalls(graph, cards, calls);
 }
 
 /**

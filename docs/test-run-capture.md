@@ -81,6 +81,22 @@ such as `toolName`. A mixed shape stores no record. The Claude rule that a `Post
 exit 0 applies only to Claude. A failure event never stores `0`: a failure message that reports exit code 0 stores
 `"nonzero"`.
 
+### Hook files and trust
+
+Cursor runs all matching hooks from every source: the user file `~/.cursor/hooks.json` and the project file
+`.cursor/hooks.json`. The desktop install writes the user file, so a committed project file needs no Threadnote entries
+for the desktop.
+
+- A project hook runs only when the workspace is trusted. A user hook does not need this.
+- User hooks do not run in Cursor-hosted cloud agents. Such an agent needs the committed project file
+  (`--target cloud --project`). A self-hosted worker runs the user hooks of the worker.
+- If the same managed entries are in both files, all managed hooks run twice, and each test run is stored twice. The
+  latest matching run decides the result, so sequential duplicates do not change it. Keep the entries in one file.
+  `install-hooks cursor --apply --project <repository>` without `--target cloud` writes the project file.
+- A plain Shell call has no working directory, so the hook stores no run. This holds also when other runs of the
+  session were recorded. To record it, start the command with `cd <worktree root> && `. Without any record,
+  `context prefinish` reports the run status as unknown or, in an active session, as not run.
+
 ### Desktop payloads (measured)
 
 The fixtures `cursor-*.json` are sanitized copies of payloads that a temporary user hook recorded on 2026-12-13 from a
@@ -95,7 +111,8 @@ and a backgrounded command.
 | `postToolUseFailure` with `failure_type` `"error"` and another message   | Failure without an exit code                                                  | `"nonzero"`               |
 | `postToolUseFailure` with `is_interrupt: true` or another `failure_type` | An interrupt, a timeout or a permission denial                                | no record                 |
 
-The hook uses only an integer `exitCode` of 0 or more. It never reads the `output` text.
+The hook uses only an integer `exitCode` of 0 or more as the exit status. It reads the `output` text only to find the
+summary of the runner in a [compound command](#compound-commands), and it never stores that text.
 
 ### Working directory
 
@@ -146,28 +163,28 @@ The recognizer discards leading environment assignments and these wrappers: `env
 `./node_modules/.bin/vitest`. For example, the recognizer records this repository's focused-test command
 `bun --bun vitest run <file>` as a `vitest` run.
 
-Compound commands are conservative. Segments may be joined only by `&&`, `;` or a newline. Exactly one segment may run
-a test runner, and it must be the last segment so that the shell exit status belongs to it. Earlier segments may only
-be `export NAME=VALUE`. A pipe, `||`, a background job, a subshell, command substitution, a heredoc or an unresolved
-variable produces no record. The only `$` form that an environment assignment can contain is a
-plain `$NAME`. Every other form, such as `${NAME}` or `$'...'`, produces no record.
+A plain command gives a record with the exit status of the runner. Its segments may be joined only by `&&`, `;` or a
+newline. Exactly one segment may run a test runner, and it must be the last segment so that the shell exit status
+belongs to it. Earlier segments may only be `export NAME=VALUE`. The only `$` form that an environment assignment can
+contain is a plain `$NAME`. Every other form, such as `${NAME}` or `$'...'`, produces no record. A command with another
+shape can still be a [compound command](#compound-commands). Such a record never has an exit status.
 
-The recognizer accepts one form of directory change: `cd <absolute path> && <one runner call>`. The hook credits the run
+A plain command accepts one form of directory change: `cd <absolute path> && <one runner call>`. The hook credits the run
 to the worktree that the `cd` names. It ignores the directory that the host reports, because Claude reports the shell
 directory after a successful command but before a failed one. These rules apply:
 
 - The `cd` is the first segment and has one argument. `&&` joins it to the runner call. With `;` or a newline, the
   runner would start in another directory after a failed `cd`.
 - The command has no other segment. An `export`, a second `cd`, a trailing `; echo`, or a trailing newline or `;`
-  produces no record.
+  makes it a compound command.
 - The path is literal and absolute, and it has no `..` component. An unquoted path has only letters, digits and
   `._-+/,@%:`. Put a path with other characters, such as a space, fully in single or double quotes. A double-quoted
-  path must not contain `$`, a backtick, a backslash or `!`. A backslash-escaped space produces no record.
+  path must not contain `$`, a backtick, a backslash or `!`.
 - The `cd` segment has no redirection.
 - A path that does not exist or is not a directory produces no record.
 
 If the `cd` fails but the directory exists, the hook stores the nonzero exit status. Such a record can never show a
-pass. All other commands with a `cd` or `pushd` segment produce no record.
+pass.
 
 A Claude session has a boundary marker only in the worktrees where a SessionStart event ran. If a `cd` credits a Claude
 run to a worktree without that marker, the record goes to the `unknown` partition. `threadnote context prefinish` then
@@ -200,8 +217,50 @@ target and is not whole-suite; `go test` without packages names the current pack
 produces no record. A run with an extra script argument or a scope-changing flag produces no record when it has a
 target, including the subdirectory target of a run without targets, because the scope can change which files the
 target collects. For `pytest`, `-o` and `--override-ini` count as scope-changing flags. A `vitest`, `jest` or
-`bun test` run that does not start at the worktree root produces no record, because these runners read the
-configuration in their working directory and the record does not keep it.
+`bun test` run that does not start at the worktree root never has an exit status or an `output` value. These runners
+read the configuration in their working directory, and the record does not keep that directory. Such a run is recorded
+as a compound command, with its targets relative to the worktree root.
+
+### Compound commands
+
+Agents often put a test run in a larger command, for example `npx tsc --noEmit; npx vitest run <file> 2>&1 | tail -15`.
+The exit status of such a command is not the exit status of the runner. The hook therefore stores the last recognized
+run with `exitStatus: "unknown"` and `inexact: true`, so the record never shows a pass.
+
+The command can have pipes, `&&`, `||`, `;`, heredocs and `cd`. These rules apply:
+
+- Each command is a common program, such as `git`, `grep`, `sed` or `npx`, a path with `/`, or `cd`, `echo`, `export`,
+  `pwd` or `true`. Any other name, keyword or shell builtin produces no record.
+- A shell assignment has an uppercase name with an underscore, such as `NO_COLOR=1`, or is `CI`, `DEBUG` or `TZ`. Other
+  names, such as `status` and `path`, can have a meaning in the shell and produce no record.
+- The hook must be sure that the shell started the runner. `A || runner` produces no record. These commands also produce
+  no record, unless the output has the summary of the runner (see below): a failed `A && runner`, and a runner with a
+  glob or a file redirection that a pipe or another command follows. The hook cannot see that a program is not
+  installed.
+- The hook must be sure of the directory. Use `cd <absolute path>` before the runner, or no `cd`.
+- A call that timed out or has no exit code produces no record.
+
+### Runner summary
+
+For a compound `vitest` or `jest` run at the worktree root, the record can have `output: "passed"` or
+`output: "failed"`. This is what the summary of the runner says, not its exit status. The hook reads it only when no
+other part of the command can print such a summary:
+
+- Before the runner: `cd`, `export`, `sed -i`, `git add`, `git diff --stat`, `git status --short`, `tsc`, `oxfmt`, and
+  `prettier` with an option such as `--write` or `--check`.
+- After the runner: `git diff --stat` and `git status --short`.
+- Filters: `cat`, `tail`, `head` and `grep` without a file. `head` and `grep` can hide a failure, so they never give
+  `passed`.
+- Reporters on the command line: `default`, `verbose` and `dot`.
+
+Two summaries in the output give no `output` value. The hook can still read a wrong value in these cases:
+
+- The run fails after its summary, for example in a teardown or for a coverage limit. The value is then `passed`.
+- The runner prints no summary, but a test or a setup file prints one. This can occur with a reporter from the
+  configuration file, a setup that fails, or a run that `timeout` stops.
+- `grep` or `head` keeps the failed summary that a test printed and removes the real one. The value is then `failed`.
+
+## Proof
 
 A record shows that a run happened and its exit status. `threadnote context prefinish` can prove a pass only from a
 `vitest`, `jest` or `bun test` record; a record of another runner shows its exit status as unproven. See
@@ -209,7 +268,8 @@ A record shows that a run happened and its exit status. `threadnote context pref
 
 ## Store
 
-Each record holds `runner`, `targets`, `wholeSuite`, `exitStatus`, `observedAt` and `inexact`. `inexact: true` means
+Each record holds `runner`, `targets`, `wholeSuite`, `exitStatus`, `observedAt` and `inexact`, and a compound run can
+also have `output`. `exitStatus` is a number, `"nonzero"` or `"unknown"`. No output text is stored. `inexact: true` means
 that the command had a part that the other fields do not show and that can change which tests run or whether they pass.
 It is set unless every word of the command is in a short list of safe words, so a new option is inexact until the list
 names it. It does not change which commands are recorded. A record without the field counts as inexact. An inexact

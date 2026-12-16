@@ -1933,7 +1933,8 @@ function edgeId(
   )}`;
 }
 
-function moduleCandidates(base: string): readonly string[] {
+/** The files that a module path without a package can name, in resolution order. */
+export function moduleCandidates(base: string): readonly string[] {
   const withoutRuntimeExtension = Effect.pipe(base, EffectString.replace(/\.(?:mjs|cjs|js|jsx)$/i, ''));
   return [
     base,
