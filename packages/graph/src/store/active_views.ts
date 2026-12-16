@@ -9,7 +9,8 @@ import {CodeGraphStoreError} from '../types.js';
 import {CODE_GRAPH_FULL_REPOSITORY_SCOPE_KEY} from '../index_scope.js';
 import {codeGraphScopeAuthorityInstalled} from './scope/schema.js';
 
-const ACTIVE_VIEW_IDENTITY_LIMIT_MAXIMUM = 1_024;
+/** Most active view identities one read returns. */
+export const CODE_GRAPH_ACTIVE_VIEW_IDENTITY_LIMIT_MAXIMUM = 1_024;
 
 /** Advance a canonical wall-clock candidate past every durable view generation. */
 export function nextCodeGraphActiveViewActivationTimestamp(
@@ -32,8 +33,8 @@ export const selectActiveViewIdentities = Effect.fn('codeGraph.selectActiveViewI
   const sql = yield* SqlClient.SqlClient;
   yield* configureConnection(sql);
   const boundedLimit = Number.isSafeInteger(limit)
-    ? Math.max(1, Math.min(ACTIVE_VIEW_IDENTITY_LIMIT_MAXIMUM, limit))
-    : ACTIVE_VIEW_IDENTITY_LIMIT_MAXIMUM;
+    ? Math.max(1, Math.min(CODE_GRAPH_ACTIVE_VIEW_IDENTITY_LIMIT_MAXIMUM, limit))
+    : CODE_GRAPH_ACTIVE_VIEW_IDENTITY_LIMIT_MAXIMUM;
   const removedViewsAvailable = yield* tableExists(sql, 'removed_views');
   const scoped = yield* codeGraphScopeAuthorityInstalled(sql);
   const rows = yield* sql.unsafe<{

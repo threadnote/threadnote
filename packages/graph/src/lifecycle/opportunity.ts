@@ -11,7 +11,11 @@ import {sha256HexSync} from '@threadnote/platform/sha256';
 import {syncDirectoryBestEffort, syncWritableFile} from '@threadnote/platform/file/durability';
 import {withExclusiveFileLock} from '@threadnote/platform/file/lock';
 import {codeGraphDatabaseWriteLockPath, codeGraphLayout} from '../layout.js';
-import {readCodeGraphDatabaseViewAssociations} from '../view_associations.js';
+import {
+  countReleasableCodeGraphViews,
+  findVerifiedCodeGraphAnchorPath,
+  readCodeGraphDatabaseViewAssociations,
+} from '../view_associations.js';
 import {codeGraphDatabasePaths} from '../maintenance.js';
 import {type CodeGraphMaintenanceCoordinatorShape} from '../maintenance/coordinator.js';
 import {compareCodeUnits} from '../ordering.js';
@@ -19,6 +23,7 @@ import {inspectCodeGraphStorage} from '../storage.js';
 import {codeGraphStorageAccounting, type CodeGraphStoragePressure} from '../storage/pressure.js';
 import {type CodeGraphRoutineMaintenanceResult} from '../store/models.js';
 import {type RepositoryIdentity} from '../types.js';
+import {resolveRepositoryIdentity} from '../repository.js';
 import {CODE_GRAPH_WORKTREE_RECONCILIATION_CANDIDATE_LIMIT} from '../worktree_reconciliation.js';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
@@ -109,8 +114,15 @@ export const observeCodeGraphLifecycleOpportunityTargets = Effect.fn('codeGraph.
             {concurrency: 2},
           );
           const pressure = storage?.state === 'available' ? codeGraphStorageAccounting(storage).pressure : undefined;
+          // Only a pending reconciliation uses the anchor, so only then pay for the Git-verified read.
+          const anchorPath =
+            observed.missing === 0
+              ? undefined
+              : yield* findVerifiedCodeGraphAnchorPath(threadnoteHome, checkoutId, observed.views).pipe(
+                  Effect.orElseSucceed(() => undefined),
+                );
           return {
-            ...(observed.anchorPath === undefined ? {} : {anchorPath: observed.anchorPath}),
+            ...(anchorPath === undefined ? {} : {anchorPath}),
             checkoutId,
             databasePath,
             ...(pressure === 'critical' || pressure === 'elevated' ? {pressure} : {}),
@@ -574,9 +586,9 @@ export const CODE_GRAPH_REMOVED_WORKTREE_RELEASE_MILLISECONDS = 15_000;
 /**
  * Release the graph views of removed Git worktrees before a short-lived command exits. Unlike the rotating
  * opportunity, each unit may use the whole remaining budget, because one page needs Git and a worker process.
- * The cheap check reads no Git state, so a database without a missing worktree folder costs no maintenance call.
- * Pages that release nothing are bounded by the page count, so a folder that Git still registers cannot loop.
- * Failures never reach the caller.
+ * Without the writer, a Git-free folder check and then a registry check prove that a release is possible; a folder
+ * that Git still registers (an unmounted disk) costs no maintenance call. Pages that make no progress are bounded
+ * by the page count. The whole effect, checks included, stays inside the budget. Failures never reach the caller.
  */
 export const releaseRemovedWorktreeViews = Effect.fn('codeGraph.releaseRemovedWorktreeViews')(function* (
   maintenance: CodeGraphMaintenanceCoordinatorShape,
@@ -592,54 +604,60 @@ export const releaseRemovedWorktreeViews = Effect.fn('codeGraph.releaseRemovedWo
   const path = yield* Path.Path;
   const deadline =
     options.deadlineMilliseconds ?? (yield* Clock.currentTimeMillis) + CODE_GRAPH_REMOVED_WORKTREE_RELEASE_MILLISECONDS;
-  const observe = readCodeGraphDatabaseViewAssociations(threadnoteHome, target.databasePath, target.checkoutId).pipe(
-    Effect.orElseSucceed(() => undefined),
-  );
-  let observed = yield* observe;
-  if (observed === undefined || observed.missing === 0) return;
-  const anchorPath = target.anchorPath ?? observed.anchorPath;
-  if (target.anchorIdentity === undefined && anchorPath === undefined) return;
-  const tick = {
-    allowIndexPreparation: true,
-    ...(target.anchorIdentity === undefined ? {anchorPath: anchorPath!} : {anchorIdentity: target.anchorIdentity}),
-    automaticTail: false,
-    checkoutId: target.checkoutId,
-    databasePath: target.databasePath,
-    joinActive: false,
-    threadnoteHome,
-    writerLockPath: codeGraphDatabaseWriteLockPath(path, threadnoteHome, target.checkoutId),
-  } as const;
-  let idlePages = 0;
-  while (true) {
-    const remaining = deadline - (yield* Clock.currentTimeMillis);
-    if (remaining <= 0) return;
-    const page = yield* maintenance.kickReconciliation(tick).pipe(
-      Effect.timeoutOption(remaining),
-      Effect.orElseSucceed(() => Option.none()),
-    );
-    if (Option.isNone(page) || page.value.state === 'skipped') return;
-    if (page.value.state === 'deferred') {
-      const busy =
-        page.value.reason === 'writer-busy' ||
-        page.value.reason === 'home-tick-active' ||
-        page.value.reason === 'external-maintenance';
-      if (!busy) return;
-      yield* Effect.sleep(Math.min(CODE_GRAPH_INDEX_COMPLETION_DRAIN_GAP_MILLISECONDS, Math.max(0, remaining)));
-      continue;
-    }
-    const progressed =
-      page.value.cleanup === 'removed-worktree-view' ||
-      page.value.cleanup === 'reconciliation-index' ||
-      page.value.cleanup === 'schema-migration';
-    if (progressed) {
-      idlePages = 0;
+  const run = Effect.gen(function* () {
+    const observe = readCodeGraphDatabaseViewAssociations(threadnoteHome, target.databasePath, target.checkoutId);
+    let observed = yield* observe;
+    if (observed.missing === 0) return;
+    const anchor =
+      target.anchorIdentity ??
+      (target.anchorPath === undefined ? undefined : yield* resolveRepositoryIdentity(target.anchorPath));
+    if (anchor === undefined || anchor.checkoutId !== target.checkoutId) return;
+    let releasable = yield* countReleasableCodeGraphViews(threadnoteHome, anchor, observed.missingViews);
+    if (releasable === 0) return;
+    const tick = {
+      allowIndexPreparation: true,
+      anchorIdentity: anchor,
+      automaticTail: false,
+      checkoutId: target.checkoutId,
+      databasePath: target.databasePath,
+      joinActive: false,
+      threadnoteHome,
+      writerLockPath: codeGraphDatabaseWriteLockPath(path, threadnoteHome, target.checkoutId),
+    } as const;
+    let idlePages = 0;
+    while (true) {
+      const remaining = deadline - (yield* Clock.currentTimeMillis);
+      if (remaining <= 0) return;
+      const page = yield* maintenance.kickReconciliation(tick).pipe(
+        Effect.timeoutOption(remaining),
+        Effect.orElseSucceed(() => Option.none()),
+      );
+      if (Option.isNone(page) || page.value.state === 'skipped') return;
+      if (page.value.state === 'deferred') {
+        const busy =
+          page.value.reason === 'writer-busy' ||
+          page.value.reason === 'home-tick-active' ||
+          page.value.reason === 'external-maintenance';
+        if (!busy) return;
+        yield* Effect.sleep(Math.min(CODE_GRAPH_INDEX_COMPLETION_DRAIN_GAP_MILLISECONDS, Math.max(0, remaining)));
+        continue;
+      }
+      const prepared = page.value.cleanup === 'reconciliation-index' || page.value.cleanup === 'schema-migration';
       observed = yield* observe;
-      if (observed === undefined || observed.missing === 0) return;
-    } else {
-      idlePages += 1;
-      if (idlePages >= Math.ceil(observed.viewCount / CODE_GRAPH_WORKTREE_RECONCILIATION_CANDIDATE_LIMIT)) return;
+      if (observed.missing === 0) return;
+      const before = releasable;
+      releasable = yield* countReleasableCodeGraphViews(threadnoteHome, anchor, observed.missingViews);
+      if (releasable === 0) return;
+      // An idle release of another view does not lower the count, so it is not progress.
+      if (prepared || releasable < before) {
+        idlePages = 0;
+      } else {
+        idlePages += 1;
+        if (idlePages >= Math.ceil(observed.viewCount / CODE_GRAPH_WORKTREE_RECONCILIATION_CANDIDATE_LIMIT)) return;
+      }
     }
-  }
+  });
+  yield* run.pipe(Effect.timeoutOption(Math.max(0, deadline - (yield* Clock.currentTimeMillis))), Effect.ignore);
 });
 
 /** After a build, release views of removed worktrees first, so the drain also deletes their snapshot rows. Never fails. */
@@ -653,6 +671,6 @@ export const releaseAndDrainCodeGraphAfterBuild = Effect.fn('codeGraph.releaseAn
     maintenance,
     {anchorIdentity, checkoutId: layout.checkoutId, databasePath: layout.databasePath},
     threadnoteHome,
-  ).pipe(Effect.ignore);
+  );
   yield* drainCodeGraphAfterBuild(maintenance, layout, threadnoteHome).pipe(Effect.ignore);
 });

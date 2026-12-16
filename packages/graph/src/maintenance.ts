@@ -718,12 +718,13 @@ function missingFolderText(checkoutIds: readonly string[]): string {
   const shown = checkoutIds.slice(0, DOCTOR_MISSING_FOLDER_CHECKOUT_LIMIT);
   const rest = checkoutIds.length - shown.length;
   return (
-    `; every worktree folder is missing for ${checkoutIds.length} checkout(s). If the folders are deleted and not on an unmounted disk, free the space with ` +
+    `; every worktree folder is missing for ${checkoutIds.length} checkout(s). If the folders are deleted and not on an unmounted disk, preview the clean-up with ` +
     EffectArray.join(
-      EffectArray.map(shown, id => `\`threadnote graph purge --checkout-id ${id}\``),
+      EffectArray.map(shown, id => `\`threadnote graph purge --checkout-id ${id} --dry-run\``),
       ', ',
     ) +
-    (rest > 0 ? ` and ${rest} more checkout(s)` : '')
+    (rest > 0 ? ` and ${rest} more checkout(s)` : '') +
+    '. The same command without `--dry-run` deletes the graph immediately'
   );
 }
 

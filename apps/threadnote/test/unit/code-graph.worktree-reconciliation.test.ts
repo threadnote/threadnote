@@ -409,6 +409,20 @@ describe('automatic missing-worktree reconciliation', () => {
     }),
   );
 
+  effectIt.effect('never idle-releases a missing path that Git still registers', () =>
+    Effect.gen(function* () {
+      const removals = yield* Ref.make(0);
+      const result = yield* idleTick({
+        observeAuthority: () => Effect.succeed({...idleAuthority, pathStates: ['missing']}),
+        readEvidenceCandidate: () => Effect.succeed(idleEvidence(4 * idleDay)),
+        removeView: () => Ref.update(removals, count => count + 1).pipe(Effect.as(removedResult())),
+      });
+
+      expect(result.state).not.toBe('removed');
+      expect(yield* Ref.get(removals)).toBe(0);
+    }),
+  );
+
   effectIt.effect('never idle-releases evidence without a recorded use', () =>
     Effect.gen(function* () {
       const calls = yield* Ref.make(0);
@@ -463,11 +477,11 @@ describe('automatic missing-worktree reconciliation', () => {
       const attempted = yield* Ref.make<string[]>([]);
       const result = yield* idleTick({
         listCandidates: () => Effect.succeed([candidate, second]),
-        observeAuthority: () =>
+        observeAuthority: (_identity, targets) =>
           Effect.succeed({
             ...idleAuthority,
-            pathStates: ['present', 'present'],
-            registryStates: ['present', 'present'],
+            pathStates: EffectArray.map(targets, () => 'present' as const),
+            registryStates: EffectArray.map(targets, () => 'present' as const),
           }),
         readEvidenceCandidate: (_home, target) =>
           Effect.succeed({...idleEvidence(4 * idleDay), worktreeId: target.worktreeId}),
@@ -700,6 +714,48 @@ describe('automatic missing-worktree reconciliation', () => {
 
       expect(result).toMatchObject({retiredSnapshots: 1, state: 'removed'});
       expect(yield* Ref.get(attempted)).toEqual([pageCandidates[0].worktreeId, pageCandidates[1].worktreeId]);
+
+      // With no release, the result names the attempt that stopped the page, not the first skipped one.
+      const stopped = yield* (yield* makeCodeGraphWorktreeReconciler({
+        ...dependencies,
+        removeView: () => Effect.fail(CodeGraphStoreBusyError.of('Writer is busy.')),
+        withTargetLock: (_input, worktreeId, effect) =>
+          worktreeId === pageCandidates[0].worktreeId
+            ? Effect.fail(CodeGraphStoreBusyError.of('Target gate is busy.'))
+            : effect,
+      })).tick(tick());
+      expect(stopped).toMatchObject({reason: 'writer-busy', state: 'deferred'});
+    }),
+  );
+
+  effectIt.effect('starts no further release target after the page time is spent', () =>
+    Effect.gen(function* () {
+      const pageCandidates = multiPageCandidates(3);
+      const attempted = yield* Ref.make<string[]>([]);
+      const dependencies = successfulDependencies({
+        listCandidates: () => Effect.succeed(pageCandidates),
+        observeAuthority: (_identity, targets) =>
+          Effect.succeed(
+            targets.length === 1
+              ? absentBatch
+              : {
+                  ...absentBatch,
+                  pathStates: EffectArray.map(targets, () => 'missing' as const),
+                  registryStates: EffectArray.map(targets, () => 'absent' as const),
+                },
+          ),
+        readEvidenceCandidate: (_home, target) => Effect.succeed({...linkedEvidence, worktreeId: target.worktreeId}),
+        removeView: (_input, target) =>
+          Ref.update(attempted, values => [...values, target.worktreeId]).pipe(
+            Effect.andThen(TestClock.adjust('6 seconds')),
+            Effect.as(removedResult()),
+          ),
+      });
+
+      const result = yield* (yield* makeCodeGraphWorktreeReconciler(dependencies)).tick(tick());
+
+      expect(result).toMatchObject({retiredSnapshots: 1, state: 'removed'});
+      expect(yield* Ref.get(attempted)).toEqual([pageCandidates[0].worktreeId]);
     }),
   );
 
@@ -1937,34 +1993,7 @@ describe('automatic missing-worktree reconciliation', () => {
           const fixture = yield* createLiveReconciliationFixture('threadnote-reconciliation-scopes-');
           const scopeId = `code-graph-scope:${Effect2.pipe('a', EffectString.repeat(64))}`;
           const scopedSnapshotId = `cgsn_${Effect2.pipe('8', EffectString.repeat(40))}`;
-          yield* Effect.sync(() => {
-            const database = new Database(fixture.layout.databasePath, {strict: true});
-            try {
-              database
-                .query(
-                  `INSERT INTO snapshots (id, repository_id, worktree_id, scope_id, commit_id, extractor_set,
-              dirty, state, file_count, symbol_count, edge_count, started_at, completed_at)
-              SELECT ?, repository_id, worktree_id, ?, commit_id, extractor_set, dirty, state,
-                file_count, symbol_count, edge_count, started_at, completed_at FROM snapshots WHERE id = ?`,
-                )
-                .run(scopedSnapshotId, scopeId, fixture.snapshotId);
-              database
-                .query('INSERT INTO snapshot_extractor_generations (snapshot_id, generation) VALUES (?, ?)')
-                .run(scopedSnapshotId, CODE_GRAPH_EXTRACTOR_GENERATION);
-              database
-                .query(
-                  'INSERT INTO active_snapshots (worktree_id, scope_id, snapshot_id, activated_at) VALUES (?, ?, ?, ?)',
-                )
-                .run(fixture.linkedIdentity.worktreeId, scopeId, scopedSnapshotId, '2026-08-08T00:00:00.000Z');
-              database
-                .query(
-                  'INSERT INTO active_snapshots (worktree_id, scope_id, snapshot_id, activated_at) VALUES (?, ?, ?, ?)',
-                )
-                .run(fixture.mainIdentity.worktreeId, scopeId, scopedSnapshotId, '2026-08-08T00:00:00.000Z');
-            } finally {
-              database.close(false);
-            }
-          });
+          yield* Effect.sync(() => addScopedLiveViews(fixture, scopeId, scopedSnapshotId));
           yield* Effect.sync(() => removeLiveLinkedWorktree(fixture));
           const reconciler = yield* makeLiveCodeGraphWorktreeReconciler();
           // The full view is busy, so the tick skips it and still releases the scoped view.
@@ -2023,6 +2052,34 @@ describe('automatic missing-worktree reconciliation', () => {
           ).toBe(scopedSnapshotId);
         }).pipe(provideTestLayer(liveLayer)),
       ),
+  );
+
+  effectIt.effect('a held scoped lock keeps the scoped view while the full view is released', () =>
+    TestClock.withLive(
+      Effect.gen(function* () {
+        const fixture = yield* createLiveReconciliationFixture('threadnote-reconciliation-scope-lock-');
+        const scopeId = `code-graph-scope:${Effect2.pipe('a', EffectString.repeat(64))}`;
+        yield* Effect.sync(() =>
+          addScopedLiveViews(fixture, scopeId, `cgsn_${Effect2.pipe('8', EffectString.repeat(40))}`),
+        );
+        yield* Effect.sync(() => removeLiveLinkedWorktree(fixture));
+        const reconciler = yield* makeLiveCodeGraphWorktreeReconciler();
+        const store = yield* CodeGraphStore;
+        yield* withCodeGraphTargetWorktreeLock(
+          fixture.home,
+          fixture.linkedIdentity.checkoutId,
+          fixture.linkedIdentity.worktreeId,
+          reconciler
+            .tick(liveTick(fixture))
+            .pipe(Effect.tap(result => Effect.sync(() => expect(result.state).toBe('removed')))),
+          scopeId,
+        );
+        const databasePath = fixture.layout.databasePath;
+        const worktreeId = fixture.linkedIdentity.worktreeId;
+        expect(yield* store.loadActiveViewFence(databasePath, worktreeId)).toBeUndefined();
+        expect(yield* store.loadActiveViewFence(databasePath, worktreeId, scopeId)).toBeDefined();
+      }).pipe(provideTestLayer(liveLayer)),
+    ),
   );
 
   effectIt.effect('preserves a real graph view when the recorded worktree path reappears', () =>
@@ -2334,6 +2391,30 @@ function readViewState(fixture: LiveReconciliationFixture): {
       removedSnapshotId: removed?.expected_snapshot_id,
       snapshotState: snapshot?.state,
     };
+  } finally {
+    database.close(false);
+  }
+}
+
+function addScopedLiveViews(fixture: LiveReconciliationFixture, scopeId: string, scopedSnapshotId: string): void {
+  const database = new Database(fixture.layout.databasePath, {strict: true});
+  try {
+    database
+      .query(
+        `INSERT INTO snapshots (id, repository_id, worktree_id, scope_id, commit_id, extractor_set,
+              dirty, state, file_count, symbol_count, edge_count, started_at, completed_at)
+              SELECT ?, repository_id, worktree_id, ?, commit_id, extractor_set, dirty, state,
+                file_count, symbol_count, edge_count, started_at, completed_at FROM snapshots WHERE id = ?`,
+      )
+      .run(scopedSnapshotId, scopeId, fixture.snapshotId);
+    database
+      .query('INSERT INTO snapshot_extractor_generations (snapshot_id, generation) VALUES (?, ?)')
+      .run(scopedSnapshotId, CODE_GRAPH_EXTRACTOR_GENERATION);
+    for (const worktreeId of [fixture.linkedIdentity.worktreeId, fixture.mainIdentity.worktreeId]) {
+      database
+        .query('INSERT INTO active_snapshots (worktree_id, scope_id, snapshot_id, activated_at) VALUES (?, ?, ?, ?)')
+        .run(worktreeId, scopeId, scopedSnapshotId, '2026-08-08T00:00:00.000Z');
+    }
   } finally {
     database.close(false);
   }

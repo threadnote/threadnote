@@ -35,6 +35,9 @@ export {type CodeGraphWorktreeReconciliationCandidate} from './store.js';
 
 export const CODE_GRAPH_WORKTREE_RECONCILIATION_CANDIDATE_LIMIT = 32;
 
+/** One tick starts no further release target after this long, so the caller can continue with a new tick. */
+const CODE_GRAPH_WORKTREE_RELEASE_PAGE_MILLISECONDS = 5_000;
+
 /** Idle candidates tried per tick, so one preserved candidate cannot block the rest. */
 const CODE_GRAPH_WORKTREE_IDLE_ATTEMPT_LIMIT = 4;
 
@@ -191,7 +194,6 @@ export const makeCodeGraphWorktreeReconciler = Effect.fn('codeGraph.makeWorktree
               if (maintenanceIntent.value) {
                 return {nextCursor, reason: 'external-maintenance', state: 'preserved'} as const;
               }
-              // Read the use evidence last so a query during the anchor check keeps the view.
               const finalAnchor = yield* dependencies.resolveAnchor(expectedAnchor.repoRoot).pipe(Effect.option);
               if (
                 finalAnchor._tag === 'None' ||
@@ -200,6 +202,22 @@ export const makeCodeGraphWorktreeReconciler = Effect.fn('codeGraph.makeWorktree
               ) {
                 return {nextCursor, reason: 'anchor-unavailable', state: 'preserved'} as const;
               }
+              // A missing path that Git still registers (an unmounted disk) is never released as idle.
+              const finalAuthority = yield* dependencies
+                .observeAuthority(finalAnchor.value, [authorityTarget(idle.evidence)])
+                .pipe(Effect.option);
+              if (
+                finalAuthority._tag === 'None' ||
+                finalAuthority.value.state === 'unknown' ||
+                finalAuthority.value.pathStates.length !== 1 ||
+                finalAuthority.value.registryStates.length !== 1
+              ) {
+                return {nextCursor, reason: 'registry-unavailable', state: 'deferred'} as const;
+              }
+              if (finalAuthority.value.pathStates[0] !== 'present') {
+                return {nextCursor, reason: 'evidence-changed', state: 'preserved'} as const;
+              }
+              // Read the use evidence last so a query during the checks above keeps the view.
               const finalEvidence = yield* dependencies
                 .readEvidenceCandidate(input.threadnoteHome, {
                   checkoutId: input.checkoutId,
@@ -467,9 +485,16 @@ export const makeCodeGraphWorktreeReconciler = Effect.fn('codeGraph.makeWorktree
           );
           if (missingIndexes.length > 0) {
             // Release every proven target of the page. Each one repeats its own final proof under its own lock.
+            const startedAt = yield* Clock.currentTimeMillis;
             let first: CodeGraphWorktreeReconciliationResult | undefined;
+            let stopped: CodeGraphWorktreeReconciliationResult | undefined;
             let released: Extract<CodeGraphWorktreeReconciliationResult, {readonly state: 'removed'}> | undefined;
             for (const index of missingIndexes) {
+              // Always try the first target; later ones only while the page is young.
+              if (first !== undefined || released !== undefined) {
+                if ((yield* Clock.currentTimeMillis) - startedAt >= CODE_GRAPH_WORKTREE_RELEASE_PAGE_MILLISECONDS)
+                  break;
+              }
               const attempt = yield* releaseMissingTarget(
                 input,
                 evidenceCandidates[index],
@@ -487,13 +512,17 @@ export const makeCodeGraphWorktreeReconciler = Effect.fn('codeGraph.makeWorktree
                 continue;
               }
               first ??= attempt;
-              if (stopsReleasePage(attempt)) break;
+              if (stopsReleasePage(attempt)) {
+                stopped = attempt;
+                break;
+              }
             }
-            return released ?? first!;
+            return released ?? stopped ?? first!;
           }
           const cutoff = (yield* Clock.currentTimeMillis) - CODE_GRAPH_WORKTREE_IDLE_RELEASE_MILLISECONDS;
           const idleTargets = EffectArray.take(
-            EffectArray.filter(evidenceCandidates, entry => {
+            EffectArray.filter(evidenceCandidates, (entry, index) => {
+              if (completeInitialAuthority.pathStates[index] !== 'present') return false;
               const usedAt = entry.evidence.usedAt;
               if (usedAt === undefined) return false;
               const used = Date.parse(usedAt);
@@ -599,7 +628,7 @@ function sameLiveAnchor(observed: RepositoryIdentity, expected: RepositoryIdenti
   );
 }
 
-function authorityTarget(
+export function authorityTarget(
   evidence: Extract<CodeGraphWorktreeReconciliationEvidenceCandidate, {readonly state: 'candidate'}>,
 ): CodeGraphWorktreeReconciliationAuthorityTarget {
   return {

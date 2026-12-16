@@ -468,7 +468,7 @@ describe('all-code-graph diagnostics', () => {
       yield* recordVerifiedCodeGraphLocalAssociation(home, identity);
       yield* Effect.promise(() => rm(repository, {force: true, recursive: true}));
 
-      const command = `threadnote graph purge --checkout-id ${identity.checkoutId}`;
+      const command = `threadnote graph purge --checkout-id ${identity.checkoutId} --dry-run`;
       expect(renderCodeGraphDiagnostics(yield* inspectAllCodeGraphsLocal(home))).toContain(command);
       const doctor = yield* codeGraphDoctorCheck(home);
       expect(doctor).toMatchObject({status: 'warn'});

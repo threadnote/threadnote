@@ -6,7 +6,7 @@ import {join} from '@threadnote/testing/node-path';
 import {TestError} from '@threadnote/testing/test-error';
 import * as BunServices from '@effect/platform-bun/BunServices';
 import {it as effectIt} from '@effect/vitest';
-import {Effect, Fiber, FileSystem, Layer, Path, Ref} from 'effect';
+import {Effect, Fiber, FileSystem, Layer, Path, Queue, Ref} from 'effect';
 import {TestClock} from 'effect/testing';
 import {describe, expect} from 'vitest';
 import {
@@ -38,13 +38,14 @@ describe('code graph lifecycle opportunities', () => {
       Layer.provideMerge(BunServices.layer),
     ),
   )(layerIt => {
-    /** One repository whose recorded folder is missing or present, with a store double that lists its view. */
-    const releaseFixture = (prefix: string, folder: 'missing' | 'present') =>
+    /** A repository with one linked worktree view. `removed` runs `git worktree remove`; `unmounted` deletes only the folder. */
+    const releaseFixture = (prefix: string, folder: 'present' | 'removed' | 'unmounted') =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const root = yield* fs.makeTempDirectoryScoped({prefix});
         const home = join(root, 'home');
         const repository = join(root, 'repository');
+        const linked = join(root, 'linked');
         mkdirSync(home, {recursive: true});
         mkdirSync(repository, {recursive: true});
         const git = (...args: string[]) => execFileSync('git', ['-C', repository, ...args], {stdio: 'pipe'});
@@ -54,33 +55,32 @@ describe('code graph lifecycle opportunities', () => {
         writeFileSync(join(repository, 'file.txt'), 'source\n');
         git('add', 'file.txt');
         git('commit', '-qm', 'initial');
-        const identity = yield* resolveRepositoryIdentity(repository);
+        git('worktree', 'add', '-q', '-b', 'linked-branch', linked);
+        const anchor = yield* resolveRepositoryIdentity(repository);
+        const identity = yield* resolveRepositoryIdentity(linked);
         yield* recordVerifiedCodeGraphLocalAssociation(home, identity);
-        if (folder === 'missing') rmSync(repository, {force: true, recursive: true});
+        if (folder === 'removed') git('worktree', 'remove', '--force', linked);
+        if (folder === 'unmounted') rmSync(linked, {force: true, recursive: true});
         const views = yield* Ref.make([
           {repositoryId: identity.repositoryId, snapshotId: 'cgsn_view', worktreeId: identity.worktreeId},
         ]);
         const store = viewListingStore({loadActiveViewIdentities: () => Ref.get(views)});
         const calls = yield* Ref.make(0);
-        const maintenance = (next: (call: number) => CodeGraphRoutineMaintenanceResult) =>
+        const release = (coordinator: CodeGraphMaintenanceCoordinatorShape) =>
+          releaseRemovedWorktreeViews(
+            coordinator,
+            {anchorIdentity: anchor, checkoutId: identity.checkoutId, databasePath: join(home, 'graph.sqlite')},
+            home,
+          ).pipe(Effect.provideService(CodeGraphStore, store));
+        const coordinator = (kick: (call: number) => Effect.Effect<CodeGraphRoutineMaintenanceResult>) =>
           ({
             kickOrdinary: () => Effect.die('unexpected lane'),
-            kickReconciliation: () =>
-              Ref.updateAndGet(calls, count => count + 1).pipe(
-                Effect.tap(call => (next(call).state === 'completed' ? Ref.set(views, []) : Effect.void)),
-                Effect.map(next),
-              ),
+            kickReconciliation: () => Ref.updateAndGet(calls, count => count + 1).pipe(Effect.flatMap(kick)),
             kickResidual: () => Effect.die('unexpected lane'),
             request: () => Effect.die('unexpected lane'),
             tick: () => Effect.die('unexpected lane'),
           }) satisfies CodeGraphMaintenanceCoordinatorShape;
-        const release = (coordinator: CodeGraphMaintenanceCoordinatorShape) =>
-          releaseRemovedWorktreeViews(
-            coordinator,
-            {anchorPath: '/anchor', checkoutId: identity.checkoutId, databasePath: join(home, 'graph.sqlite')},
-            home,
-          ).pipe(Effect.provideService(CodeGraphStore, store));
-        return {calls, maintenance, release, views};
+        return {calls, coordinator, home, identity, release, repository, views};
       });
     const removedPage = {
       cleanup: 'removed-worktree-view',
@@ -95,7 +95,17 @@ describe('code graph lifecycle opportunities', () => {
       Effect.scoped(
         Effect.gen(function* () {
           const fixture = yield* releaseFixture('threadnote-release-present-', 'present');
-          yield* fixture.release(fixture.maintenance(() => removedPage));
+          yield* fixture.release(fixture.coordinator(() => Effect.succeed(removedPage)));
+          expect(yield* Ref.get(fixture.calls)).toBe(0);
+        }),
+      ),
+    );
+
+    layerIt.effect('makes no maintenance call for a missing folder that Git still registers', () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fixture = yield* releaseFixture('threadnote-release-unmounted-', 'unmounted');
+          yield* fixture.release(fixture.coordinator(() => Effect.succeed(removedPage)));
           expect(yield* Ref.get(fixture.calls)).toBe(0);
         }),
       ),
@@ -104,42 +114,28 @@ describe('code graph lifecycle opportunities', () => {
     layerIt.effect('retries a busy writer inside the budget and stops once nothing is missing', () =>
       Effect.scoped(
         Effect.gen(function* () {
-          const fixture = yield* releaseFixture('threadnote-release-busy-', 'missing');
+          const fixture = yield* releaseFixture('threadnote-release-busy-', 'removed');
+          const calledBusy = yield* Queue.unbounded<void>();
           const fiber = yield* fixture
             .release(
-              fixture.maintenance(call =>
-                call < 3 ? ({reason: 'writer-busy', state: 'deferred'} as const) : removedPage,
+              fixture.coordinator(call =>
+                call < 3
+                  ? Queue.offer(calledBusy, undefined).pipe(
+                      Effect.as({reason: 'writer-busy', state: 'deferred'} as const),
+                    )
+                  : Ref.set(fixture.views, []).pipe(Effect.as(removedPage)),
               ),
             )
             .pipe(Effect.forkChild);
-          // The fiber reads real files between gaps, so give it real time before each clock step.
-          for (let step = 0; step < 6; step += 1) {
-            yield* TestClock.withLive(Effect.sleep('20 millis'));
+          // Step the clock only after the fiber has reported a busy writer and reached its sleep.
+          for (let step = 0; step < 2; step += 1) {
+            yield* Queue.take(calledBusy);
+            yield* Effect.yieldNow;
             yield* TestClock.adjust(`${CODE_GRAPH_INDEX_COMPLETION_DRAIN_GAP_MILLISECONDS} millis`);
           }
           yield* Fiber.join(fiber);
           expect(yield* Ref.get(fixture.calls)).toBe(3);
           expect(yield* Ref.get(fixture.views)).toEqual([]);
-        }),
-      ),
-    );
-
-    layerIt.effect('stops after the bounded idle pages when the missing view is preserved', () =>
-      Effect.scoped(
-        Effect.gen(function* () {
-          const fixture = yield* releaseFixture('threadnote-release-preserved-', 'missing');
-          const idlePage = {...emptyMaintenanceResult(), remaining: false};
-          // The page release marks views as gone, so use a coordinator that never changes the list.
-          const calls = fixture.calls;
-          yield* fixture.release({
-            kickOrdinary: () => Effect.die('unexpected lane'),
-            kickReconciliation: () => Ref.update(calls, count => count + 1).pipe(Effect.as(idlePage)),
-            kickResidual: () => Effect.die('unexpected lane'),
-            request: () => Effect.die('unexpected lane'),
-            tick: () => Effect.die('unexpected lane'),
-          });
-          // One view fits one page, so one idle page ends the loop.
-          expect(yield* Ref.get(calls)).toBe(1);
         }),
       ),
     );

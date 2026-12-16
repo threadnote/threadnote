@@ -67,23 +67,24 @@ export function describeCodeGraphIndexCloseoutNext(
   next: CodeGraphIndexCloseoutNext | undefined,
   after: 'cleanup' | 'compaction',
 ): string {
-  const command = after === 'cleanup' ? '`threadnote graph index`' : '`threadnote graph compact`';
   switch (next) {
     case 'detached-maintenance-continues':
-      return 'cleanup continues in the background and resumes at the next index; to finish it now, run `threadnote graph compact`';
+      return 'the cleanup resumes at the next `threadnote graph index`';
     case 'free-disk-space':
       return 'free disk space, then run `threadnote graph compact`';
     case 'rerun-graph-compact':
       return 'run `threadnote graph compact` again';
     case 'rerun-graph-compact-with-temp-dir-on-another-volume':
-      return 'run `threadnote graph compact --temp-dir <directory on a volume with free space>`';
+      return 'run `threadnote graph compact --temp-dir /path/on/another/volume`';
     case 'run-graph-compact':
       return 'run `threadnote graph compact`';
     case 'rerun-graph-index':
       return 'run `threadnote graph index` again';
     case 'retry-when-idle':
     case undefined:
-      return `wait for the build or maintenance to finish, then run ${command} again`;
+      return after === 'cleanup'
+        ? 'run `threadnote graph index` again later'
+        : 'wait for the build or maintenance to finish, then run `threadnote graph compact` again';
   }
 }
 
