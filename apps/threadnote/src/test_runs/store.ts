@@ -15,9 +15,9 @@ import type {TestRunOutput} from './runner_summary.js';
  * both partition names are HMAC-SHA256 digests keyed by a random per-home salt, or the literal `unknown` session. A
  * record holds only the recognized fields; no command line, environment value or output is stored. Records, session
  * boundary markers, stop-check session files and leftover temporary files in partitions older than seven days are
- * pruned on every write and read; directories are removed only by a non-recursive rmdir, which keeps any directory that
- * is not empty. The store refuses a symbolic link at the root, the salt and each partition directory, and reads a linked
- * partition as empty.
+ * pruned on every write and read of a run and at each session start; directories are removed only by a non-recursive
+ * rmdir, which keeps any directory that is not empty. The store refuses a symbolic link at the root, the salt and each
+ * partition directory, and reads a linked partition as empty.
  */
 
 /**
@@ -56,8 +56,8 @@ const BOUNDARY_FILE = 'boundary.json';
 const SESSION_FILES = {
   baseline: 'prefinish-baseline.json',
   checked: 'prefinish-checked.json',
+  silent: 'prefinish-silent.json',
   slow: 'prefinish-slow.json',
-  spoken: 'prefinish-spoken.json',
 } as const;
 const SESSION_FILE_NAMES: ReadonlySet<string> = new Set(EffectRecord.values(SESSION_FILES));
 const RECORD_SUFFIX = '.run.json';
@@ -247,7 +247,10 @@ type SessionFile = keyof typeof SESSION_FILES;
 
 export type TestRunSessionFiles = Effect.Success<ReturnType<typeof openTestRunSessionFiles>>;
 
-/** The stop-check files of one session partition. `read` creates nothing and fails without a partition. */
+/**
+ * The stop-check files of one session partition. `read` creates nothing, prunes nothing and fails without a partition: it
+ * runs after each agent turn.
+ */
 export const openTestRunSessionFiles = Effect.fn('testRuns.openSessionFiles')(function* (
   home: string,
   worktreeRoot: string,
@@ -257,7 +260,7 @@ export const openTestRunSessionFiles = Effect.fn('testRuns.openSessionFiles')(fu
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const {root, salt} = yield* openStore(home, mode);
-  yield* pruneStore(root, yield* Clock.currentTimeMillis);
+  if (mode === 'create') yield* pruneStore(root, yield* Clock.currentTimeMillis);
   const worktree = partitionName(salt, 'worktree', worktreeRoot);
   const session = partitionName(salt, 'session', hostSessionId);
   const directory = path.join(root, worktree, session);

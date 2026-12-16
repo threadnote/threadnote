@@ -61,7 +61,7 @@ const fixtureRepository = (folder: string) =>
     yield* write('README.md', '# Fixture\n');
     const start = (sessionId: string) => markSessionBaseline(home, {cwd: repo, sessionId});
     const stop = (sessionId: string) => readSessionStopMessage(config, {cwd: repo, sessionId});
-    return {commit, commitAt, config, fs, git, home, repo, start, stop, write};
+    return {commit, commitAt, config, fs, git, home, path, repo, start, stop, write};
   });
 
 describe('stop check over a real Git worktree and graph', () => {
@@ -69,14 +69,28 @@ describe('stop check over a real Git worktree and graph', () => {
     'names only users that did not change since the session start, and stays silent in every doubtful case',
     () =>
       Effect.gen(function* () {
-        const {commit, commitAt, git, home, repo, start, stop, write} = yield* fixtureRepository('src');
+        const {commit, commitAt, fs, git, home, path, repo, start, stop, write} = yield* fixtureRepository('src');
         yield* commit;
         const indexer = yield* CodeGraphIndexer;
         yield* indexer.index({cwd: repo, threadnoteHome: home, sourceOnly: true, vectorPolicy: 'off'});
 
+        // The configuration of the repository changes no output, and its hooks do not run, also when Git refreshes the index.
+        const marker = path.join(home, 'hook-ran');
+        yield* git('config', 'grep.lineNumber', 'true');
+        yield* git('config', 'core.hooksPath', '.git/hooks');
+        yield* fs.makeDirectory(path.join(repo, '.git/hooks'), {recursive: true});
+        yield* fs.writeFileString(
+          path.join(repo, '.git/hooks/post-index-change'),
+          `#!/bin/sh\necho ran > '${marker}'\n`,
+        );
+        yield* fs.chmod(path.join(repo, '.git/hooks/post-index-change'), 0o755);
+        const touch = fs.utimes(path.join(repo, 'src/html.ts'), 1_000, 1_000);
+
         // Only TypeScript sources are extracted: any other extractor would end the check here.
         const registry = yield* CodeGraphLanguagePackRegistry;
+        yield* touch;
         yield* start('documents');
+        expect(yield* fs.exists(marker)).toBe(false);
         yield* write('src/asset.ts', asset('__'));
         yield* write('README.md', '# Changed\n');
         const message = yield* stop('documents').pipe(
@@ -141,25 +155,33 @@ describe('stop check over a real Git worktree and graph', () => {
         yield* git('checkout', '-q', 'older');
         expect(yield* stop('switched')).toBeUndefined();
 
-        // After one Git timeout the session stays silent, also when Git is fast again.
+        // One check with a Git timeout is forgiven. After the second the session stays silent, also when Git is fast.
         yield* git('checkout', '-q', 'main');
         yield* start('slow');
+        yield* start('slow-once');
         yield* write('src/asset.ts', asset('__', '__FIX_ASSET__\\d'));
         const executor = yield* CommandExecutor;
         const commands: string[] = [];
-        const slow = stop('slow').pipe(
-          Effect.provideService(CommandExecutor, {
-            ...executor,
-            execute: (executable, args) => {
-              commands.push(EffectArray.join(args, ' '));
-              return CommandTimedOut.make({args, executable, message: 'timed out', timeoutMs: 2_000});
-            },
-          }),
-        );
-        expect(yield* slow).toBeUndefined();
-        expect(commands).toHaveLength(1);
-        expect(yield* slow).toBeUndefined();
-        expect(commands).toHaveLength(1);
+        const slowStop = (sessionId: string) =>
+          stop(sessionId).pipe(
+            Effect.provideService(CommandExecutor, {
+              ...executor,
+              // Both concurrent reads of the changed paths time out, which counts once.
+              execute: (executable, args, options) => {
+                commands.push(EffectArray.join(args, ' '));
+                return args.includes('diff') || args.includes('ls-files')
+                  ? CommandTimedOut.make({args, executable, message: 'timed out', timeoutMs: 2_000})
+                  : executor.execute(executable, args, options);
+              },
+            }),
+          );
+        expect(yield* slowStop('slow-once')).toBeUndefined();
+        expect(yield* stop('slow-once')).toContain('- "src/css.ts":3');
+        expect(yield* slowStop('slow')).toBeUndefined();
+        expect(yield* slowStop('slow')).toBeUndefined();
+        const before = commands.length;
+        expect(yield* slowStop('slow')).toBeUndefined();
+        expect(commands).toHaveLength(before);
         expect(yield* stop('slow')).toBeUndefined();
       }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
     120_000,

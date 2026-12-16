@@ -19,13 +19,14 @@ import {
   shown,
 } from './prefinish.js';
 import {
+  endHook,
   makeHookGit,
   readSessionBaseline,
   readSessionChange,
   readSpelledNames,
   readUserChangedPaths,
-  stopSession,
   type HookGit,
+  type SessionBaseline,
   type SessionChange,
 } from './session_baseline.js';
 
@@ -43,8 +44,6 @@ import {
 const STOP_CHECK_DEADLINE_MILLISECONDS = 8_000;
 /** Time for the Git reads that each turn repeats. */
 const CHANGE_DEADLINE = '4 seconds';
-/** Time kept after the graph work to store the state and to print. */
-const DEADLINE_RESERVE_MILLISECONDS = 500;
 /** Smaller than in the full check: the extraction is synchronous, so only these limits bound it. */
 const SOURCE_LIMITS = {fileBytes: 262_144, sideBytes: 1_048_576};
 const CHANGED_DECLARATION_LINES = 100;
@@ -161,38 +160,32 @@ const readStopLinks = Effect.fn('stopCheck.links')(function* (
     readChangedDeclarations({baseCommit, limits: SOURCE_LIMITS, paths, repoRoot});
   const files = yield* compare(change.base, sources);
   const links = EffectArray.flatten(
-    yield* Effect.forEach([...files], ([path, file]) =>
-      Effect.map(readFileLiteralLinks(path, file), found => EffectArray.map(found, link => ({file, link}))),
-    ),
+    yield* Effect.forEach([...files], ([path, file]) => readFileLiteralLinks(path, file)),
   );
   if (links.length === 0) return undefined;
-  const linkPaths = [...new Set(EffectArray.map(links, ({link}) => link.linked.path))];
+  const linkPaths = [...new Set(EffectArray.map(links, link => link.linked.path))];
   // A commit of the session can be in the default branch already, so the base is newer than the session.
   const sinceStart = change.start === change.base ? files : yield* compare(change.start, linkPaths);
   const changedPaths = yield* readUserChangedPaths(git, change);
   const spelled = yield* readSpelledNames(
     git,
-    EffectArray.map(links, ({link}) => link.linked.name),
+    EffectArray.map(links, link => link.linked.name),
     EffectArray.filter([...changedPaths], path => isTypeScriptSource(path) && !isTestSourcePath(path)),
   );
-  const speaking = EffectArray.filter(links, ({file, link}) => {
-    const {changed, linked, linkedIsPattern} = link;
-    return (
+  const speaking = EffectArray.filter(
+    links,
+    ({changed, linked, linkedIsPattern}) =>
       unchangedIn(sinceStart.get(linked.path), linked) &&
       speaksForLink({
         linkedIsPattern,
-        changedLines: changedLinesOf(file, changed),
+        changedLines: changedLinesOf(files.get(changed.path), changed),
         changedUser: EffectArray.some(spelled, ({name, path}) => name === linked.name && path !== linked.path),
-      })
-    );
-  });
+      }),
+  );
   return {
     changedPaths,
     files: new Map(EffectArray.filter([...files], ([path]) => linkPaths.includes(path))),
-    links: EffectArray.take(
-      EffectArray.map(speaking, ({link}) => link),
-      LINK_LIMIT,
-    ),
+    links: EffectArray.take(speaking, LINK_LIMIT),
   };
 });
 
@@ -200,8 +193,8 @@ const unchangedIn = (file: ChangedFile | undefined, symbol: Parameters<typeof de
   file?.state === 'compared' &&
   !EffectArray.some(file.changed, entry => declarationKey(entry.symbol) === declarationKey(symbol));
 
-const changedLinesOf = (file: ChangedFile, symbol: Parameters<typeof declarationKey>[0]) =>
-  file.state !== 'compared'
+const changedLinesOf = (file: ChangedFile | undefined, symbol: Parameters<typeof declarationKey>[0]) =>
+  file?.state !== 'compared'
     ? Infinity
     : Option.match(
         EffectArray.findFirst(file.changed, entry => declarationKey(entry.symbol) === declarationKey(symbol)),
@@ -262,6 +255,37 @@ const readStopFindings = Effect.fn('stopCheck.findings')(function* (
   );
 });
 
+const readStopMessage = Effect.fn('stopCheck.message')(function* (
+  config: RuntimeConfig,
+  session: StopSession,
+  files: TestRunSessionFiles,
+  baseline: SessionBaseline,
+  onTimeout: Parameters<typeof endHook>[0],
+) {
+  const git = makeHookGit(session.worktreeRoot, onTimeout);
+  const change = yield* readSessionChange(git, baseline, files.digest).pipe(
+    Effect.timeoutOrElse({duration: CHANGE_DEADLINE, orElse: () => endHook(onTimeout)}),
+  );
+  if (change === undefined) return undefined;
+  const sources = EffectArray.take(
+    EffectArray.filter(change.paths, path => isTypeScriptSource(path) && !isTestSourcePath(path)),
+    COMPARED_PATH_LIMIT,
+  );
+  if (sources.length === 0) return undefined;
+  const state = yield* stateDigest(session, change, sources, files.digest);
+  if ((yield* files.read('checked'))?.state === state) return undefined;
+  const findings = yield* readStopFindings(config, session, git, change, sources, path =>
+    baseline.dirty.has(files.digest('path', path)),
+  );
+  // Without a graph the next turn can do better.
+  if (findings === undefined) return undefined;
+  yield* files.write('checked', {state});
+  if (findings.length === 0) return undefined;
+  // The marker comes first: a lost message is better than a second one.
+  yield* files.writeOnce('silent', {});
+  return renderStopMessage(findings);
+});
+
 const checkStop = Effect.fn('stopCheck.check')(function* (
   config: RuntimeConfig,
   input: {readonly cwd?: unknown; readonly sessionId?: unknown},
@@ -275,47 +299,27 @@ const checkStop = Effect.fn('stopCheck.check')(function* (
     session.sessionId,
     'read',
   );
-  if ((yield* files.has('spoken')) || (yield* files.has('slow'))) return undefined;
+  if (yield* files.has('silent')) return undefined;
   const baseline = yield* readSessionBaseline(files);
   if (baseline === undefined) return undefined;
-  const git = makeHookGit(session.worktreeRoot, files);
-  const change = yield* readSessionChange(git, baseline, files.digest).pipe(
-    Effect.timeoutOrElse({duration: CHANGE_DEADLINE, orElse: () => stopSession(files)}),
+  // One slow moment is no reason to give up. Read before the check, so that two timeouts of one check count once.
+  const onTimeout = files.write((yield* files.has('slow')) ? 'silent' : 'slow', {});
+  const remaining = started + STOP_CHECK_DEADLINE_MILLISECONDS - (yield* Clock.currentTimeMillis);
+  return yield* readStopMessage(config, session, files, baseline, onTimeout).pipe(
+    Effect.timeoutOrElse({duration: Math.max(0, remaining), orElse: () => endHook(onTimeout)}),
   );
-  if (change === undefined) return undefined;
-  const sources = EffectArray.take(
-    EffectArray.filter(change.paths, path => isTypeScriptSource(path) && !isTestSourcePath(path)),
-    COMPARED_PATH_LIMIT,
-  );
-  if (sources.length === 0) return undefined;
-  const state = yield* stateDigest(session, change, sources, files.digest);
-  if ((yield* files.read('checked'))?.state === state) return undefined;
-
-  const remaining =
-    started + STOP_CHECK_DEADLINE_MILLISECONDS - DEADLINE_RESERVE_MILLISECONDS - (yield* Clock.currentTimeMillis);
-  const read = yield* readStopFindings(config, session, git, change, sources, path =>
-    baseline.dirty.has(files.digest('path', path)),
-  ).pipe(Effect.timeoutOption(Math.max(0, remaining)));
-  // A state that timed out would time out after each turn. Without a graph the next turn can do better.
-  if (Option.isSome(read) && read.value === undefined) return undefined;
-  yield* files.write('checked', {state});
-  const findings = Option.getOrUndefined(read) ?? [];
-  if (findings.length === 0) return undefined;
-  // The marker comes first: a lost message is better than a second one.
-  yield* files.writeOnce('spoken', {});
-  return renderStopMessage(findings);
 });
 
 /**
- * The message for the agent at the end of a turn, or `undefined` for silence. It has one deadline and never fails. A
- * returned message counts as given: the next call for the session returns `undefined`.
+ * The message for the agent at the end of a turn, or `undefined` for silence. It never fails. A returned message counts
+ * as given: the next call for the session returns `undefined`.
  */
 export const readSessionStopMessage = (
   config: RuntimeConfig,
   input: {readonly cwd?: unknown; readonly sessionId?: unknown},
 ) =>
   checkStop(config, input).pipe(
-    Effect.timeoutOption(STOP_CHECK_DEADLINE_MILLISECONDS),
+    Effect.asSome,
     Effect.catchCause(() => Effect.succeedNone),
     Effect.map(Option.getOrUndefined),
   );

@@ -306,8 +306,8 @@ more than one, and after an error. It never starts indexing or a model. When the
 it reads Git only. An unchanged state is not checked again, also after a new index run.
 
 The check itself stops after 8 seconds. The start of the process comes on top, so Claude Code ends the whole hook after
-12 seconds. One Git call can take 2 seconds, and the Git reads that find the change 4 seconds. After such a Git timeout
-the hook stays silent for the rest of the session.
+12 seconds. One Git call can take 2 seconds, and the Git reads that find the change 4 seconds. After the
+first of these timeouts the hook is silent for this turn, and after the second one for the rest of the session.
 
 At `SessionStart`, Threadnote stores a baseline: the HEAD commit, the time, and the paths that were dirty or untracked.
 The hook uses it to find the changes:

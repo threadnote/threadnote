@@ -111,7 +111,7 @@ it(
       expect(await stop('session-a', true)).toEqual(silent);
       expect(await stop('session-without-baseline')).toEqual(silent);
       expect(await stopWith('{"hook_event_name":"Stop"')).toEqual(silent);
-      expect(await sessionFiles('spoken')).toEqual([]);
+      expect(await sessionFiles('silent')).toEqual([]);
 
       const spoken = await stop('session-a');
       expect(spoken).toMatchObject({code: 0, stderr: ''});
@@ -160,7 +160,7 @@ it(
         expect(await hostStop(host, input)).toEqual(silent);
       // Cursor also runs the Claude entry of the user, with its own payload.
       expect(await stopWith(await payload('cursor-stop'))).toEqual(silent);
-      expect(await sessionFiles('spoken')).toEqual([]);
+      expect(await sessionFiles('silent')).toEqual([]);
 
       const codex = await hostStop('codex', await payload('codex-stop'));
       expect(JSON.parse(codex.stdout)).toEqual({

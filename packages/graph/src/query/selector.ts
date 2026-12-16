@@ -99,10 +99,23 @@ const LOCATED_SEED_SYMBOL_LIMIT = 500;
 const CALLABLE_SEED_KINDS = new Set(['constructor', 'function', 'method', 'variable']);
 
 /**
- * Symbols of each changed path. A path with lines gives only the smallest callable around the first line that is inside
- * one, so an import, a type member or a comment is passed over. A one-line variable only reads a value, so it has no
- * callers and does not count.
+ * The smallest callable of one file around the first of the lines that is inside one, so an import, a type member or a
+ * comment is passed over. A one-line variable only reads a value, so it has no callers and does not count.
  */
+export function codeGraphCallableAtLines<Symbol extends Pick<CodeGraphQueryNode, 'kind' | 'span'>>(
+  symbols: readonly Symbol[],
+  lines: readonly number[],
+): readonly Symbol[] {
+  const callables = EffectArray.filter(
+    symbols,
+    ({kind, span}) => CALLABLE_SEED_KINDS.has(kind) && (kind !== 'variable' || span.endLine > span.line),
+  ).sort((left, right) => left.span.endLine - left.span.line - (right.span.endLine - right.span.line));
+  return EffectArray.flatMap(lines, line =>
+    EffectArray.filter(callables, ({span}) => span.line <= line && span.endLine >= line).slice(0, 1),
+  ).slice(0, 1);
+}
+
+/** Symbols of each changed path. A path with lines gives only the callable at those lines. */
 export const searchCodeGraphSeedPaths = Effect.fn('codeGraph.searchSeedPaths')(function* (
   store: Pick<CodeGraphStoreShape, 'searchSymbolsByPaths'>,
   databasePath: string,
@@ -119,14 +132,7 @@ export const searchCodeGraphSeedPaths = Effect.fn('codeGraph.searchSeedPaths')(f
   );
   return EffectArray.map(groups, (group, index) => {
     const lines = seeds[index]?.lines ?? [];
-    if (lines.length === 0) return group;
-    const callables = EffectArray.filter(
-      group,
-      ({kind, span}) => CALLABLE_SEED_KINDS.has(kind) && (kind !== 'variable' || span.endLine > span.line),
-    ).sort((left, right) => left.span.endLine - left.span.line - (right.span.endLine - right.span.line));
-    return EffectArray.flatMap(lines, line =>
-      EffectArray.filter(callables, ({span}) => span.line <= line && span.endLine >= line).slice(0, 1),
-    ).slice(0, 1);
+    return lines.length === 0 ? group : codeGraphCallableAtLines(group, lines);
   });
 });
 
