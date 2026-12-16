@@ -54,10 +54,12 @@ grouped by path.
 | `not-run`      | Capture is active for this session and no captured run includes the file.                          |
 | `unknown`      | Capture is not active for this session, or the host gave no session id.                            |
 
-`run` and `run-in-suite` show the runner and the exit status. A test file is `passed` only when its latest matching
-run comes from this session, exited 0, finished after the last change to a changed file, and proves that it collected
-the file (see below). A run that finished before that change shows `before the last change` and is not `passed`. The
-check never reports `passed` for `unknown`.
+`run` and `run-in-suite` show the runner and the exit status. A test file is `passed` only when its latest matching run
+comes from this session, exited 0, finished after the last change to a changed file, and proves that it collected the
+file (see below). A run in a [compound command](test-run-capture.md#compound-commands) shows `exit unknown`. If the
+runner printed its summary, the text adds `output says passed` or `output says failed`, and the JSON adds `output`. Such
+a run is never `passed`; run the plain test command to prove a pass. A run that finished before that change shows
+`before the last change` and is not `passed`. The check never reports `passed` for `unknown`.
 
 The last change is the latest modification time of the changed files and, when capture is active, of the runner
 configuration files that the check read. A deleted or renamed file counts with the modification time of its nearest
@@ -103,8 +105,8 @@ from the runner defaults when no configuration file exists.
 A JavaScript runner filters even a named file through its patterns, so a named file needs readable patterns too. A
 glob target never proves a JavaScript run, and neither does a `jest` target with a regular-expression character (`[`,
 `]`, `(`, `)`, `+`, `?`, `*`, `{`, `}`, `|`, `^`, `$` or `\`), because Jest reads a target as a regular expression.
-Test-run capture records a `vitest`, `jest` or `bun test` run only when it starts at the worktree root, because these
-runners read the configuration in their working directory.
+A `vitest`, `jest` or `bun test` run that starts in a subdirectory has an unknown exit status, because these runners read
+the configuration in their working directory.
 
 A run that does not prove that it ran the file still shows `run` or `run-in-suite` with the runner and the exit status.
 The JSON adds `unproven` with the reason, and the text adds a short note:

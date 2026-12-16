@@ -314,6 +314,17 @@ describe('pre-finish run status', () => {
     }
   });
 
+  it('shows an unknown exit status and what the output says, but never as passed', () => {
+    const line = (record: Partial<TestRunRecord>) => {
+      const captures = [capture({targets: ['test/a.test.ts'], exitStatus: 'unknown', inexact: true, ...record})];
+      const tests = prefinishTestFiles(testEvidence(['test/a.test.ts']), [], captures, 'active', BEFORE_RUN);
+      expect(tests.files[0]).toMatchObject({exitStatus: 'unknown', passed: false});
+      return renderPrefinishReport({...emptyReport(), tests});
+    };
+    expect(line({})).toContain('run (vitest), exit unknown\n');
+    expect(line({output: 'passed'})).toContain('run (vitest), exit unknown, output says passed\n');
+  });
+
   it('shows status only for the files the report can show and keeps the total', () => {
     const many = EffectArray.makeBy(50, index => `test/t-${index}.test.ts`);
     const tests = prefinishTestFiles(testEvidence(many), [], [], 'active', BEFORE_RUN);
