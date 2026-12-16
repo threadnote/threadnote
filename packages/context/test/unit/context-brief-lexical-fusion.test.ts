@@ -10,7 +10,8 @@ import {
   contextBriefLexicalAnchorPaths,
   contextBriefUseSiteRefs,
   fuseContextBriefLexicalGraphCards,
-  withContextBriefInformativeOrder,
+  withContextBriefExampleMatchesLast,
+  withContextBriefModuleCardsReplaced,
   withContextBriefUseSites,
   withContextBriefWeakMatch,
 } from '../../src/lexical_fusion.js';
@@ -499,35 +500,29 @@ describe('Context Brief lexical fusion', () => {
     }),
   );
 
-  it('gives the shown places to evidence that says more, and drops none', () => {
+  it('puts an example match that nobody asked for last, and drops none', () => {
+    const order = (hits: readonly ContextBriefLexicalHitV1[], terms: readonly string[] = []) =>
+      EffectArray.map(
+        withContextBriefExampleMatchesLast({...evidence([owner]), lexicalHits: hits}, terms).lexicalHits ?? [],
+        ({path, rank}) => `${rank} ${path}`,
+      );
+    const hits = [hit('playground/index.html', 0), hit('src/build.ts', 1), hit('src/legacy.ts', 2)];
+    expect(order(hits)).toEqual(['0 src/build.ts', '1 src/legacy.ts', '2 playground/index.html']);
+    expect(order(hits, ['playground'])[0]).toBe('0 playground/index.html');
+    expect(order([hit('playground/index.html', 0)])).toEqual(['0 playground/index.html']);
+  });
+
+  it('replaces the card of a module whose file a shown text match names, only by a product symbol', () => {
     const module = card('mo', 'src/config.ts', 'module');
     const unseen = card('un', 'src/unseen.ts', 'module');
+    const order = (cards: readonly ContextBriefGraphCardV1[]) =>
+      EffectArray.map(
+        withContextBriefModuleCardsReplaced({...evidence(cards), lexicalHits: [hit('src/config.ts', 0)]}, []).cards,
+        value => value.id,
+      );
     const cards = [module, owner, unseen, caller, card('ex', 'playground/a.ts'), ...others];
-    const order = (hits: readonly ContextBriefLexicalHitV1[], own = cards, terms: readonly string[] = []) => {
-      const graph = {...evidence(own), lexicalHits: hits, sourceExcerpts: [excerpt(owner, 5)]};
-      const {cards: ordered, lexicalHits = []} = withContextBriefInformativeOrder(graph, terms);
-      expect(EffectArray.map(lexicalHits, value => value.rank)).toEqual([...lexicalHits.keys()]);
-      expect(ordered).toHaveLength(own.length);
-      return {
-        cards: EffectArray.map(ordered, value => value.id),
-        hits: EffectArray.map(lexicalHits, value => value.path),
-      };
-    };
-    // The source of `owner` holds the line in src/build.ts, and nobody asked for the example project.
-    const hits = [
-      hit('playground/index.html', 0),
-      hit('src/build.ts', 1),
-      hit('src/legacy.ts', 2),
-      hit('src/config.ts', 3),
-    ];
-    expect(order(hits)).toEqual({
-      cards: ['aa', 'un', 'bb', 'c', 'mo', 'ex', 'd', 'e'],
-      hits: ['src/legacy.ts', 'src/config.ts', 'src/build.ts', 'playground/index.html'],
-    });
-    // The task asks for the example; the only match stays; a module card keeps its place without a better card.
-    expect(order(hits, cards, ['playground']).hits[0]).toBe('playground/index.html');
-    expect(order([hit('playground/index.html', 0)]).hits).toEqual(['playground/index.html']);
-    expect(order([hit('src/config.ts', 0)], [module, owner]).cards).toEqual(['mo', 'aa']);
+    expect(order(cards)).toEqual(['aa', 'un', 'bb', 'c', 'mo', 'ex', 'd', 'e']);
+    expect(order([module, owner])).toEqual(['mo', 'aa']);
   });
 
   it('takes use sites only from product source that holds a named identifier', () => {

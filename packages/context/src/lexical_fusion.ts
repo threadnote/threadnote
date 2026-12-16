@@ -293,52 +293,41 @@ export function withContextBriefLiteralCallers(
   return withLeadingCalls(graph, cards, calls);
 }
 
-/**
- * Give the few shown places of a task brief to evidence that says more. No text match and no card leaves the result, so
- * a match that is the only evidence for a file stays first.
- *
- * - A text match in an example project that the task does not ask for follows the others, and so does a match on a line
- *   that the read source of a best card holds already.
- * - The card of a module names only a file. When a shown text match names a line of that file, the next card of a
- *   product symbol takes the place of the module card, if there is one.
- */
-export function withContextBriefInformativeOrder(
+/** Put text matches in an example project that the task does not ask for after the others. None leaves the result. */
+export function withContextBriefExampleMatchesLast(
   graph: ContextBriefGraphEvidenceV1,
   taskTerms: readonly string[],
 ): ContextBriefGraphEvidenceV1 {
   if (graph.lexicalHits === undefined) return graph;
-  const best = EffectArray.map(graph.cards.slice(0, CONTEXT_BRIEF_AGENT_CARDS), card => card.ref);
-  const sources = EffectArray.filter([...(graph.sourceExcerpts ?? []), ...(graph.followUpExcerpts ?? [])], source =>
-    EffectArray.some(source.coveredGraphRefs, ref => best.includes(ref)),
-  );
-  const weakness = ({line, path}: ContextBriefLexicalHitV1) =>
-    codeGraphSymbolPathClass(path) === 'example' && codeGraphSymbolPathScoreMultiplier(path, taskTerms) < 1
-      ? 2
-      : Number(
-          EffectArray.some(
-            sources,
-            source => source.path === path && source.startLine <= line && line <= source.endLine,
-          ),
-        );
-  const lexicalHits = EffectArray.map(
-    [...graph.lexicalHits].sort((left, right) => weakness(left) - weakness(right) || left.rank - right.rank),
-    (hit, rank) => ({...hit, rank}),
-  );
-  const shown = new Set(EffectArray.map(lexicalHits.slice(0, CONTEXT_BRIEF_AGENT_TEXT_MATCHES), hit => hit.path));
-  const named = ({symbol}: ContextBriefGraphCardV1) => symbol.kind === 'module' && shown.has(symbol.path);
-  const leads = graph.cards.slice(0, CONTEXT_BRIEF_AGENT_CARDS);
+  const unasked = ({path}: ContextBriefLexicalHitV1) =>
+    Number(codeGraphSymbolPathClass(path) === 'example' && codeGraphSymbolPathScoreMultiplier(path, taskTerms) < 1);
+  const lexicalHits = [...graph.lexicalHits].sort((left, right) => unasked(left) - unasked(right));
+  return {...graph, lexicalHits: EffectArray.map(lexicalHits, (hit, rank) => ({...hit, rank}))};
+}
+
+/**
+ * The card of a module names only a file. When a shown text match names a line of that file, the next card of a product
+ * symbol takes the place of the module card, if there is one.
+ */
+export function withContextBriefModuleCardsReplaced(
+  graph: ContextBriefGraphEvidenceV1,
+  taskTerms: readonly string[],
+): ContextBriefGraphEvidenceV1 {
+  const shown = EffectArray.map((graph.lexicalHits ?? []).slice(0, CONTEXT_BRIEF_AGENT_TEXT_MATCHES), hit => hit.path);
+  const [leads, others] = EffectArray.splitAt(graph.cards, CONTEXT_BRIEF_AGENT_CARDS);
+  const named = EffectArray.filter(leads, ({symbol}) => symbol.kind === 'module' && shown.includes(symbol.path));
   const better = EffectArray.filter(
-    graph.cards.slice(CONTEXT_BRIEF_AGENT_CARDS),
+    others,
     ({symbol}) => symbol.kind !== 'module' && codeGraphSymbolPathScoreMultiplier(symbol.path, taskTerms) === 1,
-  ).slice(0, EffectArray.filter(leads, named).length);
-  const replaced = new Set(EffectArray.filter(leads, named).slice(0, better.length));
+  ).slice(0, named.length);
+  const replaced = named.slice(0, better.length);
   const cards = [
-    ...EffectArray.filter(leads, card => !replaced.has(card)),
+    ...EffectArray.filter(leads, card => !replaced.includes(card)),
     ...better,
     ...replaced,
-    ...EffectArray.filter(graph.cards.slice(CONTEXT_BRIEF_AGENT_CARDS), card => !better.includes(card)),
+    ...EffectArray.filter(others, card => !better.includes(card)),
   ];
-  return {...graph, cards: EffectArray.map(cards, (card, rank) => ({...card, rank})), lexicalHits};
+  return {...graph, cards: EffectArray.map(cards, (card, rank) => ({...card, rank}))};
 }
 
 /**

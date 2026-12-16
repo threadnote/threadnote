@@ -1,4 +1,4 @@
-import {Array as EffectArray} from 'effect';
+import {Array as EffectArray, Option} from 'effect';
 import type {CodeGraphQueryResult, CodeGraphRelation} from '@threadnote/graph/types';
 import {codeGraphSymbolPathScoreMultiplier} from '@threadnote/graph/store/query/core';
 import {contextBriefLexicalTaskWords} from './lexical_evidence.js';
@@ -13,9 +13,9 @@ import type {
 
 /** Best cards that show where their symbol is used. */
 const CONTEXT_BRIEF_USE_CARDS = 3;
-/** Files in one line of uses, and lines of one file. */
+/** Files in one line of uses, and lines of one file in a line of places. */
 const CONTEXT_BRIEF_USE_FILES = 3;
-const CONTEXT_BRIEF_USE_FILE_LINES = 4;
+const CONTEXT_BRIEF_PLACE_FILE_LINES = 4;
 
 /** Relations from code that uses a symbol. The graph has no edge for other value uses, such as a callback argument. */
 const USE_RELATIONS = new Set<CodeGraphRelation>([
@@ -93,43 +93,79 @@ export function contextBriefCardUses(
   };
 }
 
-const countUses = (files: ContextBriefCardUsesV1['files']) =>
+const countPlaces = (files: ContextBriefCardUsesV1['files']) =>
   EffectArray.reduce(files, 0, (total, {lines}) => total + lines.length);
 
-/** Add to each best card the line of its uses, as far as free budget allows. Each use not named is in the count. */
-export function withContextBriefCardUses(
+/** Add a line of places to each of the given cards, as far as free budget allows. Each place not named is in the count. */
+export function withContextBriefCardPlaces<File extends ContextBriefCardUsesV1['files'][number]>(
   brief: ContextBriefV1,
-  {graph, mode, task}: ContextBriefLogicalResultV1,
-  fits: (brief: ContextBriefV1) => boolean,
+  mode: ContextBriefLogicalResultV1['mode'],
+  cards: readonly ContextBriefGraphCardV1[],
+  {
+    fits,
+    maximumFiles,
+    places,
+    show,
+  }: {
+    readonly fits: (brief: ContextBriefV1) => boolean;
+    readonly maximumFiles: number;
+    readonly places: (card: ContextBriefGraphCardV1) => {readonly complete: boolean; readonly files: readonly File[]};
+    readonly show: (
+      card: ContextBriefGraphCardV1,
+      shown: ContextBriefCardUsesV1 & {readonly files: readonly File[]},
+    ) => ContextBriefGraphCardV1;
+  },
 ): ContextBriefV1 {
   if (mode !== 'brief' && mode !== 'locate') return brief;
-  const {terms} = contextBriefLexicalTaskWords(task);
-  return EffectArray.reduce(brief.graph.cards.slice(0, CONTEXT_BRIEF_USE_CARDS), brief, (current, card) => {
-    const {complete, files} = contextBriefCardUses(card, graph.incomingUses ?? [], terms);
-    for (let limit = Math.min(CONTEXT_BRIEF_USE_FILES, files.length); limit > 0; limit -= 1) {
-      const shown = EffectArray.map(files.slice(0, limit), ({lines, path}) => ({
-        lines: lines.slice(0, CONTEXT_BRIEF_USE_FILE_LINES),
-        path,
+  return EffectArray.reduce(cards, brief, (current, {ref}) => {
+    const card = EffectArray.findFirst(current.graph.cards, value => value.ref === ref).pipe(Option.getOrThrow);
+    const {complete, files} = places(card);
+    for (let limit = Math.min(maximumFiles, files.length); limit > 0; limit -= 1) {
+      const shown = EffectArray.map(files.slice(0, limit), file => ({
+        ...file,
+        lines: file.lines.slice(0, CONTEXT_BRIEF_PLACE_FILE_LINES),
       }));
-      const omitted = countUses(files) - countUses(shown);
-      const uses = {
+      const omitted = countPlaces(files) - countPlaces(shown);
+      const next = show(card, {
         ...(complete ? {} : {atLeast: true as const}),
         files: shown,
         ...(omitted === 0 ? {} : {omitted}),
-      };
-      const cards = EffectArray.map(current.graph.cards, value => (value.ref === card.ref ? {...value, uses} : value));
-      const next = {...current, graph: {...current.graph, cards}};
-      if (fits(next)) return next;
+      });
+      const shownCards = EffectArray.map(current.graph.cards, value => (value === card ? next : value));
+      const changed = {...current, graph: {...current.graph, cards: shownCards}};
+      if (fits(changed)) return changed;
     }
     return current;
   });
 }
 
-/** `used in: a.ts:1,2; b.ts:3; +4 more`; `at least` when the graph read did not see every use. */
-export function contextBriefCardUsesText({atLeast, files, omitted}: ContextBriefCardUsesV1): string {
+export function withContextBriefCardUses(
+  brief: ContextBriefV1,
+  {graph, mode, task}: ContextBriefLogicalResultV1,
+  fits: (brief: ContextBriefV1) => boolean,
+): ContextBriefV1 {
+  const {terms} = contextBriefLexicalTaskWords(task);
+  return withContextBriefCardPlaces(brief, mode, brief.graph.cards.slice(0, CONTEXT_BRIEF_USE_CARDS), {
+    fits,
+    maximumFiles: CONTEXT_BRIEF_USE_FILES,
+    places: card => contextBriefCardUses(card, graph.incomingUses ?? [], terms),
+    show: (card, uses) => ({...card, uses}),
+  });
+}
+
+/** `label: a.ts:1,2; b.ts:3; +4 more`. */
+export function contextBriefCardPlacesText<File extends ContextBriefCardUsesV1['files'][number]>(
+  label: string,
+  {files, omitted}: {readonly files: readonly File[]; readonly omitted?: number},
+  suffix: (file: File) => string = () => '',
+): string {
   const places = EffectArray.map(
     files,
-    ({lines, path}) => `${path}:${EffectArray.join(EffectArray.map(lines, String), ',')}`,
+    file => `${file.path}:${EffectArray.join(EffectArray.map(file.lines, String), ',')}${suffix(file)}`,
   );
-  return `used in${atLeast === true ? ' at least' : ''}: ${EffectArray.join([...places, ...(omitted === undefined ? [] : [`+${omitted} more`])], '; ')}`;
+  return `${label}: ${EffectArray.join([...places, ...(omitted === undefined ? [] : [`+${omitted} more`])], '; ')}`;
 }
+
+/** `at least` when the graph read did not see every use. */
+export const contextBriefCardUsesText = (uses: ContextBriefCardUsesV1): string =>
+  contextBriefCardPlacesText(`used in${uses.atLeast === true ? ' at least' : ''}`, uses);

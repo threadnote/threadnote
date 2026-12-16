@@ -151,8 +151,7 @@ export function contextBriefLexicalPatterns(
 }
 
 /** A name of two or more words in camel, Pascal or snake case: rare enough to mean one thing in a text. */
-export const isContextBriefCompoundName = (name: string) =>
-  /[\p{Ll}\p{N}]\p{Lu}|\p{Lu}{3}\p{Ll}|[\p{L}\p{N}]_[\p{L}\p{N}]/u.test(name);
+export const isContextBriefCompoundName = (name: string) => /\p{Ll}\p{Lu}|[\p{L}\p{N}]_[\p{L}\p{N}]/u.test(name);
 
 export interface ContextBriefLexicalTaskWords {
   readonly explicit: readonly string[];
@@ -200,7 +199,7 @@ export function contextBriefLexicalTaskWords(
       const identifier = EffectString.toLowerCase(token);
       if (explicit.includes(identifier)) continue;
       explicit.push(identifier);
-      if (/\p{Ll}\p{Lu}|[\p{L}\p{N}]_[\p{L}\p{N}]/u.test(token) && !/\.[a-z]{1,5}$/u.test(token)) {
+      if (isContextBriefCompoundName(token) && !/\.[a-z]{1,5}$/u.test(token)) {
         named.push(identifier);
         const name = /[\p{L}\p{N}_$]+$/u.exec(token)?.[0] ?? '';
         if (isContextBriefCompoundName(name) && !identifiers.includes(name)) identifiers.push(name);
@@ -270,7 +269,7 @@ export function parseContextBriefLexicalGrepOutput(stdout: string): readonly Con
  */
 export function rankContextBriefLexicalHits(
   matches: readonly ContextBriefLexicalMatch[],
-  {explicit, named, terms: taskTerms, words: contentWords}: Omit<ContextBriefLexicalTaskWords, 'identifiers'>,
+  {explicit, named, terms: taskTerms, words: contentWords}: ContextBriefLexicalTaskWords,
   maximumHits: number = CONTEXT_BRIEF_LEXICAL_MAXIMUM_HITS,
 ): readonly ContextBriefLexicalHitV1[] {
   const words = [...explicit, ...contentWords];
@@ -595,22 +594,30 @@ const TEST_PATHSPECS: readonly string[] = [
     ['__tests__', 'spec', 'specs', 'test', 'tests', 'testsrc'],
     directory => `:(top,glob,icase)**/${directory}/**`,
   ),
-  ...EffectArray.map(['spec', 'specs', 'test', 'tests'], word => `:(top,glob,icase)**/*[._-]${word}.*`),
+  ...EffectArray.flatMap(['spec', 'specs', 'test', 'tests'], word => [
+    `:(top,glob,icase)**/${word}.*`,
+    `:(top,glob,icase)**/*[._-]${word}.*`,
+  ]),
 ];
 
 /**
- * One scan of only the test files for exact names: case-sensitive whole words. The scan of all tracked files ignores
- * case and word limits and does not know the symbols that the graph finds.
+ * One scan of the test files and of the given files for exact names: case-sensitive whole words. The scan of all tracked
+ * files ignores case and word limits and does not know the symbols that the graph finds. For Git a word has only ASCII
+ * letters, digits and `_`, and its output holds only the match, so `$name` and `éname` also count as `name`.
  */
 export const readContextBriefTestNames = Effect.fn('contextBrief.testNames')(function* (
   callerCwd: string,
-  names: readonly string[],
+  {names, paths}: Readonly<Record<'names' | 'paths', readonly string[]>>,
   deadline: ReadDeadline,
 ) {
   const left = yield* readDeadlineRemaining(deadline, 100);
   const outcome = yield* scanTrackedFiles(
     callerCwd,
-    {options: ['-w'], pathspecs: TEST_PATHSPECS, patterns: names},
+    {
+      options: ['-w'],
+      pathspecs: [...TEST_PATHSPECS, ...EffectArray.map(paths, path => `:(top,literal)${path}`)],
+      patterns: names,
+    },
     Math.min(left, CONTEXT_BRIEF_TEST_SCAN_MILLISECONDS),
   );
   return outcome.kind === 'matches'

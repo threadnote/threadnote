@@ -81,11 +81,17 @@ const CardUsesSchema: Schema.Schema<ContextBriefCardUsesV1> = Schema.Struct({
   files: Schema.Array(Schema.Struct({lines: Schema.Array(NonNegative), path: Schema.String})),
   omitted: Schema.optionalKey(NonNegative),
 });
+const Positive = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1));
 const CardTestsSchema: Schema.Schema<ContextBriefCardTestsV1> = Schema.Struct({
-  files: Schema.Array(
-    Schema.Struct({lines: Schema.Array(NonNegative), name: Schema.optionalKey(Schema.String), path: Schema.String}),
+  atLeast: Schema.optionalKey(Schema.Literals([true])),
+  files: Schema.NonEmptyArray(
+    Schema.Struct({
+      lines: Schema.NonEmptyArray(Positive),
+      name: Schema.optionalKey(Schema.String),
+      path: Schema.String,
+    }),
   ),
-  omitted: Schema.optionalKey(NonNegative),
+  omitted: Schema.optionalKey(Positive),
 });
 const ContextBriefGraphCardSchema: Schema.Schema<ContextBriefGraphCardV1> = Schema.Struct({
   id: Schema.String,

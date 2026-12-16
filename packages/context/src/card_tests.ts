@@ -2,7 +2,12 @@ import {Array as EffectArray, Option} from 'effect';
 import * as EffectString from 'effect/String';
 import {isCodeGraphFixturePath} from '@threadnote/graph/resolution/fixture';
 import {codeGraphSymbolPathClass} from '@threadnote/graph/store/query/core';
-import {contextBriefCardUses, withContextBriefCardUses} from './card_uses.js';
+import {
+  contextBriefCardPlacesText,
+  contextBriefCardUses,
+  withContextBriefCardPlaces,
+  withContextBriefCardUses,
+} from './card_uses.js';
 import {
   CONTEXT_BRIEF_LEXICAL_CONFIG_FILE,
   CONTEXT_BRIEF_LEXICAL_DATA_FILE,
@@ -10,113 +15,104 @@ import {
   isContextBriefCompoundName,
   type ContextBriefLexicalMatch,
 } from './lexical_evidence.js';
-import {showsLocation, withContextBriefCardSources} from './source_projection.js';
+import {withContextBriefCardSources} from './source_projection.js';
 import type {
   ContextBriefCardTestsV1,
+  ContextBriefCardUsesV1,
   ContextBriefGraphCardV1,
   ContextBriefGraphEvidenceV1,
   ContextBriefLogicalResultV1,
-  ContextBriefTestNamesV1,
+  ContextBriefTextTestsV1,
   ContextBriefV1,
 } from './types.js';
 
-/** Best cards that show test files of their symbol. */
+/** Best cards that show test files of their symbol, and test files in one line. */
 const CONTEXT_BRIEF_TEST_CARDS = 3;
-/** Test files in one line, and lines of one file. */
 const CONTEXT_BRIEF_TEST_FILES = 2;
-const CONTEXT_BRIEF_TEST_FILE_LINES = 3;
 
-/** A name that a test file must hold to count for a card. A member counts only beside the name of its container. */
-interface CardTestName {
-  readonly container?: string;
-  readonly name: string;
-  readonly ref: string;
-}
-
-const wholeWord = (name: string) =>
-  new RegExp(`(?<![\\p{L}\\p{N}_$])${EffectString.replace(/[$]/gu, '\\$&')(name)}(?![\\p{L}\\p{N}_$])`, 'u');
+const testCards = (cards: readonly ContextBriefGraphCardV1[]) =>
+  EffectArray.filter(cards, card => card.symbol.kind !== 'module').slice(0, CONTEXT_BRIEF_TEST_CARDS);
 
 /**
- * The exact names to find in test files for the best cards. A card has the name of its symbol, and each identifier of
- * the task that the read source of the symbol holds: a test of `renderBuiltUrl` concerns the function that reads it.
- * The card that defines the name takes the identifier, else the first card that holds it, so no two cards repeat files.
- *
- * Only a name of two or more words counts. In vite and vscode a test file that holds such an exported name also imports
- * its module in about 8 of 10 cases; for a one-word name (`send`, `get`) it is 2 of 10, so a list would be chance.
+ * A local variable only holds a value of that name for its function. A card does not know the kind of its container;
+ * by convention a namespace or a class starts with a capital letter, and a function or a method does not.
  */
-export function contextBriefCardTestNames(graph: ContextBriefGraphEvidenceV1, task: string): readonly CardTestName[] {
-  const {identifiers} = contextBriefLexicalTaskWords(task);
-  const excerpts = [...(graph.sourceExcerpts ?? []), ...(graph.followUpExcerpts ?? [])];
-  const cards = EffectArray.filter(
-    EffectArray.filter(graph.cards, card => card.symbol.kind !== 'module').slice(0, CONTEXT_BRIEF_TEST_CARDS),
-    ({symbol: {kind, path}}) =>
-      codeGraphSymbolPathClass(path) !== 'test' && kind !== 'section' && !CONTEXT_BRIEF_LEXICAL_CONFIG_FILE.test(path),
+const isLocalVariable = ({kind, name, qualifiedName}: ContextBriefGraphCardV1['symbol']) =>
+  kind === 'variable' &&
+  /(?:^|[^\p{L}\p{N}_$])[^\p{Lu}][\p{L}\p{N}_$]*[^\p{L}\p{N}_$]+$/u.test(
+    EffectString.slice(0, qualifiedName.length - name.length)(qualifiedName),
   );
-  const own = new Set(EffectArray.flatMap(cards, ({symbol}) => (isLocalVariable(symbol) ? [] : [symbol.name])));
-  const taken = new Set<string>();
-  return EffectArray.flatMap(cards, ({ref, repositoryKey, symbol}) => {
-    const source = EffectArray.join(
-      EffectArray.flatMap(excerpts, excerpt =>
-        excerpt.coveredGraphRefs.includes(ref) && showsLocation(excerpt, {...symbol, repositoryKey})
-          ? EffectString.split('\n')(excerpt.content).slice(symbol.line - excerpt.startLine)
-          : [],
-      ),
-      '\n',
-    );
-    const used = EffectArray.filter(
-      identifiers,
-      name => !taken.has(name) && (own.has(name) ? name === symbol.name : wholeWord(name).test(source)),
-    );
-    for (const name of used) taken.add(name);
-    const container = containerName(symbol);
-    return [
-      ...EffectArray.map(used, name => ({name, ref})),
-      ...(isContextBriefCompoundName(symbol.name) && !taken.has(symbol.name) && !isLocalVariable(symbol)
-        ? [{name: symbol.name, ref, ...(container === undefined ? {} : {container})}]
-        : []),
-    ];
-  });
+
+/** The name of a card by which a test beside its file can name it. */
+const ownNames = ({symbol}: ContextBriefGraphCardV1): readonly string[] =>
+  isContextBriefCompoundName(symbol.name) && !isLocalVariable(symbol) ? [symbol.name] : [];
+
+/** Names to find in test files and in the files of the best cards; none when the graph knows tests of each card. */
+export function contextBriefTestScan(
+  graph: ContextBriefGraphEvidenceV1,
+  task: string,
+): {readonly names: readonly string[]; readonly paths: readonly string[]} {
+  const cards = testCards(graph.cards);
+  if (EffectArray.every(cards, card => graphTests(card, graph).files.length > 0)) return {names: [], paths: []};
+  return {
+    names: EffectArray.dedupe([
+      ...contextBriefLexicalTaskWords(task).identifiers,
+      ...EffectArray.flatMap(cards, ownNames),
+    ]),
+    paths: EffectArray.dedupe(EffectArray.map(cards, card => card.symbol.path)),
+  };
 }
 
-/** A local variable does not define its name for other files: a test cannot use it, and another card can define it. */
-const isLocalVariable = (symbol: ContextBriefGraphCardV1['symbol']) =>
-  symbol.kind === 'variable' && containerName(symbol) !== undefined;
-
-/** `Class` of `Class.method`. */
-function containerName({name, qualifiedName}: ContextBriefGraphCardV1['symbol']): string | undefined {
-  if (!EffectString.endsWith(name)(qualifiedName)) return undefined;
-  return /([\p{L}\p{N}_$]+)[^\p{L}\p{N}_$]+$/u.exec(EffectString.slice(0, -name.length)(qualifiedName))?.[1];
-}
-
-/** The places in real test files, by card and name. Fixtures, snapshots and data files are no tests. */
-export function contextBriefTestNames(
-  names: readonly CardTestName[],
+/**
+ * Test files of the best cards by a name in their text. Two kinds of names count:
+ *
+ * - An identifier of the task. It belongs to one card whose own lines hold it: a test of `renderBuiltUrl` concerns the
+ *   function that reads it. A local variable comes last, and the symbol of that name comes first.
+ * - The own name of a card, only in the test beside its file: `build.spec.ts` for `build.ts`.
+ */
+export function contextBriefTextTests(
+  graph: ContextBriefGraphEvidenceV1,
+  task: string,
   matches: readonly ContextBriefLexicalMatch[],
-): readonly ContextBriefTestNamesV1[] {
+): readonly ContextBriefTextTestsV1[] {
+  const cards = testCards(graph.cards);
+  const owners = new Map(
+    EffectArray.map(contextBriefLexicalTaskWords(task).identifiers, name => {
+      const holders = EffectArray.filter(cards, ({endLine = 0, symbol}) =>
+        EffectArray.some(
+          matches,
+          ({line, path, text}) => text === name && path === symbol.path && symbol.line <= line && line <= endLine,
+        ),
+      ).sort(
+        ({symbol: left}, {symbol: right}) =>
+          Number(isLocalVariable(left)) - Number(isLocalVariable(right)) ||
+          Number(right.name === name) - Number(left.name === name),
+      );
+      return [name, holders[0]?.ref];
+    }),
+  );
   const inTests = EffectArray.filter(matches, ({path}) => isTestFile(path));
-  return EffectArray.flatMap(names, ({container, name, ref}) => {
-    const beside =
-      container === undefined
-        ? undefined
-        : new Set(EffectArray.flatMap(inTests, ({path, text}) => (text === container ? [path] : [])));
-    const places = EffectArray.flatMap(inTests, ({line, path, text}) =>
-      text === name && beside?.has(path) !== false ? [{line, path}] : [],
-    );
-    return places.length === 0 ? [] : [{name, places, ref}];
+  return EffectArray.map(cards, card => {
+    const files = new Map<string, ContextBriefCardTestsV1['files'][number]>();
+    for (const {line, path, text: name} of inTests) {
+      const beside = ownNames(card).includes(name) && testedStem(path) === fileStem(card.symbol.path);
+      if (owners.get(name) !== card.ref && !beside) continue;
+      const file = files.get(path) ?? {lines: [], name, path};
+      if (file.name === name) files.set(path, {...file, lines: EffectArray.dedupe([...file.lines, line])});
+    }
+    return {files: [...files.values()], ref: card.ref};
   });
 }
-
-/** `document.test.perf-data.ts`: recorded input of a test, where a name says nothing about the test. */
-const TEST_DATA_FILE = /[-_./]data\.[^./]+$/iu;
 
 const isTestFile = (path: string) =>
   codeGraphSymbolPathClass(path) === 'test' &&
   !isCodeGraphFixturePath(path) &&
   !CONTEXT_BRIEF_LEXICAL_CONFIG_FILE.test(path) &&
-  !CONTEXT_BRIEF_LEXICAL_DATA_FILE.test(path) &&
-  !TEST_DATA_FILE.test(path);
+  !CONTEXT_BRIEF_LEXICAL_DATA_FILE.test(path);
 
 const fileStem = (path: string) => /([^/.]*)[^/]*$/u.exec(path)?.[1] ?? '';
+/** `load` of `load.test.ts`, `load_test.go`, `test_load.py` and `loadTest.java`. */
+const testedStem = (path: string) => EffectString.replace(/^test_|[_-]?(?:[Tt]est|[Ss]pec)s?$/u, '')(fileStem(path));
 
 const sharedDirectories = (left: string, right: string) => {
   const directories = EffectString.split('/')(left).slice(0, -1);
@@ -126,62 +122,49 @@ const sharedDirectories = (left: string, right: string) => {
   );
 };
 
-/**
- * Test files of a card, nearest first: a graph use before a name in the text, then the file with the same stem as the
- * card's file, then the file that shares the most directories with it.
- */
+const graphTests = (card: ContextBriefGraphCardV1, {incomingUses = []}: ContextBriefGraphEvidenceV1) => {
+  const {complete, files} = contextBriefCardUses(card, incomingUses, []);
+  return {complete, files: EffectArray.filter(files, ({path}) => isTestFile(path))};
+};
+
+/** Test files that use the card's symbol in the graph, else those that name it in their text; the nearest file first. */
 export function contextBriefCardTests(
   card: ContextBriefGraphCardV1,
-  graph: Pick<ContextBriefGraphEvidenceV1, 'incomingUses' | 'testNames'>,
-): ContextBriefCardTestsV1['files'] {
-  if (codeGraphSymbolPathClass(card.symbol.path) === 'test') return [];
-  const used = EffectArray.filter(contextBriefCardUses(card, graph.incomingUses ?? [], []).files, ({path}) =>
-    isTestFile(path),
-  );
-  const files = new Map<string, ContextBriefCardTestsV1['files'][number]>(
-    EffectArray.map(used, file => [file.path, file]),
-  );
-  for (const {name, places, ref} of graph.testNames ?? [])
-    if (ref === card.ref)
-      for (const {line, path} of places) {
-        const file = files.get(path);
-        if (file === undefined) files.set(path, {lines: [line], name, path});
-        else if (file.name === name) files.set(path, {...file, lines: EffectArray.dedupe([...file.lines, line])});
-      }
-  const stem = fileStem(card.symbol.path);
-  return [...files.values()].sort(
-    (left, right) =>
-      Number(left.name !== undefined) - Number(right.name !== undefined) ||
-      Number(fileStem(right.path) === stem) - Number(fileStem(left.path) === stem) ||
-      sharedDirectories(right.path, card.symbol.path) - sharedDirectories(left.path, card.symbol.path),
-  );
+  graph: ContextBriefGraphEvidenceV1,
+): {readonly complete: boolean; readonly files: ContextBriefCardTestsV1['files']} {
+  const used = graphTests(card, graph);
+  const {complete, files}: ReturnType<typeof contextBriefCardTests> =
+    used.files.length > 0
+      ? used
+      : {
+          complete: false,
+          files: EffectArray.flatMap(graph.textTests ?? [], tests => (tests.ref === card.ref ? tests.files : [])),
+        };
+  const {path} = card.symbol;
+  return {
+    complete,
+    files: [...files].sort(
+      (left, right) =>
+        Number(testedStem(right.path) === fileStem(path)) - Number(testedStem(left.path) === fileStem(path)) ||
+        sharedDirectories(right.path, path) - sharedDirectories(left.path, path),
+    ),
+  };
 }
 
-/** Add to each best card the line of its test files, as far as free budget allows. */
-function withContextBriefCardTests(
-  brief: ContextBriefV1,
-  {graph, mode}: ContextBriefLogicalResultV1,
-  fits: (brief: ContextBriefV1) => boolean,
-): ContextBriefV1 {
-  if (mode !== 'brief' && mode !== 'locate') return brief;
-  const best = EffectArray.filter(brief.graph.cards, card => card.symbol.kind !== 'module');
-  return EffectArray.reduce(best.slice(0, CONTEXT_BRIEF_TEST_CARDS), brief, (current, card) => {
-    const files = contextBriefCardTests(card, graph);
-    for (let limit = Math.min(CONTEXT_BRIEF_TEST_FILES, files.length); limit > 0; limit -= 1) {
-      const omitted = files.length - limit;
-      const tests = {
-        files: EffectArray.map(files.slice(0, limit), file => ({
-          ...file,
-          lines: file.lines.slice(0, CONTEXT_BRIEF_TEST_FILE_LINES),
-        })),
-        ...(omitted === 0 ? {} : {omitted}),
-      };
-      const cards = EffectArray.map(current.graph.cards, value => (value.ref === card.ref ? {...value, tests} : value));
-      const next = {...current, graph: {...current.graph, cards}};
-      if (fits(next)) return next;
-    }
-    return current;
-  });
+/** The uses without the files whose places the tests line shows. */
+function withoutShownTests(
+  uses: ContextBriefCardUsesV1 | undefined,
+  tests: ContextBriefCardTestsV1,
+): ContextBriefCardUsesV1 | undefined {
+  const files = EffectArray.filter(
+    uses?.files ?? [],
+    ({lines, path}) =>
+      !EffectArray.some(
+        tests.files,
+        shown => shown.path === path && EffectArray.every(lines, line => shown.lines.includes(line)),
+      ),
+  );
+  return uses === undefined || files.length === 0 ? undefined : {...uses, files};
 }
 
 /**
@@ -194,16 +177,22 @@ export function withContextBriefCardEvidence(
   fits: (brief: ContextBriefV1) => boolean,
 ): ContextBriefV1 {
   const used = withContextBriefCardUses(brief, logical, fits);
-  return withContextBriefCardSources(withContextBriefCardTests(used, logical, fits), logical.graph, fits);
+  const tested = withContextBriefCardPlaces(used, logical.mode, testCards(used.graph.cards), {
+    fits,
+    maximumFiles: CONTEXT_BRIEF_TEST_FILES,
+    places: card => contextBriefCardTests(card, logical.graph),
+    show: ({uses: before, ...card}, tests) => {
+      const uses = withoutShownTests(before, tests);
+      return {...card, tests, ...(uses === undefined ? {} : {uses})};
+    },
+  });
+  return withContextBriefCardSources(tested, logical.graph, fits);
 }
 
-/** `tests (not proof of coverage): a.test.ts:5 (graph use); b.test.ts:1,2 (text: name); +3 more files`. */
-export function contextBriefCardTestsText({files, omitted}: ContextBriefCardTestsV1): string {
-  const places = EffectArray.map(
-    files,
-    ({lines, name, path}) =>
-      `${path}:${EffectArray.join(EffectArray.map(lines, String), ',')} (${name === undefined ? 'graph use' : `text: ${name}`})`,
+/** `tests at least (not proof of coverage): a.test.ts:5 (graph use); b.test.ts:1,2 (text: name); +3 more`. */
+export const contextBriefCardTestsText = (tests: ContextBriefCardTestsV1): string =>
+  contextBriefCardPlacesText(
+    `tests${tests.atLeast === true ? ' at least' : ''} (not proof of coverage)`,
+    tests,
+    file => (file.name === undefined ? ' (graph use)' : ` (text: ${file.name})`),
   );
-  const more = omitted === undefined ? [] : [`+${omitted} more file${omitted === 1 ? '' : 's'}`];
-  return `tests (not proof of coverage): ${EffectArray.join([...places, ...more], '; ')}`;
-}

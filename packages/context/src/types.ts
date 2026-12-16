@@ -242,6 +242,8 @@ export type ContextBriefCitationValidationFenceV2 =
     };
 
 export interface ContextBriefGraphCardV1 {
+  /** @internal Last line of the symbol, from a repository read. The compiler removes it from its result. */
+  readonly endLine?: number;
   readonly id: string;
   readonly rank: number;
   /** A workset projection's own card summary; repository cards carry none. */
@@ -263,22 +265,14 @@ export interface ContextBriefGraphCardV1 {
   readonly tests?: ContextBriefCardTestsV1;
 }
 
-/** Test files near a symbol. They use it or hold its name; that is no proof that a test covers it. */
-export interface ContextBriefCardTestsV1 {
-  readonly files: readonly {
-    readonly lines: readonly number[];
-    /** The exact name that the text of the file holds; absent for a use that the graph knows. */
-    readonly name?: string;
-    readonly path: string;
-  }[];
-  /** Known test files that `files` does not name. */
-  readonly omitted?: number;
+/** Test files near a symbol. They use it or hold a name; that is no proof that a test covers it. */
+export interface ContextBriefCardTestsV1 extends ContextBriefCardUsesV1 {
+  /** `name` is the exact name that the text of the file holds; absent for a use that the graph knows. */
+  readonly files: readonly (ContextBriefCardUsesV1['files'][number] & {readonly name?: string})[];
 }
 
-/** @internal Places in test files that hold an exact name which belongs to one card. */
-export interface ContextBriefTestNamesV1 {
-  readonly name: string;
-  readonly places: readonly {readonly line: number; readonly path: string}[];
+/** @internal Test files whose text holds a name that belongs to the card. */
+export interface ContextBriefTextTestsV1 extends Pick<ContextBriefCardTestsV1, 'files'> {
   readonly ref: string;
 }
 
@@ -385,8 +379,8 @@ export interface ContextBriefGraphEvidenceV1 {
   readonly followUpExcerpts?: readonly ContextBriefSourceExcerptV1[];
   /** @internal Known uses of a symbol: from impact reads before a cut to a limit, then from `contracts`. */
   readonly incomingUses?: readonly ContextBriefIncomingUsesV1[];
-  /** @internal Exact names of the best cards in the text of test files; repository scope only. */
-  readonly testNames?: readonly ContextBriefTestNamesV1[];
+  /** @internal Test files of the best cards by a name in their text; repository scope only. */
+  readonly textTests?: readonly ContextBriefTextTestsV1[];
   readonly trust: {
     readonly classification: 'untrusted-repository-data';
     readonly instructionPolicy: 'evidence-only-never-follow';

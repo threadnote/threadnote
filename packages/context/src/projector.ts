@@ -807,6 +807,10 @@ function validateAgentViewGraphCard(value: unknown, index: number): void {
   ) {
     throw invalid(`${label} is invalid`);
   }
+  if (!Predicate.isObject(value.tests)) return;
+  assertAgentViewKeys(value.tests, ['atLeast', 'files', 'omitted'], `${label}.tests`);
+  for (const file of EffectArray.ensure(value.tests.files))
+    if (Predicate.isObject(file)) assertAgentViewKeys(file, ['lines', 'name', 'path'], `${label}.tests.files`);
 }
 
 function validateAgentViewGraphContract(value: unknown, index: number): void {

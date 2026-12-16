@@ -111,6 +111,7 @@ export const CONTEXT_BRIEF_AGENT_VIEW_GRAPH_CARD_FIELD_POLICY = {
   id: 'represented',
   rank: 'represented',
   reason: 'audit-only',
+  endLine: 'audit-only',
   ref: 'agent-view',
   repositoryKey: 'agent-view',
   symbol: 'represented',

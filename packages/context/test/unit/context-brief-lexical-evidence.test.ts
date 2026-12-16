@@ -83,6 +83,7 @@ describe('Context Brief lexical identity words', () => {
 
 const taskWords = (words: readonly string[], explicit: readonly string[] = []) => ({
   explicit,
+  identifiers: [],
   named: [],
   terms: [],
   words,
