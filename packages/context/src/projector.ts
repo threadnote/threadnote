@@ -46,6 +46,7 @@ import {
   topicProjectionError,
 } from './topic_projection.js';
 import {
+  contextBriefPromoteMemoryRead,
   contextBriefResumeFocusUri,
   deriveContextBriefEvidenceState,
   isContextBriefGraphOnlyGap,
@@ -254,26 +255,31 @@ function projectContextBriefCore(
     logical.mode === 'locate' &&
     EffectArray.some(requiredItems, item => item.lane === 'graph-card' || item.lane === 'graph-contract') &&
     logical.coverage.memory.codeAnchors === undefined &&
-    (logical.graph.sourceExcerpts?.length ?? 0) === 0;
+    (logical.sourceDetail !== true || (logical.graph.sourceExcerpts?.length ?? 0) === 0);
   const requiredKeys = new Set(EffectArray.map(requiredItems, projectionItemKey));
   const eligibleOptionalItems = EffectArray.filter(items, item => {
     const key = projectionItemKey(item);
     return !requiredKeys.has(key) && !excludedKeys.has(key);
   });
   // An agent locate keeps only more locations: further graph cards and text matches.
-  const optionalItems = suppressOptional
+  const orderedOptionalItems = suppressOptional
     ? []
     : responseFormat === 'agent'
       ? agentSemanticOptionalProjectionItems(
           suppressOptionalAgentLocate
             ? EffectArray.filter(
                 eligibleOptionalItems,
-                item => item.lane === 'graph-card' || item.lane === 'lexical-hit',
+                item => item.lane === 'graph-card' || item.lane === 'source-excerpt' || item.lane === 'lexical-hit',
               )
             : eligibleOptionalItems,
           requiredItems,
         )
       : laneStableOptionalProjectionItems(eligibleOptionalItems);
+  const render = (selected: readonly ProjectionItem[]) =>
+    renderProjection(logical, selected, protectedMemoryUri, compactMemoryUris, resumeFocusUri);
+  const fits = (selected: readonly ProjectionItem[]) =>
+    measureContextBriefResponse(render([...requiredItems, ...selected]), responseFormat).totalBytes <= maximumBytes;
+  const optionalItems = contextBriefPromoteMemoryRead(logical, requiredItems, orderedOptionalItems, fits);
   const selectItems = (count: number): readonly ProjectionItem[] => [
     ...requiredItems,
     ...optionalItems.slice(0, count),
@@ -283,7 +289,7 @@ function projectContextBriefCore(
     optional: optionalItems,
     maximumBytes,
     format: responseFormat,
-    render: selected => renderProjection(logical, selected, protectedMemoryUri, compactMemoryUris, resumeFocusUri),
+    render,
     renderText: brief => renderContextBriefForFormat(brief, responseFormat),
   });
   const selectedCount = selection?.count;
@@ -334,9 +340,7 @@ function projectContextBriefCore(
     const codeLinkedFallback = projectCodeLinkedFallback();
     if (codeLinkedFallback !== undefined) return codeLinkedFallback;
   }
-  const structuredContent = parseContextBriefV1(
-    renderProjection(logical, selectItems(selectedCount), protectedMemoryUri, compactMemoryUris, resumeFocusUri),
-  );
+  const structuredContent = parseContextBriefV1(render(selectItems(selectedCount)));
   const text = renderContextBriefForFormat(structuredContent, responseFormat);
   const measurement = measureContextBriefResponse(structuredContent, responseFormat);
   return {maximumBytes, measurement, structuredContent, text};
@@ -792,10 +796,10 @@ function withoutLegacyCallerCwd(value: Record<string, unknown>): Record<string, 
 function validateAgentViewGraphCard(value: unknown, index: number): void {
   const label = `graph.cards[${index}]`;
   if (!Predicate.isObject(value)) throw invalid(`${label} must be an object`);
-  assertAgentViewKeys(value, ['kind', 'line', 'path', 'qualifiedName', 'reason', 'ref', 'repositoryKey'], label);
+  assertAgentViewKeys(value, ['kind', 'line', 'path', 'qualifiedName', 'ref', 'repositoryKey'], label);
   if (
     !EffectArray.every(
-      ['kind', 'path', 'qualifiedName', 'reason', 'ref', 'repositoryKey'],
+      ['kind', 'path', 'qualifiedName', 'ref', 'repositoryKey'],
       field => typeof value[field] === 'string',
     ) ||
     !nonNegativeInteger(value.line)
@@ -1885,8 +1889,8 @@ function agentSemanticOptionalProjectionItems(
   });
 }
 function agentSemanticLaneLimit(lane: ProjectionLane): number {
-  // Change sites are the main answer of a task brief: up to four graph cards.
-  if (lane === 'graph-card') return 4;
+  // Change sites are the main answer of a task brief: up to four graph cards, each with its exact source span.
+  if (lane === 'graph-card' || lane === 'source-excerpt') return 4;
   if (lane === 'durable-decision' || lane === 'lexical-hit') return 2;
   return ['handoff', 'graph-contract', 'issue', 'follow-up', 'verified-procedure'].includes(lane) ? 1 : 0;
 }

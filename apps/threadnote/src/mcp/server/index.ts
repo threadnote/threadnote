@@ -140,11 +140,7 @@ export const mcpServerEffect = (brokerChild: boolean) =>
             ? {resolve: () => resolveCursorCloudMemoryScope(config, system.environment())}
             : undefined;
           setMcpStartupVersion(yield* currentPackageVersion().pipe(Effect.orElseSucceed(() => undefined)));
-          const instructions = memoryScope
-            ? 'Personal Cursor Cloud discovers registered writable Git memory shares for each operation. Optional team environment selectors restrict that set; no default share is chosen. Call recall_context with an absolute callerCwd; optionally pass team to narrow recall. Results are unread pointers, so read relevant threadnote:// URIs with read_context. With multiple shares, new durable remember_context writes require team; writes are committed and pushed only to that share. Memory tools reject URIs outside the effective share set.'
-            : toolset === CURSOR_CLOUD_LOCAL_MCP_TOOLSET
-              ? 'Cursor Cloud remote-hybrid mode uses this local server only for checkout-specific code graph evidence, diagnostics, and workload attestation. All historical memory reads and writes belong to the managed threadnote-memory HTTP server. Never fall back to local personal memory or a Git memory share.'
-              : 'Threadnote offers bounded context, graph, semantic, and memory tools. Choose the tool whose description matches the evidence gap; verify returned evidence in source. Writes stay private unless sharing is confirmed. Never auto-apply/share or store secrets, credentials, customer data, or raw logs.';
+          const instructions = mcpServerInstructions(toolset);
           const server = new EffectMcpServerAdapter(
             'threadnote-local-adapter',
             '0.2.0',
@@ -208,6 +204,15 @@ export const mcpServerEffect = (brokerChild: boolean) =>
       Effect.provideService(Logger.LogToStderr, true),
     ),
   );
+
+/** The MCP `initialize` instructions for one toolset; every host sends them to the model on each session. */
+export function mcpServerInstructions(toolset: McpToolset): string {
+  return isCursorCloudPersonalToolset(toolset)
+    ? 'Personal Cursor Cloud discovers registered writable Git memory shares for each operation. Optional team environment selectors restrict that set; no default share is chosen. Call recall_context with an absolute callerCwd; optionally pass team to narrow recall. Results are unread pointers, so read relevant threadnote:// URIs with read_context. With multiple shares, new durable remember_context writes require team; writes are committed and pushed only to that share. Memory tools reject URIs outside the effective share set.'
+    : toolset === CURSOR_CLOUD_LOCAL_MCP_TOOLSET
+      ? 'Cursor Cloud remote-hybrid mode uses this local server only for checkout-specific code graph evidence, diagnostics, and workload attestation. All historical memory reads and writes belong to the managed threadnote-memory HTTP server. Never fall back to local personal memory or a Git memory share.'
+      : 'Threadnote offers bounded context, graph, semantic, and memory tools. Choose the tool whose description matches the evidence gap; verify returned evidence in source. Writes stay private unless sharing is confirmed. Never auto-apply/share or store secrets, credentials, customer data, or raw logs.';
+}
 
 /**
  * Registers exactly the team memory tools over a configured share scope. The team memory HTTP server composes this
@@ -367,7 +372,7 @@ const getRuntimeConfig = Effect.fn('mcpServer.getRuntimeConfig')(function* () {
   return yield* getApplicationRuntimeConfig();
 });
 
-function registerTools(
+export function registerTools(
   server: EffectMcpServerAdapter,
   config: RuntimeConfig,
   toolset: McpToolset,
@@ -384,7 +389,7 @@ function registerTools(
       server,
       config,
       'recall_context',
-      'Search memory by query, or navigate verified one-hop relations with memoryRefs alone. Results are unread threadnote:// pointers, not evidence; read useful ones with read_context.',
+      'Search memory by query, one-hop memoryRefs or codeRefs (cited first). Results are unread threadnote:// pointers, not evidence; use read_context.',
       recallProgressTiming,
       memoryScope,
     );
@@ -411,7 +416,7 @@ function registerTools(
       server,
       config,
       'read_context',
-      'Read a recalled threadnote:// or compact memories/ pointer as evidence.',
+      'Read a recalled threadnote:// or memories/ pointer as evidence.',
       memoryScope,
     );
   }

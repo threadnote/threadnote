@@ -7,6 +7,8 @@ import {
   decodeCodeGraphInventoryReuseReceipt,
   encodeCodeGraphInventoryReuseReceipt,
 } from '@threadnote/graph/inventory/reuse';
+import {discoverPackages} from '@threadnote/graph/extractor';
+import {resolvePackageSubpath} from '../../src/extractor_package_exports.js';
 import {retainResolutionContext} from '@threadnote/graph/inventory/content';
 import {BUILTIN_LANGUAGE_PACK_REGISTRY} from '@threadnote/graph/languages/registry';
 import {CODE_GRAPH_INVENTORY_EXCLUSION_REASONS} from '@threadnote/graph/inventory/policy';
@@ -67,6 +69,58 @@ describe('code graph inventory reuse receipts', () => {
 
     expect(EffectArray.map(retained ?? [], item => item.path)).toEqual(['tsconfig.json']);
     expect(retained?.[0]?.content).toContain('"@lib/*"');
+  });
+
+  it('resolves package subpaths from retained manifests', () => {
+    const retain = (path: string, manifest: unknown) => {
+      const content = JSON.stringify(manifest);
+      return retainResolutionContext(
+        {
+          blobId: `blob:${path}`,
+          content,
+          contentHash: Effect.pipe('a', EffectString.repeat(64)),
+          language: 'fixture',
+          mode: '100644',
+          path,
+          size: new TextEncoder().encode(content).byteLength,
+          source: 'commit',
+        },
+        BUILTIN_LANGUAGE_PACK_REGISTRY,
+      );
+    };
+    const packages = discoverPackages([
+      retain('packages/a/package.json', {
+        exports: {
+          '.': './src/index.ts',
+          './cond': {default: './src/cond.ts', import: './src/cond.ts'},
+          './amb': {import: './x.js', require: './y.cjs'},
+          './escape': './../../outside.ts',
+          './*': './src/*.ts',
+          './feat/*': './src/feat.ts',
+          './feature/*': './src/f/*.ts',
+          './feature/private/*': null,
+          './feature/secret': {default: './src/secret.ts', node: null},
+          './util': './src/util.ts',
+        },
+        name: '@ws/a',
+      }),
+      retain('packages/c/package.json', {exports: {'./x': './x.ts'}, name: '@ws/c'}),
+      retain('packages/legacy/package.json', {name: 'legacy'}),
+    ]).uniqueByName;
+    const resolve = (specifier: string) => resolvePackageSubpath(specifier, packages);
+
+    expect(resolve('@ws/a/util')).toBe('packages/a/src/util.ts');
+    expect(resolve('@ws/a/cond')).toBe('packages/a/src/cond.ts');
+    expect(resolve('@ws/a/feature/x')).toBe('packages/a/src/f/x.ts');
+    expect(resolve('legacy/lib/old')).toBe('packages/legacy/lib/old');
+    expect(resolve('@ws/a/other')).toBe('packages/a/src/other.ts');
+    expect(resolve('@ws/c/y')).toBeUndefined();
+    expect(resolve('@ws/a/feature/private/y')).toBeUndefined();
+    expect(resolve('@ws/a/feature/secret')).toBeUndefined();
+    expect(resolve('@ws/a/amb')).toBeUndefined();
+    expect(resolve('@ws/a/feat/x')).toBeUndefined();
+    expect(resolve('@ws/a/escape')).toBeUndefined();
+    expect(resolve('legacy/../../x')).toBeUndefined();
   });
 
   fcProp(

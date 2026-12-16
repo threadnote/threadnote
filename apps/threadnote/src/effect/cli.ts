@@ -1,4 +1,4 @@
-import {Array as EffectArray} from 'effect';
+import {makeCodeGraphContractCommand} from '../code_graph/commands/contract.js';
 import {makeCodexCloudCommand} from './codex_cloud_cli.js';
 import {makeServeCommand} from '../team_memory_server/cli.js';
 import {makeWorkflowMemoryCommand} from './workflow_memory_cli.js';
@@ -16,11 +16,11 @@ import {guidanceCommandMetadata, makeGuidanceCommand} from './guidance_cli.js';
 import {makeDevelopmentInstallRepairCommand} from './development_install_cli.js';
 import {makeRepairCommand, reportRecallCatchingUp} from './repair_cli.js';
 import {runCursorHook} from '../cursor/hook_runner.js';
-import {Console, Effect, Schema} from 'effect';
+import {Array as EffectArray, Console, Effect, Schema} from 'effect';
 import {Argument, CliError, Command, Flag} from 'effect/cli';
 import {THREADNOTE_MCP_NAME} from '../constants.js';
 import {makeComposerAttachFlags} from './composer/attach_flags.js';
-import {runHooksInstall, runPreCompactHook, runSessionStartHook} from '../hooks.js';
+import {runHooksInstall, runPreCompactHook} from '../hooks.js';
 import {
   runDevelopmentInstallMaintenance,
   runDoctor,
@@ -660,8 +660,8 @@ const graphIndex = Command.make(
     full: boolean('full', 'Ignore reusable snapshot state and rebuild the graph'),
     json: graphBounds.json,
     noVectors: boolean('no-vectors', 'Skip embedding materialization and background demand'),
-    waitVectors: boolean('wait-vectors', 'Wait for the embedding vectors before the command returns'),
-    backgroundVectors: boolean('background-vectors', 'Alias for the default: embed in the background'),
+    waitVectors: boolean('wait-vectors', 'Wait for the embedding vectors; clears a recorded vector skip'),
+    backgroundVectors: boolean('background-vectors', 'Embed in the background without the vector question'),
     project: graphBounds.project,
   },
   options => withMutationRuntimeEffect(config => runCodeGraphIndex(config, options)),
@@ -1007,6 +1007,7 @@ const graphCommand = Command.make('graph').pipe(
     graphExplain,
     graphPath,
     graphImpact,
+    makeCodeGraphContractCommand(withRuntimeEffect),
     graphTopology,
     graphAnalyze,
     graphStats,
@@ -1235,11 +1236,7 @@ const preCompactHook = hooksCli.makePreCompactHookCommand(options =>
   withRuntimeEffect(config => runPreCompactHook(config, options)),
 );
 
-const sessionStartHook = Command.make(
-  'session-start-hook',
-  {dryRun: boolean('dry-run', 'Print the planned native operation without running it')},
-  options => withRuntimeEffect(config => runSessionStartHook(config, options)),
-).pipe(Command.withDescription('Print current repo handoff context at session start'), Command.unlisted);
+const sessionStartHook = hooksCli.makeSessionStartHookCommand(withRuntimeEffect);
 
 const codeBriefHook = hooksCli.makeCodeBriefHookCommand(options =>
   withRuntimeEffect(config => runCodeBriefEditHook(config, options)),
@@ -1933,6 +1930,9 @@ const topLevelCommandRegistrations = [
   registerTopLevelCommand('session-start-hook', sessionStartHook),
   registerTopLevelCommand('code-brief-hook', codeBriefHook),
   registerTopLevelCommand('codex-resume-hook', codexResumeHook),
+  registerTopLevelCommand('test-run-hook', hooksCli.makeTestRunHookCommand(withRuntimeEffect), {
+    productionLog: {mode: 'never'},
+  }),
   registerTopLevelCommand('remember', remember),
   registerTopLevelCommand('finalize-code-refs', finalizeCodeRefs),
   registerTopLevelCommand('migrate', migrateHome, {productionLog: {mode: 'requires-apply'}}),

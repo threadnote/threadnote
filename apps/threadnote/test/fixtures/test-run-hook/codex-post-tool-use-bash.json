@@ -1,0 +1,13 @@
+{
+  "session_id": "00000000-0000-7000-8000-000000000003",
+  "turn_id": "00000000-0000-7000-8000-000000000004",
+  "transcript_path": null,
+  "cwd": "/repo",
+  "hook_event_name": "PostToolUse",
+  "model": "gpt-model",
+  "permission_mode": "bypassPermissions",
+  "tool_name": "Bash",
+  "tool_input": {"command": "bunx vitest run test/a.test.ts"},
+  "tool_response": "",
+  "tool_use_id": "exec-00000000-0000-4000-8000-000000000005"
+}

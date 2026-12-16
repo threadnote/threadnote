@@ -3,6 +3,7 @@ import {fcEffectProp} from '@threadnote/testing/fast-check-property';
 import {Database, type SQLQueryBindings} from 'bun:sqlite';
 import {it as effectIt} from '@effect/vitest';
 import {Effect, FileSystem, Path} from 'effect';
+import {TestClock} from 'effect/testing';
 import fc from 'fast-check';
 import {describe, expect, it} from 'vitest';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
@@ -11,13 +12,19 @@ import {
   MEMORY_SCHEMA_VERSION,
   type MemoryCodeCitationV1,
 } from '@threadnote/memory/code/citation';
+import {resolveRepositoryIdentity} from '@threadnote/graph/repository';
 import {formatMemoryDocument} from '@threadnote/memory/document';
+import type {MemoryOutcome} from '@threadnote/memory/outcome';
+import {runCommandEffect} from '@threadnote/platform/command';
 import {
   buildBoundedRecallCodeLinkRawQueries,
   deriveRecallCodeLinkQuerySelectors,
   type RecallCodeLinkQuerySelector,
 } from '@threadnote/recall/code_links';
 import {loadRecallCodeLinks, loadRecallIndexData, recallIndexDatabaseFilename} from '@threadnote/recall/index';
+import {EffectMcpServerRegistry} from '../../src/effect/ai/mcp.js';
+import {registerSearchTool} from '../../src/mcp/server/recall.js';
+import {parseRecallCodeRefs} from '../../src/recall/code_refs.js';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
@@ -553,6 +560,173 @@ describe('recall code links', () => {
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
+  effectIt.effect(
+    'recall_context codeRefs rank the memories cited to a file first, verified outcomes before notes',
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const base = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-recall-code-refs-'}));
+        const home = path.join(base, 'home');
+        const repo = path.join(base, 'repository');
+        const user = 'code-ref-user';
+        yield* fs.makeDirectory(home);
+        yield* fs.makeDirectory(repo);
+        yield* runCommandEffect('git', ['init', '-q', repo]);
+        yield* runCommandEffect('git', [
+          '-C',
+          repo,
+          'remote',
+          'add',
+          'origin',
+          'https://example.test/team/session.git',
+        ]);
+        const {repositoryId} = yield* resolveRepositoryIdentity(repo);
+        const session = citation({path: 'src/session.ts', repositoryId, symbolSeed: undefined});
+        const other = citation({path: 'src/other.ts', repositoryId, symbolSeed: undefined});
+        const write = (
+          topic: string,
+          citations: readonly MemoryCodeCitationV1[],
+          extra?: {readonly body?: string; readonly outcome?: MemoryOutcome},
+          project = 'threadnote',
+          archived = false,
+        ) => writeMemory(fs, path, home, user, project, topic, citations, archived, extra);
+        const outcome = (status: 'reported' | 'verified'): MemoryOutcome => ({
+          attempted: 'Fence the retry',
+          result: 'succeeded',
+          verification: {
+            command: 'vitest run',
+            status,
+            ...(status === 'verified'
+              ? {run: {runner: 'vitest', exitStatus: 0, observedAt: '2026-12-15T10:00:00.000Z'}}
+              : {}),
+          },
+        });
+        // A note with perfect query evidence, and more cited notes than the bounded read returns.
+        yield* write('artifact-cache-eviction', [other], {body: 'The artifact cache eviction releases disk space.'});
+        for (let index = 10; index < 40; index += 1) yield* write(`note-${index}`, [session]);
+        yield* write('y-reported', [session], {outcome: outcome('reported')});
+        yield* write('z-verified', [session], {outcome: outcome('verified')});
+        yield* write('a-foreign', [session], {outcome: outcome('verified')}, 'other-project');
+        yield* write('a-archived', [session], {outcome: outcome('verified')}, 'threadnote', true);
+
+        const config = {
+          account: 'local',
+          agentContextHome: home,
+          agentId: 'test',
+          manifestPath: path.join(home, 'manifest.yaml'),
+          user,
+        };
+        yield* fs.writeFileString(config.manifestPath, 'version: 1\nprojects: []\n');
+        yield* loadRecallIndexData(config, {forceRefresh: true, includeInactive: false, query: 'cache'});
+        const server = new EffectMcpServerRegistry();
+        registerSearchTool(server, config, 'recall_context', 'Recall', {
+          heartbeatMilliseconds: 5_000,
+        });
+        const recall = (input: Readonly<Record<string, unknown>>) =>
+          server
+            .invokeTool('recall_context', {
+              callerCwd: repo,
+              nodeLimit: 4,
+              project: 'threadnote',
+              responseFormat: 'dual',
+              ...input,
+            })
+            .pipe(
+              Effect.map(result => ({
+                isError: result.isError,
+                text: JSON.stringify(result.content),
+                topics: EffectArray.map(
+                  [
+                    ...EffectString.matchAll(/"uri":"[^"]*?([^/"]+)\.md"/gu)(
+                      JSON.stringify(result.structuredContent ?? {}),
+                    ),
+                  ],
+                  match => match[1],
+                ),
+              })),
+            );
+
+        const query = 'artifact cache eviction releases disk space';
+        expect((yield* recall({query})).topics[0]).toBe('artifact-cache-eviction');
+        const ranked = yield* recall({codeRefs: ['src/session.ts'], query});
+        expect(ranked.topics).toEqual(['z-verified', 'y-reported', 'note-10', 'note-11']);
+        const navigated = yield* recall({codeRefs: 'src/session.ts'});
+        expect(navigated.topics).toEqual(ranked.topics);
+        // An older version indexes the same files without outcomes; the bounded read still returns the outcomes.
+        yield* Effect.acquireUseRelease(
+          Effect.sync(() => new Database(path.join(home, 'indexes', 'lexical', recallIndexDatabaseFilename(false)))),
+          database =>
+            Effect.sync(() =>
+              database.exec(`UPDATE documents SET candidate_json = json_remove(candidate_json, '$.outcome');
+                UPDATE metadata SET value = (SELECT value FROM metadata WHERE key = 'mutation_sequence')
+                WHERE key = 'integrity_sequence'`),
+            ),
+          database => Effect.sync(() => database.close()),
+        );
+        expect((yield* recall({codeRefs: 'src/session.ts'})).topics).toEqual(ranked.topics);
+        expect(
+          (yield* recall({
+            codeRefs: 'src/session.ts',
+            uri: `threadnote://user/${user}/memories/durable/projects/other-project`,
+          })).topics,
+        ).toEqual(['a-foreign']);
+
+        const unresolved = yield* recall({codeRefs: [`cgs_${EffectString.repeat(32)('a')}`], query});
+        expect(unresolved.isError).not.toBe(true);
+        expect(unresolved.topics[0]).toBe('artifact-cache-eviction');
+        expect(unresolved.text).toContain('not resolved');
+        for (const codeRefs of ['/etc/hosts', '../outside.ts'])
+          expect((yield* recall({codeRefs, query})).isError).toBe(true);
+        expect((yield* recall({callerCwd: 'repository', codeRefs: 'src/session.ts', query})).isError).toBe(true);
+      }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
+  );
+
+  effectIt.effect('finds a verified outcome behind more notes on one file than the scan window holds', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-recall-code-links-outcome-'});
+      const user = 'outcome-user';
+      const repositoryId = EffectString.repeat(64)('d');
+      const symbol = citation({repositoryId, symbolSeed: '4'});
+      const file = citation({repositoryId, symbolSeed: undefined});
+      // The window holds 24 * 4 links; every note cites the symbol, the outcome cites only its file.
+      for (let index = 100; index < 197; index += 1)
+        yield* writeMemory(fs, path, home, user, 'threadnote', `note-${index}`, [symbol]);
+      yield* writeMemory(fs, path, home, user, 'threadnote', 'z-verified', [file], false, {
+        outcome: {
+          attempted: 'Fence the retry',
+          result: 'succeeded',
+          verification: {
+            command: 'vitest',
+            status: 'verified',
+            run: {runner: 'vitest', exitStatus: 0, observedAt: '2026-12-15T10:00:00.000Z'},
+          },
+        },
+      });
+      const config = {account: 'local', agentContextHome: home, user};
+      for (const anchor of [file, symbol]) {
+        const matches = yield* loadRecallCodeLinks(config, {
+          anchors: [anchor],
+          forceRefresh: true,
+          includeInactive: false,
+          limit: 24,
+          project: 'threadnote',
+        });
+        expect(matches, anchor.target.kind).toHaveLength(24);
+        expect(matches[0]?.uri, anchor.target.kind).toContain('z-verified');
+      }
+    }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
+  );
+
+  it('accepts only safe repository-relative paths and symbol IDs', () => {
+    expect(parseRecallCodeRefs([' src/a.ts ', 'src/a.ts', 'cgs_abc'])).toEqual(['src/a.ts', 'cgs_abc']);
+    for (const ref of ['/a.ts', '../a.ts', 'src/../../a.ts', 'src\\a.ts', 'C:/a.ts', 'cgr_abc'])
+      expect(() => parseRecallCodeRefs([ref]), ref).toThrow();
+    expect(() => parseRecallCodeRefs(EffectArray.makeBy(9, index => `src/${index}.ts`))).toThrow();
+  });
+
   it('derives an order-invariant selector set and repository-isolated digests (properties)', () => {
     fc.assert(
       fc.property(fc.uniqueArray(fc.integer({max: 31, min: 0}), {maxLength: 8, minLength: 1}), seeds => {
@@ -740,6 +914,7 @@ function writeMemory(
   topic: string,
   citations: readonly MemoryCodeCitationV1[],
   archived = false,
+  extra: {readonly body?: string; readonly outcome?: MemoryOutcome} = {},
 ) {
   return Effect.gen(function* () {
     const filePath = path.join(
@@ -762,6 +937,7 @@ function writeMemory(
         {
           codeCitations: citations,
           kind: 'durable',
+          outcome: extra.outcome,
           project,
           schemaVersion: MEMORY_SCHEMA_VERSION,
           sourceAgentClient: 'codex',
@@ -769,7 +945,7 @@ function writeMemory(
           timestamp: '2026-08-28T00:00:00.000Z',
           topic,
         },
-        `Memory body for ${topic}.`,
+        extra.body ?? `Memory body for ${topic}.`,
       ),
     );
     return filePath;

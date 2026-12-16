@@ -1,7 +1,8 @@
 import {Array as EffectArray} from 'effect';
-import {type CodeGraphProvenance} from '../../types.js';
+import {type CodeGraphProvenance, type CodeGraphRelation} from '../../types.js';
 import {type CodeGraphSqlQueryStatement} from '../visualization_sql.js';
 import {edgePriorityOrder, effectiveAdjacentEdgesCte} from './core.js';
+import {CODE_GRAPH_EDGE_TARGET_SIMPLE_NAME_SQL, CODE_GRAPH_UNRESOLVED_SIMPLE_NAME_INDEX} from './indexes.js';
 
 export function codeGraphTraversalQueryStatement(
   snapshotId: string,
@@ -59,5 +60,54 @@ export function codeGraphEdgesByIdsQueryStatement(
           SELECT 1 FROM snapshot_edge_deletions AS deletions
           WHERE deletions.snapshot_id = ? AND deletions.edge_id = base_edges.id
         )`,
+  };
+}
+
+/**
+ * Whether an unresolved edge of one relation names one of the simple names (see
+ * `CODE_GRAPH_EDGE_TARGET_SIMPLE_NAME_SQL`). Both the snapshot and its base are read through the index with no row
+ * bound. A base edge counts unless the snapshot overrides or deletes it. The caller must check that the index exists.
+ */
+export function codeGraphUnresolvedEdgesToNamesQueryStatement(
+  snapshotId: string,
+  baseSnapshotId: string | undefined,
+  names: readonly string[],
+  relations: readonly CodeGraphRelation[],
+): CodeGraphSqlQueryStatement {
+  const placeholders = (values: readonly string[]) =>
+    EffectArray.join(
+      EffectArray.map(values, () => '?'),
+      ', ',
+    );
+  // Keep `target_name` unqualified: the predicate must match the index expression.
+  const lookup = (
+    alias: string,
+  ) => `SELECT 1 FROM edges AS ${alias} INDEXED BY ${CODE_GRAPH_UNRESOLVED_SIMPLE_NAME_INDEX}
+          WHERE snapshot_id = ? AND target_id IS NULL
+            AND ${CODE_GRAPH_EDGE_TARGET_SIMPLE_NAME_SQL} IN (${placeholders(names)})
+            AND relation IN (${placeholders(relations)})`;
+  return {
+    parameters: [
+      snapshotId,
+      ...names,
+      ...relations,
+      baseSnapshotId ?? '',
+      ...names,
+      ...relations,
+      snapshotId,
+      snapshotId,
+    ],
+    text: `SELECT EXISTS (
+        ${lookup('current_edges')}
+      ) OR EXISTS (
+        ${lookup('base_edges')}
+            AND NOT EXISTS (
+              SELECT 1 FROM edges AS overrides WHERE overrides.snapshot_id = ? AND overrides.id = base_edges.id
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM snapshot_edge_deletions AS deletions
+              WHERE deletions.snapshot_id = ? AND deletions.edge_id = base_edges.id
+            )
+      ) AS found`,
   };
 }

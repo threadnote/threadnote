@@ -3,7 +3,11 @@ import {Array as EffectArray, Console, Effect, FileSystem, Path, Schema, Stdio, 
 import {Command, Flag} from 'effect/cli';
 import type {CliRuntimeRunner} from './cli.js';
 import {runWorkflowAutomation} from '../workflow_automation/index.js';
-import {nativeCyclePublicationField} from '@threadnote/workflow-automations/cycle';
+import {
+  NativeCyclePublicationAuthoritySchema,
+  NativeCycleValidationInputSchema,
+  nativeCyclePublicationField,
+} from '@threadnote/workflow-automations/cycle';
 import {nativeWorkflowError} from '../workflow_automation/memory.js';
 import {WorkflowAutomationError, workflowAutomationErrorEnvelope} from '@threadnote/workflow-automations/contracts';
 import {SystemInfo} from '@threadnote/platform/system';
@@ -11,6 +15,7 @@ import {runNativeWatchCollector} from '../workflow_automation/watch.js';
 import {runNativeJobWorker} from '../workflow_automation/native_jobs.js';
 import {
   makeNativeTaskActionCommands,
+  type NativeTaskPayloadName,
   makeNativeTaskPrDeliveryCommand,
   makeNativeTaskPrWatchCommand,
   makeNativeTaskSupplementalCommand,
@@ -21,7 +26,15 @@ import {
 } from './workflow_cli.js';
 import {runWorkflowLineageRepair} from '../workflow_automation/lineage_repair.js';
 import {readNativeTaskNoticeView, readNativeTaskView} from '../workflow_automation/task.js';
-import {runNativeTaskAction, runNativeTaskStart} from '../workflow_automation/task_actions.js';
+import {reviewInputSchema, runNativeTaskAction, runNativeTaskStart} from '../workflow_automation/task_actions.js';
+import {nativeTaskPrSchema} from '../workflow_automation/task_delivery_actions.js';
+
+const nativeTaskPayloadSchemas = {
+  review: reviewInputSchema,
+  validation: NativeCycleValidationInputSchema,
+  pr: nativeTaskPrSchema,
+  publication: NativeCyclePublicationAuthoritySchema,
+} satisfies Record<NativeTaskPayloadName, Schema.Top>;
 
 export const nativeWorkflowInputByteLimit = 2_000_000;
 
@@ -69,6 +82,20 @@ const printTaskResult = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   );
 
 export function makeWorkflowAutomationCommand(withRuntime: CliRuntimeRunner) {
+  const deliverPr = (options: Parameters<Parameters<typeof makeNativeTaskPrDeliveryCommand>[0]>[0]) =>
+    withRuntime(config =>
+      runNativeTaskAction(config, {
+        command: 'deliver-pr',
+        runId: options.runId,
+        callerCwd: options.callerCwd,
+        validationRef: options.validationRef,
+        commitEvidence: options.commitEvidence,
+        pr: options.pr,
+        ...nativeCyclePublicationField(options.publication),
+        ...(options.userAuthority === undefined ? {} : {userAuthority: options.userAuthority}),
+        ...(options.unwatchedReason === undefined ? {} : {unwatchedReason: options.unwatchedReason}),
+      }).pipe(printTaskResult),
+    );
   return Command.make('workflow-automation', {}, () =>
     withRuntime(config =>
       Effect.gen(function* () {
@@ -229,20 +256,7 @@ export function makeWorkflowAutomationCommand(withRuntime: CliRuntimeRunner) {
           }),
         ),
       ),
-      makeNativeTaskPrDeliveryCommand(options =>
-        withRuntime(config =>
-          runNativeTaskAction(config, {
-            command: 'deliver-pr',
-            runId: options.runId,
-            callerCwd: options.callerCwd,
-            validationRef: options.validationRef,
-            commitEvidence: options.commitEvidence,
-            pr: options.pr,
-            ...nativeCyclePublicationField(options.publication),
-            ...(options.userAuthority === undefined ? {} : {userAuthority: options.userAuthority}),
-          }).pipe(printTaskResult),
-        ),
-      ),
+      makeNativeTaskPrDeliveryCommand(deliverPr),
       makeNativeTaskPrWatchCommand(options =>
         withRuntime(config =>
           runNativeTaskAction(config, {
@@ -438,6 +452,11 @@ export function makeWorkflowAutomationCommand(withRuntime: CliRuntimeRunner) {
               reason: options.reason,
               ...(options.userAuthority === undefined ? {} : {userAuthority: options.userAuthority}),
             }).pipe(printTaskResult),
+          ),
+        deliverPr,
+        payload =>
+          Console.log(
+            JSON.stringify(Schema.toJsonSchemaDocument(nativeTaskPayloadSchemas[payload], {onExcessProperty: 'error'})),
           ),
       ),
     ]),

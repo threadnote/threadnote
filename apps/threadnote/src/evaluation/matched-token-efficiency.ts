@@ -1,6 +1,8 @@
 import {Array as EffectArray, Option as EffectOption, Predicate} from 'effect';
 import {isOneOf as checkedIsOneOf} from '@threadnote/platform/validation';
 import {sha256HexSync} from '@threadnote/platform/sha256';
+import {AGENT_RESPONSE_ESTIMATED_BYTES_PER_TOKEN} from '@threadnote/protocol/agent-response';
+import type {StandingCostLine} from '../agent_integration/standing_cost.js';
 import {
   matchedEvaluationArmForLabelV1,
   parseMatchedEvaluationCorpusV1,
@@ -17,12 +19,13 @@ import {
   type MatchedEvaluationOutcomeV1,
   type MatchedEvaluationProviderTokensV1,
 } from './matched-evaluation-runner.js';
+import {modelPrices, type ModelTokenPrices, type PriceTable} from './price-tables.js';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
 
 export const MATCHED_TOKEN_EFFICIENCY_VERSION = 2 as const;
-export const MATCHED_TOKEN_EFFICIENCY_REPORT_VERSION = 3 as const;
+export const MATCHED_TOKEN_EFFICIENCY_REPORT_VERSION = 4 as const;
 export const MATCHED_TOKEN_EFFICIENCY_LINK_STATUSES = ['exact', 'relocated', 'changed', 'deleted', 'unknown'] as const;
 export const MATCHED_TOKEN_EFFICIENCY_TARGET_ARMS = ['threadnote-compact', 'threadnote-source'] as const;
 export const MATCHED_TOKEN_EFFICIENCY_CONTEXT_SUFFICIENCY = ['none', 'lacking', 'sufficient', 'excessive'] as const;
@@ -108,6 +111,31 @@ export interface MatchedTokenEfficiencyIntervalV1 {
   readonly low: number;
 }
 
+export interface MatchedTokenEfficiencyTokenComponentsV1 {
+  readonly cacheRead: number;
+  readonly cacheWrite: number;
+  /** Input tokens that were neither read from nor written to the prompt cache. */
+  readonly input: number;
+  readonly output: number;
+}
+
+/** Failure-inclusive online task usage divided by verified completions. */
+export interface MatchedTokenEfficiencyVerifiedCompletionValueV1 {
+  readonly costMicros: MatchedTokenEfficiencyTokenComponentsV1 & {readonly total: number};
+  readonly tokens: MatchedTokenEfficiencyTokenComponentsV1;
+}
+
+export interface MatchedTokenEfficiencyStandingCostV1 {
+  /** Byte estimate for this checkout's default Codex install; null when the arm's tool cannot be measured. */
+  readonly installed: {readonly costMicros: number; readonly tokens: number} | null;
+  /** Mean cached input of the first model call; it includes the host's own cached prompt. */
+  readonly observedFirstTurnCachedInput: {
+    readonly costMicros: number;
+    readonly tokens: number;
+    readonly trials: number;
+  } | null;
+}
+
 export interface MatchedTokenEfficiencyArmResultV1 {
   readonly amortizedSetupTokensPerCompletion: number | null;
   readonly arm: MatchedEvaluationArm;
@@ -126,9 +154,15 @@ export interface MatchedTokenEfficiencyArmResultV1 {
   readonly missingProviderUsage: number;
   readonly onlineTokensPerVerifiedCompletion: number | null;
   readonly providerTokens: MatchedEvaluationProviderTokensV1;
+  readonly standingCostPerTurn: MatchedTokenEfficiencyStandingCostV1;
   readonly unavailable: number;
+  /** Completed trials whose cost cannot be established. */
+  readonly unpricedTrials: number;
   readonly verifiedCompletionRate: number;
+  readonly verifiedCompletionRate95: MatchedTokenEfficiencyIntervalV1 | null;
   readonly verifiedCompletions: number;
+  /** Null when any completed trial is unpriced or no completion is verified. */
+  readonly verifiedCompletionValue: MatchedTokenEfficiencyVerifiedCompletionValueV1 | null;
   readonly verifierPassedJudgeFailed: number;
 }
 
@@ -182,6 +216,7 @@ export interface MatchedTokenEfficiencyReportV1 {
   readonly corpusHash: string;
   readonly limitations: readonly string[];
   readonly manifestHash: string;
+  readonly priceTable: Omit<PriceTable, 'models'> & {readonly model: string; readonly rates: ModelTokenPrices};
   readonly promptPolicy: MatchedTokenEfficiencyStudyV1['promptPolicy'];
   readonly reportHash: string;
   readonly studyHash: string;
@@ -420,10 +455,15 @@ export function evaluateMatchedTokenEfficiencyV1(input: {
   readonly corpus: MatchedEvaluationCorpusV1 | unknown;
   readonly manifest: MatchedEvaluationManifestV1 | unknown;
   readonly outcomes: readonly MatchedEvaluationOutcomeV1[] | readonly unknown[];
+  readonly priceTable: PriceTable;
+  readonly standingCost: readonly StandingCostLine[];
   readonly study: MatchedTokenEfficiencyStudyV1 | unknown;
 }): MatchedTokenEfficiencyReportV1 {
   const corpus = parseMatchedEvaluationCorpusV1(input.corpus);
   const manifest = parseMatchedEvaluationManifestV1(input.manifest);
+  const prices = modelPrices(input.priceTable, manifest.model);
+  const {models: _models, ...priceTable} = input.priceTable;
+  const installedStandingTokens = installedStandingCostTokens(input.standingCost);
   const study = parseMatchedTokenEfficiencyStudyV1(input.study);
   const outcomes = assertMatchedEvaluationOutcomePrefixV1(manifest, input.outcomes);
   assertMatchedTokenEfficiencyStudyMatchesV1(study, corpus, manifest);
@@ -431,7 +471,9 @@ export function evaluateMatchedTokenEfficiencyV1(input: {
   const taskById = new Map(EffectArray.map(corpus.tasks, task => [task.taskId, task]));
   const contextByTask = new Map(EffectArray.map(study.taskContexts, context => [context.taskId, context]));
   const selectedArms = manifest.activeArms ?? MATCHED_EVALUATION_ARMS;
-  const arms = EffectArray.map(selectedArms, arm => summarizeArm(arm, manifest, outcomes, study, taskById));
+  const arms = EffectArray.map(selectedArms, arm =>
+    summarizeArm(arm, manifest, outcomes, study, taskById, prices, installedStandingTokens),
+  );
   const baseline = EffectOption.getOrUndefined(EffectArray.findFirst(arms, arm => arm.arm === 'files'));
   const graphOnly = EffectOption.getOrUndefined(EffectArray.findFirst(arms, arm => arm.arm === 'threadnote-graph'));
   const totalComparisons =
@@ -520,18 +562,21 @@ export function evaluateMatchedTokenEfficiencyV1(input: {
       'Every evaluated task has at least one preregistered active current linked memory; this study does not estimate value on tasks without relevant memory.',
       'Threadnote-arm observations are admissible only when they attest the preregistered ready graph snapshot and pre-existing finalized memory-link receipts; files-only observations must not contain that context.',
       'Cluster bootstrap intervals resample the preregistered repository clusters and do not establish population validity beyond them.',
-      'Provider prices are intentionally excluded; the primary outcome is provider-reported tokens.',
+      'The primary outcome is provider-reported tokens. Costs apply the list prices published on the retrieval date; they are not invoices and no gate uses them.',
+      "Installed standing cost is a byte estimate for the current checkout's default Codex install, not what a trial paid, because trials expose only the evaluation context server.",
+      "Observed first-turn cached input includes the host's own cached prompt, so only differences between arms are informative.",
       'Primary completion is determined by the sealed offline verifier; the blinded judge remains a separately reported semantic and safety sensitivity measurement.',
       'Raw transcripts remain local artifacts and are not embedded in this report or Threadnote memory.',
     ],
     manifestHash: manifest.manifestHash,
+    priceTable: {...priceTable, model: manifest.model.model, rates: prices},
     promptPolicy: study.promptPolicy,
     studyHash: study.studyHash,
     supportedClaims,
     verificationPlanHash: study.verificationPlanHash,
     version: MATCHED_TOKEN_EFFICIENCY_REPORT_VERSION,
   };
-  return {...withoutHash, reportHash: digest('matched-token-efficiency-report-v3', withoutHash)};
+  return {...withoutHash, reportHash: digest('matched-token-efficiency-report-v4', withoutHash)};
 }
 
 export function renderMatchedTokenEfficiencyArticleEvidenceV1(report: MatchedTokenEfficiencyReportV1): string {
@@ -544,6 +589,7 @@ export function renderMatchedTokenEfficiencyArticleEvidenceV1(report: MatchedTok
     `- Verification plan hash: ${report.verificationPlanHash}`,
     `- Corpus hash: ${report.corpusHash}`,
     `- Prompt policy: ${report.promptPolicy}`,
+    `- Price table: ${report.priceTable.id} version ${report.priceTable.version} for ${report.priceTable.model}, retrieved ${report.priceTable.retrievedOn} from ${report.priceTable.source}`,
     '',
     '## Claim decision',
     '',
@@ -552,15 +598,22 @@ export function renderMatchedTokenEfficiencyArticleEvidenceV1(report: MatchedTok
   else lines.push(...EffectArray.map(report.supportedClaims, claim => `- ${claim}`));
   lines.push('', '## Arm accounting', '');
   for (const arm of report.arms) {
+    const {installed, observedFirstTurnCachedInput: observed} = arm.standingCostPerTurn;
     lines.push(
       `### ${arm.arm}`,
       '',
       `- Assigned / completed / verified: ${arm.assigned} / ${arm.completed} / ${arm.verifiedCompletions}`,
+      `- Verified completion rate: ${formatPercent(arm.verifiedCompletionRate * 100)}; 95% interval: ${formatInterval(arm.verifiedCompletionRate95, 100)}`,
       `- Hybrid verifier-and-judge completions: ${arm.hybridVerifiedCompletions}`,
       `- Verifier pass / judge fail disagreements: ${arm.verifierPassedJudgeFailed}`,
       `- Judge pass / verifier fail disagreements: ${arm.judgePassedVerifierFailed}`,
       `- Failure-inclusive provider tokens: ${arm.providerTokens.totalTokens}`,
       `- Online tokens per verified completion: ${formatNumber(arm.onlineTokensPerVerifiedCompletion)}`,
+      `- Tokens per verified completion by component: ${formatComponents(arm.verifiedCompletionValue?.tokens, formatNumber)}`,
+      `- Cost per verified completion: ${formatCost(arm.verifiedCompletionValue?.costMicros.total)} (${formatComponents(arm.verifiedCompletionValue?.costMicros, formatCost)})`,
+      `- Unpriced completed trials: ${arm.unpricedTrials}`,
+      `- Installed standing cost per turn: ${installed === null ? 'undefined' : `${installed.tokens} tokens, ${formatCost(installed.costMicros)}`}`,
+      `- Observed first-turn cached input: ${observed === null ? 'undefined' : `${formatNumber(observed.tokens)} tokens, ${formatCost(observed.costMicros)} (${observed.trials} trials)`}`,
       `- Lifecycle tokens per verified completion: ${formatNumber(arm.lifecycleTokensPerVerifiedCompletion)}`,
       `- Amortized setup tokens per completion: ${formatNumber(arm.amortizedSetupTokensPerCompletion)}`,
       `- Invalid / unavailable / missing usage: ${arm.invalid} / ${arm.unavailable} / ${arm.missingProviderUsage}`,
@@ -701,6 +754,8 @@ function summarizeArm(
   outcomes: readonly MatchedEvaluationOutcomeV1[],
   study: MatchedTokenEfficiencyStudyV1,
   taskById: ReadonlyMap<string, MatchedEvaluationCorpusV1['tasks'][number]>,
+  prices: ModelTokenPrices,
+  installedStandingTokens: number,
 ): MatchedTokenEfficiencyArmResultV1 {
   const armOutcomes = EffectArray.filter(
     outcomes,
@@ -736,6 +791,7 @@ function summarizeArm(
       };
     },
   );
+  const priced = priceVerifiedCompletion(armOutcomes, stats.verifiedCompletions, prices);
   return {
     amortizedSetupTokensPerCompletion: amortized,
     arm,
@@ -757,10 +813,109 @@ function summarizeArm(
     missingProviderUsage: stats.missingProviderUsage,
     onlineTokensPerVerifiedCompletion: stats.tokensPerVerifiedCompletion,
     providerTokens: stats.providerTokens,
+    standingCostPerTurn: standingCostPerTurn(arm, armOutcomes, prices, installedStandingTokens),
     unavailable: stats.unavailable,
+    unpricedTrials: priced.unpricedTrials,
     verifiedCompletionRate: stats.verifiedCompletionRate,
+    verifiedCompletionRate95: bootstrapCompletionRate(arm, armOutcomes, study),
     verifiedCompletions: stats.verifiedCompletions,
+    verifiedCompletionValue: priced.value,
     verifierPassedJudgeFailed: stats.verifierPassedJudgeFailed,
+  };
+}
+
+function priceVerifiedCompletion(
+  outcomes: readonly MatchedEvaluationOutcomeV1[],
+  verifiedCompletions: number,
+  prices: ModelTokenPrices,
+): {readonly unpricedTrials: number; readonly value: MatchedTokenEfficiencyVerifiedCompletionValueV1 | null} {
+  let unpricedTrials = 0;
+  const totals = {cacheRead: 0, cacheWrite: 0, input: 0, output: 0};
+  for (const outcome of outcomes) {
+    if (outcome.status !== 'completed' || outcome.metrics === null) continue;
+    const {attribution, providerTokens} = outcome.metrics.usage;
+    const cacheWrite = attribution?.tokens.cacheWriteTokens ?? null;
+    if (
+      attribution === undefined ||
+      providerTokens === null ||
+      providerTokens.totalTokens === 0 ||
+      cacheWrite === null ||
+      EffectArray.some(
+        attribution.modelCalls,
+        call => prices.maximumInputTokensPerCall !== null && call.rawInputTokens > prices.maximumInputTokensPerCall,
+      )
+    ) {
+      unpricedTrials += 1;
+      continue;
+    }
+    totals.cacheRead += attribution.tokens.cachedInputTokens;
+    totals.cacheWrite += cacheWrite;
+    totals.input += attribution.tokens.uncachedInputTokens - cacheWrite;
+    totals.output += attribution.tokens.outputTokens;
+  }
+  if (unpricedTrials > 0 || verifiedCompletions === 0) return {unpricedTrials, value: null};
+  const tokens = {
+    cacheRead: totals.cacheRead / verifiedCompletions,
+    cacheWrite: totals.cacheWrite / verifiedCompletions,
+    input: totals.input / verifiedCompletions,
+    output: totals.output / verifiedCompletions,
+  };
+  const cost = {
+    cacheRead: costMicros(tokens.cacheRead, prices.cacheRead),
+    cacheWrite: costMicros(tokens.cacheWrite, prices.cacheWrite),
+    input: costMicros(tokens.input, prices.input),
+    output: costMicros(tokens.output, prices.output),
+  };
+  return {
+    unpricedTrials,
+    value: {
+      costMicros: {...cost, total: cost.cacheRead + cost.cacheWrite + cost.input + cost.output},
+      tokens,
+    },
+  };
+}
+
+function costMicros(tokens: number, microsPerMillionTokens: number): number {
+  return (tokens * microsPerMillionTokens) / 1_000_000;
+}
+
+/** Pieces measured in characters count as one byte per character. */
+const INSTALLED_STANDING_PIECES = [
+  'codex/toolset-schema',
+  'codex/instruction-block',
+  'codex/server-instructions',
+  'codex/skill-descriptions',
+] as const;
+
+function installedStandingCostTokens(lines: readonly StandingCostLine[]): number {
+  const measured = EffectArray.reduce(INSTALLED_STANDING_PIECES, 0, (total, piece) => {
+    const line = EffectOption.getOrUndefined(EffectArray.findFirst(lines, entry => entry.piece === piece));
+    if (line === undefined) invalid(`standing cost has no ${piece} measurement`);
+    return total + line.measured;
+  });
+  return Math.ceil(measured / AGENT_RESPONSE_ESTIMATED_BYTES_PER_TOKEN);
+}
+
+function standingCostPerTurn(
+  arm: MatchedEvaluationArm,
+  outcomes: readonly MatchedEvaluationOutcomeV1[],
+  prices: ModelTokenPrices,
+  installedStandingTokens: number,
+): MatchedTokenEfficiencyStandingCostV1 {
+  // The standing-cost measurement covers only Threadnote, so the reference tool stays unknown.
+  const installed = arm === 'reference-scope' ? null : arm === 'files' ? 0 : installedStandingTokens;
+  const firstTurns = EffectArray.flatMap(outcomes, outcome => {
+    const call = outcome.status === 'completed' ? outcome.metrics?.usage.attribution?.modelCalls[0] : undefined;
+    return call === undefined ? [] : [call.cachedInputTokens];
+  });
+  const observed =
+    firstTurns.length === 0 ? null : EffectArray.reduce(firstTurns, 0, (sum, value) => sum + value) / firstTurns.length;
+  return {
+    installed: installed === null ? null : {costMicros: costMicros(installed, prices.cacheRead), tokens: installed},
+    observedFirstTurnCachedInput:
+      observed === null
+        ? null
+        : {costMicros: costMicros(observed, prices.cacheRead), tokens: observed, trials: firstTurns.length},
   };
 }
 
@@ -906,9 +1061,45 @@ function summarizeContextStrata(input: {
   });
 }
 
+/** Seeded cluster resamples: for each iteration, the number of times each task is drawn. */
+function clusterResamples(
+  study: MatchedTokenEfficiencyStudyV1,
+  label: string,
+): (iteration: number) => ReadonlyMap<string, number> {
+  const clusters = [...new Set(EffectArray.map(study.taskContexts, context => context.clusterId))].sort();
+  return iteration => {
+    const weights = new Map<string, number>();
+    for (let slot = 0; slot < clusters.length; slot += 1) {
+      const selected =
+        clusters[digestInteger(`${study.bootstrap.seed}\0${label}\0${iteration}\0${slot}`) % clusters.length];
+      weights.set(selected, (weights.get(selected) ?? 0) + 1);
+    }
+    return new Map(
+      EffectArray.map(study.taskContexts, context => [context.taskId, weights.get(context.clusterId) ?? 0]),
+    );
+  };
+}
+
+function bootstrapTail(study: MatchedTokenEfficiencyStudyV1): number {
+  return (1 - study.bootstrap.confidenceLevelBasisPoints / 10_000) / 2;
+}
+
+function bootstrapCompletionRate(
+  arm: MatchedEvaluationArm,
+  outcomes: readonly MatchedEvaluationOutcomeV1[],
+  study: MatchedTokenEfficiencyStudyV1,
+): MatchedTokenEfficiencyIntervalV1 | null {
+  const taskWeights = clusterResamples(study, arm);
+  const rates: number[] = [];
+  for (let iteration = 0; iteration < study.bootstrap.iterations; iteration += 1) {
+    const stats = aggregateOutcomes(outcomes, taskWeights(iteration));
+    if (stats.assigned > 0) rates.push(stats.verifiedCompletionRate);
+  }
+  return rates.length === 0 ? null : percentileInterval(rates, bootstrapTail(study));
+}
+
 function bootstrapIntervals(input: {
   readonly baseline: MatchedTokenEfficiencyArmResultV1;
-  readonly contextByTask: ReadonlyMap<string, MatchedTokenEfficiencyTaskContextV1>;
   readonly manifest: MatchedEvaluationManifestV1;
   readonly outcomes: readonly MatchedEvaluationOutcomeV1[];
   readonly study: MatchedTokenEfficiencyStudyV1;
@@ -918,23 +1109,14 @@ function bootstrapIntervals(input: {
   readonly hybridCompletionDelta: MatchedTokenEfficiencyIntervalV1;
   readonly tokenReduction: MatchedTokenEfficiencyIntervalV1;
 } | null {
-  const clusters = [...new Set(EffectArray.map(input.study.taskContexts, context => context.clusterId))].sort();
   const baselineOutcomes = outcomesForArm(input.manifest, input.outcomes, input.baseline.arm);
   const targetOutcomes = outcomesForArm(input.manifest, input.outcomes, input.targetArm);
+  const taskWeights = clusterResamples(input.study, input.targetArm);
   const reductions: number[] = [];
   const completionDeltas: number[] = [];
   const hybridCompletionDeltas: number[] = [];
   for (let iteration = 0; iteration < input.study.bootstrap.iterations; iteration += 1) {
-    const weights = new Map<string, number>();
-    for (let slot = 0; slot < clusters.length; slot += 1) {
-      const selected =
-        clusters[
-          digestInteger(`${input.study.bootstrap.seed}\0${input.targetArm}\0${iteration}\0${slot}`) % clusters.length
-        ];
-      weights.set(selected, (weights.get(selected) ?? 0) + 1);
-    }
-    const taskWeight = new Map<string, number>();
-    for (const [taskId, context] of input.contextByTask) taskWeight.set(taskId, weights.get(context.clusterId) ?? 0);
+    const taskWeight = taskWeights(iteration);
     const baseline = aggregateOutcomes(baselineOutcomes, taskWeight, input.study.gates.minimumCorrectnessScoreMilli);
     const target = aggregateOutcomes(targetOutcomes, taskWeight, input.study.gates.minimumCorrectnessScoreMilli);
     const reduction = reductionPercent(target.tokensPerVerifiedCompletion, baseline.tokensPerVerifiedCompletion);
@@ -944,8 +1126,7 @@ function bootstrapIntervals(input: {
     hybridCompletionDeltas.push((target.hybridVerifiedCompletionRate - baseline.hybridVerifiedCompletionRate) * 100);
   }
   if (reductions.length < Math.ceil(input.study.bootstrap.iterations * 0.9)) return null;
-  const confidence = input.study.bootstrap.confidenceLevelBasisPoints / 10_000;
-  const tail = (1 - confidence) / 2;
+  const tail = bootstrapTail(input.study);
   return {
     completionDelta: percentileInterval(completionDeltas, tail),
     hybridCompletionDelta: percentileInterval(hybridCompletionDeltas, tail),
@@ -1395,8 +1576,21 @@ function formatNullablePercent(value: number | null): string {
   return value === null ? 'undefined' : formatPercent(value);
 }
 
-function formatInterval(value: MatchedTokenEfficiencyIntervalV1 | null): string {
-  return value === null ? 'undefined' : `[${formatPercent(value.low)}, ${formatPercent(value.high)}]`;
+function formatInterval(value: MatchedTokenEfficiencyIntervalV1 | null, scale = 1): string {
+  return value === null ? 'undefined' : `[${formatPercent(value.low * scale)}, ${formatPercent(value.high * scale)}]`;
+}
+
+function formatCost(micros: number | undefined): string {
+  return micros === undefined ? 'undefined' : `$${(micros / 1_000_000).toFixed(6)}`;
+}
+
+function formatComponents(
+  value: MatchedTokenEfficiencyTokenComponentsV1 | undefined,
+  format: (component: number) => string,
+): string {
+  return value === undefined
+    ? 'undefined'
+    : `input ${format(value.input)}, cache read ${format(value.cacheRead)}, cache write ${format(value.cacheWrite)}, output ${format(value.output)}`;
 }
 
 function formatNumber(value: number | null): string {

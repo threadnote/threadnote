@@ -37,6 +37,18 @@ Agents should keep making bounded progress with stale cards and exact source ver
 current or relationship claim, or when no usable cards survive; do not tight-poll an active, queued, or deferred state.
 Use `threadnote graph status` or diagnostics for bounded inspection.
 
+## Symbol vectors in large repositories
+
+Structural indexing does not change: graph queries work when the snapshot is promoted. At 100,000 symbols or more,
+`threadnote setup` and `threadnote graph index` then print the symbol count, an estimated embedding time and an
+estimated disk cost, and ask before they build symbol vectors. Without an interactive terminal (or with `--json`), they
+skip the vectors.
+
+A skip is recorded for the worktree view, so background refresh does not build the vectors. Graph index and status
+then say that symbol vectors are absent, and Context Brief reports the `symbol-vectors-absent` gap. Run
+`threadnote graph index --wait-vectors` to build them; this also clears the recorded skip. `--no-vectors` skips without
+asking and records nothing. Smaller repositories keep the previous behavior.
+
 ## Memory writes
 
 An active private cited memory can store now, anchor privately, and finalize after a current graph is ready. Pending

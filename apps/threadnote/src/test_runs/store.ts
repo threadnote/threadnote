@@ -1,0 +1,427 @@
+import {SecureRandom} from 'effect/crypto';
+import {Hex} from 'effect/encoding';
+import {Array as EffectArray, Clock, DateTime, Effect, FileSystem, Option, Order, Path, Schema} from 'effect';
+import * as EffectString from 'effect/String';
+import {hmacSha256Hex} from '@threadnote/platform/hmac';
+import {runtimeNativeDescriptorOperations} from '@threadnote/platform/system';
+import {parseJsonConfigObject} from '../utils.js';
+import {isTestRunner, type RecognizedTestRun, type TestRunner} from './recognizer.js';
+
+/**
+ * Local, disposable store of recognized test runs. Records live under `<home>/test-runs/<worktree>/<session>/`, where
+ * both partition names are HMAC-SHA256 digests keyed by a random per-home salt, or the literal `unknown` session. A
+ * record holds only the recognized fields; no command line, environment value or output is stored. Records,
+ * session boundary markers and leftover temporary files in partitions older than seven days are pruned on every write
+ * and read; directories are removed only by a non-recursive rmdir, which keeps any directory that is not empty. The
+ * store refuses a symbolic link at the root, the salt and each partition directory, and reads a linked partition as
+ * empty.
+ */
+
+/** `0` is the only passing status; `nonzero` means the host signalled failure without an exit code. */
+export type TestRunExitStatus = number | 'nonzero';
+
+export interface TestRunRecord {
+  readonly runner: TestRunner;
+  readonly targets: readonly string[];
+  readonly wholeSuite: boolean;
+  /** See `RecognizedTestRun`: the record does not show the whole command, so it is never proof. */
+  readonly inexact: boolean;
+  readonly exitStatus: TestRunExitStatus;
+  readonly observedAt: string;
+}
+
+export interface TestRunCapture {
+  readonly record: TestRunRecord;
+  /**
+   * `matched`: stored in the requested session's partition, after that session's boundary marker. `unknown`: the host
+   * gave no session id or no boundary marker existed; such a capture can never verify an outcome.
+   */
+  readonly session: 'matched' | 'unknown';
+}
+
+export const TEST_RUN_RETENTION_MILLISECONDS = 7 * 24 * 60 * 60 * 1_000;
+export const TEST_RUN_STORE_DIRECTORY = 'test-runs';
+const UNKNOWN_SESSION = 'unknown';
+const SALT_FILE = 'salt';
+const BOUNDARY_FILE = 'boundary.json';
+const RECORD_SUFFIX = '.run.json';
+const TEMPORARY_SUFFIX = '.tmp';
+const PARTITION_NAME = /^[0-9a-f]{32}$/;
+const SALT = /^[0-9a-f]{64}$/;
+const DIRECTORY_MODE = 0o700;
+const FILE_MODE = 0o600;
+
+class TestRunStoreUnavailable extends Schema.TaggedError<TestRunStoreUnavailable, {readonly brand: unique symbol}>()(
+  'TestRunStoreUnavailable',
+  {message: Schema.String},
+) {}
+
+/** A capture may verify an outcome only when it is session-matched and its exit status is the integer `0`. */
+export function testRunCaptureVerifies(capture: TestRunCapture): boolean {
+  return capture.session === 'matched' && capture.record.exitStatus === 0;
+}
+
+/** Write or refresh the session boundary marker for a host session. */
+export const writeTestRunSessionBoundary = Effect.fn('testRuns.writeSessionBoundary')(function* (
+  home: string,
+  worktreeRoot: string,
+  hostSessionId: string,
+) {
+  const now = yield* Clock.currentTimeMillis;
+  const store = yield* openStore(home, 'create');
+  yield* pruneStore(store.root, now);
+  const directory = yield* ensurePartition(
+    store.root,
+    partitionName(store.salt, 'worktree', worktreeRoot),
+    partitionName(store.salt, 'session', hostSessionId),
+  );
+  yield* writeBoundary(directory, now);
+});
+
+/**
+ * Store one recognized run in the session partition, or `unknown` when the session has no boundary marker. A capture
+ * in a matched session refreshes that session's marker, so an active session does not expire.
+ */
+export const recordTestRun = Effect.fn('testRuns.record')(function* (
+  home: string,
+  worktreeRoot: string,
+  hostSessionId: string | undefined,
+  run: RecognizedTestRun & Pick<TestRunRecord, 'exitStatus'>,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const crypto = yield* SecureRandom.SecureRandom;
+  const now = yield* Clock.currentTimeMillis;
+  const store = yield* openStore(home, 'create');
+  yield* pruneStore(store.root, now);
+  const worktree = partitionName(store.salt, 'worktree', worktreeRoot);
+  const candidate = hostSessionId === undefined ? undefined : partitionName(store.salt, 'session', hostSessionId);
+  const matched =
+    candidate !== undefined && (yield* fs.exists(path.join(store.root, worktree, candidate, BOUNDARY_FILE)));
+  const session = matched ? candidate : UNKNOWN_SESSION;
+  const record: TestRunRecord = {
+    runner: run.runner,
+    targets: [...run.targets],
+    wholeSuite: run.wholeSuite,
+    inexact: run.inexact === true,
+    exitStatus: run.exitStatus,
+    observedAt: isoTime(now),
+  };
+  const name = `${EffectString.padStart(15, '0')(String(now))}-${Hex.encode(yield* crypto.randomBytes(8))}${RECORD_SUFFIX}`;
+  const write = Effect.gen(function* () {
+    const directory = yield* ensurePartition(store.root, worktree, session);
+    yield* writeExclusive(path.join(directory, name), `${JSON.stringify(record)}\n`);
+    return directory;
+  });
+  // A concurrent prune may remove the empty partition between creation and write; recreate it once.
+  const directory = yield* write.pipe(
+    Effect.catchTag('PlatformError', error => (error.reason._tag === 'NotFound' ? write : Effect.fail(error))),
+  );
+  if (matched) yield* writeBoundary(directory, now);
+  return record;
+});
+
+const writeBoundary = Effect.fn('testRuns.writeBoundary')(function* (directory: string, now: number) {
+  const path = yield* Path.Path;
+  yield* writeAtomically(path.join(directory, BOUNDARY_FILE), `${JSON.stringify({lastSeenAt: isoTime(now)})}\n`);
+});
+
+/**
+ * Read unexpired runs for a worktree, oldest first. With a session id, runs from that session's partition are
+ * `matched`; runs from the `unknown` partition are always included and marked `unknown`. Runs from other sessions are
+ * never returned.
+ */
+export const listTestRuns = Effect.fn('testRuns.list')(function* (
+  home: string,
+  worktreeRoot: string,
+  hostSessionId?: string,
+) {
+  const path = yield* Path.Path;
+  const now = yield* Clock.currentTimeMillis;
+  const opened = yield* openStore(home, 'read').pipe(Effect.option);
+  if (Option.isNone(opened)) return [] satisfies readonly TestRunCapture[];
+  const store = opened.value;
+  yield* pruneStore(store.root, now);
+  const worktree = path.join(store.root, partitionName(store.salt, 'worktree', worktreeRoot));
+  if (yield* isSymbolicLink(worktree)) return [] satisfies readonly TestRunCapture[];
+  const captures: TestRunCapture[] = [];
+  if (hostSessionId !== undefined) {
+    const session = partitionName(store.salt, 'session', hostSessionId);
+    for (const record of yield* readPartition(path.join(worktree, session))) {
+      captures.push({record, session: 'matched'});
+    }
+  }
+  for (const record of yield* readPartition(path.join(worktree, UNKNOWN_SESSION))) {
+    captures.push({record, session: 'unknown'});
+  }
+  return EffectArray.sort(
+    captures,
+    Order.mapInput(Order.String, (capture: TestRunCapture) => capture.record.observedAt),
+  );
+});
+
+/**
+ * Whether capture is active for a host session in a worktree: the session partition holds an unexpired boundary
+ * marker. Only then can a missing capture mean that a test did not run. Reads never create anything.
+ */
+export const testRunSessionActive = Effect.fn('testRuns.sessionActive')(function* (
+  home: string,
+  worktreeRoot: string,
+  hostSessionId: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const now = yield* Clock.currentTimeMillis;
+  const opened = yield* openStore(home, 'read').pipe(Effect.option);
+  if (Option.isNone(opened)) return false;
+  const worktree = path.join(opened.value.root, partitionName(opened.value.salt, 'worktree', worktreeRoot));
+  const session = path.join(worktree, partitionName(opened.value.salt, 'session', hostSessionId));
+  if ((yield* isSymbolicLink(worktree)) || (yield* isSymbolicLink(session))) return false;
+  const marker = path.join(session, BOUNDARY_FILE);
+  if (!(yield* fs.exists(marker)) || (yield* isSymbolicLink(marker))) return false;
+  const seen = yield* boundaryTime(marker);
+  return seen !== undefined && seen >= now - TEST_RUN_RETENTION_MILLISECONDS;
+});
+
+/**
+ * The unexpired runs of exactly this host session in a worktree, oldest first. `undefined` means that the session
+ * cannot be trusted as the current one: it has no active marker, or another session was seen, or a run without a
+ * session was stored, at or after its last activity. An MCP process can keep the id of a session that has ended.
+ */
+export const listCurrentSessionTestRuns = Effect.fn('testRuns.listCurrentSession')(function* (
+  home: string,
+  worktreeRoot: string,
+  hostSessionId: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  if (!(yield* testRunSessionActive(home, worktreeRoot, hostSessionId))) return undefined;
+  const {root, salt} = yield* openStore(home, 'read');
+  const worktree = path.join(root, partitionName(salt, 'worktree', worktreeRoot));
+  const session = partitionName(salt, 'session', hostSessionId);
+  const lastSeenAt = yield* boundaryTime(path.join(worktree, session, BOUNDARY_FILE));
+  if (lastSeenAt === undefined) return undefined;
+  for (const name of yield* fs.readDirectory(worktree)) {
+    if (name === session || !PARTITION_NAME.test(name)) continue;
+    const marker = path.join(worktree, name, BOUNDARY_FILE);
+    // A link is never read, here and below, so what it stands for is unknown.
+    if ((yield* isSymbolicLink(path.join(worktree, name))) || (yield* isSymbolicLink(marker))) return undefined;
+    const otherSeenAt = yield* boundaryTime(marker);
+    if (otherSeenAt !== undefined && otherSeenAt >= lastSeenAt) return undefined;
+  }
+  for (const partition of [path.join(worktree, session), path.join(worktree, UNKNOWN_SESSION)]) {
+    if (yield* isSymbolicLink(partition)) return undefined;
+    if (!(yield* fs.exists(partition))) continue;
+    for (const entry of yield* fs.readDirectory(partition))
+      if (EffectString.endsWith(RECORD_SUFFIX)(entry) && (yield* isSymbolicLink(path.join(partition, entry))))
+        return undefined;
+  }
+  const captures = yield* listTestRuns(home, worktreeRoot, hostSessionId);
+  const lastActivity = isoTime(lastSeenAt);
+  if (EffectArray.some(captures, ({record, session}) => session === 'unknown' && record.observedAt >= lastActivity))
+    return undefined;
+  return EffectArray.map(
+    EffectArray.filter(captures, capture => capture.session === 'matched'),
+    capture => capture.record,
+  );
+});
+
+/**
+ * The store root and its salt. The store refuses a symbolic-link root or salt. `read` never creates anything; `create`
+ * creates the root and salt on first use and atomically replaces an invalid salt.
+ */
+const openStore = Effect.fn('testRuns.openStore')(function* (home: string, mode: 'create' | 'read') {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const crypto = yield* SecureRandom.SecureRandom;
+  const root = path.join(home, TEST_RUN_STORE_DIRECTORY);
+  const saltPath = path.join(root, SALT_FILE);
+  yield* refuseSymbolicLink(root);
+  if (mode === 'read' && !(yield* fs.exists(root))) return yield* unavailable('missing store');
+  if (mode === 'create') {
+    yield* fs.makeDirectory(root, {recursive: true, mode: DIRECTORY_MODE});
+    yield* fs.chmod(root, DIRECTORY_MODE);
+  }
+  if ((yield* fs.stat(root)).type !== 'Directory') return yield* unavailable('store is not a directory');
+  yield* refuseSymbolicLink(saltPath);
+  const existing = yield* readSalt(saltPath);
+  if (existing !== undefined) return {root, salt: existing};
+  if (mode === 'read') return yield* unavailable('missing salt');
+  const temporary = path.join(root, `.salt.${Hex.encode(yield* crypto.randomBytes(8))}.tmp`);
+  yield* writeExclusive(temporary, Hex.encode(yield* crypto.randomBytes(32)));
+  const publish = (yield* fs.exists(saltPath))
+    ? // An invalid salt is replaced atomically.
+      fs.rename(temporary, saltPath)
+    : // A hard link publishes the first salt atomically and fails if a concurrent writer already published one.
+      fs.link(temporary, saltPath).pipe(
+        Effect.catchIf(
+          error => error.reason._tag === 'AlreadyExists',
+          () => Effect.void,
+        ),
+      );
+  yield* publish.pipe(Effect.ensuring(fs.remove(temporary, {force: true}).pipe(Effect.ignore)));
+  yield* refuseSymbolicLink(saltPath);
+  const salt = yield* readSalt(saltPath);
+  return salt === undefined ? yield* unavailable('salt could not be created') : {root, salt};
+});
+
+const refuseSymbolicLink = Effect.fn('testRuns.refuseSymbolicLink')(function* (file: string) {
+  if (yield* isSymbolicLink(file)) return yield* unavailable('symbolic link');
+});
+
+const isSymbolicLink = Effect.fn('testRuns.isSymbolicLink')(function* (file: string) {
+  const fs = yield* FileSystem.FileSystem;
+  return Option.isSome(yield* fs.readLink(file).pipe(Effect.option));
+});
+
+function unavailable(message: string) {
+  return TestRunStoreUnavailable.make({message});
+}
+
+const readSalt = Effect.fn('testRuns.readSalt')(function* (saltPath: string) {
+  const fs = yield* FileSystem.FileSystem;
+  if (!(yield* fs.exists(saltPath))) return undefined;
+  const salt = EffectString.trim(yield* fs.readFileString(saltPath));
+  return SALT.test(salt) ? salt : undefined;
+});
+
+function partitionName(salt: string, kind: 'session' | 'worktree', value: string): string {
+  return EffectString.slice(0, 32)(hmacSha256Hex(salt, `${kind}\n${value}`));
+}
+
+const ensurePartition = Effect.fn('testRuns.ensurePartition')(function* (
+  root: string,
+  worktree: string,
+  session: string,
+) {
+  const path = yield* Path.Path;
+  yield* makePrivateDirectory(path.join(root, worktree));
+  const directory = path.join(root, worktree, session);
+  yield* makePrivateDirectory(directory);
+  return directory;
+});
+
+const makePrivateDirectory = Effect.fn('testRuns.makePrivateDirectory')(function* (directory: string) {
+  const fs = yield* FileSystem.FileSystem;
+  yield* refuseSymbolicLink(directory);
+  yield* fs.makeDirectory(directory, {recursive: true, mode: DIRECTORY_MODE});
+  yield* fs.chmod(directory, DIRECTORY_MODE);
+});
+
+const writeExclusive = Effect.fn('testRuns.writeExclusive')(function* (file: string, content: string) {
+  const fs = yield* FileSystem.FileSystem;
+  yield* fs.writeFileString(file, content, {flag: 'wx', mode: FILE_MODE});
+  yield* fs.chmod(file, FILE_MODE);
+});
+
+const writeAtomically = Effect.fn('testRuns.writeAtomically')(function* (file: string, content: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const crypto = yield* SecureRandom.SecureRandom;
+  const temporary = `${file}.${Hex.encode(yield* crypto.randomBytes(8))}.tmp`;
+  yield* writeExclusive(temporary, content);
+  yield* fs.rename(temporary, file).pipe(Effect.ensuring(fs.remove(temporary, {force: true}).pipe(Effect.ignore)));
+});
+
+/** Remove expired records, boundary markers and temporary files, then empty partitions with a non-recursive rmdir. */
+const pruneStore = Effect.fn('testRuns.prune')(function* (root: string, now: number) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const cutoff = now - TEST_RUN_RETENTION_MILLISECONDS;
+  for (const worktree of yield* fs.readDirectoryEntries(root)) {
+    if (worktree.type !== 'Directory' || !PARTITION_NAME.test(worktree.name)) continue;
+    const worktreeDirectory = path.join(root, worktree.name);
+    for (const session of yield* fs.readDirectoryEntries(worktreeDirectory).pipe(Effect.orElseSucceed(() => []))) {
+      if (session.type !== 'Directory') continue;
+      const directory = path.join(worktreeDirectory, session.name);
+      for (const file of yield* fs.readDirectory(directory).pipe(Effect.orElseSucceed(() => []))) {
+        const filePath = path.join(directory, file);
+        const observed =
+          file === BOUNDARY_FILE
+            ? yield* boundaryTime(filePath)
+            : EffectString.endsWith(RECORD_SUFFIX)(file)
+              ? recordTime(file)
+              : EffectString.endsWith(TEMPORARY_SUFFIX)(file)
+                ? yield* modifiedTime(filePath)
+                : now;
+        if (observed === undefined || observed < cutoff) yield* fs.remove(filePath, {force: true}).pipe(Effect.ignore);
+      }
+      yield* removeEmptyDirectory(directory);
+    }
+    yield* removeEmptyDirectory(worktreeDirectory);
+  }
+});
+
+/** rmdir fails and keeps the directory when it is not empty, for example after a concurrent write. */
+function removeEmptyDirectory(directory: string) {
+  return Effect.try({try: () => runtimeNativeDescriptorOperations().rmdirSync(directory), catch: () => undefined}).pipe(
+    Effect.ignore,
+  );
+}
+
+function recordTime(name: string): number | undefined {
+  const match = /^(\d{15})-[0-9a-f]+\.run\.json$/.exec(name);
+  return match === null ? undefined : Number(match[1]);
+}
+
+const modifiedTime = Effect.fn('testRuns.modifiedTime')(function* (file: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const info = yield* fs.stat(file).pipe(Effect.option);
+  if (Option.isNone(info) || Option.isNone(info.value.mtime)) return undefined;
+  return info.value.mtime.value.getTime();
+});
+
+const boundaryTime = Effect.fn('testRuns.boundaryTime')(function* (file: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const raw = yield* fs.readFileString(file).pipe(Effect.option);
+  if (Option.isNone(raw)) return undefined;
+  const lastSeenAt = parseJsonConfigObject(raw.value)?.lastSeenAt;
+  if (typeof lastSeenAt !== 'string') return undefined;
+  const time = DateTime.make(lastSeenAt);
+  return Option.isSome(time) ? DateTime.toEpochMillis(time.value) : undefined;
+});
+
+const readPartition = Effect.fn('testRuns.readPartition')(function* (directory: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  if (!(yield* fs.exists(directory)) || (yield* isSymbolicLink(directory))) {
+    return [] satisfies readonly TestRunRecord[];
+  }
+  const records: TestRunRecord[] = [];
+  for (const entry of yield* fs.readDirectory(directory)) {
+    if (!EffectString.endsWith(RECORD_SUFFIX)(entry)) continue;
+    const raw = yield* fs.readFileString(path.join(directory, entry)).pipe(Effect.option);
+    if (Option.isNone(raw)) continue;
+    const record = parseRecord(raw.value);
+    if (record !== undefined) records.push(record);
+  }
+  return records;
+});
+
+function parseRecord(raw: string): TestRunRecord | undefined {
+  const value = parseJsonConfigObject(raw);
+  if (value === undefined) return undefined;
+  const exitStatus = value.exitStatus;
+  if (
+    !isTestRunner(value.runner) ||
+    !EffectArray.isArray(value.targets) ||
+    !EffectArray.every(value.targets, target => typeof target === 'string') ||
+    typeof value.wholeSuite !== 'boolean' ||
+    !(exitStatus === 'nonzero' || (typeof exitStatus === 'number' && Number.isInteger(exitStatus))) ||
+    typeof value.observedAt !== 'string'
+  ) {
+    return undefined;
+  }
+  return {
+    runner: value.runner,
+    targets: value.targets,
+    wholeSuite: value.wholeSuite,
+    // A record of a version without the field shows less than it seems to.
+    inexact: value.inexact !== false,
+    exitStatus,
+    observedAt: value.observedAt,
+  };
+}
+
+function isoTime(milliseconds: number): string {
+  return DateTime.formatIso(DateTime.makeUnsafe(milliseconds));
+}

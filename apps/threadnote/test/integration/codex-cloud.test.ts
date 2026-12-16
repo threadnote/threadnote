@@ -287,26 +287,34 @@ describe('Codex Cloud CLI integration', () => {
             expect.objectContaining({symbol: expect.objectContaining({name: 'greeting', path: 'greeting.ts'})}),
           ]),
         );
-        expect(projected.durableDecisions).toEqual([
-          expect.objectContaining({
-            uri: args.length > 0 ? `threadnote://memory/${durableRecord?.metadata.memoryId}` : durableUri,
-            excerpt: durableBody,
-            freshness: 'fresh',
-            freshnessBasis: 'code-citations',
-            preciseStatus: 'exact',
-            citationSummary: expect.objectContaining({
-              coverage: 'current-complete',
-              exact: 1,
-              relocated: 0,
-              stale: 0,
-              unknown: 0,
-            }),
-          }),
-        ]);
+        // The projection shows one leading gap, so a recall timeout can sit behind another budget gap. Decide the
+        // branch from the untrimmed memory counter: it is zero when recall timed out.
+        const recallCompleted = projected.coverage.memory.handoffCandidates > 0;
+        // Without a code ref no code-linked lane runs, so a recall timeout leaves no durable decision.
+        expect(projected.durableDecisions).toEqual(
+          !recallCompleted && args.length === 0
+            ? []
+            : [
+                expect.objectContaining({
+                  uri: args.length > 0 ? `threadnote://memory/${durableRecord?.metadata.memoryId}` : durableUri,
+                  excerpt: durableBody,
+                  freshness: 'fresh',
+                  freshnessBasis: 'code-citations',
+                  preciseStatus: 'exact',
+                  citationSummary: expect.objectContaining({
+                    coverage: 'current-complete',
+                    exact: 1,
+                    relocated: 0,
+                    stale: 0,
+                    unknown: 0,
+                  }),
+                }),
+              ],
+        );
         // Lexical recall may expire independently of the current code-citation lane.
         // The canonical read above proves the local handoff remains intact in either case.
-        if (projected.coverage.gaps.includes('memory-recall-budget-exhausted')) {
-          expect(projected.coverage.gaps).toEqual(['memory-recall-budget-exhausted']);
+        if (!recallCompleted) {
+          expect(projected.coverage.gaps).toEqual([expect.stringMatching(/-budget-exhausted$/u)]);
           expect(projected.evidenceState).toBe('partial');
           expect(projected.activeHandoffs).toEqual([]);
         } else {

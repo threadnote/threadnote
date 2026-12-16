@@ -320,6 +320,7 @@ const findingSchema = Schema.Struct({
     'flaky-test',
     'devex',
     'correctness',
+    'simplicity',
   ]),
   confidence: Schema.Finite.check(Schema.isInt(), Schema.isBetween({minimum: 0, maximum: 100})),
   state: Schema.Literals(['new', 'carried', 'resolved', 'rejected']),
@@ -426,7 +427,7 @@ export const nativeCycleOrchestratorLane = 'orchestrator';
 export const nativeCycleCorrectnessLane = 'correctness';
 
 /** Orchestrator or same-label self review is a recorded invalid attempt, not malformed input. */
-const reviewerViolation = (snapshot: NativeCycleSnapshot, review: NativeCycleReview) =>
+export const nativeCycleReviewerViolation = (snapshot: NativeCycleSnapshot, review: NativeCycleReview) =>
   review.selected.includes(nativeCycleOrchestratorLane) ||
   EffectArray.some(review.lanes, lane => lane.name === nativeCycleOrchestratorLane) ||
   (snapshot.version === 3 &&
@@ -451,7 +452,7 @@ export function checkNativeCycleReviewInput(
 ): NativeCycleReview {
   const review = decodeNativeCycleReview(input);
   requireRecordingMode(snapshot, review);
-  if (!reviewerViolation(snapshot, review)) {
+  if (!nativeCycleReviewerViolation(snapshot, review)) {
     requireReviewLanes(review);
     requireDispositions(ledger, review);
   }

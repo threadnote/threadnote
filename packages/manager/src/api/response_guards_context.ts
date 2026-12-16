@@ -240,6 +240,12 @@ const ApiSchema8042 = Schema.Struct({
   topic: Schema.optionalKey(ApiSchema320),
   uri: Schema.String,
   memoryId: Schema.optionalKey(ApiSchema320),
+  outcome: Schema.optionalKey(
+    Schema.Struct({
+      status: Schema.Union([Schema.Literal('verified'), Schema.Literal('reported')]),
+      summary: Schema.String,
+    }),
+  ),
   actionCard: Schema.optionalKey(ApiSchema8128),
   authority: Schema.optionalKey(ApiSchema8138),
   topicMaintenance: Schema.optionalKey(ApiSchema8140),
@@ -338,7 +344,7 @@ const ApiSchema8193 = Schema.Struct({
 const ApiSchema8191 = Schema.Struct({
   id: Schema.String,
   rank: Schema.Finite,
-  reason: Schema.String,
+  reason: Schema.optionalKey(ApiSchema320),
   ref: Schema.String,
   repositoryKey: Schema.String,
   symbol: ApiSchema8193,

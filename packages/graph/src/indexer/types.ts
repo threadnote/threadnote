@@ -51,6 +51,11 @@ export interface CodeGraphIndexOptions extends CodeGraphInventoryOptions {
   readonly vectorPolicy?: CodeGraphVectorPolicy;
   /** When false, skip blocking vector materialization after a ready structural snapshot. */
   readonly ensureVectors?: boolean;
+  /**
+   * With the background policy, a snapshot at or above this symbol count is promoted structural-only: it requests no
+   * new embedding demand (live demand of the displaced view still carries forward), so a caller can ask first.
+   */
+  readonly deferVectorsAtSymbolCount?: number;
   /** Exact graph target supplied by a trusted local administration surface. */
   readonly expectedIdentity?: RepositoryIdentityExpectation;
   readonly force?: boolean;

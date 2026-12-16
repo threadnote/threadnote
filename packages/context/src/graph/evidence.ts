@@ -1,5 +1,5 @@
 import {Array as EffectArray} from 'effect';
-import {Effect, Result, Schedule, Schema} from 'effect';
+import {Effect, Option, Result, Schedule, Schema} from 'effect';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import {
   ReadDeadlineExceeded,
@@ -18,6 +18,7 @@ import {
 } from '@threadnote/graph/types';
 import {repositoryIdentityWords, taskSearchQuery} from '@threadnote/graph/query/task_discovery';
 import {codeGraphOutsideScopeWarning} from '@threadnote/graph/query/scope';
+import {CODE_GRAPH_VECTORS_DECLINED_REASON} from '@threadnote/graph/vector/demand';
 import {queryCodeGraphWorksetV2, type QueryCodeGraphWorksetV2OptionsV1} from '@threadnote/graph/workset/query_v2';
 import type {CodeGraphWorksetEvidenceProjectionV2} from '@threadnote/graph/workset/evidence';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
@@ -227,15 +228,49 @@ const retrieveRepositoryGraphEvidence = Effect.fn('contextBrief.retrieveReposito
         read,
       );
   // A large checkout's skipped worktree observation leaves the status deferred: never present it as current.
-  return status.freshness === 'deferred' &&
+  const observedEvidence =
+    status.freshness === 'deferred' &&
     (status.readySnapshot?.fileCount ?? 0) > CONTEXT_BRIEF_WORKTREE_OBSERVATION_FILE_LIMIT
+      ? {
+          ...evidence,
+          gaps: stableGraphStrings([...evidence.gaps, 'graph-worktree-unverified']),
+          warnings: stableGraphStrings([...evidence.warnings, CONTEXT_BRIEF_WORKTREE_UNVERIFIED_WARNING]).slice(0, 16),
+        }
+      : evidence;
+  return withSymbolVectorsAbsentGap(observedEvidence, status);
+});
+
+/** Coverage gap of a graph whose symbol vectors were skipped: structural evidence only, no vector ranking. */
+export const CONTEXT_BRIEF_SYMBOL_VECTORS_ABSENT_GAP = 'symbol-vectors-absent';
+
+/** The command that builds symbol vectors; the brief states it next to the absent-vectors gap. */
+export const CONTEXT_BRIEF_ENABLE_SYMBOL_VECTORS_COMMAND = 'threadnote graph index --wait-vectors' as const;
+
+/** Second gap entry: the enable step travels in the gap list both agent views already carry. */
+export const CONTEXT_BRIEF_ENABLE_SYMBOL_VECTORS_GAP = `enable-symbol-vectors: ${CONTEXT_BRIEF_ENABLE_SYMBOL_VECTORS_COMMAND}`;
+
+/**
+ * States declined symbol vectors as coverage gaps: the absence code and the command that enables them. The brief
+ * still uses the structural graph; both are gap entries, not warnings, so they do not mark the graph query itself
+ * as partial.
+ */
+export function withSymbolVectorsAbsentGap(
+  evidence: ContextBriefGraphEvidenceV1,
+  status: Pick<CodeGraphStatus, 'readySnapshot' | 'semantic'>,
+): ContextBriefGraphEvidenceV1 {
+  return status.readySnapshot !== undefined &&
+    status.semantic?.state === 'not-requested' &&
+    status.semantic.reason === CODE_GRAPH_VECTORS_DECLINED_REASON
     ? {
         ...evidence,
-        gaps: stableGraphStrings([...evidence.gaps, 'graph-worktree-unverified']),
-        warnings: stableGraphStrings([...evidence.warnings, CONTEXT_BRIEF_WORKTREE_UNVERIFIED_WARNING]).slice(0, 16),
+        gaps: stableGraphStrings([
+          ...evidence.gaps,
+          CONTEXT_BRIEF_SYMBOL_VECTORS_ABSENT_GAP,
+          CONTEXT_BRIEF_ENABLE_SYMBOL_VECTORS_GAP,
+        ]),
       }
     : evidence;
-});
+}
 
 const retrieveScopedReadyPreview = Effect.fn('contextBrief.retrieveScopedReadyPreview')(function* (
   query: ReturnType<typeof CodeGraphQueryService.of>,
@@ -566,6 +601,8 @@ export function worksetImpactContracts(
   return {...evidence, contracts: EffectArray.filter(evidence.contracts, contract => contract.targetRef === target)};
 }
 
+const CONTEXT_BRIEF_COMPACT_SOURCE_READ_MILLISECONDS = 1_000;
+
 const repositoryEvidenceWithSources = Effect.fn('contextBrief.repositoryEvidenceWithSources')(function* <R = never>(
   result: CodeGraphQueryResult,
   status: CodeGraphStatus,
@@ -575,16 +612,31 @@ const repositoryEvidenceWithSources = Effect.fn('contextBrief.repositoryEvidence
   ) => Effect.Effect<ContextBriefSourceEvidenceResult, unknown, R>,
 ) {
   const evidence = fromRepositoryQuery(result);
-  if (plan.detail !== 'source') return evidence;
+  const read =
+    sourceEvidence === undefined
+      ? undefined
+      : sourceEvidence({
+          identity: status.identity,
+          maximumContentBytes: plan.sourceMaximumBytes,
+          observedStatus: status,
+          repositoryKey: result.repository.displayName,
+          result,
+        });
+  if (plan.detail !== 'source') {
+    // Compact cards show spans only when a current read is quick; otherwise they stay quiet path:line pointers.
+    if (result.freshness !== 'current' || read === undefined) return evidence;
+    const excerpts = yield* read.pipe(
+      Effect.timeoutOption(CONTEXT_BRIEF_COMPACT_SOURCE_READ_MILLISECONDS),
+      Effect.map(Option.match({onNone: () => [], onSome: source => source.excerpts})),
+      Effect.orElseSucceed(() => []),
+    );
+    return excerpts.length === 0 ? evidence : {...evidence, sourceExcerpts: excerpts};
+  }
   if (result.freshness !== 'current') return withSourceGap(evidence, 'graph-source-snapshot-not-current');
-  if (sourceEvidence === undefined) return withSourceGap(evidence, 'graph-source-reader-unavailable');
-  const source = yield* sourceEvidence({
-    identity: status.identity,
-    maximumContentBytes: plan.sourceMaximumBytes,
-    observedStatus: status,
-    repositoryKey: result.repository.displayName,
-    result,
-  }).pipe(Effect.orElseSucceed(() => ({excerpts: [], gaps: ['graph-source-read-failed']}) as const));
+  if (read === undefined) return withSourceGap(evidence, 'graph-source-reader-unavailable');
+  const source = yield* read.pipe(
+    Effect.orElseSucceed(() => ({excerpts: [], gaps: ['graph-source-read-failed']}) as const),
+  );
   return {
     ...evidence,
     gaps: stableGraphStrings([...evidence.gaps, ...source.gaps]),
@@ -707,7 +759,6 @@ export function fromRepositoryQuery(result: CodeGraphQueryResult): ContextBriefG
   const cards = EffectArray.map(result.nodes, (node, rank): ContextBriefGraphCardV1 => ({
     id: `cbgc_${Effect2.pipe(sha256HexSync(`${result.repository.repositoryId}\u0000${node.id}`), EffectString.slice(0, 24))}`,
     rank,
-    reason: `Indexed symbol match (${node.score.toFixed(3)}).`,
     ref: node.id,
     repositoryKey,
     symbol: {

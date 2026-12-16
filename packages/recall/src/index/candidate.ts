@@ -9,6 +9,7 @@ import {
   parseMemoryDocument,
   type MemoryRelation,
 } from '@threadnote/memory/document';
+import {memoryOutcomeStatus} from '@threadnote/memory/outcome';
 import {redactSensitiveText} from '@threadnote/platform/scrubber';
 import {authoringTrailerStart, readAuthoringTrailerPayload} from '@threadnote/memory/authoring-trailer';
 import {identifiers, stripRecallAnchor} from './lexical.js';
@@ -78,6 +79,7 @@ export function indexCandidate(
     fields,
     kind: memory?.metadata.kind,
     memoryId: memory?.metadata.memoryId,
+    outcome: memoryOutcomeStatus(memory?.metadata.outcome),
     relations: memoryRelations(memory),
     status: memory?.metadata.status,
     text,

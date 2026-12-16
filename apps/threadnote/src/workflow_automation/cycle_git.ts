@@ -1,6 +1,6 @@
 import {Array as EffectArray} from 'effect';
-import {Clock, Context, Effect, FileSystem, Option, Path} from 'effect';
-import {CommandExecutor} from '@threadnote/platform/command';
+import {Clock, Context, Effect, FileSystem, Option, Path, Schema} from 'effect';
+import {CommandExecutor, CommandSpawnFailed, CommandTimedOut} from '@threadnote/platform/command';
 import {runCommandEffect, runBinaryCommandEffect} from '@threadnote/platform/command';
 import {
   WorkflowAutomationError,
@@ -362,12 +362,26 @@ export function nativeCycleRelativePath(value: string): boolean {
 const cycleTreeModes = new Set(['100644', '100755', '120000', '160000']);
 const absentTreeMode = '000000';
 
+const gitUnavailable = (failure: 'timed out' | 'could not run' | 'failed', operation: string) =>
+  WorkflowAutomationError.make({
+    code: 'git-unavailable',
+    message: `Git ${failure} during ${operation}. Repeat the same call.`,
+    retryable: true,
+  });
 const git = (repo: string, args: readonly string[], temporaryIndex?: string, timeoutMs = 30_000) =>
   runBinaryCommandEffect('git', ['--no-optional-locks', '-C', repo, ...args], {
     timeoutMs,
     maxOutputBytes: outputLimit,
     ...(temporaryIndex ? {trustedGitIndexFile: temporaryIndex} : {}),
   }).pipe(
+    // A slow or missing Git says nothing about the repository; every other failure keeps its own error.
+    Effect.mapError(error =>
+      Schema.is(CommandTimedOut)(error)
+        ? gitUnavailable('timed out', args[0])
+        : Schema.is(CommandSpawnFailed)(error)
+          ? gitUnavailable('could not run', args[0])
+          : error,
+    ),
     Effect.flatMap(result =>
       Effect.try({
         try: () => new TextDecoder('utf-8', {fatal: true}).decode(result.stdout),
@@ -800,7 +814,7 @@ const pinNativeCycleReference = Effect.fn('workflowAutomation.cycle.pinReference
   const existing = yield* runCommandEffect(
     'git',
     ['--no-optional-locks', '-C', repo, 'show-ref', '--verify', '--hash', reference],
-    {allowFailure: true, timeoutMs: 10000, maxOutputBytes: 4096},
+    {allowFailure: true, timeoutMs: 30_000, maxOutputBytes: 4096},
   );
   if (existing.exitCode === 0) {
     if (Effect2.pipe(existing.stdout, EffectString.trim) !== object)
@@ -808,7 +822,10 @@ const pinNativeCycleReference = Effect.fn('workflowAutomation.cycle.pinReference
     return reference;
   }
   if (existing.exitCode !== 1 && existing.exitCode !== 128)
-    return yield* fail('invalid-snapshot', 'The snapshot reference could not be inspected.');
+    return yield* gitUnavailable(
+      existing.exitCode === 124 ? 'timed out' : existing.exitCode === 127 ? 'could not run' : 'failed',
+      `show-ref (exit ${existing.exitCode})`,
+    );
   yield* git(repo, ['update-ref', reference, object, EffectString.repeat(object.length)('0')]);
   return reference;
 });

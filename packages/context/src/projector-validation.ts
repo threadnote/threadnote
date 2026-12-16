@@ -76,7 +76,7 @@ const CodeAnchorCoverageSchema = Schema.Struct({
 const ContextBriefGraphCardSchema: Schema.Schema<ContextBriefGraphCardV1> = Schema.Struct({
   id: Schema.String,
   rank: NonNegative,
-  reason: Schema.String,
+  reason: Schema.optionalKey(Schema.String),
   ref: Schema.String,
   repositoryKey: Schema.String,
   symbol: Schema.Struct({
@@ -306,6 +306,9 @@ const ContextBriefMemorySchema: Schema.Schema<ContextBriefMemoryEvidenceV1> = Sc
   excerpt: Schema.String,
   kind: Schema.Literals(['durable', 'handoff']),
   memoryId: Schema.optionalKey(Schema.String),
+  outcome: Schema.optionalKey(
+    Schema.Struct({status: Schema.Literals(['verified', 'reported']), summary: Schema.String}),
+  ),
   project: Schema.optionalKey(Schema.String),
   rank: NonNegative,
   sourceCommit: Schema.optionalKey(Schema.String),
@@ -393,7 +396,6 @@ const GraphCardAgentSchema = Schema.Struct({
   line: NonNegative,
   path: Schema.String,
   qualifiedName: Schema.String,
-  reason: Schema.String,
   ref: Schema.String,
   repositoryKey: Schema.String,
 });

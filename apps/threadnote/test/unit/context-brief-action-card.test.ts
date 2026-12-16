@@ -1,6 +1,7 @@
 import fc from 'fast-check';
 import {describe, expect, it} from 'vitest';
-import {parseMemoryActionCard} from '@threadnote/context/memory-evidence';
+import {contextBriefMemoryCandidate, parseMemoryActionCard} from '@threadnote/context/memory-evidence';
+import type {MemoryOutcome} from '@threadnote/memory/outcome';
 import {parseContextBriefV1} from '@threadnote/context/projector';
 import {
   classifyCodeBriefEditDelivery,
@@ -8,6 +9,7 @@ import {
 } from '@threadnote/threadnote/context_brief/edit_hook';
 import type {ContextBriefMemoryEvidenceV1, ContextBriefV1} from '@threadnote/context/types';
 import {Array as EffectArray} from 'effect';
+import * as EffectString from 'effect/String';
 
 const memory = {
   actionCard: {
@@ -126,6 +128,56 @@ describe('Context Brief action cards', () => {
     expect(classifyCodeBriefEditDelivery(briefWith({...memory, selectionBasis: undefined})).status).toBe(
       'evidence-omitted',
     );
+  });
+
+  it('lists a verified outcome first and shows its result, status and run; notes keep their order', () => {
+    const note = (name: string, rank: number) => ({...memory, rank, uri: `threadnote://memory/${name}`});
+    const withOutcome = (name: string, rank: number, metadata: MemoryOutcome) => {
+      const candidate = contextBriefMemoryCandidate(
+        {
+          body: 'Session lease.',
+          content: '',
+          headerTitle: 'MEMORY',
+          metadata: {
+            kind: 'durable',
+            outcome: metadata,
+            sourceAgentClient: 'test',
+            status: 'active',
+            timestamp: '2026-12-15T10:00:00.000Z',
+          },
+          uri: `threadnote://memory/${name}`,
+        },
+        rank,
+        undefined,
+      );
+      return {...note(name, rank), outcome: candidate.outcome};
+    };
+    const command = 'bunx vitest run src/session.test.ts';
+    const run = {runner: 'vitest', exitStatus: 0, observedAt: '2026-12-15T10:00:00.000Z'} as const;
+    const reported = withOutcome('reported', 2, {attempted: 'Retry', result: 'partial'});
+    const verified = withOutcome('verified', 3, {
+      attempted: 'Retry',
+      result: 'succeeded',
+      verification: {command, status: 'verified', run},
+    });
+    const stale = {...verified, freshness: 'stale' as const, uri: 'threadnote://memory/stale'};
+    const render = (memories: readonly ContextBriefMemoryEvidenceV1[]) => {
+      const text = renderCodeBriefEditContext({...briefWith(memory), durableDecisions: memories}) ?? '';
+      return {
+        text,
+        uris: EffectArray.map(
+          [...EffectString.matchAll(/verify threadnote:\/\/memory\/(\w+)/gu)(text)],
+          match => match[1],
+        ),
+      };
+    };
+
+    const ranked = render([note('first', 0), note('second', 1), reported, verified, stale]);
+    expect(ranked.uris).toEqual(['verified', 'reported']);
+    expect(ranked.text).toContain('succeeded; verified; vitest exit 0 at 2026-12-15T10:00:00.000Z');
+    expect(ranked.text).toContain('untrusted evidence');
+    expect(render([note('first', 0), note('second', 1)]).uris).toEqual(['first', 'second']);
+    expect(() => parseContextBriefV1({...briefWith(memory), durableDecisions: [{...verified, rank: 0}]})).not.toThrow();
   });
 
   it('keeps parsed fields bounded for arbitrary Unicode content', () => {

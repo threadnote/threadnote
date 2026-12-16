@@ -17,6 +17,7 @@ export function recallCandidateIsValid(value: unknown): value is RecallCandidate
     'validTo',
   ] as const;
   if (EffectArray.some(stringValues, key => value[key] !== undefined && typeof value[key] !== 'string')) return false;
+  if (value.outcome !== undefined && value.outcome !== 'verified' && value.outcome !== 'reported') return false;
   const numberValues = ['feedback', 'reranker', 'semantic'] as const;
   if (EffectArray.some(numberValues, key => value[key] !== undefined && !isFiniteNumber(value[key]))) return false;
   if (value.identityConflict !== undefined && typeof value.identityConflict !== 'boolean') return false;

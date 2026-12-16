@@ -1,4 +1,20 @@
-import {Effect, type FileSystem, Option, type Path} from 'effect';
+import {Effect, FileSystem, Option, Path} from 'effect';
+import {codeGraphLayout} from '@threadnote/graph/layout';
+import type {CodeGraphIndexSummary} from '@threadnote/graph/types';
+import {CODE_GRAPH_VECTORS_DECLINED_REASON} from '@threadnote/graph/vector/demand';
+import {applyCodeGraphVectorChoice} from '@threadnote/graph/vector/worker';
+import {CODE_GRAPH_ISOLATED_BUILDER_ENV} from '@threadnote/graph/scope/routing';
+import {SystemInfo} from '@threadnote/platform/system';
+import {promptForConfirmation} from '../../cli_ui.js';
+import {
+  BUILD_SYMBOL_VECTORS_COMMAND,
+  decideSymbolVectorGate,
+  LARGE_REPOSITORY_SYMBOL_THRESHOLD,
+  runSymbolVectorGate,
+  SYMBOL_VECTORS_SKIPPED_NEXT_ACTION,
+  type SymbolVectorGateOutcome,
+  type SymbolVectorRequest,
+} from './vector_cost.js';
 import {LocalModelCatalog} from '@threadnote/inference/models/catalog';
 import {readModelSelection, selectedEmbeddingModelId} from '@threadnote/inference/models/selection';
 import {LocalModelStore} from '@threadnote/inference/models/store';
@@ -74,3 +90,148 @@ export const graphEmbeddingModelGap = (
           ? undefined
           : ({reason: 'graph-embedding-model-missing', modelId} as const);
       }).pipe(Effect.orElseSucceed(() => undefined));
+
+/** Dimensions of the selected graph embedding model for the vector cost estimate; undefined when not readable. */
+const selectedGraphEmbeddingDimensions = (
+  config: RuntimeConfig,
+): Effect.Effect<number | undefined, never, FileSystem.FileSystem | Path.Path> =>
+  Effect.gen(function* () {
+    const modelId = selectedEmbeddingModelId(yield* readModelSelection(config.agentContextHome), 'graph');
+    const catalog = yield* Effect.serviceOption(LocalModelCatalog);
+    if (modelId === undefined || Option.isNone(catalog)) return undefined;
+    return (yield* catalog.value.get(modelId)).dimensions;
+  }).pipe(Effect.orElseSucceed(() => undefined));
+
+/**
+ * The vector request from the index flags. --no-vectors wins over --wait-vectors. An explicit --background-vectors
+ * (the refresh child route) keeps the ungated background policy. Without a flag, a large repository is promoted
+ * without new vector demand so the gate can ask before any vector work; setup stays structural-only below it.
+ */
+export function codeGraphIndexVectorRequest(options: {
+  readonly noVectors?: boolean;
+  readonly waitVectors?: boolean;
+  readonly backgroundVectors?: boolean;
+  readonly structuralBelowVectorThreshold?: boolean;
+}) {
+  const vectorRequest: SymbolVectorRequest =
+    options.noVectors === true
+      ? 'off'
+      : options.waitVectors === true
+        ? 'wait'
+        : options.backgroundVectors === true
+          ? 'background'
+          : 'default';
+  const vectorPolicy: 'wait' | 'background' | 'off' =
+    vectorRequest !== 'default'
+      ? vectorRequest
+      : options.structuralBelowVectorThreshold === true
+        ? 'off'
+        : 'background';
+  const deferVectors: {readonly deferVectorsAtSymbolCount?: number} =
+    vectorRequest === 'default' && vectorPolicy === 'background'
+      ? {deferVectorsAtSymbolCount: LARGE_REPOSITORY_SYMBOL_THRESHOLD}
+      : {};
+  return {vectorRequest, vectorPolicy, deferVectors} as const;
+}
+
+/** The semantic state after the gate: an accepted request is queued; a skip is not requested and says why. */
+function summaryAfterVectorGate(summary: CodeGraphIndexSummary, gate: SymbolVectorGateOutcome): CodeGraphIndexSummary {
+  if (gate.kind === 'accepted' && gate.requested)
+    return {...summary, semantic: {state: 'queued', snapshotId: summary.snapshot.id}};
+  if (gate.kind === 'declined')
+    return {
+      ...summary,
+      semantic: {
+        state: 'not-requested',
+        snapshotId: summary.snapshot.id,
+        reason: CODE_GRAPH_VECTORS_DECLINED_REASON,
+        ...(gate.declinedBy === undefined ? {} : {declinedBy: gate.declinedBy}),
+      },
+    };
+  return summary;
+}
+
+/** The vectors report with the gate's reason, next step and estimate; the build command appears only here. */
+function vectorsAfterGate(vectors: ReturnType<typeof codeGraphIndexVectors>, gate: SymbolVectorGateOutcome) {
+  if (gate.kind === 'unchanged') return vectors;
+  const {symbolCount, estimatedSeconds, estimatedBytes, dimensions} = gate.estimate;
+  const estimate = {symbolCount, estimatedSeconds, estimatedBytes, dimensions};
+  if (gate.kind === 'declined')
+    return {
+      policy: vectors.policy,
+      state: 'not-requested',
+      reason: CODE_GRAPH_VECTORS_DECLINED_REASON,
+      ...(gate.declinedBy === undefined ? {} : {declinedBy: gate.declinedBy}),
+      nextAction: SYMBOL_VECTORS_SKIPPED_NEXT_ACTION,
+      estimate,
+    };
+  return gate.requested
+    ? {...vectors, estimate}
+    : {
+        ...vectors,
+        nextAction: `Symbol vectors could not be requested now. Run \`${BUILD_SYMBOL_VECTORS_COMMAND}\` to build them.`,
+        estimate,
+      };
+}
+
+/**
+ * Runs the large-repository gate after promotion and returns the semantic state and vectors report. Only a user's
+ * --wait-vectors clears a recorded decline; an isolated builder child (manager or refresh) never does. The question
+ * is asked only on an interactive terminal outside JSON output.
+ */
+export const codeGraphIndexVectorOutcome = Effect.fn('codeGraph.command.indexVectorOutcome')(function* (
+  config: RuntimeConfig,
+  input: {
+    readonly indexed: CodeGraphIndexSummary;
+    readonly vectorRequest: SymbolVectorRequest;
+    readonly vectorPolicy: 'wait' | 'background' | 'off';
+    readonly json: boolean;
+    readonly log: (line: string) => Effect.Effect<void>;
+  },
+) {
+  const {indexed} = input;
+  const system = yield* SystemInfo;
+  const layout = codeGraphLayout(
+    yield* Path.Path,
+    config.agentContextHome,
+    indexed.identity.checkoutId,
+    indexed.identity.worktreeId,
+    indexed.snapshot.scopeId,
+  );
+  const choose = (choice: 'decline' | 'decline-by-person' | 'request' | 'clear') =>
+    applyCodeGraphVectorChoice({threadnoteHome: config.agentContextHome, layout, choice}).pipe(
+      Effect.orElseSucceed(() => false),
+    );
+  if (input.vectorRequest === 'wait' && system.environment()[CODE_GRAPH_ISOLATED_BUILDER_ENV] !== '1')
+    yield* choose('clear');
+  const gate = yield* runSymbolVectorGate(
+    decideSymbolVectorGate({
+      request: input.vectorRequest,
+      symbolCount: indexed.snapshot.symbolCount,
+      ...(indexed.semantic === undefined ? {} : {semantic: indexed.semantic}),
+      interactive: !input.json && system.stdinIsTTY && system.stdoutIsTTY,
+      dimensions:
+        indexed.snapshot.symbolCount >= LARGE_REPOSITORY_SYMBOL_THRESHOLD ||
+        indexed.semantic?.reason === CODE_GRAPH_VECTORS_DECLINED_REASON
+          ? yield* selectedGraphEmbeddingDimensions(config)
+          : undefined,
+    }),
+    {ask: question => promptForConfirmation(question, false), choose, log: input.log},
+  );
+  const summary = summaryAfterVectorGate(indexed, gate);
+  const vectors = vectorsAfterGate(
+    codeGraphIndexVectors(
+      input.vectorPolicy,
+      summary.semantic,
+      yield* graphEmbeddingModelGap(config, input.vectorPolicy, summary.semantic),
+    ),
+    gate,
+  );
+  return {summary, vectors};
+});
+
+/** The status line suffix of skipped symbol vectors: they are absent, and how to build them. */
+export const symbolVectorsAbsentSuffix = (semantic: {readonly state: string; readonly reason?: string}) =>
+  semantic.state === 'not-requested' && semantic.reason === CODE_GRAPH_VECTORS_DECLINED_REASON
+    ? `. ${SYMBOL_VECTORS_SKIPPED_NEXT_ACTION}`
+    : '';

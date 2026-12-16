@@ -14,6 +14,44 @@ import * as EffectString from 'effect/String';
 import {activateRecallLexicalTermCache, makeRecallLexicalTermCache} from '@threadnote/recall/tokenize';
 import * as Effect from 'effect';
 
+describe('code-linked recall order', () => {
+  const query = 'artifact cache releases disk space';
+  const candidates: readonly RecallCandidate[] = [
+    {uri: 'strong', text: query, semantic: 0.95},
+    {uri: 'note', text: 'Session lease note.', semantic: 0},
+    {uri: 'reported', text: 'Session lease reported.', outcome: 'reported', semantic: 0},
+    {uri: 'verified', text: 'Session lease verified.', outcome: 'verified', semantic: 0},
+    {uri: 'uncited-verified', text: 'Unrelated subject.', outcome: 'verified', semantic: 0},
+    {uri: 'archived', text: 'Session lease archived.', outcome: 'verified', status: 'archived', semantic: 0},
+  ];
+  const codeLinkedUris = ['note', 'reported', 'verified', 'archived'];
+  const order = (context: Parameters<typeof rankRecallCandidates>[2], input = query) =>
+    EffectArray.map(rankRecallCandidates(input, candidates, context).results, row => row.candidate.uri);
+
+  it('puts cited memories after protected ones, verified outcome first, then reported, then notes', () => {
+    expect(order({codeLinkedUris})).toEqual(['verified', 'reported', 'note', 'strong']);
+    expect(order({codeLinkedUris, protectedUris: ['note']})).toEqual(['note', 'verified', 'reported', 'strong']);
+    expect(order({closingDenseScores: new Map([['strong', 1]]), codeLinkedUris})).toEqual([
+      'verified',
+      'reported',
+      'note',
+      'strong',
+    ]);
+  });
+
+  it('returns cited memories without query evidence and does not call them no_answer', () => {
+    const result = rankRecallCandidates('', candidates.slice(1), {codeLinkedUris});
+    expect(EffectArray.map(result.results, row => row.candidate.uri)).toEqual(['verified', 'reported', 'note']);
+    expect(result.confidence.level).toBe('low');
+  });
+
+  it('does not change the order of memories when no cited memory is present', () => {
+    expect(order({codeLinkedUris: ['missing']})).toEqual(order({}));
+    const without = EffectArray.map(candidates, ({outcome: _outcome, ...candidate}) => candidate);
+    expect(order({})).toEqual(EffectArray.map(rankRecallCandidates(query, without).results, row => row.candidate.uri));
+  });
+});
+
 describe('closing recall order', () => {
   const body = 'The artifact cache releases disk space by evicting least-recently-used bundles.';
   const distinctCandidates = [

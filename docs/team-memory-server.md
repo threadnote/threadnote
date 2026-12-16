@@ -18,8 +18,8 @@ repository. This guide gives the values that they must have.
 - Memory metadata records the client name from `X-Forwarded-User-Agent` in `source_agent_client` with the prefix
   `unverified:`. The gateway does not prove the name.
 - The server does not read the checkout of a remote agent: `callerCwd` gives a handoff no project and no workspace
-  scope, and a write with `codeRefs` is refused. Agents must pass `project` explicitly on each handoff write; the
-  `threadnote-team-memory` skill of the Cursor plugin tells them to.
+  scope, and a write or a recall with `codeRefs` is refused. Agents must pass `project` explicitly on each
+  handoff write; the `threadnote-team-memory` skill of the Cursor plugin tells them to.
 
 ## Image
 
@@ -54,9 +54,13 @@ on the loopback port 8081 only.
 Recall uses the bundled core embedding model (`bge-small-en-v1.5-q8`). The build checks that the release bundles it
 with the pinned checksum. At each start, before it serves recall, the server installs the model from the executable
 into the data home, verifies its checksum, and selects it. This needs no network, and a start with an installed model
-only verifies it. If the install or the selection fails, `/readyz` answers 503 with the reason
-`embedding-model-unavailable`, and the server log has the cause. Fix the cause and restart the pod. If the data home
-already selects another embedding model, the server keeps that selection and installs that model instead. Only the core
+only verifies it. If the install or the selection fails, the server keeps serving: recall returns lexical
+results, `/readyz` answers 200 with `"warnings": ["embedding-model-unavailable"]`, and the server log has the cause and
+the next step. The server tries again in the background, first 60 seconds after the failed start and then every 60
+seconds, until it succeeds. Then the model is installed and the warning goes away; semantic results follow once the
+vector index for that model is built. Check the model bundled in the executable and the permissions of the data home
+disk. If the data home already selects another embedding model, the server keeps that selection and installs that
+model instead. Only the core
 model is in the executable: a data home that selects another model downloads it at start, so that pod needs network
 egress to the model source.
 
@@ -164,8 +168,8 @@ share.
 
 ## Health and alerts
 
-- `/healthz` answers when the process runs. `/readyz` answers when the embedding model is installed and every
-  configured share is served.
+- `/healthz` answers when the process runs. `/readyz` answers 200 when every configured share is served; a missing
+  embedding model adds the warning code `embedding-model-unavailable` to the body and does not make it 503.
 - `/healthz/shares` (bearer token) gives the health of each share: `healthy`, `degraded`, or `stuck`, and the
   `pendingRestores` count of a volume recovery.
 - `/metrics` (bearer token) gives the Prometheus metrics.

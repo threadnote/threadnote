@@ -274,9 +274,103 @@ export const enqueueCodeGraphEmbeddingDemandSql = Effect.fn('codeGraph.enqueueEm
   if (!(yield* targetCurrent(sql, target)))
     return yield* CodeGraphStoreError.of('Code graph embedding demand target is not current.');
   const previous = yield* readLane(sql, target);
+  // A declined lane follows the active view so it stays current, but it requests no embedding work.
+  if (previous !== undefined && codeGraphEmbeddingDemandDeclined(previous)) {
+    if (codeGraphEmbeddingDemandSameTarget(previous, target)) return previous;
+    const declined = {...previous, snapshotId: target.snapshotId, activatedAt: target.activatedAt, active: undefined};
+    yield* writeLane(sql, declined);
+    return declined;
+  }
   const next = enqueueCodeGraphEmbeddingDemandLane(previous, {...target, scopeId: scopeOf(target)});
   if (next !== previous) yield* writeLane(sql, next);
   return next;
+});
+
+/** Lane reason of an automatic decline (a non-interactive skip or an unanswered ask) or one of unknown origin. */
+export const CODE_GRAPH_VECTORS_DECLINED_REASON = 'vectors-declined';
+
+/** Lane reason of a person's refusal at the interactive prompt; an interactive run does not ask again. */
+export const CODE_GRAPH_VECTORS_DECLINED_BY_PERSON_REASON = 'vectors-declined-by-person';
+
+/** Whether a lane records declined symbol vectors: promotion then enqueues no embedding demand for its view. */
+export function codeGraphEmbeddingDemandDeclined(lane: CodeGraphEmbeddingDemandLane | undefined): boolean {
+  return (
+    lane?.state === 'cancelled' &&
+    (lane.reason === CODE_GRAPH_VECTORS_DECLINED_REASON || lane.reason === CODE_GRAPH_VECTORS_DECLINED_BY_PERSON_REASON)
+  );
+}
+
+const activeTarget = Effect.fn('codeGraph.embeddingDemandActiveTarget')(function* (
+  sql: SqlClient.SqlClient,
+  lane: CodeGraphEmbeddingDemandLaneIdentity,
+) {
+  const rows = yield* sql.unsafe<{readonly snapshot_id: string; readonly activated_at: string}>(
+    `SELECT active.snapshot_id, active.activated_at FROM active_snapshots AS active JOIN snapshots AS snapshot ON snapshot.id=active.snapshot_id
+    WHERE active.worktree_id=? AND active.scope_id=? AND snapshot.state='ready' AND snapshot.scope_id=active.scope_id
+      AND NOT EXISTS (SELECT 1 FROM removed_views AS removed WHERE removed.worktree_id=active.worktree_id AND removed.scope_id=active.scope_id AND removed.expected_snapshot_id=active.snapshot_id) LIMIT 1`,
+    [lane.worktreeId, scopeOf(lane)],
+  );
+  return rows[0] === undefined ? undefined : {snapshotId: rows[0].snapshot_id, activatedAt: rows[0].activated_at};
+});
+
+/**
+ * Records declined symbol vectors in the view's existing demand lane (no schema change). The lane stays cancelled
+ * with the declined reason of its origin (a person's refusal or an automatic decline), and later promotions keep it
+ * so: background refresh enqueues no embedding demand.
+ * Returns false when the view has no active ready snapshot.
+ */
+export const declineCodeGraphEmbeddingDemandSql = Effect.fn('codeGraph.declineEmbeddingDemandSql')(function* (
+  sql: SqlClient.SqlClient,
+  lane: CodeGraphEmbeddingDemandLaneIdentity,
+  origin: 'person' | 'automatic',
+) {
+  yield* requireDemandSchema(sql, true);
+  const target = yield* activeTarget(sql, lane);
+  if (target === undefined) return false;
+  const previous = yield* readLane(sql, lane);
+  yield* writeLane(sql, {
+    ...(previous?.model ? {model: previous.model} : {}),
+    worktreeId: lane.worktreeId,
+    scopeId: scopeOf(lane),
+    ...target,
+    state: 'cancelled',
+    attempt: 0,
+    notBefore: 0,
+    reason: origin === 'person' ? CODE_GRAPH_VECTORS_DECLINED_BY_PERSON_REASON : CODE_GRAPH_VECTORS_DECLINED_REASON,
+  });
+  return true;
+});
+
+/** Removes only a declined record, so the next promotion with vector demand enqueues normally. */
+export const clearCodeGraphEmbeddingDemandDeclineSql = Effect.fn('codeGraph.clearEmbeddingDemandDeclineSql')(function* (
+  sql: SqlClient.SqlClient,
+  lane: CodeGraphEmbeddingDemandLaneIdentity,
+) {
+  if (!(yield* requireDemandSchema(sql, false))) return false;
+  yield* sql.unsafe(
+    `DELETE FROM embedding_demand WHERE worktree_id=? AND scope_id=? AND state='cancelled' AND reason IN (?, ?)`,
+    [lane.worktreeId, scopeOf(lane), CODE_GRAPH_VECTORS_DECLINED_REASON, CODE_GRAPH_VECTORS_DECLINED_BY_PERSON_REASON],
+  );
+  return true;
+});
+
+/** Requests symbol vectors for the view's active snapshot, replacing a decline; false without an active view. */
+export const requestCodeGraphEmbeddingDemandSql = Effect.fn('codeGraph.requestEmbeddingDemandSql')(function* (
+  sql: SqlClient.SqlClient,
+  lane: CodeGraphEmbeddingDemandLaneIdentity,
+) {
+  yield* requireDemandSchema(sql, true);
+  const target = yield* activeTarget(sql, lane);
+  if (target === undefined) return false;
+  const previous = yield* readLane(sql, lane);
+  // A cancelled lane (declined or cancelled for another reason) counts as absent, so the request revives it.
+  const next = enqueueCodeGraphEmbeddingDemandLane(previous?.state === 'cancelled' ? undefined : previous, {
+    ...target,
+    worktreeId: lane.worktreeId,
+    scopeId: scopeOf(lane),
+  });
+  if (next !== previous) yield* writeLane(sql, next);
+  return true;
 });
 export const readCodeGraphEmbeddingDemandPage = Effect.fn('codeGraph.readEmbeddingDemandPage')(function* (
   sql: SqlClient.SqlClient,
@@ -319,6 +413,8 @@ export const claimCodeGraphEmbeddingDemand = Effect.fn('codeGraph.claimEmbedding
           return undefined;
         lane = {...lane, active: undefined, state: lane.state === 'building' ? 'queued' : lane.state};
       }
+      // A declined lane is never claimed, and keeps its reason even when its target went stale.
+      if (codeGraphEmbeddingDemandDeclined(lane)) return undefined;
       if (!(yield* targetCurrent(sql, lane))) {
         yield* writeLane(sql, {...lane, state: 'cancelled', reason: 'superseded', active: undefined});
         return undefined;
@@ -413,8 +509,16 @@ export const cancelCodeGraphEmbeddingDemandSql = Effect.fn('codeGraph.cancelEmbe
 ) {
   if (!(yield* requireDemandSchema(sql, false))) return;
   yield* sql.unsafe(
-    `UPDATE embedding_demand SET state='cancelled', reason='removed', active_json=NULL WHERE worktree_id=? AND scope_id=? AND (? IS NULL OR snapshot_id=?)`,
-    [input.worktreeId, scopeOf(input), input.snapshotId ?? null, input.snapshotId ?? null],
+    // A recorded decline survives removal, so a restored view keeps it.
+    `UPDATE embedding_demand SET state='cancelled', reason=CASE WHEN state='cancelled' AND reason IN (?, ?) THEN reason ELSE 'removed' END, active_json=NULL WHERE worktree_id=? AND scope_id=? AND (? IS NULL OR snapshot_id=?)`,
+    [
+      CODE_GRAPH_VECTORS_DECLINED_REASON,
+      CODE_GRAPH_VECTORS_DECLINED_BY_PERSON_REASON,
+      input.worktreeId,
+      scopeOf(input),
+      input.snapshotId ?? null,
+      input.snapshotId ?? null,
+    ],
   );
 });
 

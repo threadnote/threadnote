@@ -215,6 +215,7 @@ const candidate = Schema.Struct({
   excerpt: text,
   kind: Schema.Literals(['durable', 'handoff']),
   memoryId: optional(shortText),
+  outcome: optional(Schema.Struct({status: Schema.Literals(['verified', 'reported']), summary: shortText})),
   project: optional(shortText),
   rank: count,
   sourceCommit: optional(shortText),
@@ -288,7 +289,7 @@ const span = Schema.Struct({column: count, endColumn: count, endLine: count, lin
 const graphCard = Schema.Struct({
   id: shortText,
   rank: count,
-  reason: text,
+  reason: optional(text),
   ref: shortText,
   repositoryKey: shortText,
   symbol: Schema.Struct({

@@ -121,14 +121,18 @@ export const resolveRecallScope = Effect.fn('memory.resolveRecallScope')(functio
     input.pinnedUri !== undefined
       ? undefined
       : (graphScopeRepository ?? explicitProject ?? preferredManifestProject?.name ?? repoName);
+  // Feedback events keep the recorded case, so these names stay raw for ranking.
+  const scopeProjects =
+    graphScope !== undefined && graphScopeRepository !== undefined
+      ? graphScopeRepository === graphScope.name
+        ? [graphScopeRepository]
+        : [graphScopeRepository, graphScope.name]
+      : undefined;
   const eligibility = deriveRecallEligibilityPolicy({
     explicitProject: memoryProject,
     originalQuery: input.query,
     pinnedHardUri: input.pinnedUri !== undefined,
-    workspaceProjects:
-      graphScope !== undefined && graphScopeRepository !== undefined
-        ? [graphScopeRepository, graphScope.name]
-        : workspaceProjects,
+    workspaceProjects: scopeProjects ?? workspaceProjects,
     worksetProjectNames: Effect2.Option.getOrUndefined(
       Effect2.Option.map(Effect2.Option.fromNullishOr(workset?.projects), projects =>
         EffectArray.map(projects, project => project.name),
@@ -150,6 +154,7 @@ export const resolveRecallScope = Effect.fn('memory.resolveRecallScope')(functio
               : 'no-workspace';
   return {
     eligibility,
+    feedbackProjects: scopeProjects,
     preferredProject,
     preferredManifestProject,
     provenance: recallScopeProvenance(eligibility, reason),

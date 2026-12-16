@@ -84,8 +84,11 @@ export interface PrepareRecallSectionsInput<R> {
   readonly candidateUris?: readonly string[];
   /** Closing a completed result needs current proof of only its shown URI window. */
   readonly closingCandidateUris?: readonly string[];
+  /** Authorized memories cited to the requested code references, in match order. */
+  readonly codeLinkedUris?: readonly string[];
   readonly exactMatches: readonly ExactMatch[];
   readonly eligibility?: RecallEligibilityPolicy;
+  readonly feedbackProjects?: readonly string[];
   readonly feedbackQuery: string;
   readonly includeInactive: boolean;
   readonly limit: number;
@@ -383,7 +386,9 @@ const prepareRecallSectionsAttempt = Effect.fn('recall.prepareSectionsAttempt')(
         relationTypes: input.relationTypes,
       })
     : undefined;
-  const navigationOnly = Effect2.pipe(input.query, EffectString.trim).length === 0 && memoryConnections !== undefined;
+  const navigationOnly =
+    Effect2.pipe(input.query, EffectString.trim).length === 0 &&
+    (memoryConnections !== undefined || input.codeLinkedUris !== undefined);
   const semanticScores = Option.getOrUndefined(semanticResult.scores);
   const rankingUris = [
     ...new Set([
@@ -395,7 +400,7 @@ const prepareRecallSectionsAttempt = Effect.fn('recall.prepareSectionsAttempt')(
         ),
       ),
       ...EffectArray.map(input.exactMatches, match => Effect2.pipe(match.uri, EffectString.replace(/#.*$/, ''))),
-      ...(input.closingCandidateUris ?? []),
+      ...(input.closingCandidateUris ?? input.codeLinkedUris ?? []),
       ...(!navigationOnly && input.closingCandidateUris === undefined ? (semanticScores?.keys() ?? []) : []),
       ...Option.getOrElse(
         Option.map(Option.fromNullishOr(memoryConnections?.candidates), candidates =>
@@ -463,6 +468,19 @@ const prepareRecallSectionsAttempt = Effect.fn('recall.prepareSectionsAttempt')(
           requiredUris: rankingUris,
         }))
       : [];
+  // A cited memory needs no query match, so one selection reads exactly the cited URIs under the same eligibility.
+  const codeLinkedIndexSelections =
+    !closingRead && input.codeLinkedUris?.length
+      ? [
+          {
+            allowedUriScopes: input.allowedUriScopes,
+            eligibility: input.eligibility,
+            limit: 0,
+            query: '',
+            requiredUris: input.codeLinkedUris,
+          },
+        ]
+      : [];
   const closingExactTerms = closingRead ? exactRecallTerms(input.query) : [];
   const closingExactUris = EffectArray.map(
     EffectArray.filter(input.closingCandidateUris ?? [], uri => recallUriMatchesScopes(uri, input.allowedUriScopes)),
@@ -473,11 +491,17 @@ const prepareRecallSectionsAttempt = Effect.fn('recall.prepareSectionsAttempt')(
       loadRecallFeedback(config.agentContextHome, {
         now,
         project: input.project,
+        projects: input.feedbackProjects,
         query: input.feedbackQuery,
       }),
       readRecallIndexDataBatch(config, {
         includeInactive: input.includeInactive,
-        selections: [...topicalIndexSelections, ...workspaceIndexSelections, ...branchIndexSelections],
+        selections: [
+          ...topicalIndexSelections,
+          ...workspaceIndexSelections,
+          ...branchIndexSelections,
+          ...codeLinkedIndexSelections,
+        ],
       }).pipe(Effect.result),
       closingExactTerms.length > 0 && closingExactUris.length > 0
         ? readRecallExactMatches(config, {
@@ -519,7 +543,8 @@ const prepareRecallSectionsAttempt = Effect.fn('recall.prepareSectionsAttempt')(
   );
   const workspaceSelectionEnd = topicalIndexSelections.length + workspaceIndexSelections.length;
   const workspaceRecallIndexes = flattenedRecallIndexes.slice(topicalIndexSelections.length, workspaceSelectionEnd);
-  const branchRecallIndexes = flattenedRecallIndexes.slice(workspaceSelectionEnd);
+  const branchSelectionEnd = workspaceSelectionEnd + branchIndexSelections.length;
+  const branchRecallIndexes = flattenedRecallIndexes.slice(workspaceSelectionEnd, branchSelectionEnd);
   const recallIndex = Option.getOrUndefined(EffectArray.findFirst(topicalRecallIndexes, index => index !== undefined));
   const topicalRecallIndexCandidateSets = EffectArray.map(topicalRecallIndexes, index => index?.candidates ?? []);
   const recentRecallIndexCandidateSets = EffectArray.map(topicalRecallIndexes, index => index?.recentCandidates ?? []);
@@ -534,6 +559,9 @@ const prepareRecallSectionsAttempt = Effect.fn('recall.prepareSectionsAttempt')(
     const semantic = semanticScores?.get(Effect2.pipe(candidate.uri, EffectString.replace(/#.*$/, '')));
     return semantic === undefined ? candidate : {...candidate, semantic};
   };
+  const codeLinkedCandidates = EffectArray.flatMap(flattenedRecallIndexes.slice(branchSelectionEnd), index =>
+    EffectArray.map(index?.candidates ?? [], withSemanticScore),
+  );
   const prioritizedWorkspaceCandidates = workspaceScope
     ? prioritizeWorkspaceRecallCandidates(
         input.query,
@@ -662,12 +690,20 @@ const prepareRecallSectionsAttempt = Effect.fn('recall.prepareSectionsAttempt')(
       : undefined;
   const semanticCandidates = mergeRecallCandidateLanes(
     [EffectArray.map(mergeRecallIndexCandidates(topicalRecallIndexCandidateSets), withSemanticScore)],
-    [memoryConnections?.candidates ?? [], prioritizedBranchCandidates, prioritizedWorkspaceCandidates],
+    [
+      memoryConnections?.candidates ?? [],
+      codeLinkedCandidates,
+      prioritizedBranchCandidates,
+      prioritizedWorkspaceCandidates,
+    ],
     [prioritizedCrossScopeCandidates],
     {
       admissionLimit: input.closingCandidateUris?.length ?? indexCandidateLimit,
       crossScopeReserve: laneBudgets.crossScopeReserve,
-      protectedReserve: Math.max(laneBudgets.protectedReserve, memoryConnections?.candidates.length ?? 0),
+      protectedReserve: Math.max(
+        laneBudgets.protectedReserve,
+        (memoryConnections?.candidates.length ?? 0) + codeLinkedCandidates.length,
+      ),
       recencyCandidateSets: [prioritizedRecentCandidates],
       recencyReserve: RECALL_RECENCY_CANDIDATE_RESERVE,
       semanticReserve: reserveSemanticCandidates
@@ -719,6 +755,7 @@ const prepareRecallSectionsAttempt = Effect.fn('recall.prepareSectionsAttempt')(
       allowedUriScopes: input.allowedUriScopes,
       candidateUris: input.candidateUris,
       closingDenseScores: closingRead ? semanticScores : undefined,
+      codeLinkedUris: input.codeLinkedUris,
       corpusStatistics: workspaceScope ? undefined : recallIndex?.corpusStatistics,
       eligibility: input.eligibility,
       feedbackByUri,

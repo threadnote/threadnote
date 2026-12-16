@@ -1,3 +1,4 @@
+import {runCommandEffect} from '@threadnote/platform/command';
 import {Effect, Array as EffectArray, String as EffectString} from 'effect';
 
 import {it as effectIt} from '@effect/vitest';
@@ -25,6 +26,8 @@ describe('native cycle lifecycle', () => {
         {...f.report, lanes: []},
         {...f.report, findings: [{id: 'missing-fields'}]},
         {...f.report, selected: ['simplicity'], lanes: [{name: 'simplicity', status: 'complete'}]},
+        // Passes the shape check and fails semantic validation, so it is refused and never stored.
+        {...f.report, lanes: [...f.report.lanes, {name: 'unselected-lane', status: 'complete'}]},
       ];
       for (const [index, report] of malformed.entries())
         expect(
@@ -101,6 +104,15 @@ describe('native cycle lifecycle', () => {
       expect(failure).toMatchObject({code: 'branch-drift'});
       expect(failure.message).toContain('moved-elsewhere');
       expect(failure.message).toContain('feature/one');
+    }).pipe(run),
+  );
+
+  effectIt.effect('admission from a detached checkout names the declared phase branch to switch to', () =>
+    Effect.gen(function* () {
+      const failure = yield* fixture(['one'], 'local', false, false, true, undefined, repo =>
+        runCommandEffect('git', ['-C', repo, 'checkout', '--quiet', '--detach']).pipe(Effect.asVoid),
+      ).pipe(Effect.flip);
+      expect(failure).toMatchObject({code: 'branch-drift', message: expect.stringContaining('git switch feature/one')});
     }).pipe(run),
   );
   effectIt.effect(
@@ -212,7 +224,7 @@ describe('native cycle lifecycle', () => {
       yield* f.mutate('validate-review', {
         snapshotId: f.snapshot.snapshotId,
         attemptId: 'invalid-first',
-        report: {...f.report, snapshotTree: '0000000000000000000000000000000000000000'},
+        report: {...f.report, selected: ['orchestrator'], lanes: [{name: 'orchestrator', status: 'complete'}]},
       });
       yield* f.mutate('validate-review', {
         snapshotId: f.snapshot.snapshotId,
@@ -379,8 +391,10 @@ describe('native cycle lifecycle', () => {
         mode: 'full',
       };
       expect(
-        yield* f.mutate('validate-review', {snapshotId: restarted.snapshotId, attemptId: 'missing-ledger', report}),
-      ).toMatchObject({status: 'error', code: 'invalid-cycle-review'});
+        yield* f
+          .mutate('validate-review', {snapshotId: restarted.snapshotId, attemptId: 'missing-ledger', report})
+          .pipe(Effect.result),
+      ).toMatchObject({failure: {code: 'review-input-invalid'}});
       yield* f.mutate('validate-review', {
         snapshotId: restarted.snapshotId,
         attemptId: 'retained-ledger',
@@ -558,7 +572,7 @@ describe('native cycle lifecycle', () => {
           yield* f.mutate('validate-review', {
             snapshotId: current.snapshotId,
             attemptId: 'recovery-missing-blocker',
-            report,
+            report: {...report, selected: ['orchestrator'], lanes: [{name: 'orchestrator', status: 'complete'}]},
           }),
         ).toMatchObject({status: 'error', code: 'invalid-cycle-review'});
         expect(
@@ -567,7 +581,8 @@ describe('native cycle lifecycle', () => {
             attemptId: 'recovery-other-tree',
             report: {
               ...report,
-              snapshotTree: '0000000000000000000000000000000000000000',
+              selected: ['orchestrator'],
+              lanes: [{name: 'orchestrator', status: 'complete'}],
               findings: [{...finding, state: 'carried'}],
             },
           }),
@@ -754,7 +769,7 @@ describe('native cycle lifecycle', () => {
       const invalidFields = {
         ...fields,
         attemptId: 'large-invalid-attempt',
-        report: {...report, snapshotTree: '0000000000000000000000000000000000000000'},
+        report: {...report, selected: ['orchestrator'], lanes: [{name: 'orchestrator', status: 'complete'}]},
       };
       expect(yield* f.mutate('validate-review', invalidFields)).toMatchObject({
         status: 'error',

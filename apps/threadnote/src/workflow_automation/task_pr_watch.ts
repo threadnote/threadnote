@@ -104,6 +104,9 @@ const watchRecoveryOperations: Readonly<Record<string, 'work' | 'relay' | 'view'
   'invalid-supplemental-ref': 'view',
   'stale-supplemental-ref': 'view',
   'watch-identity-conflict': 'view',
+  'standalone-watch-input-required': 'view',
+  'watch-not-found': 'view',
+  'delivery-unwatched': 'view',
   'snapshot-ambiguous': 'view',
 };
 const routeProofKeys = ['snapshotRef', 'candidateWatchRef', 'pr', 'supplementalRef'] as const;

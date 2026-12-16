@@ -568,6 +568,7 @@ const createTargetSpecsWithSession = async (root, session) => {
         'scripts/archive-release.ts',
         'tools/ci/windows-workflow-prerequisites.ts',
         'vitest.config.ts',
+        'packages/testing/src/vitest-setup.ts',
         'vitest.e2e.config.ts',
         'apps/threadnote/test/unit/effect-system.test.ts',
         'packages/platform/test/system-stable-read.test.ts',

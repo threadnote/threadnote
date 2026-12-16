@@ -1,5 +1,5 @@
 import {SecureRandom} from 'effect/crypto';
-import {Clock, Effect, Exit, FileSystem, Path, Schema} from 'effect';
+import {Clock, Effect, Exit, FileSystem, Option, Path, Schema} from 'effect';
 import {
   BACKGROUND_INFERENCE_BATCH_MILLISECONDS,
   BACKGROUND_INFERENCE_INPUT_LIMIT,
@@ -46,7 +46,11 @@ import {
   type CodeGraphEmbeddingDemandLane,
   type CodeGraphEmbeddingDemandOwner,
   type CodeGraphEmbeddingDemandAcknowledgement,
+  clearCodeGraphEmbeddingDemandDeclineSql,
+  declineCodeGraphEmbeddingDemandSql,
+  requestCodeGraphEmbeddingDemandSql,
 } from './demand.js';
+import {CodeGraphEmbeddingWorkerProcess} from '../runtime_ports.js';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
 
@@ -624,4 +628,49 @@ export const runCodeGraphEmbeddingWorker = Effect.fn('codeGraph.embeddingWorker'
     ),
     Effect.catchIf(isFileLockTimeout, () => Effect.void),
   );
+});
+
+/**
+ * Applies one symbol vector choice to the view's demand lane: `decline` records a skip that promotion and background
+ * refresh honor (`decline-by-person` marks a person's refusal, which an interactive run does not ask again), `clear`
+ * removes it, and `request` enqueues demand for the active snapshot and wakes the worker.
+ * Returns false when there is no database, store or active view to record it on.
+ */
+export const applyCodeGraphVectorChoice = Effect.fn('codeGraph.applyVectorChoice')(function* (input: {
+  readonly threadnoteHome: string;
+  readonly layout: Pick<CodeGraphLayout, 'checkoutId' | 'databasePath' | 'scopeId' | 'worktreeId'>;
+  readonly choice: 'decline' | 'decline-by-person' | 'clear' | 'request';
+}) {
+  const store = yield* Effect.serviceOption(CodeGraphStore);
+  if (Option.isNone(store) || !(yield* (yield* FileSystem.FileSystem).exists(input.layout.databasePath))) return false;
+  const lane = {
+    worktreeId: input.layout.worktreeId,
+    ...(input.layout.scopeId === undefined ? {} : {scopeId: input.layout.scopeId}),
+  };
+  const applied = yield* withCodeGraphDatabaseWriteLock(
+    input.threadnoteHome,
+    input.layout.checkoutId,
+    store.value.withSession(
+      input.layout.databasePath,
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        return yield* sql.withTransaction(
+          input.choice === 'clear'
+            ? clearCodeGraphEmbeddingDemandDeclineSql(sql, lane)
+            : input.choice === 'request'
+              ? requestCodeGraphEmbeddingDemandSql(sql, lane)
+              : declineCodeGraphEmbeddingDemandSql(
+                  sql,
+                  lane,
+                  input.choice === 'decline-by-person' ? 'person' : 'automatic',
+                ),
+        );
+      }),
+      {existingOnly: true, writerGateHeld: true},
+    ),
+  );
+  const worker = yield* Effect.serviceOption(CodeGraphEmbeddingWorkerProcess);
+  if (applied && input.choice === 'request' && Option.isSome(worker))
+    yield* worker.value.wake(input.threadnoteHome).pipe(Effect.ignoreCause);
+  return applied;
 });

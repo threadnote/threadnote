@@ -24,3 +24,10 @@ it('explains a waiting background build with the refusal reason, the estimate an
     'Semantic vectors: ready',
   );
 });
+
+it('states that symbol vectors are absent and how to build them when they were skipped', () => {
+  const line = formatSemanticVectors({state: 'not-requested', reason: 'vectors-declined'});
+  expect(line).toContain('Symbol vectors absent');
+  expect(line).toContain('threadnote graph index --wait-vectors');
+  expect(formatSemanticVectors({state: 'not-requested'})).toBe('Semantic vectors: not-requested');
+});

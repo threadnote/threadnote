@@ -3,6 +3,7 @@ import type {CodeGraphProvenance, CodeGraphRelation, CodeGraphSpan} from '@threa
 import type {AgentToolResponseMeasurement} from '@threadnote/protocol/agent-response';
 import type {MemoryCodeCitationV1} from '@threadnote/memory/code/citation';
 import type {MemoryAuthority, MemoryTrust} from '@threadnote/memory/document';
+import type {MemoryOutcomeStatus} from '@threadnote/memory/outcome';
 import type {VerifiedProcedureEvidence} from './procedure/selection.js';
 import type {Evidence} from '@threadnote/semantic/contracts';
 import {Predicate} from 'effect';
@@ -237,7 +238,8 @@ export type ContextBriefCitationValidationFenceV2 =
 export interface ContextBriefGraphCardV1 {
   readonly id: string;
   readonly rank: number;
-  readonly reason: string;
+  /** A workset projection's own card summary; repository cards carry none. */
+  readonly reason?: string;
   readonly ref: string;
   readonly repositoryKey: string;
   readonly symbol: {
@@ -355,6 +357,8 @@ export interface ContextBriefMemoryCandidateV1 {
   readonly kind: 'durable' | 'handoff';
   /** Stable storage identity used to emit a bounded read alias when the canonical URI cannot fit safely. */
   readonly memoryId?: string;
+  /** Recorded outcome: its status and one line with the claimed result and the observed run. */
+  readonly outcome?: {readonly status: MemoryOutcomeStatus; readonly summary: string};
   readonly project?: string;
   readonly rank: number;
   readonly sourceCommit?: string;
@@ -577,6 +581,8 @@ export interface ContextBriefLogicalResultV1 {
   readonly activeHandoffs: readonly ContextBriefLogicalMemoryEvidenceV1[];
   readonly stalenessAndConflicts: readonly ContextBriefContextIssueV1[];
   readonly mode: ContextBriefMode;
+  /** Set for detail=source: only then do projected source excerpts count toward a sufficient brief. */
+  readonly sourceDetail?: true;
   readonly scope: {
     readonly projectCoverage?: import('@threadnote/graph/types').CodeGraphProjectCoverage;
     readonly freshness: ContextBriefFreshness;
@@ -738,7 +744,6 @@ export interface ContextBriefAgentViewV1 {
       readonly line: number;
       readonly path: string;
       readonly qualifiedName: string;
-      readonly reason: string;
       readonly ref: string;
       readonly repositoryKey: string;
     }[];

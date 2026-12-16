@@ -1,6 +1,6 @@
 import {Array as EffectArray} from 'effect';
 import {Console, Effect, FileSystem, Path, Schema} from 'effect';
-import {THREADNOTE_HOOK_MARKER, THREADNOTE_HOOK_MARKER_VALUE} from '../constants.js';
+import {HOOK_TEST_RUN_COMMAND, THREADNOTE_HOOK_MARKER, THREADNOTE_HOOK_MARKER_VALUE} from '../constants.js';
 import {expandPath, getInvocationCwd} from '@threadnote/platform/paths';
 import {isJsonObject, parseJsonConfigObject} from '../utils.js';
 import type {HooksInstallOptions} from '../types.js';
@@ -21,6 +21,7 @@ class CursorHooksConfigError extends Schema.TaggedError<CursorHooksConfigError, 
 // https://cursor.com/docs/hooks (verified 2026-09-08).
 const managedEvents = (target: CursorHookTarget): readonly CursorHookEvent[] =>
   target === 'cloud' ? ['preCompact'] : ['sessionStart', 'preCompact'];
+const testRunCaptureEvents = ['postToolUse', 'postToolUseFailure'] as const;
 
 function isManaged(value: unknown): boolean {
   return isJsonObject(value) && value[THREADNOTE_HOOK_MARKER] === THREADNOTE_HOOK_MARKER_VALUE;
@@ -35,17 +36,15 @@ export function withCursorHooks(input: JsonObject, target: CursorHookTarget, rem
     hooks[event] = remaining;
   }
   if (!remove) {
-    for (const event of managedEvents(target)) {
+    const append = (event: string, entry: JsonObject) => {
       const entries = EffectArray.isArray(hooks[event]) ? hooks[event] : [];
-      hooks[event] = [
-        ...entries,
-        {
-          [THREADNOTE_HOOK_MARKER]: THREADNOTE_HOOK_MARKER_VALUE,
-          type: 'command',
-          command: `threadnote cursor-hook ${event}`,
-          timeout: 15,
-        },
-      ];
+      hooks[event] = [...entries, {[THREADNOTE_HOOK_MARKER]: THREADNOTE_HOOK_MARKER_VALUE, ...entry}];
+    };
+    for (const event of managedEvents(target)) {
+      append(event, {type: 'command', command: `threadnote cursor-hook ${event}`, timeout: 15});
+    }
+    for (const event of testRunCaptureEvents) {
+      append(event, {type: 'command', command: HOOK_TEST_RUN_COMMAND, matcher: 'Shell', timeout: 5});
     }
   }
   const next = {...input};
@@ -93,8 +92,8 @@ export const runCursorHooksInstall = Effect.fn('hooks.installCursor')(function* 
   const next = withCursorHooks(parsed, target, remove);
   yield* Console.log(
     target === 'cloud'
-      ? 'Cursor hosted Cloud: managed project preCompact command hook. sessionStart, sessionEnd, and workspaceOpen are unavailable; hooks begin only in a writable environment.'
-      : 'Cursor desktop: managed sessionStart and preCompact command hooks. workspaceOpen is supported by Cursor but is not used by Threadnote.',
+      ? 'Cursor hosted Cloud: managed project preCompact command hook and Shell test-run capture (postToolUse, postToolUseFailure). sessionStart, sessionEnd, and workspaceOpen are unavailable; hooks begin only in a writable environment.'
+      : 'Cursor desktop: managed sessionStart and preCompact command hooks and Shell test-run capture (postToolUse, postToolUseFailure). workspaceOpen is supported by Cursor but is not used by Threadnote.',
   );
   yield* Console.log(
     'Local user hooks do not carry into Cloud VMs. For hosted Cloud use --target cloud --project <repository>; commit .cursor/hooks.json and provision threadnote on the VM PATH. Cloud session recall remains instruction-driven.',

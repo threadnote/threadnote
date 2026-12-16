@@ -1213,13 +1213,13 @@ describe('Threadnote MCP toolsets', () => {
       async client => {
         const {tools} = await client.listTools();
         const names = EffectArray.map(tools, tool => tool.name);
-        // Claude Code loads only this tool's schema upfront; the rest stay behind ToolSearch.
+        // Claude Code loads no Threadnote tool schema upfront; every tool stays behind ToolSearch.
         expect(
           EffectArray.map(
             EffectArray.filter(tools, tool => tool._meta?.[CLAUDE_CODE_ALWAYS_LOAD_META_KEY] === true),
             tool => tool.name,
           ),
-        ).toEqual(['context_brief']);
+        ).toEqual([]);
         expect([...names].sort()).toEqual([
           'analyze_code_graph',
           'context_brief',
@@ -1419,7 +1419,7 @@ describe('Threadnote MCP toolsets', () => {
             explain: {type: 'boolean'},
             nodeLimit: {maximum: 100, minimum: 1, type: 'integer'},
             project: {type: 'string'},
-            query: {description: expect.stringContaining('optional when memoryRefs'), type: 'string'},
+            query: {type: 'string'},
             responseFormat: {enum: ['dual', 'agent']},
             threshold: {maximum: 1, minimum: 0, type: 'number'},
           },
@@ -1429,13 +1429,10 @@ describe('Threadnote MCP toolsets', () => {
           memoryRefs: {
             anyOf: [{type: 'string'}, {items: {type: 'string'}, maxItems: 8, type: 'array'}],
           },
-          relationTypes: {
-            anyOf: [
-              {enum: MEMORY_RELATION_TYPES, type: 'string'},
-              {items: {enum: MEMORY_RELATION_TYPES, type: 'string'}, maxItems: 5, type: 'array'},
-            ],
-          },
+          // Only the array form is advertised, so every advertised value is valid; a single string still decodes.
+          relationTypes: {items: {enum: MEMORY_RELATION_TYPES, type: 'string'}, maxItems: 5, type: 'array'},
         });
+        expect(recall?.inputSchema.properties?.relationTypes).not.toHaveProperty('anyOf');
         expect(JSON.stringify(recall?.inputSchema)).not.toContain('null');
         const read = EffectOption.getOrUndefined(
           EffectArray.findFirst(tools.tools, tool => tool.name === 'read_context'),
@@ -1491,7 +1488,6 @@ describe('Threadnote MCP toolsets', () => {
             },
             relations: {
               items: {
-                additionalProperties: true,
                 properties: {
                   type: {enum: MEMORY_RELATION_TYPES, type: 'string'},
                   uri: {type: 'string'},
@@ -1513,7 +1509,7 @@ describe('Threadnote MCP toolsets', () => {
           project: 'threadnote',
         });
         expect(missingQueryAndMemoryRefs).toContain(
-          'needs either a non-empty "query" or at least one "memoryRefs" seed',
+          'needs a non-empty "query", a "memoryRefs" seed or a "codeRefs" reference',
         );
         const missingMemoryRefs = await callErrorText(client, 'recall_context', {
           query: 'threadnote',
@@ -2098,7 +2094,7 @@ describe('Threadnote MCP toolsets', () => {
         expect(text).toContain('Recall returned 0/0 unread pointer(s)');
         const hookQueue = renderSessionStartRecallQueue('threadnote', text);
         expect(hookQueue).toContain('recall ran in degraded mode');
-        expect(hookQueue).toContain('Do not treat this empty queue as proof that no memory exists.');
+        expect(hookQueue).toContain('an empty queue is not proof that no memory exists');
         expect(hookQueue).not.toContain('there is no recalled memory to treat as context');
       },
       {toolset: 'core'},
@@ -3862,15 +3858,15 @@ describe('Threadnote MCP toolsets', () => {
           idempotentHint: true,
           readOnlyHint: false,
         });
-        expect(graphTool?.description).toContain('before broad text search');
+        expect(graphTool?.description).toContain('before text search');
         expect(graphTool?.description).toContain('Ready evidence may be deferred');
-        expect(graphTool?.description).toMatch(/path\/impact require current evidence/i);
+        expect(graphTool?.description).toMatch(/path\/impact need current/i);
         expect(graphTool?.description).toMatch(/untrusted evidence/i);
         expect(graphTool?.description).toContain('workset prepare');
         expect(graphTool?.description).toContain('Worksets read published graphs');
-        expect(JSON.stringify(graphTool?.inputSchema)).toMatch(/local query defaults to 800/i);
-        expect(JSON.stringify(graphTool?.inputSchema)).toContain('local query searches 8; agent shows 3 unless set');
-        expect(JSON.stringify(graphTool?.inputSchema)).toContain('local query default 12');
+        expect(JSON.stringify(graphTool?.inputSchema)).toMatch(/query default 800/i);
+        expect(JSON.stringify(graphTool?.inputSchema)).toContain('Local query searches 8, agent shows 3');
+        expect(JSON.stringify(graphTool?.inputSchema)).toContain('Local query default 12');
         expect(graphTool?.inputSchema).toMatchObject({
           additionalProperties: false,
           required: ['operation'],
@@ -3885,7 +3881,7 @@ describe('Threadnote MCP toolsets', () => {
             nodeId: {type: 'string', description: expect.stringMatching(/cgs_.*cgr_/u)},
             nodeLimit: {maximum: 200, minimum: 1, type: 'integer'},
             operation: {
-              enum: ['query', 'node', 'neighbors', 'explain', 'path', 'impact', 'topology'],
+              enum: ['query', 'node', 'neighbors', 'explain', 'path', 'impact', 'topology', 'contract', 'check'],
             },
             project: {type: 'string'},
             responseFormat: {enum: ['dual', 'text', 'agent']},
@@ -3897,7 +3893,7 @@ describe('Threadnote MCP toolsets', () => {
           idempotentHint: true,
           readOnlyHint: false,
         });
-        expect(analysisTool?.description).toContain('Analyze selected local graph');
+        expect(analysisTool?.description).toContain('Whole-graph analysis');
         expect(analysisTool?.inputSchema).toMatchObject({
           additionalProperties: false,
           required: ['operation'],
@@ -6740,7 +6736,7 @@ function contextBriefAgentTextCards(text: string): readonly {
   readonly ref: string;
 }[] {
   return EffectArray.flatMap(Effect.pipe(text, EffectString.split('\n')), line => {
-    const match = /^(?:\d+)\. (cgs_[a-f0-9]{32}) — .*? — (.+):\d+ — .* — /u.exec(line);
+    const match = /^(?:\d+)\. (cgs_[a-f0-9]{32}) — .*? — (.+?):\d+(?: — |$)/u.exec(line);
     return match?.[1] === undefined || match[2] === undefined ? [] : [{path: match[2], ref: match[1]}];
   });
 }

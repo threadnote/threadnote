@@ -1247,7 +1247,6 @@ const budgetKnowledge = (base: SemanticContextKnowledgeV1): SemanticContextKnowl
           qualifiedName: 'Alpha.run',
           ref: 'cgs_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
           repositoryKey: 'repo',
-          reason: 'Observed source',
         },
       ],
       sources: [

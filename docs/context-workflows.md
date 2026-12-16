@@ -17,6 +17,18 @@ Threadnote 6 is a source-verifiable context compiler for engineering work. Its c
 This release track is local-first and provider-neutral. It does not create an organization account, require an
 organization service, or add agent-brand switches. Organization productization remains a separate track.
 
+## Context Brief cards
+
+A default (compact) Context Brief shows each code card as its graph location and, directly under it, the exact
+indexed source text of that card's span when the snapshot is current and the file still matches its indexed content
+hash. Spans are chosen in card rank order within a small part of the brief budget; a cut span ends with a truncation
+marker that names the next unread line. A card without a span stays a `path:line` pointer, and a stale or non-current
+snapshot gives pointers only, never old text. Cards carry no templated reason text; relation, authority, and
+provenance stay in the structured contracts. `detail=source` keeps the larger source allowance and reports source gaps.
+
+Memory excerpts are the stored text as written, bounded by a UTF-8 prefix that ends with a truncation marker. Handoffs
+keep their selected workflow fields, so local paths and raw diffs stay out.
+
 ## Workset lifecycle
 
 Use the CLI for the normal definition lifecycle. Definitions are explicit and do not build graphs; use `prepare` when

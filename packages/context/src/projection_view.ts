@@ -79,6 +79,7 @@ export const CONTEXT_BRIEF_AGENT_VIEW_MEMORY_FIELD_POLICY = {
   freshnessBasis: 'agent-view',
   kind: 'represented',
   memoryId: 'represented',
+  outcome: 'audit-only',
   preciseStatus: 'agent-view',
   project: 'audit-only',
   rank: 'represented',
@@ -94,7 +95,7 @@ export const CONTEXT_BRIEF_AGENT_VIEW_MEMORY_FIELD_POLICY = {
 export const CONTEXT_BRIEF_AGENT_VIEW_GRAPH_CARD_FIELD_POLICY = {
   id: 'represented',
   rank: 'represented',
-  reason: 'agent-view',
+  reason: 'audit-only',
   ref: 'agent-view',
   repositoryKey: 'agent-view',
   symbol: 'represented',
@@ -256,7 +257,6 @@ export function projectContextBriefAgentView(brief: ContextBriefV1, includeAnswe
     line: card.symbol.line,
     path: utf8Prefix(card.symbol.path, CONTEXT_BRIEF_PATH_BYTES),
     qualifiedName: utf8Prefix(card.symbol.qualifiedName, 96),
-    reason: utf8Prefix(card.reason, 46),
     ref: card.ref,
     repositoryKey: card.repositoryKey,
   }));

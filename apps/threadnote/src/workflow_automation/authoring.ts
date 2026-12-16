@@ -85,6 +85,7 @@ import {
   type AuthoringRoot,
   type NativeAuthoringCall,
 } from './authoring_artifacts.js';
+import {nativeSourceDrift, sourcePathLabel} from './committed_source.js';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
@@ -93,6 +94,8 @@ import * as Effect2 from 'effect';
 export const authoringSaveIntentMismatch = 'Resume the exact authoring save admitted by this run.';
 export const compactSavePrefixMismatch =
   'The admitted compact save prefix differs from its exact original write sequence.';
+export const admittedSpecMessage =
+  'The admitted plan keeps its approved specification. Start a new task with a new feature name for the revised specification.';
 const fail = (code: string, message: string) => WorkflowAutomationError.make({code, message});
 const digest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u));
 const id = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u));
@@ -160,22 +163,6 @@ const hasControl = (value: string) =>
         Effect2.Option.getOrElse(() => NaN),
       ) === 127,
   );
-const sourcePathLabel = (origin: string | undefined, relative: string) =>
-  `${origin ?? 'source path'} (${EffectArray.join([...relative].slice(0, 128), '') + (relative.length > 128 ? '…' : '')})`;
-
-type SourceFiles = {readonly files: readonly {readonly path: string; readonly sha256: string}[]};
-/** The first cited file whose content differs, by its origin label. HEAD is provenance only, so it is not drift. */
-export const nativeSourceDrift = (pinned: SourceFiles, observed: SourceFiles, origins?: readonly string[]) => {
-  const differs = (a: SourceFiles, b: SourceFiles) =>
-    EffectArray.findFirstIndex(
-      a.files,
-      file => !EffectArray.some(b.files, item => stableJson(item) === stableJson(file)),
-    );
-  const index = differs(pinned, observed);
-  if (index._tag === 'Some') return sourcePathLabel(origins?.[index.value], pinned.files[index.value]?.path ?? '');
-  const extra = differs(observed, pinned);
-  return extra._tag === 'Some' ? sourcePathLabel(undefined, observed.files[extra.value]?.path ?? '') : undefined;
-};
 
 const inspectSource = Effect.fn('workflowAutomation.authoring.inspectSource')(function* (
   repo: string,
@@ -558,7 +545,12 @@ export const runNativeAuthoring = <R>(
               evidenceRefs: ownUris.has(reference.uri) ? [] : [reference],
             }).pipe(Effect.flatMap(value => Effect.try({try: () => asArtifact(value), catch: nativeWorkflowError})));
             if (stableJson(artifactReference(artifact)) !== stableJson(reference) || artifact.state !== 'active')
-              return yield* fail('revision-conflict', 'The linked native specification artifact changed.');
+              return yield* fail(
+                'revision-conflict',
+                `The linked native specification artifact changed. ${
+                  state.cycle ? admittedSpecMessage : 'Save the plan with specRef set to the current ready spec ref.'
+                }`,
+              );
             return artifact;
           });
         const artifact = yield* readExact(pin.root);

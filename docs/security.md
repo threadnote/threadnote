@@ -25,6 +25,17 @@ authority and `untrusted` trust; source frontmatter cannot elevate either value.
 Obsidian projections write only managed paths, preserve edited and unmanaged files by default, and secret-scan each
 generated note before atomic replacement. Inbox notes form review candidates but never silently create durable memory.
 
+The test-run capture hook (`threadnote test-run-hook`) stores only the runner, repo-relative targets, the whole-suite
+flag, the exit status and the observation time of a recognized test command. It never stores the command line,
+environment values or output. Records live under `~/.threadnote/test-runs` in `0700` directories and `0600` files,
+partitioned by HMAC digests of the worktree root and the host session id (keyed by a random per-home secret), and
+expire after seven days. The hook prints nothing and fails open. Claude Code, Cursor desktop and Cloud agents, and the
+Grok Build Terminal UI run it. Threadnote writes managed entries to the user `~/.cursor/hooks.json`, which desktop
+agents and the Terminal UI read. A committed Cursor Cloud `.cursor/hooks.json` makes every cloud agent in that
+repository run `threadnote test-run-hook` after each shell call. The entry fails open when `threadnote` is missing.
+Cursor-family captures write their own session boundary. For those hosts, a `matched` record means that the host sent a
+session id, not that Threadnote observed a session start. See [Test-run capture](./test-run-capture.md).
+
 The manager binds to loopback, uses a per-process bearer token, and never exposes a model or memory server. MCP uses
 stdio. Threadnote has no background daemon, listening storage port, or native HTTP MCP endpoint.
 

@@ -224,6 +224,10 @@ describe('portable plan admission', () => {
     const reference = encodePortablePlanRef({version: 1, team: 'team', project: 'project', payloadHash: h(body)});
     expect(decodePortablePlanRef(reference).payloadHash).toBe(h(body));
     expect(() => decodePortablePlanRef(reference + 'A')).toThrow();
+    // A plan memory URI is not a portable reference; the refusal names the share route.
+    expect(() => decodePortablePlanRef('threadnote://user/u/memories/durable/projects/p/plan.md')).toThrow(
+      /workflow_task_author command share/u,
+    );
     const remoteReference = encodePortablePlanRef({
       version: 2,
       remote: teamRemote,
@@ -746,6 +750,13 @@ effectIt.effect.each([
       });
       expect(donorPlanRead).toMatchObject({document: {source: {head: expect.not.stringContaining(donorHead)}}});
       expect(donorSpecRead).toMatchObject({root: readySpec.root, status: 'ready', document: {context: specContext}});
+      // Only an admitted plan may prove a changed cited file from its recorded commit.
+      yield* fs.writeFileString(path.join(donor.repo, 'source.ts'), 'export const fixture = false;\n');
+      yield* git(donor.repo, ['commit', '-am', 'phase one changes a cited file']);
+      const implementedHead = EffectString.trim((yield* git(donor.repo, ['rev-parse', 'HEAD'])).stdout);
+      const shareReadyPlan = {command: 'share', authoringRef: readyPlan.authoringRef, team: 'default'};
+      expect(yield* donorAuthor(shareReadyPlan).pipe(Effect.flip)).toMatchObject({code: 'source-drift'});
+      yield* git(donor.repo, ['reset', '--hard', donorHead]);
       expect(
         yield* donorAuthor({
           command: 'admit',
@@ -754,6 +765,19 @@ effectIt.effect.each([
           bindings: {phase: {branch: 'main', baseBranch: 'main'}},
         }),
       ).toMatchObject({status: 'admitted'});
+      yield* git(donor.repo, ['reset', '--hard', implementedHead]);
+      yield* git(donor.repo, ['rm', 'reference.ts']);
+      yield* git(donor.repo, ['commit', '-m', 'phase one removes a cited file']);
+      const admittedPlan = yield* decodeAuthor(
+        'admitted plan',
+        yield* donorAuthor({command: 'read', authoringRef: readyPlan.authoringRef}),
+      );
+      expect(
+        yield* Schema.decodeUnknownEffect(shareResult)(
+          yield* donorAuthor({...shareReadyPlan, authoringRef: admittedPlan.authoringRef}),
+        ),
+      ).toMatchObject({sharedPlanRef: published.sharedPlanRef});
+      yield* git(donor.repo, ['reset', '--hard', donorHead]);
       const donorRunBefore = yield* readNativeWorkflowState(
         donorConfig,
         'task-' + pipe(h('repo\nfixture'), EffectString.slice(0, 48)),

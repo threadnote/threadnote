@@ -144,7 +144,11 @@ export const prepareCorpusPublication = Effect.fn('corpusChange.proposePublicati
         evidence,
         EffectArray.map(records, entry => entry.record),
       );
-      const content = formatMemoryDocument(selected.record.headerTitle, metadata, body);
+      const content = formatMemoryDocument(
+        selected.record.headerTitle,
+        body === selected.record.body ? metadata : {...metadata, outcome: undefined},
+        body,
+      );
       validateCorpusDraft(
         body,
         new TextEncoder().encode(content).byteLength,
