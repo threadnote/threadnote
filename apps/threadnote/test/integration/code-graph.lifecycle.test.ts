@@ -721,9 +721,11 @@ describe('native code graph lifecycle', () => {
       renameSync(offlineWorktreeB, worktreeB);
     }
 
+    // Git no longer registers the removed worktree, so the next build releases its view and keeps the others.
     git(root, ['worktree', 'remove', '--force', worktreeB]);
-    expect(await graphHealthAfterIndex(worktreeA, home)).toMatchObject({activeSnapshots: 2, readySnapshots: 3});
-    expect(activeSnapshotId(databasePath, resultB.snapshot.worktreeId)).toBe(resultB.snapshot.id);
+    expect(await graphHealthAfterIndex(worktreeA, home)).toMatchObject({activeSnapshots: 1, readySnapshots: 2});
+    expect(activeSnapshotId(databasePath, resultB.snapshot.worktreeId)).toBeUndefined();
+    expect(activeSnapshotId(databasePath, resultA.snapshot.worktreeId)).toBe(resultA.snapshot.id);
   });
 
   native(effectIt.effect)('shares immutable clean snapshots without coupling worktree activation', () =>
