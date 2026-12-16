@@ -1,4 +1,4 @@
-import {Array as EffectArray} from 'effect';
+import {Array as EffectArray, Record as EffectRecord} from 'effect';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 import {inheritedProcessEnvironment} from '@threadnote/testing/process-environment';
 import {
@@ -563,6 +563,64 @@ describe('runSeed', () => {
           '\n',
         ),
       );
+    }),
+  );
+
+  effectIt.effect('keeps token counts and hides other sensitive values in seeded JSON settings', () =>
+    Effect.gen(function* () {
+      const contextHome = yield* Effect.promise(() => mkdtemp(join(tmpdir(), 'threadnote-seed-context-')));
+      const repo = yield* Effect.promise(() => mkdtemp(join(tmpdir(), 'threadnote-seed-repo-')));
+      homes.push(contextHome, repo);
+      const visible = {max_tokens: 4096, model: {maxOutputTokens: 0, limits: [{'token-limit': 999_999_999}]}};
+      const hidden = {
+        min_tokens: '4096',
+        token: 4096,
+        session_max_tokens: 4096,
+        total_tokens: 1_000_000_000,
+        input_tokens: -1,
+        output_tokens: 1.5,
+        token_budget: {max_tokens: 4096},
+        prompt_tokens: [4096],
+      };
+      yield* Effect.promise(() => mkdir(join(repo, '.claude')));
+      yield* Effect.promise(() =>
+        writeFile(join(repo, '.claude', 'settings.json'), JSON.stringify({...visible, hidden}), 'utf8'),
+      );
+      const manifestPath = join(contextHome, 'seed-manifest.yaml');
+      yield* Effect.promise(() =>
+        writeFile(
+          manifestPath,
+          EffectArray.join(
+            [
+              'version: 1',
+              'projects:',
+              '  - name: sample-repo',
+              `    path: ${repo}`,
+              '    uri: threadnote://resources/repos/sample-repo',
+              '    seed: [.claude/settings.json]',
+              '',
+            ],
+            '\n',
+          ),
+        ),
+      );
+      const config: RuntimeConfig = {
+        account: 'local',
+        agentContextHome: contextHome,
+        agentId: 'threadnote',
+        manifestPath,
+        user: 'test',
+      };
+
+      yield* captureConsole(runSeed(config, {}));
+      const seeded = yield* Effect.promise(() =>
+        readFile(
+          join(contextHome, 'data', 'local', 'resources', 'repos', 'sample-repo', '.claude', 'settings.json'),
+          'utf8',
+        ),
+      );
+
+      expect(JSON.parse(seeded)).toEqual({...visible, hidden: EffectRecord.map(hidden, () => '[REDACTED]')});
     }),
   );
 
