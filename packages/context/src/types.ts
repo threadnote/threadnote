@@ -45,11 +45,13 @@ export const CONTEXT_BRIEF_GRAPH_WEAK_MATCH_GAP = 'graph-weak-match';
 export const CONTEXT_BRIEF_OUTSIDE_PROJECT_GRAPH_GAP = 'outside-project-graph';
 export const CONTEXT_BRIEF_WEAK_MATCH_SCORE = 0.25;
 export const CONTEXT_BRIEF_WEAK_MATCH_LEADS = 2;
+/** No status check finished in time, so the graph is neither fresh nor stale: its state is not known. */
+export const CONTEXT_BRIEF_GRAPH_STATUS_DEADLINE_GAP = 'graph-status-deadline-exceeded';
 /** The graph read stopped before it could search: missing evidence is then not a missing match, and a retry can help. */
 export const CONTEXT_BRIEF_GRAPH_READ_INCOMPLETE_GAPS: readonly string[] = [
   CONTEXT_BRIEF_GRAPH_GIT_TIMEOUT_GAP,
   'graph-read-budget-exhausted',
-  'graph-status-deadline-exceeded',
+  CONTEXT_BRIEF_GRAPH_STATUS_DEADLINE_GAP,
 ];
 /** No ready graph exists: every graph gap that follows comes from this one, so trimming keeps it first. */
 export const CONTEXT_BRIEF_GRAPH_READY_SNAPSHOT_MISSING_GAP = 'graph-ready-snapshot-missing';
@@ -181,6 +183,8 @@ export interface ContextBriefRequestV1 {
 export interface ContextBriefPlanV1 {
   /** Set when the application chose the graph project from request evidence; the brief names the choice. */
   readonly projectSelection?: import('@threadnote/graph/scope/selection').CodeGraphScopeSelection;
+  /** The requested project when it is a configured graph project; `scope.project` can be only a memory label. */
+  readonly graphProject?: string;
   readonly codeAnchors: {
     readonly candidateLimit: number;
     readonly codeRefs: readonly string[];
@@ -594,6 +598,8 @@ export interface ContextBriefLogicalResultV1 {
     readonly projectCoverage?: import('@threadnote/graph/types').CodeGraphProjectCoverage;
     readonly projectSelection?: import('@threadnote/graph/scope/selection').CodeGraphScopeSelection;
     readonly freshness: ContextBriefFreshness;
+    /** Only for a repository graph that is missing or stale: the command that refreshes it. */
+    readonly indexCommand?: string;
     readonly kind: ContextBriefScopeV1['kind'];
     readonly name: string;
     readonly readyRepositories: number;
@@ -775,7 +781,12 @@ export interface ContextBriefAgentViewV1 {
   readonly recommendedFollowUps?: readonly ContextBriefFollowUpV1[];
   readonly scope: Pick<
     ContextBriefLogicalResultV1['scope'],
-    'freshness' | 'readyRepositories' | 'requestedRepositories' | 'projectCoverage' | 'projectSelection'
+    | 'freshness'
+    | 'indexCommand'
+    | 'readyRepositories'
+    | 'requestedRepositories'
+    | 'projectCoverage'
+    | 'projectSelection'
   > & {
     /** Canonical configured selector retained when the minimum projection omits coverage diagnostics. */
     readonly project?: string;

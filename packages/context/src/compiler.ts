@@ -45,6 +45,7 @@ import {
   withContextBriefLiteralCallers,
   withContextBriefWeakMatch,
 } from './lexical_fusion.js';
+import {CONTEXT_BRIEF_GRAPH_STATUS_DEADLINE_GAP} from './types.js';
 import type {
   ContextBriefGraphEvidenceV1,
   ContextBriefLexicalEvidenceV1,
@@ -113,6 +114,8 @@ export interface ContextBriefCompilerDependencies<
   readonly deadlines?: ContextBriefDeadlines;
   /** The graph project that the application chose from request evidence. `scope.project` of the request names it too. */
   readonly projectSelection?: ContextBriefPlanV1['projectSelection'];
+  /** `scope.project` of the request when it names a configured graph project; otherwise it is only a memory label. */
+  readonly graphProject?: string;
   readonly projection?: (
     logical: ContextBriefLogicalResultV1,
     maximumEstimatedTokens: number,
@@ -172,6 +175,7 @@ export const compileContextBriefWith = Effect.fn('contextBrief.compileWith')(fun
   const plan: ContextBriefPlanV1 = {
     ...planContextBrief(input),
     ...(dependencies.projectSelection === undefined ? {} : {projectSelection: dependencies.projectSelection}),
+    ...(dependencies.graphProject === undefined ? {} : {graphProject: dependencies.graphProject}),
   };
   const ordinaryTaskAnchors =
     plan.scope.kind === 'repository' &&
@@ -211,8 +215,11 @@ export const compileContextBriefWith = Effect.fn('contextBrief.compileWith')(fun
             plan.scope.kind !== 'repository'
               ? unavailableContextBriefGraphEvidence('graph-read-budget-exhausted', 0)
               : readBudget.statusObserved === true
-                ? budgetExhaustedContextBriefGraphEvidence(readBudget.statusReady === true)
-                : unavailableContextBriefGraphEvidence('graph-status-deadline-exceeded', 1),
+                ? budgetExhaustedContextBriefGraphEvidence(
+                    readBudget.statusReady === true,
+                    readBudget.statusStale === true,
+                  )
+                : unavailableContextBriefGraphEvidence(CONTEXT_BRIEF_GRAPH_STATUS_DEADLINE_GAP, 1),
           ),
         ),
       ),

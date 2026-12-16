@@ -9,7 +9,6 @@ import {Clock, Effect, Option, Path, Schema} from 'effect';
 import {EffectMcpServerAdapter, McpInput} from '../../effect/ai/mcp.js';
 import {
   codeGraphIndexCommand,
-  codeGraphScopedProject,
   CodeGraphQueryService,
   renderCodeGraphResult,
   type CodeGraphQueryTelemetryObserver,
@@ -826,7 +825,7 @@ export function registerCodeGraphTool(
             const status = yield* queryTelemetry.status(codeGraphQueryTimeoutStatusFor(timeoutContext));
             // A deferred (failed) earlier build has no snapshot to serve; the no-snapshot guidance stays accurate.
             if (status?.state === 'indexing') return codeGraphRefreshResult(operation, status);
-            return codeGraphNoReadySnapshotResult(operation);
+            return codeGraphNoReadySnapshotResult(operation, inspectionProject);
           }
           yield* watcher.ensure({
             ...refreshTarget,
@@ -1174,7 +1173,7 @@ export function registerCodeGraphTool(
                 text:
                   selected.state === 'deferred'
                     ? 'Analysis is deferred because the snapshot lease writer gate is busy. Retry shortly.'
-                    : 'No ready snapshot exists for the selected project. No analysis ran; allow-stale starts no indexing. Run graph index or retry with freshness ready/current.',
+                    : `No ready snapshot exists for the selected project. No analysis ran; allow-stale starts no indexing. Run \`${codeGraphIndexCommand(selected.project?.name ?? project)}\` or retry with freshness ready/current.`,
               },
             ],
             structuredContent: {
@@ -1638,7 +1637,7 @@ export function codeGraphResultWithRefreshContinuity(
   if (result.freshness !== 'stale') return result;
   const warning = codeGraphRefreshContinuityWarning(refreshStatus, refresh, {
     reason: result.staleReason,
-    project: codeGraphScopedProject(result),
+    project: result.projectCoverage?.project,
   });
   return result.warnings.includes(warning) ? result : {...result, warnings: [...result.warnings, warning]};
 }
@@ -1648,20 +1647,21 @@ export function codeGraphRefreshContinuityWarning(
   refresh?: CodeGraphRefreshContinuity,
   stale?: {readonly reason?: CodeGraphStaleReason; readonly project?: string},
 ): string {
+  // The command comes before the long tail, so the 320-character bound cuts the tail first.
+  const command = `\`${codeGraphIndexCommand(stale?.project)}\``;
   const warning =
     refreshStatus?.state === 'deferred'
       ? `Serving the existing stale ready snapshot because code graph refresh is deferred ` +
-        `(${refreshStatus.failure.code}). ${codeGraphRefreshRecoveryWarning(refreshStatus.failure)}`
+        `(${refreshStatus.failure.code}); to refresh it, run ${command} after this step: ${codeGraphRefreshRecoveryWarning(refreshStatus.failure)}`
       : refresh?.state === 'deferred'
-        ? 'Serving the existing stale ready snapshot while refresh is deferred; continue bounded discovery and retry only before a current relationship claim.'
+        ? `Serving the existing stale ready snapshot while refresh is deferred; run ${command} to refresh it, or continue bounded discovery and retry only before a current relationship claim.`
         : refresh?.state === 'queued'
           ? 'Serving the existing stale ready snapshot while refresh is queued; continue bounded discovery while it converges.'
           : refresh?.state === 'active'
             ? 'Serving the existing stale ready snapshot while refresh continues in the background.'
             : refreshStatus?.state === 'indexing'
               ? 'Serving the existing stale ready snapshot while code graph refresh continues in the background.'
-              : // The command comes before the long tail, so the 320-character bound cuts the tail first.
-                `Serving the existing stale ready snapshot${stale?.reason === undefined ? '' : ` (${stale.reason})`}; run \`${codeGraphIndexCommand(stale?.project)}\` to refresh it. Background refresh discovery is pending: continue bounded discovery and use \`path\` or \`impact\` when current graph evidence is required.`;
+              : `Serving the existing stale ready snapshot${stale?.reason === undefined ? '' : ` (${stale.reason})`}; run ${command} to refresh it. Background refresh discovery is pending: continue bounded discovery and use \`path\` or \`impact\` when current graph evidence is required.`;
   return compactMcpText(warning, 320);
 }
 

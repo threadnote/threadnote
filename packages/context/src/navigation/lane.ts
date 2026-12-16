@@ -11,6 +11,7 @@ import {
   type ReadDeadline,
 } from '@threadnote/platform/read_deadline';
 import {makeContextBriefDeadlines, type ContextBriefDeadlines} from '../compiler.js';
+import {codeGraphIndexCommand} from '@threadnote/graph/query/render';
 import {renderCodeGraphScopeSelection, type CodeGraphScopeSelection} from '@threadnote/graph/scope/selection';
 import {renderProjectionChannels} from '../projector/selection.js';
 import {assembleNavigationAnswer} from './assemble.js';
@@ -24,6 +25,7 @@ import {
 import {navigationScopeKey, withNavigationGaps, type NavigationAnswerV1} from './model.js';
 import {projectNavigationAnswer, selectNavigationMemory, type NavigationProjection} from './project.js';
 import {
+  NAVIGATION_REPOSITORY_PROJECT,
   navigationGraphDeadline,
   type NavigationReadEvidenceV1,
   type NavigationReadRequestV1,
@@ -62,6 +64,8 @@ export interface NavigationLaneDependencies<NavigationR = never, SemanticR = nev
 }
 
 type NavigationLaneRequest = ContextBriefNavigationRequestV1 & {
+  /** The project of the graph that the read opened; absent for a graph without a selected project. */
+  readonly graphProject?: string;
   readonly projectSelection?: CodeGraphScopeSelection;
 };
 
@@ -127,15 +131,18 @@ export type NavigationCutFamily =
   | 'memory-budget';
 
 export interface NavigationNextStep {
-  readonly action: 'graph-status' | 'locate' | 'raise-budget';
+  readonly action: 'graph-index' | 'locate' | 'raise-budget';
   readonly instruction: string;
 }
 
-/** No ready graph snapshot: navigation and locate both need one, so the graph state comes first. */
-const GRAPH_STATUS_NEXT_STEP: NavigationNextStep = {
-  action: 'graph-status',
-  instruction: 'Run `threadnote graph status` for this checkout, then retry when a snapshot is ready.',
-};
+const refreshGraphInstruction = ({graphProject}: NavigationLaneRequest) =>
+  `Run \`${codeGraphIndexCommand(graphProject)}\` for this checkout, then retry.`;
+
+/** No ready graph snapshot: navigation and locate both need one, so the index comes first. */
+const graphMissingNextStep = (request: NavigationLaneRequest): NavigationNextStep => ({
+  action: 'graph-index',
+  instruction: refreshGraphInstruction(request),
+});
 /** The answer exists but cannot fit: a larger budget, not another mode, returns it. */
 const BUDGET_NEXT_STEP: NavigationNextStep = {
   action: 'raise-budget',
@@ -176,10 +183,12 @@ const NARROW_TASK_STEP: NavigationCutStep = {
 const SEMANTIC_READINESS_INSTRUCTION = 'with semantic_readiness (`threadnote semantic readiness`), then retry.';
 
 /** One line per family; the key order is the output order. */
-const CUT_FAMILIES: Readonly<Record<NavigationCutFamily, Omit<NavigationCut, 'family' | 'gaps'>>> = {
+const cutFamilies = (
+  request: NavigationLaneRequest,
+): Readonly<Record<NavigationCutFamily, Omit<NavigationCut, 'family' | 'gaps'>>> => ({
   'graph-stale': {
     reason: 'The graph snapshot is older than the checkout; nodes and effects may miss recent edits.',
-    nextStep: {action: 'graph-index', instruction: 'Run `threadnote graph index` for this checkout, then retry.'},
+    nextStep: {action: 'graph-index', instruction: refreshGraphInstruction(request)},
   },
   'graph-freshness-unknown': {
     reason: 'Graph freshness against the checkout was not verified; nodes and effects may miss recent edits.',
@@ -218,10 +227,10 @@ const CUT_FAMILIES: Readonly<Record<NavigationCutFamily, Omit<NavigationCut, 'fa
     reason: 'The memory step ran out of time; the answer has no memory.',
     nextStep: {action: 'recall-context', instruction: 'Call recall_context with this task.'},
   },
-};
+});
 
 /** The cut steps behind the known gaps, one per family in a fixed order; empty when no gap is known. */
-function navigationCuts(gaps: Iterable<string>): readonly NavigationCut[] {
+function navigationCuts(request: NavigationLaneRequest, gaps: Iterable<string>): readonly NavigationCut[] {
   const byFamily = new Map<NavigationCutFamily, Set<string>>();
   for (const gap of gaps) {
     const family = CUT_FAMILY_BY_GAP[gap];
@@ -230,9 +239,10 @@ function navigationCuts(gaps: Iterable<string>): readonly NavigationCut[] {
     known.add(gap);
     byFamily.set(family, known);
   }
-  return EffectArray.flatMap(EffectRecord.keys(CUT_FAMILIES), family => {
+  const families = cutFamilies(request);
+  return EffectArray.flatMap(EffectRecord.keys(families), family => {
     const known = byFamily.get(family);
-    return known === undefined ? [] : [{family, gaps: [...known].sort(), ...CUT_FAMILIES[family]}];
+    return known === undefined ? [] : [{family, gaps: [...known].sort(), ...families[family]}];
   });
 }
 
@@ -257,7 +267,7 @@ export const compileContextBriefNavigationWith = Effect.fn('contextBrief.navigat
   NavigationR = never,
   SemanticR = never,
 >(dependencies: NavigationLaneDependencies<NavigationR, SemanticR>, input: unknown) {
-  const request: NavigationLaneRequest = {
+  let request: NavigationLaneRequest = {
     ...parseContextBriefNavigationRequestV1(input),
     ...(dependencies.projectSelection === undefined ? {} : {projectSelection: dependencies.projectSelection}),
   };
@@ -287,6 +297,9 @@ export const compileContextBriefNavigationWith = Effect.fn('contextBrief.navigat
       Effect.succeed<NavigationReadResultV1>({status: 'unavailable', gaps: ['navigation-read-deadline-exhausted']}),
     ),
   );
+  const graphProject = evidence.status === 'ok' ? evidence.input.scope.project : evidence.project;
+  if (graphProject !== undefined && graphProject !== NAVIGATION_REPOSITORY_PROJECT)
+    request = {...request, graphProject};
   if (evidence.status !== 'ok')
     return continuation === undefined
       ? finish(request, {gaps: evidence.gaps})
@@ -372,7 +385,9 @@ function project(
   // likely bytes up front; an ok answer that becomes partial by omission pays for them in the measured second pass,
   // and every other outcome carries no reasons, so it projects exactly as without them.
   const cuts =
-    routed.outcome === 'ok' || routed.outcome === 'partial' ? navigationCuts([...routed.gaps, ...memory.gaps]) : [];
+    routed.outcome === 'ok' || routed.outcome === 'partial'
+      ? navigationCuts(request, [...routed.gaps, ...memory.gaps])
+      : [];
   const cutBytes =
     routed.outcome !== 'partial' || cuts.length === 0
       ? 0
@@ -473,7 +488,7 @@ function finish(
     followUp !== undefined ? 'follow-up' : parts.navigation === undefined ? 'unavailable' : parts.navigation.outcome;
   const cuts =
     outcome === 'partial' && parts.explainCuts !== false
-      ? navigationCuts([...parts.gaps, ...(parts.navigation?.gaps ?? [])])
+      ? navigationCuts(request, [...parts.gaps, ...(parts.navigation?.gaps ?? [])])
       : [];
   const value: ContextBriefNavigationV1 = {
     type: CONTEXT_BRIEF_NAVIGATION_TYPE,
@@ -488,7 +503,7 @@ function finish(
     ...(outcome === 'unavailable'
       ? {
           nextStep: parts.gaps.includes('navigation-graph-ready-snapshot-missing')
-            ? GRAPH_STATUS_NEXT_STEP
+            ? graphMissingNextStep(request)
             : parts.gaps.includes('navigation-budget-too-small')
               ? BUDGET_NEXT_STEP
               : LOCATE_NEXT_STEP,

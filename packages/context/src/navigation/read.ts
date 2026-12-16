@@ -88,12 +88,19 @@ export type NavigationMemoryReadV1 =
   | {readonly status: 'unavailable'; readonly gaps: readonly string[]};
 
 export type NavigationReadResultV1 =
-  NavigationReadEvidenceV1 | {readonly status: 'unavailable'; readonly gaps: readonly string[]};
+  | NavigationReadEvidenceV1
+  | {
+      readonly status: 'unavailable';
+      readonly gaps: readonly string[];
+      /** The selected graph project, when the finished status found no ready snapshot. */
+      readonly project?: string;
+    };
 
 const LEASE_WAIT_MILLISECONDS = 250;
 /** Anchors offered to the semantic step for one answer. */
 export const NAVIGATION_SEMANTIC_ANCHORS = 2;
-const REPOSITORY_PROJECT = 'repository';
+/** The scope name of a graph without a selected project. */
+export const NAVIGATION_REPOSITORY_PROJECT = 'repository';
 /** Accounting bound for discovery plus the one source-proof batch; the worker reply limit is separate. */
 const DISCOVERY_BYTES = 16 * 1024 * 1024;
 const DISK_VIEW: NavigationScope['view'] = {kind: 'disk', id: 'saved', owner: 'graph', epoch: 0};
@@ -141,7 +148,11 @@ export const readNavigationEvidence = Effect.fn('navigation.readEvidence')(funct
   });
   const status = yield* withinReadDeadline(baseDeadline, readStatus);
   const ready = status.readySnapshot;
-  if (ready === undefined) return unavailable('navigation-graph-ready-snapshot-missing');
+  if (ready === undefined)
+    return {
+      ...unavailable('navigation-graph-ready-snapshot-missing'),
+      ...(status.projectCoverage === undefined ? {} : {project: status.projectCoverage.project}),
+    };
   const graphDeadline = navigationGraphDeadline(baseDeadline, deadline, {readySymbolCount: ready.symbolCount});
   return yield* withinReadDeadline(graphDeadline, readReady(config, request, graphDeadline, status, ready));
 });
@@ -207,7 +218,7 @@ const readLeased = Effect.fn('navigation.readLeased')(function* (
     worktree: identity.worktreeId,
     // The structural adapter requires this to equal the coverage project. The assembler admits only nonempty
     // identities, so a graph with no project coverage uses a fixed name.
-    project: status.projectCoverage?.project ?? REPOSITORY_PROJECT,
+    project: status.projectCoverage?.project ?? NAVIGATION_REPOSITORY_PROJECT,
     view: DISK_VIEW,
   };
   const staleGaps = status.freshness === 'current' ? [] : [`navigation-graph-${status.freshness}`];

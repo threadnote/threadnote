@@ -1,6 +1,17 @@
 import {Array as EffectArray} from 'effect';
 import {Console, Effect} from 'effect';
 import type {ObservedCodeGraphBuildStatus} from '../build_status.js';
+import {codeGraphIndexCommand} from '../query/render.js';
+import type {CodeGraphStatus} from '../types.js';
+
+/** Print the index command when the selected graph is missing or stale. */
+export function renderCodeGraphRefreshCommand(
+  status: Pick<CodeGraphStatus, 'projectCoverage' | 'readySnapshot' | 'stale'>,
+): Effect.Effect<void> {
+  return status.readySnapshot !== undefined && !status.stale
+    ? Effect.void
+    : Console.log(`Run: ${codeGraphIndexCommand(status.projectCoverage?.project)}`);
+}
 
 export function renderCodeGraphReadySnapshotStatus(status: {
   readonly readySnapshot?: {

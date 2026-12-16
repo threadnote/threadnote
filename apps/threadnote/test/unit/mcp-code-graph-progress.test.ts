@@ -642,7 +642,15 @@ describe('MCP code graph indexing progress', () => {
     };
     // CLI and MCP both name the scoped index command, so an agent does not refresh the wrong graph.
     expect(renderCodeGraphResult(result)).toContain("`threadnote graph index --project 'web app'`");
+    const deferred = {type: 'code-graph-refresh-continuity', version: 1, state: 'deferred'} as const;
+    expect(codeGraphResultWithRefreshContinuity(result, undefined, deferred).warnings[0]).toContain(
+      "`threadnote graph index --project 'web app'`",
+    );
     expect(codeGraphResultWithRefreshContinuity(result, undefined).warnings[0]).toContain(
+      "`threadnote graph index --project 'web app'`",
+    );
+    // An explicitly named full-repository project needs its name too: the plain command can be ambiguous.
+    expect(renderCodeGraphResult({...result, projectCoverage: {...coverage, kind: 'full-repository'}})).toContain(
       "`threadnote graph index --project 'web app'`",
     );
     // A long project name still keeps the whole command inside the bounded MCP warning.

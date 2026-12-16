@@ -1,4 +1,4 @@
-import {Array as EffectArray, Clock, Effect, FileSystem, Path, Schema} from 'effect';
+import {Array as EffectArray, Clock, Effect, FileSystem, Option, Path, Schema} from 'effect';
 import * as EffectString from 'effect/String';
 import {extendContextBriefDeadlines, type ContextBriefDeadlines} from '@threadnote/context/compiler';
 import {contextBriefTaskPaths, readContextBriefLexicalEvidence} from '@threadnote/context/lexical_evidence';
@@ -17,6 +17,7 @@ import {
   type ReadDeadline,
 } from '@threadnote/platform/read_deadline';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {readSeedManifest} from '@threadnote/workspace/manifest';
 import {resolvePrefinishBase} from '../context_check/prefinish.js';
 
 const TASK_PATHS_INCOMPLETE = 'The check of the paths in the task against your changes did not finish.';
@@ -98,6 +99,18 @@ type ContextBriefEvidenceTier = CodeGraphScopeEvidenceTier<
   Effect.Error<EvidenceRead> | ReadDeadlineExceeded,
   Effect.Services<EvidenceRead>
 >;
+
+/** The requested name when the manifest configures it, as graph routing matches it. Any other name is a memory label. */
+export const configuredContextBriefProject = Effect.fn('contextBrief.configuredProject')(function* (
+  config: Pick<RuntimeConfig, 'manifestPath'>,
+  requested: string,
+) {
+  const manifest = Option.getOrUndefined(yield* readSeedManifest(config.manifestPath).pipe(Effect.option));
+  const name = EffectString.toLowerCase(EffectString.trim(requested));
+  return Option.getOrUndefined(
+    EffectArray.findFirst(manifest?.projects ?? [], project => EffectString.toLowerCase(project.name) === name),
+  )?.name;
+});
 
 /**
  * Select the graph project of a brief before its reads start, strongest evidence first: code refs, then paths in the

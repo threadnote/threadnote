@@ -436,28 +436,97 @@ describe('Context Brief shared elapsed budgets', () => {
 
   effectIt.effect('keeps a ready scope and a retry step when the read budget ends after a ready status', () =>
     Effect.gen(function* () {
-      const fiber = yield* compileContextBriefWith(
-        {
-          graphEvidence: (_plan, budget) =>
-            Effect.andThen(
-              Effect.sync(() => {
-                if (budget) {
-                  budget.statusObserved = true;
-                  budget.statusReady = true;
-                }
-              }),
-              Effect.never,
-            ),
-          memoryEvidence: () => Effect.succeed({...memory(), candidates: []}),
+      for (const [statusStale, freshness] of [
+        [false, 'unknown'],
+        [true, 'stale'],
+      ] as const) {
+        const fiber = yield* compileContextBriefWith(
+          {
+            graphEvidence: (_plan, budget) =>
+              Effect.andThen(
+                Effect.sync(() => {
+                  if (budget) {
+                    budget.statusObserved = true;
+                    budget.statusReady = true;
+                    budget.statusStale = statusStale;
+                  }
+                }),
+                Effect.never,
+              ),
+            memoryEvidence: () => Effect.succeed({...memory(), candidates: []}),
+            graphProject: 'alpha',
+          },
+          {...request, scope: {...request.scope, project: 'alpha'}},
+        ).pipe(Effect.forkScoped);
+        yield* TestClock.adjust(5000);
+        const brief = (yield* Fiber.join(fiber)).structuredContent;
+        expect(brief.coverage.gaps).toContain('graph-read-budget-exhausted');
+        expect(brief.evidenceState).toBe('degraded');
+        expect(brief.scope).toMatchObject({freshness, readyRepositories: 1, requestedRepositories: 1});
+        expect(brief.recommendedFollowUps).toContainEqual(
+          expect.objectContaining({operation: 'graph-status', arguments: expect.objectContaining({project: 'alpha'})}),
+        );
+      }
+    }),
+  );
+
+  effectIt.effect('names one index command for the project of a missing or stale graph only', () =>
+    Effect.gen(function* () {
+      const ready = (freshness: 'fresh' | 'stale', project?: string): ContextBriefGraphEvidenceV1 => ({
+        ...unavailableContextBriefGraphEvidence('graph-query-unavailable', 1),
+        coverage: {
+          complete: true,
+          consideredRepositories: 1,
+          readyRepositories: 1,
+          requestedRepositories: 1,
+          states: {[freshness]: 1},
         },
-        request,
-      ).pipe(Effect.forkScoped);
-      yield* TestClock.adjust(5000);
-      const brief = (yield* Fiber.join(fiber)).structuredContent;
-      expect(brief.coverage.gaps).toContain('graph-read-budget-exhausted');
-      expect(brief.evidenceState).toBe('degraded');
-      expect(brief.scope).toMatchObject({freshness: 'stale', readyRepositories: 1, requestedRepositories: 1});
-      expect(EffectArray.map(brief.recommendedFollowUps, followUp => followUp.operation)).toContain('graph-status');
+        gaps: [],
+        resolvedSnapshots: [
+          {
+            commit: 'commit',
+            dirty: false,
+            freshness,
+            repositoryId: 'repository',
+            repositoryKey: 'fixture',
+            snapshotId: 'snapshot',
+          },
+        ],
+        ...(project === undefined
+          ? {}
+          : {
+              projectCoverage: {
+                project,
+                kind: 'project',
+                configuredRoots: ['src'],
+                completeness: 'complete',
+                negativeProof: 'selected-graph-only',
+                rootComponents: 1,
+                dependencyComponents: 0,
+                observedWorktreeCommit: 'commit',
+                reusedEquivalentSnapshot: false,
+              } as const,
+            }),
+      });
+      const command = (evidence: ContextBriefGraphEvidenceV1, project?: string) =>
+        compileContextBriefWith(
+          {graphEvidence: () => Effect.succeed(evidence), memoryEvidence: () => Effect.succeed(memory())},
+          {...request, scope: {...request.scope, ...(project === undefined ? {} : {project})}, responseFormat: 'agent'},
+        ).pipe(Effect.map(brief => [brief.structuredContent.scope.indexCommand, brief.text] as const));
+      const [stale, text] = yield* command(ready('stale', 'alpha'));
+      expect(stale).toBe('threadnote graph index --project alpha');
+      expect(text).toContain(`\`${stale}\` in this checkout`);
+      expect((yield* command(ready('stale')))[0]).toBe('threadnote graph index');
+      const missing = unavailableContextBriefGraphEvidence('graph-ready-snapshot-missing', 1, {missing: 1});
+      // Without a coverage, the requested project can be only a memory label.
+      expect((yield* command(missing, 'beta'))[0]).toBe('threadnote graph index');
+      const minimum = yield* compileContextBriefWith(
+        {graphEvidence: () => Effect.succeed(ready('stale', 'alpha')), memoryEvidence: () => Effect.succeed(memory())},
+        {...request, budgetTokens: 800},
+      );
+      expect(minimum.structuredContent.scope.indexCommand).toBe(stale);
+      expect(minimum.measurement.totalBytes).toBeLessThanOrEqual(minimum.maximumBytes);
+      expect((yield* command(ready('fresh', 'alpha')))[0]).toBeUndefined();
     }),
   );
 
