@@ -147,7 +147,8 @@ jobs:
 
       - name: Validate GitHub Actions workflows
         if: needs.bazel-plan.outputs.workflow_validation == 'true'
-        uses: docker://rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+        # Docker Hub refuses pulls from hosted runners at times. The digest makes the mirror serve the same image.
+        uses: docker://mirror.gcr.io/rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
         with:
           args: -color
 
@@ -332,7 +333,7 @@ jobs:
       matrix: ${{ fromJSON(needs.bazel-plan.outputs.shard_matrix) }}
     services:
       postgres:
-        image: ${{ matrix.postgres && 'postgres:17.6-alpine' || '' }}
+        image: ${{ matrix.postgres && 'public.ecr.aws/docker/library/postgres:17.6-alpine' || '' }}
         env:
           POSTGRES_DB: threadnote_ci
           POSTGRES_PASSWORD: postgres
