@@ -30,8 +30,12 @@ import type {
 const CONTEXT_BRIEF_TEST_CARDS = 3;
 const CONTEXT_BRIEF_TEST_FILES = 2;
 
+/** A module is a file and a section is a part of a document, so no test is theirs. */
 const testCards = (cards: readonly ContextBriefGraphCardV1[]) =>
-  EffectArray.filter(cards, card => card.symbol.kind !== 'module').slice(0, CONTEXT_BRIEF_TEST_CARDS);
+  EffectArray.filter(cards, ({symbol: {kind}}) => kind !== 'module' && kind !== 'section').slice(
+    0,
+    CONTEXT_BRIEF_TEST_CARDS,
+  );
 
 /**
  * A local variable only holds a value of that name for its function. A card does not know the kind of its container;
@@ -96,7 +100,7 @@ export function contextBriefTextTests(
     const files = new Map<string, ContextBriefCardTestsV1['files'][number]>();
     for (const {line, path, text: name} of inTests) {
       const beside = ownNames(card).includes(name) && testedStem(path) === fileStem(card.symbol.path);
-      if (owners.get(name) !== card.ref && !beside) continue;
+      if (path === card.symbol.path || (owners.get(name) !== card.ref && !beside)) continue;
       const file = files.get(path) ?? {lines: [], name, path};
       if (file.name === name) files.set(path, {...file, lines: EffectArray.dedupe([...file.lines, line])});
     }

@@ -71,6 +71,7 @@ describe('Context Brief card tests', () => {
   it('gives a task identifier to the card whose own lines hold it', () => {
     const use = mentions(output.symbol.path, 'renderBuiltUrl', 2);
     expect(textTests([caller, output], test, use)).toEqual({a: ['test/url.test.ts'], b: []});
+    expect(textTests([{...output, symbol: {...output.symbol, kind: 'section'}}], test, use)).toEqual({});
     // Nobody is known to use the name, or only a sibling method after the end of the card does.
     expect(textTests([output], test)).toEqual({a: []});
     expect(textTests([output], test, mentions(output.symbol.path, 'renderBuiltUrl', 4))).toEqual({a: []});
@@ -101,6 +102,9 @@ describe('Context Brief card tests', () => {
       c: ['test/OrderServiceTest.java'],
     });
     const local = card('e', 'builtUrl', 'src/css.ts', {kind: 'variable', qualifiedName: 'emitCss.builtUrl'});
+    // A symbol of a test file does not name its own file.
+    const helper = card('0', 'makeServer', 'test/load.test.ts');
+    expect(textTests([helper], mentions('test/load.test.ts', 'makeServer', 2))).toEqual({0: []});
     const common = card('f', 'send', 'src/css.ts');
     expect(
       textTests([local, common], mentions('src/css.test.ts', 'builtUrl', 1), mentions('src/css.test.ts', 'send', 2)),

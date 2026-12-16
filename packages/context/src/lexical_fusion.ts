@@ -320,6 +320,7 @@ export function withContextBriefModuleCardsReplaced(
     others,
     ({symbol}) => symbol.kind !== 'module' && codeGraphSymbolPathScoreMultiplier(symbol.path, taskTerms) === 1,
   ).slice(0, named.length);
+  if (better.length === 0) return graph;
   const replaced = named.slice(0, better.length);
   const cards = [
     ...EffectArray.filter(leads, card => !replaced.includes(card)),
