@@ -26,7 +26,7 @@ import * as Effect from 'effect';
  * publication writes the record again. So ship a change with a forced full lexical refresh: increase
  * `RECALL_INVENTORY_POLICY_VERSION`, which makes every existing index derive every source once.
  */
-export const RECALL_CANDIDATE_TEXT_VERSION: number = 3;
+export const RECALL_CANDIDATE_TEXT_VERSION: number = 4;
 /** The text version of every publication that does not record one; binaries before the record derive it so. */
 export const LEGACY_RECALL_CANDIDATE_TEXT_VERSION = 1;
 

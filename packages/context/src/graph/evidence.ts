@@ -39,6 +39,7 @@ import {
 import {
   contextBriefAnchoredRepositoryGraphResultMatches,
   contextBriefAnchoredRepositoryGraphRequests,
+  contextBriefLocatedCalls,
   contextBriefResolvedPathTraceRequest,
   contextBriefResolvedPathTraceSeed,
   mergeContextBriefAnchoredRepositoryGraphResults,
@@ -423,7 +424,12 @@ const retrieveReadyRepositoryGraphEvidence = Effect.fn('contextBrief.retrieveRea
             return {complete: false as const, readFailed: false, result: undefined};
           }
           if (request.phase === 'evidence') {
-            return {complete: true as const, readFailed: false, result: primary.success};
+            const nodeLimit = Math.floor(plan.nodeLimit / anchoredRequests.length);
+            return {
+              complete: true as const,
+              readFailed: false,
+              result: contextBriefLocatedCalls(request, primary.success, nodeLimit),
+            };
           }
           const path = request.query;
           if (path === undefined) return {complete: false as const, readFailed: false, result: undefined};

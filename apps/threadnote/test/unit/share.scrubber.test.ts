@@ -504,3 +504,101 @@ describe('URL password rule', () => {
     expect(credentialScrubberBlocker(text)).toBe('URL password');
   });
 });
+
+describe('quoted credential keys', () => {
+  const redacted: ReadonlyArray<readonly [string, string, string]> = [
+    ['spaced JSON', '{"password": "made-up", "a": 1}', '{"password": "[REDACTED]", "a": 1}'],
+    ['single quotes', "{'token': 'made-up'}", "{'token': '[REDACTED]'}"],
+    ['a key with a space', '{"db password": "made-up"}', '{"db password": "[REDACTED]"}'],
+    ['JSON in a JSON string', String.raw`"{\"token\":\"made-up\"}"`, String.raw`"{\"token\":\"[REDACTED]\"}"`],
+    [
+      'JSON in two JSON strings',
+      String.raw`{\\\"token\\\":\\\"a\\\\\\\"b\\\",1}`,
+      String.raw`{\\\"token\\\":\\\"[REDACTED]\\\",1}`,
+    ],
+    ['an escaped quote', String.raw`{"secret": "a\"b", "c": 1}`, '{"secret": "[REDACTED]", "c": 1}'],
+    [
+      'an escaped quote in escaped JSON',
+      String.raw`{\"secret\":\"a\\\"b\",1}`,
+      String.raw`{\"secret\":\"[REDACTED]\",1}`,
+    ],
+    ['a last escaped backslash', String.raw`{"secret": "a\\", "c": "d"}`, '{"secret": "[REDACTED]", "c": "d"}'],
+    [
+      'a last backslash in escaped JSON',
+      String.raw`{\"secret\":\"a\\\\\",\"c\":1}`,
+      String.raw`{\"secret\":\"[REDACTED]\",\"c\":1}`,
+    ],
+    ['a number', '{"password":12345}', '{"password":"[REDACTED]"}'],
+    ['a number in escaped JSON', String.raw`{\"password\": -1.5e3,`, String.raw`{\"password\": \"[REDACTED]\",`],
+    ['a nested object', '{"credentials": {"password": "made-up"}}', '{"credentials": {"password": "[REDACTED]"}}'],
+    ['a cut-off string', '{"password": "made up, a: b\nnext "x"', '{"password": "[REDACTED]\nnext "x"'],
+    ['a cut-off string that ends in a colon', '{"password": "made-up:', '{"password": "[REDACTED]'],
+    ['a cut-off string with padding', '"token": "bWFkZS11cA==\nnext', '"token": "[REDACTED]\nnext'],
+    [
+      'text before a key at the end of a cut-off string',
+      '"token": "made-up client_secret:\n made-up"',
+      '"token": "[REDACTED]client_secret:\n [REDACTED]',
+    ],
+    [
+      'a key at the end of a cut-off string',
+      '"sessionId":"client_secret:\n made-up"',
+      '"sessionId":"client_secret:\n [REDACTED]',
+    ],
+    ['a string on the next line', '"token":\n  "made-up"', '"token":\n  "[REDACTED]"'],
+    ['a nested YAML key', '"credentials":\n  password: made-up', '"credentials":\n  password: [REDACTED]'],
+    [
+      'a nested quoted YAML key',
+      '"credentials":\n  "password": "made-up"',
+      '"credentials":\n  "password": "[REDACTED]"',
+    ],
+    ['a key after a quoted word', 'Invalid "token": password: made-up', 'Invalid "token": password: [REDACTED]'],
+    ['a bare authorization', '"session": Authorization: Bearer opaque12', '"session": Authorization: [REDACTED]'],
+    [
+      'an escaped line break',
+      String.raw`\"token\": abc\npassword: made-up`,
+      String.raw`\"token\": abc\npassword: [REDACTED]`,
+    ],
+    ['a URL with a comma', fixture('"credentials": https://u:', 'made,up@host.test/p'), '"credentials": <secret>'],
+    ['a value before a colon', '"password": "hunter": bad', '"password": "[REDACTED]": bad'],
+    [
+      'a number at the end of a JSON string',
+      String.raw`{"m":"\"token\": 123","b":1}`,
+      String.raw`{"m":"\"token\": \"[REDACTED]\"","b":1}`,
+    ],
+    ['mixed quotes', String.raw`{\'token\': "made-up"}`, String.raw`{\'token\': "[REDACTED]"}`],
+    ['TOML', '"api-key" = "made-up"\nb = "c"', '"api-key" = "[REDACTED]"\nb = "c"'],
+  ];
+  it.each(redacted)('redacts %s', (_name, text, expected) => {
+    expect(redactCredentialText(text)).toBe(expected);
+    expect(redactCredentialText(expected)).toBe(expected);
+  });
+
+  it.each([
+    '{"token": true, "secret": false, "password": null}',
+    String.raw`{\n \"token\": true\n}`,
+    '{"password": "", "token":\'\'}',
+    '{"name": "value", "count": 1}',
+    'if ("token" === kind) return;',
+    String.raw`{"error":"Invalid \"token\":","a":1}`,
+    '"token" = kind',
+  ])('leaves %s unchanged', text => {
+    expect(redactCredentialText(text)).toBe(text);
+  });
+
+  it('redacts a credential on the line after its scheme', () => {
+    const text = fixture('"authorization": "Bearer\n', 'madeupmadeupmadeupmadeup1234"');
+    expect(redactCredentialText(text)).toBe('"authorization": "<secret>"');
+    expect(redactCredentialText('"credentials":"Authorization: Bearer\n made-up"')).toBe(
+      '"credentials":"Authorization: [REDACTED]"',
+    );
+  });
+
+  it('keeps JSON valid', () => {
+    const value = {id: 7, password: 'a"b\\', nested: [{token: 12, note: 'c"d'}], session: null};
+    const expected = {id: 7, password: '[REDACTED]', nested: [{token: '[REDACTED]', note: 'c"d'}], session: null};
+    expect(JSON.parse(redactSensitiveText(JSON.stringify(value)))).toEqual(expected);
+    expect(JSON.parse(JSON.parse(redactSensitiveText(JSON.stringify(JSON.stringify(value, null, 2)))))).toEqual(
+      expected,
+    );
+  });
+});

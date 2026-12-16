@@ -102,7 +102,10 @@ import {
   inspectCodeGraphStorage,
   type CodeGraphStorage,
 } from '@threadnote/graph/storage';
-import {closeOutCodeGraphIndexStorage} from '@threadnote/graph/maintenance/index_closeout';
+import {
+  closeOutCodeGraphIndexStorage,
+  describeCodeGraphIndexCloseoutNext,
+} from '@threadnote/graph/maintenance/index_closeout';
 import {
   resolveCodeGraphStatusOptions,
   serializeCodeGraphStatusV5,
@@ -983,12 +986,12 @@ export const runCodeGraphIndex = Effect.fn('codeGraph.command.index')(function* 
   }
   if (storage.maintenanceRemaining) {
     yield* Console.log(
-      `Snapshot cleanup stopped (${storage.maintenanceFailure ?? storage.maintenanceStop}); next: ${storage.maintenanceNext}.`,
+      `Snapshot cleanup stopped (${storage.maintenanceFailure ?? storage.maintenanceStop}); next: ${describeCodeGraphIndexCloseoutNext(storage.maintenanceNext, 'cleanup')}.`,
     );
   }
   if (storage.compactionReason !== undefined) {
     yield* Console.log(
-      `Storage compaction ${storage.compaction} (${storage.compactionReason}); next: ${storage.compactionNext}.`,
+      `Storage compaction ${storage.compaction} (${storage.compactionReason}); next: ${describeCodeGraphIndexCloseoutNext(storage.compactionNext, 'compaction')}.`,
     );
   }
 });
@@ -1867,7 +1870,7 @@ export const runCodeGraphCompact = Effect.fn('codeGraph.command.compact')(functi
           summary.reason === 'active-build'
             ? 'an active build owns this checkout'
             : 'another maintenance task is active'
-        }.`,
+        }. Wait for the build or maintenance to finish, then run \`threadnote graph compact\` again.`,
       );
       return;
     case 'missing':
