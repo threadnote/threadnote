@@ -44,7 +44,8 @@ import {
 import {readNativeWorkflowState} from './store.js';
 import {runWorkflowAutomation} from './index.js';
 import {nativeDeliveryName} from './task_action_helpers.js';
-import {inspectNativeSourcePaths, nativeAuthoringSourceOrigins, nativeSourceDrift} from './authoring.js';
+import {admittedSpecMessage, inspectNativeSourcePaths, nativeAuthoringSourceOrigins} from './authoring.js';
+import {committedSourceDigests, nativeSourceDrift} from './committed_source.js';
 import {readNativeTaskInstalledTarget} from './task_admission.js';
 import {encodeNativeAuthoringTaskRef} from './task.js';
 export {encodeNativeAuthoringTaskRef} from './task.js';
@@ -73,6 +74,8 @@ const metadata = NativeAuthoringMetadataKeys;
 const specContent = Schema.Struct(Struct.omit(NativeAuthoringSpecDocumentSchema.fields, [...metadata, 'kind']));
 const evidenceRefsSchema = NativeAuthoringSpecDocumentSchema.fields.context.fields.evidenceRefs;
 const maximumEvidenceRefs = 16;
+/** Bindings are caller text: a hint prints only names that are safe to copy into a shell. */
+const hintableBranch = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,255}$/u;
 const digest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u));
 const id = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u));
 const refSchema = Schema.Struct({
@@ -150,6 +153,7 @@ const inputMembers = [
     authoringRef: text,
     contentFile: text,
     saveMode: Schema.optionalKey(Schema.Literal('background')),
+    specRef: Schema.optionalKey(text),
   }),
   Schema.Struct({
     ...scope,
@@ -415,7 +419,12 @@ export const runNativeTaskAuthoring = (config: RuntimeConfig, input: unknown) =>
         'graph-scope-conflict',
         'This run already has an immutable graph scope. Start a new task with a new feature name and graphProject or --graph-project, or make the manifest unambiguous.',
       );
-    if (stored && (stored.state.project !== project || (featureId && stored.state.featureId !== featureId)))
+    if (stored && stored.state.project === project && featureId && stored.state.featureId !== featureId)
+      return yield* fail(
+        'binding-drift',
+        `The specRef belongs to feature ${stored.state.featureId}. Start the plan with featureName ${stored.state.featureId}.`,
+      );
+    if (stored && stored.state.project !== project)
       return yield* fail('binding-drift', 'The authoring task belongs to another feature or checkout namespace.');
     if (!stored && request.command !== 'start')
       return yield* fail('run-not-found', 'The original authoring task is unavailable.');
@@ -479,25 +488,85 @@ export const runNativeTaskAuthoring = (config: RuntimeConfig, input: unknown) =>
         });
         return {document, root, operation, stored: before, response: value};
       });
-    const referenced =
-      supplied && stored
-        ? O.getOrUndefined(
-            A.findFirst(
-              stored.state.operations,
-              operation =>
-                operation.intent.operationId === supplied.operationId &&
-                operation.status === 'verified' &&
-                operation.intent.artifactKey === 'author-root-' + supplied.kind,
-            ),
+    const receiptOf = (ref: typeof refSchema.Type) =>
+      Effect.gen(function* () {
+        const operation = O.getOrUndefined(
+          A.findFirst(
+            stored?.state.operations ?? [],
+            item =>
+              item.intent.operationId === ref.operationId &&
+              item.status === 'verified' &&
+              item.intent.artifactKey === 'author-root-' + ref.kind,
+          ),
+        );
+        const artifact = operation?.artifact;
+        if (!artifact || operation.intent.body !== artifact.body)
+          return yield* fail('stale-authoring-ref', 'The continuation has no exact canonical document receipt.');
+        const root = decodeAuthoringArtifact(artifact.body, AuthoringRootSchema);
+        if (root.documentHash !== ref.documentHash)
+          return yield* fail('stale-authoring-ref', 'The continuation document identity changed.');
+        return {operation, artifact, root};
+      });
+    const receipt = supplied ? yield* receiptOf(supplied) : undefined;
+    const referenced = receipt?.operation;
+    const referencedRoot = receipt?.root;
+    /** The pin and requirements of this run's current ready spec; a plan start and a plan re-pin share every check. */
+    const readySpecPin = (specRef: string) =>
+      Effect.gen(function* () {
+        const ref = yield* decodeNativeAuthoringTaskRef(specRef);
+        if (
+          documentKind !== 'plan' ||
+          ref.kind !== 'spec' ||
+          ref.runId !== runId ||
+          !stored ||
+          ref.generationHash !== sha256HexSync(stored.state.generation)
+        )
+          return yield* fail(
+            'invalid-spec-ref',
+            'specRef applies only to a plan; use the opaque ready spec reference for this same feature.',
+          );
+        const {artifact, root} = yield* receiptOf(ref);
+        const specCurrent = yield* call('current-authoring', {documentKind: 'spec', detail: 'document'});
+        const specRoot = object(object(specCurrent.currentAuthoring).root);
+        if (specRoot.revision !== artifact.revision || root.readiness !== 'ready')
+          return yield* fail(
+            'stale-spec-ref',
+            'The specification changed; review and approve its exact current content first.',
+          );
+        const packet = yield* call('export-plan', {uri: artifact.uri});
+        const requirements = object(packet.document).requirements;
+        if (request.command === 'save' && stored.state.cycle) {
+          // A re-pinned plan needs a reconcile with user authority, which no public task action accepts.
+          if (
+            existing?.document.kind !== 'plan' ||
+            stableJson(existing.document.spec ?? null) !== stableJson(packet.spec)
           )
-        : undefined;
-    if (supplied && (!referenced?.artifact || referenced.intent.body !== referenced.artifact.body))
-      return yield* fail('stale-authoring-ref', 'The continuation has no exact canonical document receipt.');
-    const referencedRoot = referenced?.artifact
-      ? decodeAuthoringArtifact(referenced.artifact.body, AuthoringRootSchema)
-      : undefined;
-    if (supplied && referencedRoot?.documentHash !== supplied.documentHash)
-      return yield* fail('stale-authoring-ref', 'The continuation document identity changed.');
+            return yield* fail('cycle-conflict', admittedSpecMessage);
+          // The pin does not move, so implementation edits to the spec source do not block this save.
+          return {spec: packet.spec, requirements};
+        }
+        const approvedSpec = decodeNativeAuthoringDocument(packet.document);
+        if (!approvedSpec.source)
+          return yield* fail(
+            'needs-planning',
+            'The approved specification needs actual source evidence before transfer.',
+          );
+        const approvedOrigins = nativeAuthoringSourceOrigins(approvedSpec);
+        const actualSpecSource = yield* inCheckout(
+          inspectNativeSourcePaths(
+            checkout,
+            A.map(approvedSpec.source.files, file => file.path),
+            approvedOrigins,
+          ),
+        );
+        const approvedDrift = nativeSourceDrift(approvedSpec.source, actualSpecSource, approvedOrigins);
+        if (approvedDrift !== undefined)
+          return yield* fail(
+            'source-drift',
+            `${approvedDrift} changed in the approved spec source; explicitly update and approve its exact current content before transfer.`,
+          );
+        return {spec: packet.spec, requirements};
+      });
     const pendingOriginal = () =>
       Effect.gen(function* () {
         const reservation = stored?.state.authoringSave;
@@ -630,6 +699,51 @@ export const runNativeTaskAuthoring = (config: RuntimeConfig, input: unknown) =>
       if (!existing) return yield* fail('authoring-root-missing', 'Save a standard authoring draft first.');
       return result(existing, false, request.detail === 'document');
     }
+    /**
+     * The live checkout proves the pinned source. Once the plan is admitted its phases change cited files, so the
+     * commit that the document recorded may prove each file that now differs or is missing.
+     */
+    const verifySharedSource = (
+      document: NativeAuthoringDocument,
+      source: NonNullable<NativeAuthoringDocument['source']>,
+      admitted: boolean,
+    ) =>
+      Effect.gen(function* () {
+        const subject = document.kind === 'plan' ? 'plan' : 'linked specification';
+        const origins = nativeAuthoringSourceOrigins(document);
+        const inspect = (files: typeof source.files) =>
+          inCheckout(
+            inspectNativeSourcePaths(
+              checkout,
+              A.map(files, file => file.path),
+            ),
+          ).pipe(Effect.option);
+        const observed = yield* inspect(source.files);
+        const drift = O.isSome(observed) ? nativeSourceDrift(source, observed.value, origins) : undefined;
+        if (O.isSome(observed) && drift === undefined) return;
+        if (!admitted)
+          return yield* fail(
+            'source-drift',
+            drift === undefined
+              ? `The ${subject} source cannot be verified for sharing.`
+              : `${drift} changed. Refresh and review the ${subject} against the current source before sharing.`,
+          );
+        const proven: (typeof source.files)[number][] = [];
+        for (const file of source.files) {
+          const live = O.isSome(observed) ? observed : yield* inspect([file]);
+          if (
+            (O.isSome(live) && A.some(live.value.files, item => stableJson(item) === stableJson(file))) ||
+            A.contains(yield* committedSourceDigests(checkout, source.head, file.path), file.sha256)
+          )
+            proven.push(file);
+        }
+        const unproven = nativeSourceDrift(source, {files: proven}, origins);
+        if (unproven !== undefined)
+          return yield* fail(
+            'source-drift',
+            `${unproven} changed or is missing, and the recorded commit ${source.head} of the ${subject} does not contain the pinned content. Refresh and review the ${subject} against the current source before sharing.`,
+          );
+      });
     if (request.command === 'share') {
       if (
         !existing ||
@@ -659,20 +773,8 @@ export const runNativeTaskAuthoring = (config: RuntimeConfig, input: unknown) =>
         );
       if (!document.source)
         return yield* fail('portable-plan-source', 'Record current source evidence before sharing this plan.');
-      const planOrigins = nativeAuthoringSourceOrigins(document);
-      const source = yield* inCheckout(
-        inspectNativeSourcePaths(
-          checkout,
-          A.map(document.source.files, file => file.path),
-          planOrigins,
-        ),
-      ).pipe(Effect.mapError(() => fail('source-drift', 'The plan source cannot be verified for sharing.')));
-      const planDrift = nativeSourceDrift(document.source, source, planOrigins);
-      if (planDrift !== undefined)
-        return yield* fail(
-          'source-drift',
-          `${planDrift} changed. Refresh and review the plan against the current source before sharing.`,
-        );
+      const admitted = stored.state.cycle?.state.plan.source.documentHash === root.documentHash;
+      yield* verifySharedSource(document, document.source, admitted);
       let spec: PortablePlanPayload['spec'];
       let linkedSpecDocument: NativeAuthoringDocument | undefined;
       if (document.spec) {
@@ -685,24 +787,7 @@ export const runNativeTaskAuthoring = (config: RuntimeConfig, input: unknown) =>
           nativeAuthoringDigest(specDocument) !== document.spec.documentHash
         )
           return yield* fail('portable-plan-conflict', 'The linked ready specification changed.');
-        const specOrigins = nativeAuthoringSourceOrigins(specDocument);
-        const specSource = yield* inCheckout(
-          inspectNativeSourcePaths(
-            checkout,
-            A.map(specDocument.source.files, file => file.path),
-            specOrigins,
-          ),
-        ).pipe(
-          Effect.mapError(() =>
-            fail('source-drift', 'The linked specification source cannot be verified for sharing.'),
-          ),
-        );
-        const specDrift = nativeSourceDrift(specDocument.source, specSource, specOrigins);
-        if (specDrift !== undefined)
-          return yield* fail(
-            'source-drift',
-            `${specDrift} changed. Refresh and review the linked specification source before sharing.`,
-          );
+        yield* verifySharedSource(specDocument, specDocument.source, admitted);
         linkedSpecDocument = specDocument;
         spec = {document: canonicalAuthoringJson(specDocument), documentHash: nativeAuthoringDigest(specDocument)};
       }
@@ -800,11 +885,33 @@ export const runNativeTaskAuthoring = (config: RuntimeConfig, input: unknown) =>
       }
       if (!exactCurrent())
         return yield* fail('stale-authoring-ref', 'Read the current approved plan before admission.');
+      const firstPhase = O.getOrUndefined(A.findFirst(existing.document.phases, phase => phase.dependsOn.length === 0));
       const exported = yield* call('export-dev-cycle', {
         uri: existing.operation.artifact?.uri,
         delivery: request.delivery ?? 'local',
         bindings: request.bindings,
-      });
+      }).pipe(
+        Effect.catch(error =>
+          Effect.gen(function* () {
+            const binding = firstPhase && request.bindings[firstPhase.id];
+            if (!binding || !A.contains(['source-drift', 'source-path-unavailable'], error.code)) return yield* error;
+            if ((yield* gitValue(['branch', '--show-current'], checkout)) === binding.branch) return yield* error;
+            if (!A.every([binding.branch, binding.baseBranch], name => hintableBranch.test(name)))
+              return yield* fail(
+                error.code,
+                `${error.message} The drift can come from the wrong branch: switch to the branch that the phase binds, then retry.`,
+              );
+            const create =
+              binding.baseBranch === binding.branch
+                ? ''
+                : `, or git switch -c ${binding.branch} ${binding.baseBranch} when it does not exist yet`;
+            return yield* fail(
+              error.code,
+              `${error.message} The drift can come from the wrong branch: phase ${firstPhase.id} binds ${binding.branch}. Run git switch ${binding.branch}${create}, then retry.`,
+            );
+          }),
+        ),
+      );
       const latest = yield* readNativeWorkflowState(config, runId);
       if (!latest) return yield* fail('run-not-found', 'The native authoring task disappeared.');
       const cycle = yield* inCheckout(
@@ -876,6 +983,21 @@ export const runNativeTaskAuthoring = (config: RuntimeConfig, input: unknown) =>
         return {...result(draft), status: 'needs-planning', issues: approved.readinessBlockers};
       }
     } else {
+      if (
+        request.command === 'start' &&
+        documentKind === 'plan' &&
+        !request.specRef &&
+        !existing &&
+        !stored?.state.authoringSave &&
+        A.some(
+          stored?.state.operations ?? [],
+          item => item.status === 'verified' && item.intent.artifactKey === 'author-root-spec',
+        )
+      )
+        return yield* fail(
+          'spec-ref-required',
+          'This run already has a specification. Start its plan with specRef set to the current ready spec ref; workflow_task_view returns that ref.',
+        );
       const contentPath = path.isAbsolute(request.contentFile)
         ? request.contentFile
         : path.join(checkout, request.contentFile);
@@ -893,40 +1015,8 @@ export const runNativeTaskAuthoring = (config: RuntimeConfig, input: unknown) =>
       const content = yield* decodeBusinessContent(config, project, documentKind, raw);
       let spec: unknown;
       let requirements: unknown = content.requirements;
-      if (request.command === 'start' && request.specRef) {
-        if (documentKind !== 'plan' || supplied?.kind !== 'spec' || !stored || !referenced?.artifact)
-          return yield* fail('invalid-spec-ref', 'Use the opaque ready spec reference for this same feature.');
-        const specCurrent = yield* call('current-authoring', {documentKind: 'spec', detail: 'document'});
-        const specValue = object(specCurrent.currentAuthoring);
-        const specRoot = object(specValue.root);
-        if (specRoot.revision !== referenced.artifact.revision || referencedRoot?.readiness !== 'ready')
-          return yield* fail(
-            'stale-spec-ref',
-            'The specification changed; review and approve its exact current content first.',
-          );
-        const packet = yield* call('export-plan', {uri: referenced.artifact.uri});
-        const approvedSpec = decodeNativeAuthoringDocument(packet.document);
-        if (!approvedSpec.source)
-          return yield* fail(
-            'needs-planning',
-            'The approved specification needs actual source evidence before transfer.',
-          );
-        const approvedOrigins = nativeAuthoringSourceOrigins(approvedSpec);
-        const actualSpecSource = yield* inCheckout(
-          inspectNativeSourcePaths(
-            checkout,
-            A.map(approvedSpec.source.files, file => file.path),
-            approvedOrigins,
-          ),
-        );
-        const approvedDrift = nativeSourceDrift(approvedSpec.source, actualSpecSource, approvedOrigins);
-        if (approvedDrift !== undefined)
-          return yield* fail(
-            'source-drift',
-            `${approvedDrift} changed in the approved spec source; explicitly update and approve its exact current content before transfer.`,
-          );
-        spec = packet.spec;
-        requirements = object(packet.document).requirements;
+      if (request.specRef) {
+        ({spec, requirements} = yield* readySpecPin(request.specRef));
       } else if (request.command === 'save' && existing?.document.kind === 'plan') {
         spec = existing.document.spec;
         if (spec && requirements === undefined) requirements = existing.document.requirements;
@@ -962,7 +1052,11 @@ export const runNativeTaskAuthoring = (config: RuntimeConfig, input: unknown) =>
       if (request.command === 'start' && existing && !stored?.state.authoringSave)
         return yield* fail(
           'task-intent-conflict',
-          'Read this task and save an explicit revision; start cannot replace existing content.',
+          `Read this task and save an explicit revision; start cannot replace existing content. ${
+            stored?.state.cycle
+              ? admittedSpecMessage
+              : 'To move a plan to a revised spec, save the plan with specRef set to the current ready spec ref.'
+          }`,
         );
       if (request.command === 'save' && !exactCurrent() && !stored?.state.authoringSave)
         return yield* fail('stale-authoring-ref', 'Read the current draft before changing business content.');

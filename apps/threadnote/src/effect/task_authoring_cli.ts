@@ -50,7 +50,10 @@ export const makeNativeTaskAuthoringCommand = (withRuntime: CliRuntimeRunner) =>
         ['status', 'result', 'cancel', 'resume'],
         'Operate on one job; job only',
       ),
-      specRef: optionalString('spec-ref', 'Opaque approved specification reference; start only, for a plan'),
+      specRef: optionalString(
+        'spec-ref',
+        'Current ready specification reference for plan start, or for plan save to re-pin; start and save only',
+      ),
       detail: optionalChoice('detail', ['summary', 'document'], 'Read full authored content on request; read only'),
       userDecision: optionalChoice(
         'decision',

@@ -665,9 +665,12 @@ const prepareWorkflowOperationWithCapture = Effect.fn('workflowMemory.prepareOpe
       );
     if (foregroundReusable && stableJson(request.codeRefs ?? []) !== stableJson(foregroundAdmitted.citationRefs))
       return yield* workflowError('citation-drift', 'Child code references differ from the admitted citation witness.');
-    // A standard run never waits for a graph: stale evidence is accepted, and missing evidence or a path that the
-    // ready graph does not index leaves the artifact uncited. It queues no deferred anchor, because an outside
-    // finalizer would rewrite bytes this run's receipts pin.
+    // A foreground capture of a standard run never waits for a graph, also with a selected graph project; a background
+    // job has its own admission capture. Stale evidence is accepted. A path that the ready graph does not index is
+    // omitted. If the first failure carries a recovery (no ready graph, or a cited file that changed after indexing),
+    // the whole artifact stays uncited and later paths are not checked. A path outside the selected project refuses
+    // only when it is the first failure. It queues no deferred anchor, because an outside finalizer would rewrite bytes
+    // this run's receipts pin.
     const standardRun = yield* standardProfileBinding(config, state.binding.workflowRunId);
     const captured =
       admittedCitations !== undefined
@@ -687,8 +690,7 @@ const prepareWorkflowOperationWithCapture = Effect.fn('workflowMemory.prepareOpe
       if (Schema.is(MemoryCodeCitationCaptureError)(captured.failure) && captured.failure.retryable)
         return yield* Effect.fail(workflowCitationCaptureError(captured.failure));
       if (
-        state.binding.graphProject !== undefined ||
-        (request.citationPolicy !== 'defer' && !standardRun) ||
+        (request.citationPolicy === 'defer' ? state.binding.graphProject !== undefined : !standardRun) ||
         !Schema.is(MemoryCodeCitationCaptureError)(captured.failure) ||
         !captured.failure.recovery
       )
