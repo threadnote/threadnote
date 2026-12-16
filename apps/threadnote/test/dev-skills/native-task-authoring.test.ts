@@ -760,7 +760,8 @@ effectIt.effect(
         }).pipe(Effect.provideService(SystemInfo, f.scoped), Effect.flip),
       ).toMatchObject({failureCode: 'outside-project-graph'});
     }).pipe(TestClock.withLive, provideNative),
-  {timeout: 60_000},
+  // Two authoring runs over a real graph; 31 Windows CI runs took 32 to 60 seconds and always kept making progress.
+  {timeout: 120_000},
 );
 
 effectIt.effect('names every drifted file and the bound branch when admission runs from another branch', () =>
@@ -1806,8 +1807,12 @@ effectIt.effect(
         );
 
         const pollStartedAt = Number(yield* Clock.monotonicTimeNanos);
-        const waitForCanonicalResult = (): ReturnType<typeof author> =>
-          author({command: 'job', jobRef: exactJobRef, operation: 'result'}).pipe(
+        // The owned child is the real bound of the wait: a nonterminal result read after it exited is final. The
+        // deadline only catches a child that hangs; Windows CI workers finish in 6 to 14 seconds under normal load.
+        const pollDeadlineNanos = process.platform === 'win32' ? 60_000_000_000 : 15_000_000_000;
+        const waitForCanonicalResult = (): ReturnType<typeof author> => {
+          const exitedBeforeRead = launch?.child.exitCode !== null;
+          return author({command: 'job', jobRef: exactJobRef, operation: 'result'}).pipe(
             // The worker may advance the run between the public read's two revisions.
             // Retry only its typed optimistic-read conflict, with the same continuation
             // and the existing overall polling deadline; every other failure stays fatal.
@@ -1816,7 +1821,7 @@ effectIt.effect(
               error =>
                 Clock.monotonicTimeNanos.pipe(
                   Effect.flatMap(now =>
-                    Number(now) - pollStartedAt < 10_000_000_000
+                    !exitedBeforeRead && Number(now) - pollStartedAt < pollDeadlineNanos
                       ? safeWrite('THREADNOTE_P4_REAL_JOB_RETRY {"code":"state-conflict"}').pipe(
                           Effect.andThen(Effect.sleep('100 millis')),
                           Effect.flatMap(waitForCanonicalResult),
@@ -1856,14 +1861,18 @@ effectIt.effect(
               }
               return Clock.monotonicTimeNanos.pipe(
                 Effect.flatMap(now =>
-                  Number(now) - pollStartedAt >= 10_000_000_000
-                    ? Ref.set(failureReason, 'bounded-result-deadline').pipe(
+                  exitedBeforeRead || Number(now) - pollStartedAt >= pollDeadlineNanos
+                    ? Ref.set(
+                        failureReason,
+                        exitedBeforeRead ? 'worker-exited-nonterminal' : 'bounded-result-deadline',
+                      ).pipe(
                         Effect.andThen(
                           Effect.fail(
                             WorkflowAutomationError.make({
                               code: 'test-worker-incomplete',
-                              message:
-                                'Spawned authoring worker remained nonterminal past the fixture diagnostic deadline.',
+                              message: exitedBeforeRead
+                                ? 'Spawned authoring worker exited and left a nonterminal result.'
+                                : 'Spawned authoring worker remained nonterminal past the fixture diagnostic deadline.',
                             }),
                           ),
                         ),
@@ -1873,6 +1882,7 @@ effectIt.effect(
               );
             }),
           );
+        };
         const completed = yield* waitForCanonicalResult();
         expect(completed.jobRef).toBe(exactJobRef);
         const authoring = object(completed.authoring);
