@@ -35,9 +35,12 @@ import {
   CONTEXT_BRIEF_GRAPH_BASE_SYMBOLS,
   unavailableContextBriefGraphEvidence,
 } from './graph/evidence.js';
+import {contextBriefLexicalTaskWords} from './lexical_evidence.js';
 import {
   contextBriefLexicalAnchorPaths,
   contextBriefLiteralOwnerCard,
+  contextBriefUseSiteRefs,
+  withContextBriefUseSites,
   fuseContextBriefLexicalGraphCards,
   withContextBriefLiteralCallers,
   withContextBriefWeakMatch,
@@ -443,17 +446,21 @@ export const compileContextBriefWith = Effect.fn('contextBrief.compileWith')(fun
       taskGraph,
       anchored !== undefined && sameGraphValidationFence(taskGraph, anchored) ? anchored : undefined,
       lexical.hits,
+      contextBriefLexicalTaskWords(plan.task).words,
     );
-    // A card that encloses a text match owns the literal; its direct callers are the likely change sites.
-    const owner = contextBriefLiteralOwnerCard(graph, lexical.hits);
-    if (owner !== undefined && (yield* followUpGraphRead)) {
+    // The callables around the uses of a named identifier are the likely change sites, with the files that call them.
+    const useSites = contextBriefUseSiteRefs(lexical.hits);
+    // Without such a use, a card that encloses a text match owns the literal; its direct callers are the sites.
+    const owner = useSites.length > 0 ? undefined : contextBriefLiteralOwnerCard(graph, lexical.hits);
+    const impactRefs = owner === undefined ? useSites : [owner.ref];
+    if (impactRefs.length > 0 && (yield* followUpGraphRead)) {
       const fused = graph;
-      const impact = yield* readGraph({...plan.graph, codeRefs: [owner.ref], detail: 'compact', mode: 'impact'});
-      graph = withContextBriefLiteralCallers(
-        fused,
-        owner,
-        sameGraphValidationFence(fused, impact) ? impact : undefined,
-      );
+      const impact = yield* readGraph({...plan.graph, codeRefs: impactRefs, detail: 'compact', mode: 'impact'});
+      if (sameGraphValidationFence(fused, impact))
+        graph =
+          owner === undefined
+            ? withContextBriefUseSites(fused, useSites, impact)
+            : withContextBriefLiteralCallers(fused, owner, impact);
     }
   }
   graph = withContextBriefWeakMatch(graph, plan.mode === 'brief' || plan.mode === 'locate' ? lexical : undefined);

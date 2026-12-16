@@ -15,7 +15,7 @@ export interface ContextBriefAnchoredRepositoryGraphRequestV1 {
   readonly operation: 'impact' | 'neighbors';
   readonly query?: string;
   readonly seedQueries?: readonly string[];
-  readonly seedQueryCount?: 1;
+  readonly seedQueryCount?: number;
 }
 
 interface RankedNode {
@@ -45,6 +45,21 @@ export function contextBriefAnchoredRepositoryGraphRequests(
   if (plan.codeRefs.length === 0) {
     return [];
   }
+  // Changed lines (`path#L12`) are one change, so one impact read resolves all of them.
+  if (plan.mode === 'impact' && EffectArray.every(plan.codeRefs, ref => /#L\d+$/u.test(ref)))
+    return [
+      {
+        depth: 1,
+        direction: 'incoming',
+        edgeLimit: plan.edgeLimit,
+        nodeLimit: plan.nodeLimit,
+        operation: 'impact',
+        phase: 'evidence',
+        query: plan.codeRefs[0],
+        seedQueries: plan.codeRefs,
+        seedQueryCount: plan.codeRefs.length,
+      },
+    ];
   return EffectArray.map(plan.codeRefs, ref => {
     const stableId = Effect.pipe(ref, EffectString.startsWith('cgs_'));
     return plan.mode === 'impact'
@@ -159,8 +174,8 @@ export function contextBriefAnchoredRepositoryGraphResultMatches(
   const exactStableId = request.query !== undefined && /^cgs_[a-f0-9]{32}$/u.test(request.query);
   const exactPathSeed =
     request.query !== undefined &&
-    request.seedQueryCount === 1 &&
-    request.seedQueries?.length === 1 &&
+    request.seedQueries !== undefined &&
+    request.seedQueryCount === request.seedQueries.length &&
     request.seedQueries[0] === request.query;
   if (!exactStableId && !exactPathSeed) return false;
   if (request.phase === 'path-resolution') return EffectArray.some(result.nodes, node => node.path === request.query);

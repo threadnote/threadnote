@@ -426,6 +426,65 @@ describe('native code graph traversal properties', () => {
     {fastCheck: {numRuns: 80}},
   );
 
+  it.effect('starts the impact of a path with a line at the smallest callable around that line', () =>
+    Effect.gen(function* () {
+      const at = (index: number, kind: string, line: number, endLine: number) => {
+        const node = graphNode(index);
+        return {...node, kind, path: 'src/build.ts', span: {...node.span, line, endLine}};
+      };
+      const outer = at(1, 'function', 10, 60);
+      const inner = at(2, 'function', 20, 30);
+      const seeds: string[][] = [];
+      const requested: (readonly string[])[] = [];
+      const store = {
+        edgesForNodes: (_databasePath: string, _snapshotId: string, ids: readonly string[]) =>
+          Effect.sync(() => {
+            seeds.push([...ids]);
+            return [];
+          }),
+        findSymbolsByPathAndName: () => Effect.succeed([]),
+        searchSymbolsByPaths: (_databasePath: string, _snapshotId: string, paths: readonly string[]) =>
+          Effect.sync(() => {
+            requested.push(paths);
+            return EffectArray.map(paths, () => [
+              at(0, 'module', 1, 90),
+              outer,
+              // A one-line variable and a type on the line are not the code that uses it.
+              at(3, 'variable', 25, 25),
+              at(4, 'type', 24, 26),
+              inner,
+            ]);
+          }),
+        searchSymbolsMany: () => Effect.succeed([]),
+        symbolsByIds: () => Effect.succeed([]),
+        traversalEdgesForNodes: () => Effect.succeed([]),
+      } satisfies CodeGraphTraversalQueryStore;
+      const impact = (seedQueries: readonly string[]) =>
+        traversalQuery(
+          store,
+          layout.databasePath,
+          'snapshot',
+          seedQueries[0],
+          'incoming',
+          20,
+          40,
+          1,
+          ['resolved'],
+          emptyEmbedding,
+          '/property/home',
+          layout,
+          true,
+          seedQueries,
+        );
+
+      yield* impact(['src/build.ts#L25', 'src/build.ts#L40']);
+      expect(requested).toEqual([['src/build.ts', 'src/build.ts']]);
+      expect(seeds[0]).toEqual([inner.id, outer.id]);
+      // No callable contains the line, so the impact starts nowhere.
+      expect((yield* impact(['src/build.ts#L70'])).nodes).toEqual([]);
+    }),
+  );
+
   it.effect('reports complete one-hop neighbors at exact node and edge capacities', () =>
     Effect.gen(function* () {
       const nodes = [graphNode(0), graphNode(1)];

@@ -1,7 +1,7 @@
 import {Array as EffectArray, Effect, FileSystem, Schema} from 'effect';
 import * as EffectString from 'effect/String';
 import {repositoryIdentityWords, taskSearchQuery} from '@threadnote/graph/query/task_discovery';
-import {codeGraphSymbolPathClass} from '@threadnote/graph/store/query/core';
+import {codeGraphSymbolPathClass, codeGraphSymbolPathScoreMultiplier} from '@threadnote/graph/store/query/core';
 import {
   CommandExecutor,
   CommandFailed,
@@ -55,9 +55,9 @@ export const CONTEXT_BRIEF_LEXICAL_CONFIG_PATHSPECS: readonly string[] = [
   ':(exclude)*lock.json',
 ];
 
-const PATH_CLASS_ORDER = {documentation: 2, implementation: 0, test: 1} as const;
+const PATH_CLASS_ORDER = {documentation: 3, example: 2, implementation: 0, test: 1} as const;
 
-const CONFIG_FILE = /\.(?:xml|json|jsonc|properties|ya?ml|toml|gradle|gradle\.kts)$/iu;
+export const CONTEXT_BRIEF_LEXICAL_CONFIG_FILE = /\.(?:xml|json|jsonc|properties|ya?ml|toml|gradle|gradle\.kts)$/iu;
 /** Language grammars, minified bundles, source maps and test snapshots: a text match there is data, not a change site. */
 const DATA_FILE =
   /\.(?:tmLanguage(?:\.json|\.ya?ml)?|tmGrammar\.json|tmTheme|tmPreferences|sublime-syntax|min\.js|min\.css|map|snap)$/iu;
@@ -262,15 +262,24 @@ export function rankContextBriefLexicalHits(
   };
   const ranked = EffectArray.map([...files.entries()], ([path, file]) => {
     let bestLine = 0;
+    let bestNamed = -1;
     let bestCoverage = -1;
     let bestRarity = 0;
     for (const [line, keys] of file.lines) {
+      // A line that holds an identifier of the task names its use; words that only join on a line can be chance.
+      const named = Number(
+        EffectArray.some([...keys], key => EffectArray.some(wordsOf(key), word => explicit.includes(word))),
+      );
       const lineCoverage = coverage(keys);
       const lineRarity = EffectArray.reduce([...keys], 0, (sum, key) => sum + rarity(key));
       if (
-        lineCoverage > bestCoverage ||
-        (lineCoverage === bestCoverage && (lineRarity > bestRarity || (lineRarity === bestRarity && line < bestLine)))
+        named > bestNamed ||
+        (named === bestNamed &&
+          (lineCoverage > bestCoverage ||
+            (lineCoverage === bestCoverage &&
+              (lineRarity > bestRarity || (lineRarity === bestRarity && line < bestLine)))))
       ) {
+        bestNamed = named;
         bestLine = line;
         bestCoverage = lineCoverage;
         bestRarity = lineRarity;
@@ -279,8 +288,10 @@ export function rankContextBriefLexicalHits(
     const terms = [...file.terms.entries()].sort(([left], [right]) => rarity(right) - rarity(left));
     const data = DATA_FILE.test(path);
     const lowerPath = EffectString.toLowerCase(path);
+    const pathClass = codeGraphSymbolPathClass(path);
+    const exampleMultiplier = pathClass === 'example' ? codeGraphSymbolPathScoreMultiplier(path, words) : 1;
     return {
-      config: CONFIG_FILE.test(path),
+      config: CONTEXT_BRIEF_LEXICAL_CONFIG_FILE.test(path),
       data,
       anchored:
         !data &&
@@ -293,9 +304,15 @@ export function rankContextBriefLexicalHits(
           );
           return joined.length >= 3 || EffectArray.some(found, word => explicit.includes(word));
         }),
-      coverage: coverage(file.terms.keys()),
-      pathClass: PATH_CLASS_ORDER[codeGraphSymbolPathClass(path)],
+      // An example project shows a use of the product, so its match counts less unless the task asks for examples.
+      coverage: coverage(file.terms.keys()) * exampleMultiplier,
+      pathClass: PATH_CLASS_ORDER[pathClass],
       pathWords: EffectArray.filter(words, word => EffectString.includes(word)(lowerPath)).length,
+      named: EffectArray.some([...file.terms.keys()], key =>
+        EffectArray.some(wordsOf(key), word => explicit.includes(word)),
+      )
+        ? exampleMultiplier
+        : 0,
       joined: Math.max(...EffectArray.map([...file.terms.keys()], key => wordsOf(key).length)),
       line: bestLine,
       path,
@@ -305,6 +322,7 @@ export function rankContextBriefLexicalHits(
   }).sort(
     (left, right) =>
       Number(left.data) - Number(right.data) ||
+      right.named - left.named ||
       right.coverage - left.coverage ||
       right.joined - left.joined ||
       right.terms.length - left.terms.length ||

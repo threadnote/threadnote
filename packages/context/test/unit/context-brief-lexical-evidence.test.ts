@@ -163,6 +163,56 @@ describe('Context Brief lexical hits', () => {
     ]);
   });
 
+  it('ranks an example project below product source unless the task names the example', () => {
+    const matches = parseContextBriefLexicalGrepOutput(
+      EffectArray.join(
+        [
+          'playground/assets/config.js\x0026\x00filename.include',
+          'playground/assets/config.js\x0045\x00renderBuiltUrl',
+          'src/node/build.ts\x0069\x00renderBuiltUrl',
+          '',
+        ],
+        '\n',
+      ),
+    );
+    const ranked = (task: string) => {
+      const {explicit, words} = contextBriefLexicalTaskWords(task);
+      return EffectArray.map(
+        rankContextBriefLexicalHits(matches, [...explicit, ...words], explicit),
+        hit => `${hit.path}:${hit.line}`,
+      );
+    };
+    expect(ranked('renderBuiltUrl filename should include queries')).toEqual([
+      'src/node/build.ts:69',
+      'playground/assets/config.js:45',
+    ]);
+    expect(ranked('renderBuiltUrl filename should include queries in the playground')).toEqual([
+      'playground/assets/config.js:45',
+      'src/node/build.ts:69',
+    ]);
+  });
+
+  it('ranks a match of a named identifier above words that only join by chance, and shows its line', () => {
+    const matches = parseContextBriefLexicalGrepOutput(
+      EffectArray.join(
+        [
+          'src/css.ts\x001\x00fileName.include',
+          'src/css.ts\x002\x00includeQuery',
+          'src/build.ts\x003\x00fileName.include',
+          'src/build.ts\x0070\x00renderBuiltUrl',
+          '',
+        ],
+        '\n',
+      ),
+    );
+    const words = ['renderbuilturl', 'filename', 'include', 'query'];
+    const hits = rankContextBriefLexicalHits(matches, words, ['renderbuilturl']);
+    expect(EffectArray.map(hits, hit => [hit.path, hit.line])).toEqual([
+      ['src/build.ts', 70],
+      ['src/css.ts', 2],
+    ]);
+  });
+
   it('puts code before its tests and documentation when the text matches tie', () => {
     const matches = parseContextBriefLexicalGrepOutput(
       EffectArray.join(
