@@ -49,10 +49,14 @@ export const SCRUBBER_PATTERNS: readonly ScrubberPattern[] = [
   {name: 'Slack token', regex: /\bx(?:app|ox[abcdeprs])(?:-\d-)?[A-Za-z0-9._-]{10,}/i},
   {name: 'Slack webhook', regex: /https:\/\/hooks\.slack\.com\/services\/[A-Z0-9]+\/[A-Z0-9]+\/[A-Za-z0-9]+/i},
   {
-    name: 'database URI',
-    regex: /\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis):\/\/[^:\s/@]+:[^@\s]+@[^\s)>"'`,]+/i,
+    name: 'URL password',
+    // Any scheme. The lookbehind starts a scheme only at a run start, and at most 16 colons in the password keep
+    // scans linear. The user name may hold an at sign. A port, an empty password, an IPv6 host, and an image digest
+    // (name:tag@sha256:<hex>) are not passwords. Known misses: after a non-empty user name, a 1-5 digit password
+    // before a raw "/", "?" or "#" (reads as a port), and a password with more than 16 colons.
+    regex:
+      /(?<![a-z0-9+.-])[a-z0-9+.-]+:\/\/(?!\[[\da-f]*:)(?:[^\s/?#:@]+@(?=[^\s/?#:@]+:[^\s/?#@]+@))?(?:[^\s/?#:@]+:(?!\d{1,5}[/?#])|:)(?!@)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s:@]*(?::[^\s:@]*){0,16})@(?!sha(?:256|512):[\da-f]{16})[^\s)>"'`,]*/i,
   },
-  {name: 'URL basic auth', regex: /\bhttps?:\/\/[^:\s/@]+:[^@\s]+@[^\s)>"'`,]+/i},
 
   {
     name: 'macOS home path',
