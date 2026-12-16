@@ -273,14 +273,30 @@ Threadnote compares the command with the runs that [test-run capture](test-run-c
 - `callerCwd` is in a Git worktree, and that session is the last one seen there. When another session was seen, or a
   run without a session was captured, at or after the last activity of that session, the id can be out of date. The
   outcome is then `reported`.
-- A captured run has the same runner and covers every target of the command: the same target, a target that includes
-  it, or a whole-suite run that collects it. A whole-suite command needs a whole-suite run. When the runner
-  configuration cannot be read statically, only the same target counts.
-- The newest such run supports the claim: exit 0 for `succeeded`, a nonzero exit for `failed`, any run for `partial`.
+- `verification` is a recognized test command that runs in that worktree.
+- The newest captured run that can have run every target of the command proves the command, as below.
+- That run supports the claim: exit 0 for `succeeded`, a nonzero exit for `failed`, any exit for `partial`.
 
-Otherwise the outcome is `reported`, and the receipt gives the reason. If the newest matching run contradicts the
-claim, the header keeps the observed exit status. A failure to read the captures never fails the write. The team memory
-server does not read the caller's checkout, so it always stores `reported`.
+A run proves a command in these cases only:
+
+- **Same targets.** The run has the same runner and all targets of the command. A whole-suite command needs a
+  whole-suite run.
+- **Broader run.** A directory or whole-suite run of `vitest`, `jest` or `bun test` proves a file that exists and that
+  the runner collects by its configuration. A glob, a `jest` expression or a configuration that cannot be read
+  statically proves nothing more than the same target. For every other runner, only the same targets count: root
+  `pytest` does not prove `pytest tests/test_a.py`, and root `npm test` does not prove `npm test` in another package.
+- **Failed claims.** A broader failing run does not show which target failed. `failed` needs a failing run of the same
+  targets or of some of them.
+
+Some commands never prove an outcome, because the record cannot tell them from another command: `pytest .`, `pytest`
+without targets in a subdirectory, a Bazel label that starts with `//` in a subdirectory, and a command with a target
+that the capture drops.
+
+Otherwise the outcome is `reported`, and the receipt gives the reason. When the newest run that can have run the
+command contradicts the claim or is no proof, the header keeps its exit status and an older proof does not count. A
+later run of only some targets does not change the result: after `a b` passes and `a` fails, the claim that `a b`
+succeeded stays `verified`. A failure to read the captures never fails the write. The team memory server does not read
+the caller's checkout, so it always stores `reported`, without a command.
 
 Only Claude Code outcomes can be `verified`. Cursor, Grok Build, Codex and Cursor Cloud do not give the session id to
 the MCP process, so their outcomes are always `reported`. This also applies to another agent that starts from a Claude
@@ -295,11 +311,14 @@ still apply. The edit hook and [`threadnote context prefinish`](prefinish-check.
 
 ### Limits
 
-- Recognized credentials in `attempted` are redacted before storage. In the command, everything after the first `=` of
-  a word is redacted, except in a plain `--long=value` option without a credential name. The value of every option or
-  header with a credential name is redacted. A command that contains `$`, a backtick, a backslash or a parenthesis,
-  even in quotes, is stored as `[REDACTED]`. So is a command with a heredoc, more than one line or an open quote. This
-  does not change the match, which uses the original command. Do not put secrets in either field.
+- The command is not stored as you wrote it. The header holds the runner name and the targets that exist in the
+  worktree, for example `vitest src/session.test.ts`. Options, option values, environment assignments, wrappers and
+  URLs are never stored. A target that does not exist, a glob, or a test name that is not a plain identifier is
+  dropped. ` [arguments omitted]` at the end shows a dropped target, or a run that the runner name and targets do not
+  fully describe. When the command is not a recognized test run, or no local worktree is available, no command is
+  stored. The match uses the original command.
+- Recognized credentials in `attempted` are redacted before storage. This does not find every secret. Do not put
+  secrets in either field.
 - The header is not signed. A person or a tool that can edit the memory file can change it by hand. The client name and
   the variable are statements of the local client, not a proof of identity.
 - `verified` is evidence from the author's machine. A recipient of a shared memory cannot check it again.

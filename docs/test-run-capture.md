@@ -209,8 +209,9 @@ A record shows that a run happened and its exit status. `threadnote context pref
 
 ## Store
 
-Each record holds exactly `runner`, `targets`, `wholeSuite`, `exitStatus` and `observedAt`. The record lives under
-`~/.threadnote/test-runs/<worktree>/<session>/`. Both partition names are HMAC-SHA256 digests of the canonical Git
+Each record holds only `runner`, `targets`, `wholeSuite`, `exitStatus`, `observedAt` and, when another command with
+other tests can give the same values, `inexact: true`. An inexact record never verifies an outcome. The record
+lives under `~/.threadnote/test-runs/<worktree>/<session>/`. Both partition names are HMAC-SHA256 digests of the canonical Git
 worktree root and the host session id, keyed by a random secret in `~/.threadnote/test-runs/salt`. The salt is created
 `0600` on first use and replaced atomically when invalid. Directories are `0700` and files `0600`. The store refuses a
 symbolic link at the store directory, the salt, and each worktree or session partition, and then stores no record. A
