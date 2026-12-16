@@ -24,6 +24,7 @@ const CONTEXT_BRIEF_LEXICAL_MAXIMUM_USE_LINES = 16;
 /** The scan of all tracked files stops at this time, so the scan never makes a brief much slower. */
 export const CONTEXT_BRIEF_LEXICAL_CODE_SCAN_MILLISECONDS = 2_500;
 export const CONTEXT_BRIEF_LEXICAL_CONFIG_SCAN_MILLISECONDS = 2_500;
+const CONTEXT_BRIEF_TEST_SCAN_MILLISECONDS = 1_000;
 /**
  * A Git index larger than this (about 100,000 tracked files) skips the scan of all tracked files. Such a scan takes
  * many seconds and takes CPU from memory recall; the scan of registration and configuration files still runs.
@@ -41,6 +42,8 @@ export const CONTEXT_BRIEF_LEXICAL_CODE_SCAN_OUTPUT_GAP = 'lexical-code-scan-out
 export const CONTEXT_BRIEF_LEXICAL_CODE_SCAN_SKIPPED_GAP = 'lexical-code-scan-skipped-large-repository';
 export const CONTEXT_BRIEF_LEXICAL_CODE_SCAN_UNAVAILABLE_GAP = 'lexical-code-scan-unavailable';
 export const CONTEXT_BRIEF_LEXICAL_CONFIG_SCAN_GAP = 'lexical-config-scan-unavailable';
+/** No test file could be named from its text: the scan of test files failed or did not end in its time. */
+export const CONTEXT_BRIEF_LEXICAL_TEST_SCAN_GAP = 'lexical-test-scan-unavailable';
 
 /** Registration and configuration files. A scan of only these files is fast also in very large repositories. */
 export const CONTEXT_BRIEF_LEXICAL_CONFIG_PATHSPECS: readonly string[] = [
@@ -60,7 +63,7 @@ const PATH_CLASS_ORDER = {documentation: 2, example: 0, implementation: 0, test:
 
 export const CONTEXT_BRIEF_LEXICAL_CONFIG_FILE = /\.(?:xml|json|jsonc|properties|ya?ml|toml|gradle|gradle\.kts)$/iu;
 /** Language grammars, minified bundles, source maps and test snapshots: a text match there is data, not a change site. */
-const DATA_FILE =
+export const CONTEXT_BRIEF_LEXICAL_DATA_FILE =
   /\.(?:tmLanguage(?:\.json|\.ya?ml)?|tmGrammar\.json|tmTheme|tmPreferences|sublime-syntax|min\.js|min\.css|map|snap)$/iu;
 
 /**
@@ -147,6 +150,10 @@ export function contextBriefLexicalPatterns(
   return patterns.slice(0, CONTEXT_BRIEF_LEXICAL_MAXIMUM_PATTERNS);
 }
 
+/** A name of two or more words in camel, Pascal or snake case: rare enough to mean one thing in a text. */
+export const isContextBriefCompoundName = (name: string) =>
+  /[\p{Ll}\p{N}]\p{Lu}|\p{Lu}{3}\p{Ll}|[\p{L}\p{N}]_[\p{L}\p{N}]/u.test(name);
+
 export interface ContextBriefLexicalTaskWords {
   readonly explicit: readonly string[];
   /**
@@ -154,6 +161,8 @@ export interface ContextBriefLexicalTaskWords {
    * key counts only when one of its parts has that form, and an option of one lower-case word never counts.
    */
   readonly named: readonly string[];
+  /** The named identifiers as the task spells them, each without the parts before its last dot. */
+  readonly identifiers: readonly string[];
   /** Every path and word of the task, also the words inside a path. They say which files the task asks for. */
   readonly terms: readonly string[];
   readonly words: readonly string[];
@@ -168,6 +177,7 @@ export function contextBriefLexicalTaskWords(
   identityWords: ReadonlySet<string> = new Set(),
 ): ContextBriefLexicalTaskWords {
   const explicit: string[] = [];
+  const identifiers: string[] = [];
   const named: string[] = [];
   const words: string[] = [];
   for (const raw of EffectString.split(/\s+/u)(taskSearchQuery(EffectString.slice(0, 4_096)(task), identityWords))) {
@@ -190,13 +200,16 @@ export function contextBriefLexicalTaskWords(
       const identifier = EffectString.toLowerCase(token);
       if (explicit.includes(identifier)) continue;
       explicit.push(identifier);
-      if (/\p{Ll}\p{Lu}|[\p{L}\p{N}]_[\p{L}\p{N}]/u.test(token) && !/\.[a-z]{1,5}$/u.test(token))
+      if (/\p{Ll}\p{Lu}|[\p{L}\p{N}]_[\p{L}\p{N}]/u.test(token) && !/\.[a-z]{1,5}$/u.test(token)) {
         named.push(identifier);
+        const name = /[\p{L}\p{N}_$]+$/u.exec(token)?.[0] ?? '';
+        if (isContextBriefCompoundName(name) && !identifiers.includes(name)) identifiers.push(name);
+      }
     }
   }
   const lowerTask = EffectString.toLowerCase(withoutExamplePhrase(EffectString.slice(0, 4_096)(task)));
   const paths = EffectArray.filter(EffectString.split(/[\s`'"()<>,;:]+/u)(lowerTask), EffectString.includes('/'));
-  return {explicit, named, terms: [...paths, ...EffectString.split(/[^\p{L}\p{N}]+/u)(lowerTask)], words};
+  return {explicit, identifiers, named, terms: [...paths, ...EffectString.split(/[^\p{L}\p{N}]+/u)(lowerTask)], words};
 }
 
 const TASK_PATHS_MAXIMUM = 32;
@@ -257,7 +270,7 @@ export function parseContextBriefLexicalGrepOutput(stdout: string): readonly Con
  */
 export function rankContextBriefLexicalHits(
   matches: readonly ContextBriefLexicalMatch[],
-  {explicit, named, terms: taskTerms, words: contentWords}: ContextBriefLexicalTaskWords,
+  {explicit, named, terms: taskTerms, words: contentWords}: Omit<ContextBriefLexicalTaskWords, 'identifiers'>,
   maximumHits: number = CONTEXT_BRIEF_LEXICAL_MAXIMUM_HITS,
 ): readonly ContextBriefLexicalHitV1[] {
   const words = [...explicit, ...contentWords];
@@ -316,7 +329,7 @@ export function rankContextBriefLexicalHits(
       }
     }
     const terms = [...file.terms.entries()].sort(([left], [right]) => rarity(right) - rarity(left));
-    const data = DATA_FILE.test(path);
+    const data = CONTEXT_BRIEF_LEXICAL_DATA_FILE.test(path);
     const lowerPath = EffectString.toLowerCase(path);
     return {
       config: CONTEXT_BRIEF_LEXICAL_CONFIG_FILE.test(path),
@@ -386,6 +399,15 @@ export function contextBriefLexicalRevParseFailure(stderr: string): string {
   return CONTEXT_BRIEF_LEXICAL_SCAN_UNAVAILABLE_GAP;
 }
 
+const QUIET_GIT_ENVIRONMENT = {
+  GIT_TRACE: '0',
+  GIT_TRACE2: '0',
+  GIT_TRACE2_EVENT: '0',
+  GIT_TRACE2_PERF: '0',
+  GIT_TRACE_PERFORMANCE: '0',
+  GIT_TRACE_SETUP: '0',
+};
+
 type ScanOutcome =
   | {readonly kind: 'matches'; readonly matches: readonly ContextBriefLexicalMatch[]}
   | {readonly kind: 'deadline' | 'output-limit' | 'skipped' | 'unavailable'};
@@ -393,6 +415,70 @@ type ScanOutcome =
 const isCommandFailed = Schema.is(CommandFailed);
 const isTimedOut = Schema.is(CommandTimedOut);
 const isOutputLimit = Schema.is(CommandOutputLimitExceeded);
+
+/** `git grep` for fixed strings in tracked text files: `path NUL line NUL match LF` per match. */
+const scanTrackedFiles = Effect.fn('contextBrief.lexicalScan')(function* (
+  callerCwd: string,
+  {options, pathspecs, patterns}: Readonly<Record<'options' | 'pathspecs' | 'patterns', readonly string[]>>,
+  timeoutMs: number,
+) {
+  // A zero command timeout means no timeout, so an expired deadline never starts a process.
+  if (timeoutMs <= 0) return {kind: 'deadline'} satisfies ScanOutcome;
+  const command = yield* CommandExecutor;
+  const system = yield* SystemInfo;
+  return yield* command
+    .execute(
+      'git',
+      [
+        '--no-optional-locks',
+        '-c',
+        'core.fsmonitor=false',
+        '-c',
+        'grep.column=false',
+        '-c',
+        'grep.fallbackToNoIndex=false',
+        '-c',
+        'color.grep=never',
+        '-C',
+        callerCwd,
+        'grep',
+        '-F',
+        ...options,
+        '-I',
+        '-n',
+        '-o',
+        '-z',
+        '--full-name',
+        '--no-color',
+        // Enough lines per file that one frequent pattern cannot hide a rarer one later in the same file.
+        `--max-count=${CONTEXT_BRIEF_LEXICAL_MAXIMUM_LINES_PER_FILE}`,
+        ...EffectArray.flatMap(patterns, pattern => ['-e', pattern]),
+        '--',
+        ...pathspecs,
+      ],
+      {
+        env: {...system.environment(), ...QUIET_GIT_ENVIRONMENT},
+        maxOutputBytes: CONTEXT_BRIEF_LEXICAL_OUTPUT_BYTES,
+        timeoutMs,
+      },
+    )
+    .pipe(
+      Effect.map((result): ScanOutcome => ({
+        kind: 'matches',
+        matches: parseContextBriefLexicalGrepOutput(result.stdout),
+      })),
+      Effect.catchIf(
+        error => !isReadCleanupUnconfirmed(error),
+        (error): Effect.Effect<ScanOutcome> =>
+          Effect.succeed(
+            // `git grep` exits 1 when nothing matches.
+            isCommandFailed(error) && error.exitCode === 1
+              ? {kind: 'matches', matches: []}
+              : {kind: isTimedOut(error) ? 'deadline' : isOutputLimit(error) ? 'output-limit' : 'unavailable'},
+          ),
+      ),
+    );
+});
 
 /**
  * Two concurrent scans inside the brief's shared read deadline: registration and configuration files always, and
@@ -411,15 +497,6 @@ export const readContextBriefLexicalEvidence = Effect.fn('contextBrief.lexicalEv
   const command = yield* CommandExecutor;
   const system = yield* SystemInfo;
   const fs = yield* FileSystem.FileSystem;
-  const environment = {
-    ...system.environment(),
-    GIT_TRACE: '0',
-    GIT_TRACE2: '0',
-    GIT_TRACE2_EVENT: '0',
-    GIT_TRACE2_PERF: '0',
-    GIT_TRACE_PERFORMANCE: '0',
-    GIT_TRACE_SETUP: '0',
-  };
   const remaining = yield* readDeadlineRemaining(deadline, 100);
   // A zero command timeout means no timeout, so an expired deadline never starts a process.
   if (remaining <= 0)
@@ -438,7 +515,11 @@ export const readContextBriefLexicalEvidence = Effect.fn('contextBrief.lexicalEv
         '--git-common-dir',
       ],
       // English messages, so the reason for a failure can be read from standard error.
-      {env: {...environment, LC_ALL: 'C'}, maxOutputBytes: 8_192, timeoutMs: Math.min(remaining, 1_000)},
+      {
+        env: {...system.environment(), ...QUIET_GIT_ENVIRONMENT, LC_ALL: 'C'},
+        maxOutputBytes: 8_192,
+        timeoutMs: Math.min(remaining, 1_000),
+      },
     )
     .pipe(
       Effect.flatMap(result => {
@@ -475,56 +556,7 @@ export const readContextBriefLexicalEvidence = Effect.fn('contextBrief.lexicalEv
   if (patterns.length === 0) return {gaps: [], hits: []} satisfies ContextBriefLexicalEvidenceV1;
   const left = yield* readDeadlineRemaining(deadline, 100);
   const scan = (pathspecs: readonly string[], timeoutMs: number) =>
-    timeoutMs <= 0
-      ? Effect.succeed<ScanOutcome>({kind: 'deadline'})
-      : command
-          .execute(
-            'git',
-            [
-              '--no-optional-locks',
-              '-c',
-              'core.fsmonitor=false',
-              '-c',
-              'grep.column=false',
-              '-c',
-              'grep.fallbackToNoIndex=false',
-              '-c',
-              'color.grep=never',
-              '-C',
-              callerCwd,
-              'grep',
-              '-F',
-              '-i',
-              '-I',
-              '-n',
-              '-o',
-              '-z',
-              '--full-name',
-              '--no-color',
-              // Enough lines per file that one frequent pattern cannot hide a rarer one later in the same file.
-              `--max-count=${CONTEXT_BRIEF_LEXICAL_MAXIMUM_LINES_PER_FILE}`,
-              ...EffectArray.flatMap(patterns, pattern => ['-e', pattern]),
-              '--',
-              ...pathspecs,
-            ],
-            {env: environment, maxOutputBytes: CONTEXT_BRIEF_LEXICAL_OUTPUT_BYTES, timeoutMs},
-          )
-          .pipe(
-            Effect.map((result): ScanOutcome => ({
-              kind: 'matches',
-              matches: parseContextBriefLexicalGrepOutput(result.stdout),
-            })),
-            Effect.catchIf(
-              error => !isReadCleanupUnconfirmed(error),
-              (error): Effect.Effect<ScanOutcome> =>
-                Effect.succeed(
-                  // `git grep` exits 1 when nothing matches.
-                  isCommandFailed(error) && error.exitCode === 1
-                    ? {kind: 'matches', matches: []}
-                    : {kind: isTimedOut(error) ? 'deadline' : isOutputLimit(error) ? 'output-limit' : 'unavailable'},
-                ),
-            ),
-          );
+    scanTrackedFiles(callerCwd, {options: ['-i'], pathspecs, patterns}, timeoutMs);
   const [config, code] = yield* Effect.all(
     [
       scan(CONTEXT_BRIEF_LEXICAL_CONFIG_PATHSPECS, Math.min(left, CONTEXT_BRIEF_LEXICAL_CONFIG_SCAN_MILLISECONDS)),
@@ -555,4 +587,33 @@ export const readContextBriefLexicalEvidence = Effect.fn('contextBrief.lexicalEv
     gaps,
     hits: rankContextBriefLexicalHits(matches, contextBriefLexicalTaskWords(task, index.identityWords)),
   } satisfies ContextBriefLexicalEvidenceV1;
+});
+
+/** Paths of test files, wherever the caller's directory is. `codeGraphSymbolPathClass` decides on each match. */
+const TEST_PATHSPECS: readonly string[] = [
+  ...EffectArray.map(
+    ['__tests__', 'spec', 'specs', 'test', 'tests', 'testsrc'],
+    directory => `:(top,glob,icase)**/${directory}/**`,
+  ),
+  ...EffectArray.map(['spec', 'specs', 'test', 'tests'], word => `:(top,glob,icase)**/*[._-]${word}.*`),
+];
+
+/**
+ * One scan of only the test files for exact names: case-sensitive whole words. The scan of all tracked files ignores
+ * case and word limits and does not know the symbols that the graph finds.
+ */
+export const readContextBriefTestNames = Effect.fn('contextBrief.testNames')(function* (
+  callerCwd: string,
+  names: readonly string[],
+  deadline: ReadDeadline,
+) {
+  const left = yield* readDeadlineRemaining(deadline, 100);
+  const outcome = yield* scanTrackedFiles(
+    callerCwd,
+    {options: ['-w'], pathspecs: TEST_PATHSPECS, patterns: names},
+    Math.min(left, CONTEXT_BRIEF_TEST_SCAN_MILLISECONDS),
+  );
+  return outcome.kind === 'matches'
+    ? {gaps: [], matches: outcome.matches}
+    : {gaps: [CONTEXT_BRIEF_LEXICAL_TEST_SCAN_GAP], matches: []};
 });

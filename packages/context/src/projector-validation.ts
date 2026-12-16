@@ -6,6 +6,7 @@ import type {
   ContextBriefCodeRelationV3,
   ContextBriefContextIssueV1,
   ContextBriefFollowUpV1,
+  ContextBriefCardTestsV1,
   ContextBriefCardUsesV1,
   ContextBriefGraphCardV1,
   ContextBriefGraphContractV1,
@@ -80,6 +81,12 @@ const CardUsesSchema: Schema.Schema<ContextBriefCardUsesV1> = Schema.Struct({
   files: Schema.Array(Schema.Struct({lines: Schema.Array(NonNegative), path: Schema.String})),
   omitted: Schema.optionalKey(NonNegative),
 });
+const CardTestsSchema: Schema.Schema<ContextBriefCardTestsV1> = Schema.Struct({
+  files: Schema.Array(
+    Schema.Struct({lines: Schema.Array(NonNegative), name: Schema.optionalKey(Schema.String), path: Schema.String}),
+  ),
+  omitted: Schema.optionalKey(NonNegative),
+});
 const ContextBriefGraphCardSchema: Schema.Schema<ContextBriefGraphCardV1> = Schema.Struct({
   id: Schema.String,
   rank: NonNegative,
@@ -95,6 +102,7 @@ const ContextBriefGraphCardSchema: Schema.Schema<ContextBriefGraphCardV1> = Sche
     path: Schema.String,
     qualifiedName: Schema.String,
   }),
+  tests: Schema.optionalKey(CardTestsSchema),
   uses: Schema.optionalKey(CardUsesSchema),
 });
 const ContextBriefGraphContractSchema: Schema.Schema<ContextBriefGraphContractV1> = Schema.Struct({
@@ -408,6 +416,7 @@ const GraphCardAgentSchema = Schema.Struct({
   qualifiedName: Schema.String,
   ref: Schema.String,
   repositoryKey: Schema.String,
+  tests: Schema.optionalKey(CardTestsSchema),
   uses: Schema.optionalKey(CardUsesSchema),
 });
 const GraphContractAgentSchema = Schema.Struct({

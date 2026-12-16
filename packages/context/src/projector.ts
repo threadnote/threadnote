@@ -66,9 +66,11 @@ import {
   validateContextBriefSourceExcerpt,
   withAdjustedContextBriefSourceExcerpt,
 } from './source_projection.js';
-import {withContextBriefCardEvidence} from './card_uses.js';
+import {withContextBriefCardEvidence} from './card_tests.js';
 import {jsonStringPrefix} from './projection_text.js';
 import {
+  CONTEXT_BRIEF_AGENT_CARDS,
+  CONTEXT_BRIEF_AGENT_TEXT_MATCHES,
   contextBriefLexicalProjectionItems,
   requiredContextBriefLexicalProjectionItems,
   selectContextBriefProjectedLexicalHits,
@@ -795,7 +797,7 @@ function withoutLegacyScope(value: Record<string, unknown>): Record<string, unkn
 function validateAgentViewGraphCard(value: unknown, index: number): void {
   const label = `graph.cards[${index}]`;
   if (!Predicate.isObject(value)) throw invalid(`${label} must be an object`);
-  assertAgentViewKeys(value, ['kind', 'line', 'path', 'qualifiedName', 'ref', 'repositoryKey', 'uses'], label);
+  assertAgentViewKeys(value, ['kind', 'line', 'path', 'qualifiedName', 'ref', 'repositoryKey', 'tests', 'uses'], label);
   if (
     !EffectArray.every(
       ['kind', 'path', 'qualifiedName', 'ref', 'repositoryKey'],
@@ -1879,9 +1881,10 @@ function agentSemanticOptionalProjectionItems(
   });
 }
 function agentSemanticLaneLimit(lane: ProjectionLane): number {
-  // Change sites are the main answer of a task brief: up to four graph cards, each with its exact source span.
-  if (lane === 'graph-card' || lane === 'source-excerpt') return 4;
-  if (lane === 'durable-decision' || lane === 'lexical-hit') return 2;
+  // Change sites are the main answer of a task brief.
+  if (lane === 'graph-card' || lane === 'source-excerpt') return CONTEXT_BRIEF_AGENT_CARDS;
+  if (lane === 'lexical-hit') return CONTEXT_BRIEF_AGENT_TEXT_MATCHES;
+  if (lane === 'durable-decision') return 2;
   return ['handoff', 'graph-contract', 'issue', 'follow-up', 'verified-procedure'].includes(lane) ? 1 : 0;
 }
 

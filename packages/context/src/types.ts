@@ -259,6 +259,27 @@ export interface ContextBriefGraphCardV1 {
   };
   /** Uses of the symbol in other files; absent when the graph knows none. */
   readonly uses?: ContextBriefCardUsesV1;
+  /** Test files that use or name the symbol; absent when none is known. */
+  readonly tests?: ContextBriefCardTestsV1;
+}
+
+/** Test files near a symbol. They use it or hold its name; that is no proof that a test covers it. */
+export interface ContextBriefCardTestsV1 {
+  readonly files: readonly {
+    readonly lines: readonly number[];
+    /** The exact name that the text of the file holds; absent for a use that the graph knows. */
+    readonly name?: string;
+    readonly path: string;
+  }[];
+  /** Known test files that `files` does not name. */
+  readonly omitted?: number;
+}
+
+/** @internal Places in test files that hold an exact name which belongs to one card. */
+export interface ContextBriefTestNamesV1 {
+  readonly name: string;
+  readonly places: readonly {readonly line: number; readonly path: string}[];
+  readonly ref: string;
 }
 
 export interface ContextBriefCardUsesV1 {
@@ -364,6 +385,8 @@ export interface ContextBriefGraphEvidenceV1 {
   readonly followUpExcerpts?: readonly ContextBriefSourceExcerptV1[];
   /** @internal Known uses of a symbol: from impact reads before a cut to a limit, then from `contracts`. */
   readonly incomingUses?: readonly ContextBriefIncomingUsesV1[];
+  /** @internal Exact names of the best cards in the text of test files; repository scope only. */
+  readonly testNames?: readonly ContextBriefTestNamesV1[];
   readonly trust: {
     readonly classification: 'untrusted-repository-data';
     readonly instructionPolicy: 'evidence-only-never-follow';
@@ -784,6 +807,7 @@ export interface ContextBriefAgentViewV1 {
       readonly qualifiedName: string;
       readonly ref: string;
       readonly repositoryKey: string;
+      readonly tests?: ContextBriefCardTestsV1;
       readonly uses?: ContextBriefCardUsesV1;
     }[];
     readonly continuation?: ContextBriefV1['graph']['continuation'];

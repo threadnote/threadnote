@@ -2,7 +2,6 @@ import {Array as EffectArray} from 'effect';
 import type {CodeGraphQueryResult, CodeGraphRelation} from '@threadnote/graph/types';
 import {codeGraphSymbolPathScoreMultiplier} from '@threadnote/graph/store/query/core';
 import {contextBriefLexicalTaskWords} from './lexical_evidence.js';
-import {withContextBriefCardSources} from './source_projection.js';
 import type {
   ContextBriefCardUsesV1,
   ContextBriefGraphCardV1,
@@ -98,7 +97,7 @@ const countUses = (files: ContextBriefCardUsesV1['files']) =>
   EffectArray.reduce(files, 0, (total, {lines}) => total + lines.length);
 
 /** Add to each best card the line of its uses, as far as free budget allows. Each use not named is in the count. */
-function withContextBriefCardUses(
+export function withContextBriefCardUses(
   brief: ContextBriefV1,
   {graph, mode, task}: ContextBriefLogicalResultV1,
   fits: (brief: ContextBriefV1) => boolean,
@@ -124,18 +123,6 @@ function withContextBriefCardUses(
     }
     return current;
   });
-}
-
-/**
- * Fill the free budget of a finished brief: first the short lines of uses, then source excerpts. The order matters only
- * in a small budget, where a line costs a few source lines and names other files.
- */
-export function withContextBriefCardEvidence(
-  brief: ContextBriefV1,
-  logical: ContextBriefLogicalResultV1,
-  fits: (brief: ContextBriefV1) => boolean,
-): ContextBriefV1 {
-  return withContextBriefCardSources(withContextBriefCardUses(brief, logical, fits), logical.graph, fits);
 }
 
 /** `used in: a.ts:1,2; b.ts:3; +4 more`; `at least` when the graph read did not see every use. */

@@ -222,6 +222,7 @@
     "./removed_view/build_cleanup": "./src/removed_view/build_cleanup.ts",
     "./removed_view/cleanup": "./src/removed_view/cleanup.ts",
     "./repository": "./src/repository.ts",
+    "./resolution/fixture": "./src/resolution/fixture.ts",
     "./resolution/lookup": "./src/resolution/lookup.ts",
     "./resolution/surface": "./src/resolution/surface.ts",
     "./retained_base_reservation": "./src/retained_base_reservation.ts",

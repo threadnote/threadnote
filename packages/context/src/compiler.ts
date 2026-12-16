@@ -36,13 +36,19 @@ import {
   unavailableContextBriefGraphEvidence,
 } from './graph/evidence.js';
 import {contextBriefContractUses} from './card_uses.js';
-import {contextBriefLexicalTaskWords} from './lexical_evidence.js';
+import {contextBriefCardTestNames, contextBriefTestNames} from './card_tests.js';
+import {
+  CONTEXT_BRIEF_LEXICAL_TEST_SCAN_GAP,
+  contextBriefLexicalTaskWords,
+  type ContextBriefLexicalMatch,
+} from './lexical_evidence.js';
 import {
   contextBriefLexicalAnchorPaths,
   contextBriefLiteralOwnerCard,
   contextBriefUseSiteRefs,
   withContextBriefUseSites,
   fuseContextBriefLexicalGraphCards,
+  withContextBriefInformativeOrder,
   withContextBriefLiteralCallers,
   withContextBriefWeakMatch,
 } from './lexical_fusion.js';
@@ -83,6 +89,16 @@ export interface ContextBriefCompilerDependencies<
     task: string,
     deadline: ReadDeadline,
   ) => Effect.Effect<ContextBriefLexicalEvidenceV1, unknown, GraphR>;
+  /** Places in test files that hold an exact name of the best cards. */
+  readonly testNames?: (
+    callerCwd: string,
+    names: readonly string[],
+    deadline: ReadDeadline,
+  ) => Effect.Effect<
+    {readonly gaps: readonly string[]; readonly matches: readonly ContextBriefLexicalMatch[]},
+    unknown,
+    GraphR
+  >;
   readonly procedureEvidence?: (
     plan: ContextBriefPlanV1,
     deadline?: ReadDeadline,
@@ -508,6 +524,29 @@ export const compileContextBriefWith = Effect.fn('contextBrief.compileWith')(fun
     graph = {...graph, incomingUses: [...(graph.incomingUses ?? []), ...contextBriefContractUses(graph.contracts)]};
   graph = withContextBriefWeakMatch(graph, plan.mode === 'brief' || plan.mode === 'locate' ? lexical : undefined);
   if (lexical !== undefined) graph = withLexicalEvidence(graph, lexical);
+  const taskBrief = scope.kind === 'repository' && (plan.mode === 'brief' || plan.mode === 'locate');
+  if (taskBrief && plan.graph.codeRefs.length === 0)
+    graph = withContextBriefInformativeOrder(graph, contextBriefLexicalTaskWords(plan.task).terms);
+  // A text scan with a match and no gap proves a usable checkout that is not too large for a scan of its test files.
+  const testNames =
+    taskBrief && lexical !== undefined && lexical.hits.length > 0 && lexical.gaps.length === 0
+      ? contextBriefCardTestNames(graph, plan.task)
+      : [];
+  if (dependencies.testNames !== undefined && scope.kind === 'repository' && testNames.length > 0) {
+    const names = EffectArray.dedupe(
+      EffectArray.flatMap(testNames, ({container, name}) => (container === undefined ? [name] : [name, container])),
+    );
+    const {gaps, matches} = yield* withinReadDeadline(
+      readDeadline,
+      Effect.suspend(() => dependencies.testNames!(scope.callerCwd, names, readDeadline)),
+    ).pipe(
+      Effect.catchIf(
+        error => !isReadCleanupUnconfirmed(error),
+        () => Effect.succeed({gaps: [CONTEXT_BRIEF_LEXICAL_TEST_SCAN_GAP], matches: []}),
+      ),
+    );
+    graph = {...graph, gaps: [...graph.gaps, ...gaps], testNames: contextBriefTestNames(testNames, matches)};
+  }
   const unresolvedProject =
     plan.projectSelection === undefined && graph.projectCoverage === undefined ? plan.scope.project : undefined;
   const graphProject =

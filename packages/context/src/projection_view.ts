@@ -114,6 +114,7 @@ export const CONTEXT_BRIEF_AGENT_VIEW_GRAPH_CARD_FIELD_POLICY = {
   ref: 'agent-view',
   repositoryKey: 'agent-view',
   symbol: 'represented',
+  tests: 'agent-view',
   uses: 'agent-view',
 } as const satisfies Readonly<Record<keyof ContextBriefGraphCardV1, AgentViewFieldDisposition>>;
 
@@ -286,6 +287,7 @@ export function projectContextBriefAgentView(brief: ContextBriefV1, includeAnswe
     qualifiedName: utf8Prefix(card.symbol.qualifiedName, 96),
     ref: card.ref,
     repositoryKey: card.repositoryKey,
+    ...(card.tests === undefined ? {} : {tests: card.tests}),
     ...(card.uses === undefined ? {} : {uses: card.uses}),
   }));
   const contracts = EffectArray.map(brief.graph.contracts, contract => ({

@@ -10,6 +10,7 @@ import {
   contextBriefLexicalAnchorPaths,
   contextBriefUseSiteRefs,
   fuseContextBriefLexicalGraphCards,
+  withContextBriefInformativeOrder,
   withContextBriefUseSites,
   withContextBriefWeakMatch,
 } from '../../src/lexical_fusion.js';
@@ -497,6 +498,37 @@ describe('Context Brief lexical fusion', () => {
       ).toEqual(['src/build.ts:24', expect.stringMatching(/^src\/caller\.ts:\d+\+$/u)]);
     }),
   );
+
+  it('gives the shown places to evidence that says more, and drops none', () => {
+    const module = card('mo', 'src/config.ts', 'module');
+    const unseen = card('un', 'src/unseen.ts', 'module');
+    const cards = [module, owner, unseen, caller, card('ex', 'playground/a.ts'), ...others];
+    const order = (hits: readonly ContextBriefLexicalHitV1[], own = cards, terms: readonly string[] = []) => {
+      const graph = {...evidence(own), lexicalHits: hits, sourceExcerpts: [excerpt(owner, 5)]};
+      const {cards: ordered, lexicalHits = []} = withContextBriefInformativeOrder(graph, terms);
+      expect(EffectArray.map(lexicalHits, value => value.rank)).toEqual([...lexicalHits.keys()]);
+      expect(ordered).toHaveLength(own.length);
+      return {
+        cards: EffectArray.map(ordered, value => value.id),
+        hits: EffectArray.map(lexicalHits, value => value.path),
+      };
+    };
+    // The source of `owner` holds the line in src/build.ts, and nobody asked for the example project.
+    const hits = [
+      hit('playground/index.html', 0),
+      hit('src/build.ts', 1),
+      hit('src/legacy.ts', 2),
+      hit('src/config.ts', 3),
+    ];
+    expect(order(hits)).toEqual({
+      cards: ['aa', 'un', 'bb', 'c', 'mo', 'ex', 'd', 'e'],
+      hits: ['src/legacy.ts', 'src/config.ts', 'src/build.ts', 'playground/index.html'],
+    });
+    // The task asks for the example; the only match stays; a module card keeps its place without a better card.
+    expect(order(hits, cards, ['playground']).hits[0]).toBe('playground/index.html');
+    expect(order([hit('playground/index.html', 0)]).hits).toEqual(['playground/index.html']);
+    expect(order([hit('src/config.ts', 0)], [module, owner]).cards).toEqual(['mo', 'aa']);
+  });
 
   it('takes use sites only from product source that holds a named identifier', () => {
     // The card shares the matched word `filename` with the file, but it is not the named symbol.
