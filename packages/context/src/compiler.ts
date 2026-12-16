@@ -35,6 +35,7 @@ import {
   CONTEXT_BRIEF_GRAPH_BASE_SYMBOLS,
   unavailableContextBriefGraphEvidence,
 } from './graph/evidence.js';
+import {contextBriefCardUses} from './card_uses.js';
 import {contextBriefLexicalTaskWords} from './lexical_evidence.js';
 import {
   contextBriefLexicalAnchorPaths,
@@ -491,6 +492,11 @@ export const compileContextBriefWith = Effect.fn('contextBrief.compileWith')(fun
     if (owner !== undefined) graph = withContextBriefLiteralCallers(fused, owner, calls);
     graph = {
       ...graph,
+      cardUses: contextBriefCardUses(
+        graph,
+        EffectArray.flatMap([uses, calls], read => read?.incomingUses ?? []),
+        terms,
+      ),
       followUpExcerpts: EffectArray.flatMap([resolved, uses, calls], read => read?.sourceExcerpts ?? []),
     };
   }

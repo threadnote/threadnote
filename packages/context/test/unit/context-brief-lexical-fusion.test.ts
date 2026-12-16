@@ -3,6 +3,7 @@ import {Array as EffectArray, Effect} from 'effect';
 import * as EffectString from 'effect/String';
 import {compileContextBriefWith} from '../../src/compiler.js';
 import {projectContextBriefAgentView} from '../../src/projection_view.js';
+import {parseContextBriefJsonText} from '../../src/projector.js';
 import {outsideProjectGraphEvidence} from '../../src/graph/evidence.js';
 import {contextBriefGraphWarningGaps} from '../../src/planner.js';
 import {
@@ -322,6 +323,11 @@ describe('Context Brief lexical fusion', () => {
   const owner = card('aa', 'src/build.ts', 'function');
   const caller = card('bb', 'src/caller.ts');
   const others = EffectArray.map(['c', 'd', 'e'], id => card(id, `src/${id}.ts`));
+  const usePlaces = EffectArray.map(['src/caller.ts', 'src/a.ts', 'src/b.ts', 'src/c.ts'], (path, index) => ({
+    line: index + 1,
+    path,
+    relation: 'calls' as const,
+  }));
   /** The task read finds `own`; the read of the callers of `owner` finds `followUp`. */
   const briefWithSources = (
     own: readonly ContextBriefSourceExcerptV1[],
@@ -335,7 +341,12 @@ describe('Context Brief lexical fusion', () => {
         graphEvidence: plan =>
           Effect.succeed(
             plan.mode === 'impact'
-              ? {...evidence([owner, caller]), contracts: [call('1', caller, owner)], sourceExcerpts: followUp}
+              ? {
+                  ...evidence([owner, caller]),
+                  contracts: [call('1', caller, owner)],
+                  incomingUses: followUp.length === 0 ? [] : [{complete: true, places: usePlaces, ref: owner.ref}],
+                  sourceExcerpts: followUp,
+                }
               : {...evidence([demo, owner, ...others]), sourceExcerpts: own},
           ),
         lexicalEvidence: () => Effect.succeed({gaps: [], hits: [hit('src/build.ts', 0)]}),
@@ -386,7 +397,22 @@ describe('Context Brief lexical fusion', () => {
     }),
   );
 
-  it.effect('never drops other evidence for the source of a follow-up read', () =>
+  it.effect('shows with a card where other files use its symbol, and counts the uses that it does not name', () =>
+    Effect.gen(function* () {
+      const result = yield* briefWithSources([], [excerpt(owner, 2)]);
+      expect(result.text).toContain(
+        'src/build.ts:1 — owner/repo\n   used in: src/caller.ts:1,9; src/a.ts:2; src/b.ts:3; +1 more\n',
+      );
+      // Only the symbol with a known use has the line, and both output formats accept it.
+      expect(EffectArray.filter(result.structuredContent.graph.cards, value => value.uses !== undefined)).toHaveLength(
+        1,
+      );
+      const view = projectContextBriefAgentView(result.structuredContent);
+      expect(parseContextBriefJsonText(JSON.stringify(view)).graph?.cards).toEqual(view.graph?.cards);
+    }),
+  );
+
+  it.effect('never drops other evidence for the uses and the source of a follow-up read', () =>
     Effect.gen(function* () {
       for (const budget of [800, 1_250])
         for (const format of ['agent', 'dual'] as const)
@@ -397,7 +423,11 @@ describe('Context Brief lexical fusion', () => {
             const kept = ({structuredContent: brief}: typeof result) => ({
               ...brief,
               coverage: {...brief.coverage, omissions: {...brief.coverage.omissions, sourceExcerpts: 0}},
-              graph: {...brief.graph, sources: undefined},
+              graph: {
+                ...brief.graph,
+                cards: EffectArray.map(brief.graph.cards, ({uses: _uses, ...value}) => value),
+                sources: undefined,
+              },
               output: undefined,
             });
             expect(kept(result)).toEqual(kept(without));

@@ -355,6 +355,17 @@ const graphEvidence = Schema.Struct({
       snapshotId: shortText,
     }),
   ).check(Schema.isMaxLength(128)),
+  incomingUses: optional(
+    Schema.Array(
+      Schema.Struct({
+        complete: Schema.Boolean,
+        places: Schema.Array(Schema.Struct({line: count, path: shortText, relation: graphRelation})).check(
+          Schema.isMaxLength(64),
+        ),
+        ref: shortText,
+      }),
+    ).check(Schema.isMaxLength(512)),
+  ),
   sourceExcerpts: optional(Schema.Array(graphSource).check(Schema.isMaxLength(16))),
   trust: Schema.Struct({
     classification: Schema.Literal('untrusted-repository-data'),

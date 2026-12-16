@@ -45,6 +45,7 @@ import {
   mergeContextBriefAnchoredRepositoryGraphResults,
 } from './anchor_evidence.js';
 import type {ContextBriefSourceEvidenceRequest, ContextBriefSourceEvidenceResult} from './source_evidence.js';
+import {contextBriefIncomingUses} from '../card_uses.js';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
@@ -427,6 +428,8 @@ const retrieveReadyRepositoryGraphEvidence = Effect.fn('contextBrief.retrieveRea
             const nodeLimit = Math.floor(plan.nodeLimit / anchoredRequests.length);
             return {
               complete: true as const,
+              incomingUses:
+                plan.mode === 'impact' ? contextBriefIncomingUses(primary.success, request.edgeLimit) : undefined,
               readFailed: false,
               result: contextBriefLocatedCalls(request, primary.success, nodeLimit),
             };
@@ -516,12 +519,18 @@ const retrieveReadyRepositoryGraphEvidence = Effect.fn('contextBrief.retrieveRea
       outcomes,
       (outcome, __effectArrayIndex) => __effectArrayIndex in outcomes && outcome.complete,
     ).length;
-    const merged = yield* repositoryEvidenceWithSources(
-      mergeContextBriefAnchoredRepositoryGraphResults(plan, exact, anchoredRequests.length - complete),
-      status,
-      plan,
-      sourceEvidence,
+    const incomingUses = EffectArray.flatMap(outcomes, outcome =>
+      'incomingUses' in outcome ? (outcome.incomingUses ?? []) : [],
     );
+    const merged = {
+      ...(incomingUses.length === 0 ? {} : {incomingUses}),
+      ...(yield* repositoryEvidenceWithSources(
+        mergeContextBriefAnchoredRepositoryGraphResults(plan, exact, anchoredRequests.length - complete),
+        status,
+        plan,
+        sourceEvidence,
+      )),
+    };
     const evidence =
       outside === undefined
         ? merged
