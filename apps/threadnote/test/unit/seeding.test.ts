@@ -28,6 +28,7 @@ import {
   seedDependencyGraphs,
 } from '@threadnote/threadnote/seeding';
 import {SCRUBBER_PATTERNS} from '@threadnote/platform/scrubber';
+import {ResourceAccessDenied, ResourceStore} from '@threadnote/store/resource-store';
 import {readSeedManifest} from '@threadnote/workspace/manifest';
 import {captureConsole as captureEffectConsole} from '@threadnote/threadnote/effect/console';
 import {ApplicationLayer, type ApplicationServices} from '@threadnote/threadnote/effect/runtime';
@@ -1107,9 +1108,10 @@ describe('seed-skills', () => {
       };
       const uri = 'threadnote://resources/agent-skills';
       const stored = join(contextHome, 'data', 'local', 'resources', 'agent-skills');
-      const copies = Effect.promise(async () =>
-        EffectArray.filter(await readdir(stored, {recursive: true}), EffectString.endsWith('.md')).sort(),
-      );
+      const copies = Effect.promise(async () => [
+        ...(await readdir(join(stored, 'claude-global'), {recursive: true})).sort(),
+        ...(await readdir(join(stored, 'deleted-source'))),
+      ]);
       const blocked = EffectArray.join(['Cache at redis://:', 'made-up@cache.example.com:6379/0\n'], '');
       // Allowed, but the redacted text is blocked: the placeholder takes away the `/` that marks the port.
       const source = 'See http://localhost:8080/home/made-up,me@example.com\n';
@@ -1132,6 +1134,9 @@ describe('seed-skills', () => {
         await writeFile(join(stored, 'claude-global', 'nested', 'deep-0123456789ab.md'), blocked);
         // A copy that the store cannot read.
         await mkdir(join(stored, 'claude-global', 'folder-0123456789ab.md'));
+        // A source folder that cannot be read, and a file in the place of a source folder.
+        await symlink(join(stored, 'a-loop'), join(stored, 'a-loop'));
+        await writeFile(join(stored, 'file.md'), blocked);
       });
       const before = yield* copies;
       const unsafe = [`${uri}/claude-global/current-0123456789ab.md`, `${uri}/deleted-source/gone-0123456789ab.md`];
@@ -1144,18 +1149,35 @@ describe('seed-skills', () => {
       );
       expect(yield* copies).toEqual(before);
 
-      const output = yield* captureConsole(runSeedSkills(config, {}));
-      expect(lines(output, 'Removed')).toEqual(['Removed 2 unsafe skill resource(s).']);
-      expect(lines(output, 'WARN cannot check')).toEqual([
+      // One removal fails; the other removal and the write must not stop.
+      const output = yield* captureConsole(
+        Effect.gen(function* () {
+          const store = yield* ResourceStore;
+          const mutate: typeof store.mutate = (location, mutations) =>
+            EffectArray.some(mutations, mutation => mutation.uri === unsafe[0])
+              ? Effect.fail(ResourceAccessDenied.make({message: 'injected removal failure', uri: unsafe[0]}))
+              : store.mutate(location, mutations);
+          yield* runSeedSkills(config, {}).pipe(Effect.provideService(ResourceStore, {...store, mutate}));
+        }),
+      );
+      expect(lines(output, 'Removed')).toEqual(['Removed 1 unsafe skill resource(s).']);
+      expect(lines(output, 'WARN an unsafe')).toEqual([
+        expect.stringContaining(`${uri}/a-loop `),
         expect.stringContaining(`${uri}/claude-global/folder-0123456789ab.md `),
+        expect.stringContaining(`${unsafe[0]} (injected removal failure)`),
       ]);
       expect(output).toContain('Skill seed complete: 1 unique catalog item(s).');
-      const after = yield* copies;
-      expect(after).toHaveLength(before.length - unsafe.length + 1);
-      expect(after).toEqual(expect.not.arrayContaining([join('claude-global', 'current-0123456789ab.md')]));
+      const written = 'See http://localhost:8080<local-path>,me@example.com\n';
+      const hash = EffectString.slice(0, 12)(new Bun.CryptoHasher('sha256').update(written).digest('hex'));
+      const kept = EffectArray.filter(before, name => name !== 'gone-0123456789ab.md');
+      expect((yield* copies).sort()).toEqual([...kept, `current-${hash}.md`].sort());
 
-      expect(lines(yield* captureConsole(runSeedSkills(config, {})), 'Removed')).toEqual([]);
-      expect(yield* copies).toEqual(after);
+      expect(lines(yield* captureConsole(runSeedSkills(config, {})), 'Removed')).toEqual([
+        'Removed 1 unsafe skill resource(s).',
+      ]);
+      expect((yield* copies).sort()).toEqual(
+        [...EffectArray.filter(kept, name => name !== 'current-0123456789ab.md'), `current-${hash}.md`].sort(),
+      );
     }),
   );
 

@@ -726,12 +726,7 @@ export function runSeedSkills(config: RuntimeConfig, options: SeedOptions) {
       config,
       new Set(EffectArray.map(catalogItems, skillResourceUri)),
     );
-    // Removals go first, so that a failed write cannot keep an unsafe copy.
-    const mutations: ResourceStoreMutation[] = EffectArray.map(unsafeUris, uri => ({
-      ignoreMissing: true,
-      type: 'remove',
-      uri,
-    }));
+    const mutations: ResourceStoreMutation[] = [];
     yield* log(
       options.native === true
         ? 'Skill seed mode: native Threadnote resource catalog (--native is retained as a compatibility alias).'
@@ -754,8 +749,14 @@ export function runSeedSkills(config: RuntimeConfig, options: SeedOptions) {
     if (options.dryRun === true) {
       for (const uri of unsafeUris) yield* log(`Would remove unsafe skill resource: ${uri}`);
     } else {
-      yield* store.mutate(resourceStoreLocation(config), mutations);
-      if (unsafeUris.length > 0) yield* log(`Removed ${unsafeUris.length} unsafe skill resource(s).`);
+      const location = resourceStoreLocation(config);
+      // Removals go first and one at a time: a failed write or removal must not keep the other unsafe copies.
+      const removals = yield* Effect.forEach(unsafeUris, uri =>
+        skillCopyOrWarn(uri, store.mutate(location, [{ignoreMissing: true, type: 'remove', uri}])),
+      );
+      const removed = EffectArray.filter(removals, Option.isSome).length;
+      if (removed > 0) yield* log(`Removed ${removed} unsafe skill resource(s).`);
+      yield* store.mutate(location, mutations);
     }
     yield* log(`Skill seed complete: ${catalogItems.length} unique catalog item(s).`);
   });
@@ -764,6 +765,17 @@ export function runSeedSkills(config: RuntimeConfig, options: SeedOptions) {
 const SKILL_CATALOG_URI = 'threadnote://resources/agent-skills';
 // The form that `skillResourceUri` gives.
 const SKILL_COPY_PATH = /^[a-z0-9._-]+\/[a-z0-9._-]+-[0-9a-f]{12}\.md$/;
+
+function skillCopyOrWarn<A, E extends {readonly message: string}, R>(uri: string, effect: Effect.Effect<A, E, R>) {
+  return effect.pipe(
+    // The store throws for a name that a URI cannot hold, such as a folder `con`.
+    Effect.catchDefect(cause => Effect.fail(applicationError('access a stored skill copy', cause))),
+    Effect.asSome,
+    Effect.catch(error =>
+      log(`WARN an unsafe skill copy can remain: ${uri} (${error.message})`).pipe(Effect.as(Option.none<A>())),
+    ),
+  );
+}
 
 /**
  * Finds stored skill copies that the current rules block. Only the stored text decides, because old versions and copies
@@ -783,25 +795,26 @@ const unsafeSkillCopies = Effect.fn('seeding.unsafeSkillCopies')(function* (
     config.account,
     uriSegment(config.user),
   );
-  const orWarn = <A, E extends {readonly message: string}>(uri: string, read: Effect.Effect<A, E>, fallback: A) =>
-    read.pipe(
-      Effect.catch(error =>
-        log(`WARN cannot check the stored skill copy, so it was not removed: ${uri} (${error.message})`).pipe(
-          Effect.as(fallback),
-        ),
-      ),
-    );
   // `store.list` creates missing storage roots and fails for a complete directory when one entry is bad.
   const root = path.join(resourcesRoot, 'agent-skills');
-  const names = (yield* fs.exists(root))
-    ? yield* orWarn(SKILL_CATALOG_URI, fs.readDirectory(root, {recursive: true}), [])
-    : [];
+  const sources = yield* skillCopyOrWarn(SKILL_CATALOG_URI, optionOnSeedNotFound(fs.readDirectory(root)));
   const unsafe: string[] = [];
-  for (const name of EffectArray.map(names, toPosixPath).sort()) {
-    const uri = `${SKILL_CATALOG_URI}/${name}`;
-    if (!SKILL_COPY_PATH.test(name) || seededUris.has(uri)) continue;
-    const content = yield* orWarn(uri, store.read(resourceStoreLocation(config), uri), '');
-    if (applyScrubber(content, {redact: true}).blocker !== undefined) unsafe.push(uri);
+  for (const source of Option.getOrElse(Option.flatten(sources), () => []).sort()) {
+    const directory = path.join(root, source);
+    const names = yield* skillCopyOrWarn(
+      `${SKILL_CATALOG_URI}/${source}`,
+      fs
+        .stat(directory)
+        .pipe(Effect.flatMap(info => (info.type === 'Directory' ? fs.readDirectory(directory) : Effect.succeed([])))),
+    );
+    for (const name of Option.getOrElse(names, () => []).sort()) {
+      const uri = `${SKILL_CATALOG_URI}/${source}/${name}`;
+      if (!SKILL_COPY_PATH.test(`${source}/${name}`) || seededUris.has(uri)) continue;
+      const content = yield* skillCopyOrWarn(uri, store.read(resourceStoreLocation(config), uri));
+      // A copy that cannot be read stays.
+      if (Option.isNone(content)) continue;
+      if (applyScrubber(content.value, {redact: true}).blocker !== undefined) unsafe.push(uri);
+    }
   }
   return unsafe;
 });
