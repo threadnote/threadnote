@@ -1,3 +1,4 @@
+import type {CodeGraphModuleImporter} from './query/module_importers.js';
 import type {Effect, Option} from 'effect';
 import type {ResolvedCodeGraphIndexScope} from '../index_scope.js';
 import type {CodeGraphTraversalEdge} from './internal_models.js';
@@ -528,13 +529,25 @@ export interface CodeGraphStoreShape {
     names: readonly string[],
     relations: readonly CodeGraphRelation[],
   ) => Effect.Effect<'absent' | 'found' | 'index-pending', CodeGraphStoreFailure>;
-  /** Importer path and specifier of unresolved imports whose specifier ends with a name, such as `/css`. */
+  /** Importer path and specifier of unresolved relative imports whose specifier ends with a name, such as `/css`. */
   readonly unresolvedImporters: (
     databasePath: string,
     snapshotId: string,
     names: readonly string[],
     limit: number,
-  ) => Effect.Effect<readonly {readonly path: string; readonly specifier: string}[], CodeGraphStoreFailure>;
+  ) => Effect.Effect<
+    readonly {readonly path: string; readonly specifier: string}[] | 'index-pending',
+    CodeGraphStoreFailure
+  >;
+  /** Files outside the excluded paths with a resolved import of a target file, in the snapshot or its base. */
+  readonly moduleImporters: (
+    databasePath: string,
+    snapshotId: string,
+    targetPaths: readonly string[],
+    excludedPaths: readonly string[],
+    relations: readonly CodeGraphModuleImporter['relation'][],
+    limit: number,
+  ) => Effect.Effect<readonly CodeGraphModuleImporter[], CodeGraphStoreFailure>;
   readonly diagramAdjacentCandidates: (
     databasePath: string,
     snapshotId: string,

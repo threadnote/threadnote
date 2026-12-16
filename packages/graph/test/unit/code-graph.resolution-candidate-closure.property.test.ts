@@ -1093,7 +1093,29 @@ describe('resolution-candidate closure', () => {
       targetPath: value.targetPath,
     }));
 
-    const enriched = enrichPersistedTypeScriptReexports([consumer], provenance);
+    const enriched = enrichPersistedTypeScriptReexports([consumer], provenance, {
+      diagnostics: [],
+      fingerprint: 'fixture',
+      projects: [
+        {
+          buildSystem: 'node',
+          dependencies: [],
+          dependencyDetails: [],
+          diagnostics: [],
+          id: 'test',
+          kind: 'package',
+          languages: ['typescript'],
+          name: 'test',
+          provenance: 'declared',
+          resolutionDomain: 'typescript',
+          root: '',
+          sourceRoots: [''],
+          workspaceId: 'workspace',
+          workspaceRoots: [''],
+        },
+      ],
+      workspaces: [],
+    });
 
     expect(enriched?.[0]?.references?.[0]?.lookupTiers).toEqual([[chain.at(-1)!.target]]);
   });

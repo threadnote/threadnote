@@ -1,10 +1,10 @@
 import {Array as EffectArray} from 'effect';
 import {parseImportBindingTarget} from './extractor_syntax.js';
-import type {CodeGraphFileFacts} from './types.js';
+import {isRelativeSpecifier} from './relative_modules.js';
+import type {CodeGraphFileFacts, CodeGraphRelativeTarget} from './types.js';
 
-export interface TypeScriptReexportTarget {
+export interface TypeScriptReexportTarget extends CodeGraphRelativeTarget {
   readonly name: string;
-  readonly path: string;
 }
 
 type ResolveModule = (sourcePath: string, specifier: string) => string | undefined;
@@ -49,8 +49,12 @@ function collectReexportTargets(
     if (!binding || binding.local !== name || binding.imported === '*' || binding.imported === 'default') return [];
     const targetPath = resolveModule(path, binding.specifier);
     if (targetPath === undefined) return [];
-    return collectReexportTargets(targetPath, binding.imported, factsByPath, resolveModule, nextVisited);
+    const relative = isRelativeSpecifier(binding.specifier);
+    return EffectArray.map(
+      collectReexportTargets(targetPath, binding.imported, factsByPath, resolveModule, nextVisited),
+      target => (relative ? target : {...target, bareHops: [{from: path, to: targetPath}, ...target.bareHops]}),
+    );
   });
-  if (targets.length === 0) return [{name, path}];
+  if (targets.length === 0) return [{bareHops: [], name, path}];
   return [...new Map(EffectArray.map(targets, target => [`${target.path}\0${target.name}`, target])).values()];
 }

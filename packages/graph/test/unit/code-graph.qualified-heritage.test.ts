@@ -202,9 +202,11 @@ it('rewrites a qualified namespace-member key through persisted reexports when t
   // Incremental attribution sees only the changed consumer, so it cannot follow the barrel itself.
   const changed = createResolutionAttributor(files)([extractFileFacts(consumer)]);
   expect(reusableReexportSeeds(changed)).toContainEqual({name: 'outer', path: 'src/barrel.ts'});
-  const enriched = enrichPersistedTypeScriptReexports(changed, [
-    {importedName: 'outer', localName: 'outer', sourcePath: 'src/barrel.ts', targetPath: 'src/lib.ts'},
-  ]);
+  const enriched = enrichPersistedTypeScriptReexports(
+    changed,
+    [{importedName: 'outer', localName: 'outer', sourcePath: 'src/barrel.ts', targetPath: 'src/lib.ts'}],
+    {diagnostics: [], fingerprint: 'fixture', projects: [], workspaces: []},
+  );
   const edges = EffectArray.flatMap(
     createRepositoryFactResolver(all, files).resolve(enriched ?? []),
     file => file.edges,
