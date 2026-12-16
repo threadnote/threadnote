@@ -191,17 +191,23 @@ function redactCredentialAssignments(content: string): string {
       if (content[valueStart] === '\n') onLaterLine = true;
       valueStart += 1;
     }
-    if (TOKEN_COUNT_KEY.test(key) && visibleTokenCount(content, cursor, keyStart, nameEnd, keyEnd, valueStart))
+    const quoting = Effect.pipe(content, EffectString.slice(nameEnd, keyEnd));
+    if (
+      TOKEN_COUNT_KEY.test(key) &&
+      // A number on a later line than its key can be unrelated.
+      !Effect.pipe(content, EffectString.slice(keyEnd, valueStart), EffectString.includes('\n')) &&
+      visibleTokenCount(content, cursor, keyStart, quoting, valueStart)
+    )
       continue;
     let valueEnd: number | undefined;
     let delimiter = '';
-    if (nameEnd === keyEnd) {
+    if (quoting === '') {
       valueEnd = credentialValueEnd(content, valueStart);
     } else {
       JSON_NUMBER.lastIndex = valueStart;
       if (JSON_NUMBER.test(content)) {
         valueEnd = JSON_NUMBER.lastIndex;
-        delimiter = Effect.pipe(content, EffectString.slice(nameEnd, keyEnd));
+        delimiter = quoting;
       } else {
         let quote = valueStart;
         while (content[quote] === '\\') quote += 1;
@@ -241,11 +247,9 @@ function visibleTokenCount(
   content: string,
   cursor: number,
   keyStart: number,
-  nameEnd: number,
-  keyEnd: number,
+  quoting: string,
   valueStart: number,
 ): boolean {
-  const quoting = Effect.pipe(content, EffectString.slice(nameEnd, keyEnd));
   const opening = keyStart - quoting.length;
   if (opening !== 0 && opening <= cursor) return false;
   const completeKey =
