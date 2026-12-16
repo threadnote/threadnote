@@ -1178,7 +1178,7 @@ describe('team memory purge', () => {
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
-        const {git, remote, start} = yield* setup();
+        const {git, remote, root, start} = yield* setup();
         let large = 'none';
         // Git reports a size over the limit for this blob.
         Object.assign(git.runner, {
@@ -1199,6 +1199,7 @@ describe('team memory purge', () => {
         });
         const writer = yield* start();
         yield* writeLeakedNote(writer);
+        const laptop = yield* laptopClone(root, remote);
         large = yield* gitIn(remote, 'rev-parse', `main:${LEAKED}`);
         const hook = yield* rejectForcedPushes(remote);
         const tooLarge = {hint: expect.stringContaining('128 MiB'), state: 'partial'};
@@ -1216,6 +1217,25 @@ describe('team memory purge', () => {
         const retried = yield* purge(writer, partial?.id);
         expect(retried).toMatchObject(tooLarge);
         expect(retried?.hint).toContain('new purge by path');
+        expect((yield* writer.role.writer.shareStatuses)[0]).toMatchObject(waiting);
+
+        // An old clone brings the smaller version back. The server purges that one again, but not the large one.
+        const first = yield* gitIn(laptop, 'log', '--format=%H', '--diff-filter=A', '--', LEAKED);
+        yield* gitIn(laptop, 'fetch', '--quiet', 'origin');
+        yield* gitIn(laptop, 'reset', '--quiet', '--hard', 'origin/main');
+        yield* gitIn(laptop, 'checkout', '--quiet', first, '--', LEAKED);
+        yield* gitIn(laptop, 'commit', '--quiet', '-m', 'Bring the smaller version back');
+        yield* gitIn(laptop, 'push', '--quiet', 'origin', 'HEAD:main');
+        yield* refreshed(writer, git);
+        yield* eventually(
+          'the purge of the returned version',
+          Effect.map(remoteHas(remote, LEAKED), present => !present),
+        );
+        yield* eventually(
+          'the end of that purge',
+          Effect.map(writer.role.writer.shareStatuses, statuses => statuses[0]?.purge === undefined),
+        );
+        expect(yield* gitIn(remote, 'rev-list', '--objects', 'main')).toContain(large);
         expect((yield* writer.role.writer.shareStatuses)[0]).toMatchObject(waiting);
 
         expect(yield* purge(writer, `${SHARE}/${LEAKED}`)).toMatchObject({state: 'success'});

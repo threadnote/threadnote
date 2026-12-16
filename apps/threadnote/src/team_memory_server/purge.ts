@@ -1530,7 +1530,15 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
           continue;
         }
         const versions = EffectArray.findFirst(registry.tombstones(entry.share), known => known.pathHash === pathHash);
+        // A version that is too large to read has no digest, so only the earlier purges of the path know its blob.
+        const earlier = EffectArray.filter(
+          registry.all(),
+          record => record.share === entry.share && entryOf(record, pathHash) !== undefined,
+        );
+        const blobs = EffectArray.dedupe(EffectArray.flatMap(earlier, record => record.blobs ?? []));
         const record = yield* newRecord({
+          ...(blobs.length === 0 ? {} : {blobs}),
+          ...(EffectArray.some(earlier, ({tooLarge}) => tooLarge === true) ? {tooLarge: true} : {}),
           entries: [{pathHash, versions: Option.getOrElse(versions, () => entry.tombstone).versions}],
           kind: 'durable',
           mode: 'versions',
