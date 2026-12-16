@@ -265,38 +265,47 @@ counts as no outcome.
 
 ### Verified and reported
 
-Threadnote compares the command with the runs that [test-run capture](test-run-capture.md) stored. The outcome is
-`verified` only when all of these are true:
+**Claim the same test command that you ran.** Threadnote looks for that command in the runs that
+[test-run capture](test-run-capture.md) stored. It does not guess what another command ran. The outcome is `verified`
+only when all of these are true:
 
 - The MCP client is Claude Code over stdio, and its process has `CLAUDE_CODE_SESSION_ID`. Only runs of exactly that
   session count.
 - `callerCwd` is in a Git worktree, and that session is the last one seen there. When another session was seen, or a
   run without a session was captured, at or after the last activity of that session, the id can be out of date. The
   outcome is then `reported`.
-- `verification` is a recognized test command that runs in that worktree.
-- The newest captured run that can have run every target of the command proves the command, as below.
+- A captured run has the same runner and the same targets, or both are the whole suite. Neither command has a part
+  from the list below.
 - That run supports the claim: exit 0 for `succeeded`, a nonzero exit for `failed`, any exit for `partial`.
+- No newer related run contradicts the claim. A related run is another run of the same runner that may have run some of
+  the same tests.
 
-A run proves a command in these cases only:
+A related run never proves the command. For example, a whole-suite pass does not verify `vitest run src/a.test.ts`. But
+after `vitest run src/a.test.ts` passes, a passing suite leaves that claim `verified` and a failing suite makes it
+`reported`.
 
-- **Same targets.** The run has the same runner and all targets of the command. A whole-suite command needs a
-  whole-suite run.
-- **Broader run.** A directory or whole-suite run of `vitest`, `jest` or `bun test` proves a file that exists and that
-  the runner collects by its configuration. A glob, a `jest` expression or a configuration that cannot be read
-  statically proves nothing more than the same target. For every other runner, only the same targets count: root
-  `pytest` does not prove `pytest tests/test_a.py`, and root `npm test` does not prove `npm test` in another package.
-- **Failed claims.** A broader failing run does not show which target failed. `failed` needs a failing run of the same
-  targets or of some of them.
+A command with one of these parts never verifies, because the record does not show the part:
 
-Some commands never prove an outcome, because the record cannot tell them from another command: `pytest .`, `pytest`
-without targets in a subdirectory, a Bazel label that starts with `//` in a subdirectory, and a command with a target
-that the capture drops.
+- An environment assignment or an `export`, such as `CI=1 npm test`.
+- An option that is not in the short list of options that only change the output. The list for each runner is:
+  - `vitest`: `--run`, `--reporter`, `--no-color`, `--hideSkippedTests`
+  - `jest`: `--verbose`, `--silent`, `--colors`
+  - `bun test`: `--reporter`
+  - `pytest`: `-q`, `-qq`, `-v`, `-vv`, `-vvv`, `-ra`, `-rA`, `--tb`, `--no-header`
+  - `go test`: `-v`
+  - `cargo test`: `-q`, `--quiet`, `-v`, `--verbose`, `--color`, and `--workspace` or `--all`
+  - `bazel test`: `--test_output`, `--verbose_failures`
+- A launcher other than `npx`, `bunx`, `bun x`, `npm exec`, `npm x`, `pnpm exec` and `yarn exec` without options. So
+  `uv run pytest`, `python -m pytest`, `timeout 60 pytest`, `yarn jest`, `bun run bazel` and a binary with a path do
+  not verify.
+- `cargo test` without `--workspace`, and extra arguments for a package script.
+- A subdirectory as the working directory, except for a package script such as `npm test`.
+- A glob or a `[parameter]`, a path that is not in its short form from the worktree root (`.`, `./src`, `src/`), a Bazel
+  label without `//`, and a target outside the worktree.
 
-Otherwise the outcome is `reported`, and the receipt gives the reason. When the newest run that can have run the
-command contradicts the claim or is no proof, the header keeps its exit status and an older proof does not count. A
-later run of only some targets does not change the result: after `a b` passes and `a` fails, the claim that `a b`
-succeeded stays `verified`. A failure to read the captures never fails the write. The team memory server does not read
-the caller's checkout, so it always stores `reported`, without a command.
+Otherwise the outcome is `reported`, and the receipt gives the reason. If a related run exists, the header keeps the
+exit status of the run that decided. A failure to read the captures never fails the write. The team memory server does
+not read the caller's checkout, so it always stores `reported`, without a command.
 
 Only Claude Code outcomes can be `verified`. Cursor, Grok Build, Codex and Cursor Cloud do not give the session id to
 the MCP process, so their outcomes are always `reported`. This also applies to another agent that starts from a Claude
@@ -314,15 +323,16 @@ still apply. The edit hook and [`threadnote context prefinish`](prefinish-check.
 - The command is not stored as you wrote it. The header holds the runner name and the targets that exist in the
   worktree, for example `vitest src/session.test.ts`. Options, option values, environment assignments, wrappers and
   URLs are never stored. A target that does not exist, a glob, or a test name that is not a plain identifier is
-  dropped. ` [arguments omitted]` at the end shows a dropped target, or a run that the runner name and targets do not
-  fully describe. When the command is not a recognized test run, or no local worktree is available, no command is
-  stored. The match uses the original command.
+  dropped. ` [arguments omitted]` at the end shows a dropped target or a part from the list above.
+  When the command is not a recognized test run, or no local worktree is available, no command is stored. The match uses the original command.
 - Recognized credentials in `attempted` are redacted before storage. This does not find every secret. Do not put
   secrets in either field.
 - The header is not signed. A person or a tool that can edit the memory file can change it by hand. The client name and
   the variable are statements of the local client, not a proof of identity.
 - `verified` is evidence from the author's machine. A recipient of a shared memory cannot check it again.
-- It proves that a matching test run ended as claimed. It does not prove that the memory text is correct, or that the
+- Environment variables that the shell already had, and changes to the configuration or a package script between the run
+  and the claim, are not seen.
+- It proves that the same test command ended as claimed. It does not prove that the memory text is correct, or that the
   code did not change after the run.
 - The MCP process can keep the old id after `/clear` or a resume. Threadnote sees the change when the new session starts
   in the same worktree with the SessionStart hook installed. If the new session starts in another worktree, an outcome
