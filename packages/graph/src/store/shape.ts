@@ -528,6 +528,13 @@ export interface CodeGraphStoreShape {
     names: readonly string[],
     relations: readonly CodeGraphRelation[],
   ) => Effect.Effect<'absent' | 'found' | 'index-pending', CodeGraphStoreFailure>;
+  /** Importer path and specifier of unresolved imports whose specifier ends with a name, such as `/css`. */
+  readonly unresolvedImporters: (
+    databasePath: string,
+    snapshotId: string,
+    names: readonly string[],
+    limit: number,
+  ) => Effect.Effect<readonly {readonly path: string; readonly specifier: string}[], CodeGraphStoreFailure>;
   readonly diagramAdjacentCandidates: (
     databasePath: string,
     snapshotId: string,
