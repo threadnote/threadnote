@@ -22,6 +22,8 @@ export interface ScrubberOptions {
   readonly redact: boolean;
 }
 
+// Seeded files and the recall index store scrubbed text. A change to these patterns, or to the redaction below, must
+// increase SEED_REDACTION_VERSION (apps/threadnote/src/seeding.ts) and RECALL_CANDIDATE_TEXT_VERSION (packages/recall).
 export const SCRUBBER_PATTERNS: readonly ScrubberPattern[] = [
   {name: 'private key', regex: /-----BEGIN [A-Z ]*PRIVATE KEY-----/},
   {name: 'API key (sk-...)', regex: /\bsk-[A-Za-z0-9_-]{16,}/},
@@ -241,6 +243,17 @@ const TOKEN_COUNT_KEY_BOUNDARY = /[ \t\r\n\v\f([{,;`]/;
 const UNQUOTED_TOKEN_COUNT = /\d{1,9}[,;.)\]}`"'\\]*(?![^ \t\r\n\v\f])/y;
 // The same end as JSON_NUMBER: the text after it is not part of the value.
 const QUOTED_TOKEN_COUNT = /\d{1,9}(?=[\s,}\]\\"']|$)/y;
+
+/** The same rule for a parsed value: a whole number of at most nine digits under a complete token-count key. */
+export function isVisibleTokenCount(key: string, value: unknown): boolean {
+  return (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= 0 &&
+    value <= 999_999_999 &&
+    TOKEN_COUNT_KEY.test(Effect.pipe(key, EffectString.toLowerCase))
+  );
+}
 
 /** A short plain number under a token-count key stays visible when the key is complete and not part of a redacted value. */
 function visibleTokenCount(

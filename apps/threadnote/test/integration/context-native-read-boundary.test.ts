@@ -476,6 +476,12 @@ describe('whole native Context Brief read boundary', () => {
           ensureVectors: false,
           sourceOnly: true,
         });
+        const readBudget = (milliseconds: number) =>
+          Effect.map(makeReadDeadline(milliseconds), (deadline): ContextBriefGraphReadBudget => ({
+            remaining: 2,
+            primaryRemaining: 17,
+            deadline,
+          }));
         const readGraph = (
           native: ContextBriefRuntimeCompilerSources,
           selection: {project?: string} = {project: 'fixture'},
@@ -490,38 +496,36 @@ describe('whole native Context Brief read boundary', () => {
               mode: 'locate',
               task: anchored ? 'boundedAnswer' : 'Find boundedAnswer in the selected project',
             });
-            return yield* native.graphEvidence(
-              plan.graph,
-              budget ?? {remaining: 2, primaryRemaining: 17, deadline: yield* makeReadDeadline(3500)},
-            );
+            return yield* native.graphEvidence(plan.graph, budget ?? (yield* readBudget(3500)));
           });
-        const regular = yield* withNativeContextBriefReadSources(f.config, sources);
-        const current = yield* readGraph(regular);
-        expect(current.resolvedSnapshots[0]?.freshness).toBe('fresh');
-        expect(current.citationValidationFence).toBeDefined();
-        expect(current.sourceExcerpts?.[0]?.content).toContain('boundedAnswer');
-
         const bin = f.path.join(f.root, 'bin');
         yield* f.fs.makeDirectory(bin);
         const gitPath = f.path.join(bin, 'git');
         const realGit = EffectString.trim((yield* runCommandEffect('which', ['git'])).stdout);
+        // A kept committed scan needs no `ls-tree`. The exact check of a changed worktree still lists untracked files.
         yield* f.fs.writeFileString(
           gitPath,
-          `#!/bin/sh\nfor arg in "$@"; do\n  if [ "$arg" = "ls-tree" ]; then exec ${JSON.stringify(system.executablePath)} -e 'setInterval(() => {}, 1000)'; fi\ndone\nexec ${JSON.stringify(realGit)} "$@"\n`,
+          `#!/bin/sh\nfor arg in "$@"; do\n  if [ "$arg" = "ls-files" ]; then exec ${JSON.stringify(system.executablePath)} -e 'setInterval(() => {}, 1000)'; fi\ndone\nexec ${JSON.stringify(realGit)} "$@"\n`,
         );
         yield* f.fs.chmod(gitPath, 0o700);
-        const slow = yield* withNativeContextBriefReadSources(f.config, sources).pipe(
+        // The worker of the first stalled read loads here, so that its budget covers only the read.
+        const workers = yield* prestartContextBriefNativeReadWorkers(f.config.agentContextHome).pipe(
           Effect.provideService(SystemInfo, {
             ...system,
             environment: () => ({...system.environment(), PATH: `${bin}:${system.environment().PATH ?? ''}`}),
           }),
         );
+        const slow = yield* withNativeContextBriefReadSources(f.config, sources).pipe(
+          Effect.provideService(ContextBriefNativeReadWorkers, workers!),
+        );
+        const regular = yield* withNativeContextBriefReadSources(f.config, sources);
+        const current = yield* readGraph(regular, undefined, true, yield* readBudget(12_000));
+        expect(current.resolvedSnapshots[0]?.freshness).toBe('fresh');
+        expect(current.citationValidationFence).toBeDefined();
+        expect(current.sourceExcerpts?.[0]?.content).toContain('boundedAnswer');
         yield* f.fs.writeFileString(f.file, 'export function changedAnswer() { return 43; }\n');
-        const staleBudget: ContextBriefGraphReadBudget = {
-          remaining: 2,
-          primaryRemaining: 17,
-          deadline: yield* makeReadDeadline(3500),
-        };
+        // A stalled read always uses its whole budget, and a slow host must send the preview in it.
+        const staleBudget = yield* readBudget(6000);
         const stale = yield* readGraph(slow, {project: 'fixture'}, true, staleBudget);
         // The returned preview carries the previewed snapshot's size to the parent budget.
         expect(staleBudget.readySymbolCount).toBeGreaterThan(0);
@@ -539,8 +543,10 @@ describe('whole native Context Brief read boundary', () => {
         expect(stale.gaps).toContain('graph-source-snapshot-not-current');
         expect(stale.citationValidationFence).toBeUndefined();
         expect(stale.sourceExcerpts).toBeUndefined();
-        const unanchored = yield* readGraph(slow, {project: 'fixture'}, false);
+        const unanchored = yield* readGraph(slow, {project: 'fixture'}, false, yield* readBudget(6000));
         expect(unanchored.resolvedSnapshots[0]?.freshness).toBe('stale');
+        // Only the preview reports this gap, so it proves that the exact check stalled.
+        expect(unanchored.gaps).toContain('graph-scoped-applicability-unverified');
         expect(unanchored.cards[0]?.symbol.name).toBe('boundedAnswer');
 
         yield* writeProjects([{...project, graph: {...project.graph, roots: ['other']}}]);
@@ -550,14 +556,15 @@ describe('whole native Context Brief read boundary', () => {
           project,
           {...project, name: 'other', uri: 'threadnote://projects/other', graph: {...project.graph, roots: ['other']}},
         ]);
-        const ambiguous = yield* readGraph(slow, {}).pipe(Effect.flip);
+        const ambiguous = yield* readGraph(slow, {}, true, yield* readBudget(12_000)).pipe(Effect.flip);
         expect(ambiguous).toMatchObject({_tag: 'CodeGraphScopeRoutingError'});
       }).pipe(
         Effect.provideService(ReadyRecallReadWorkerAdmission, {enabled: true}),
         provideTestLayer(ApplicationLayer),
         TestClock.withLive,
       ),
-    {timeout: 15000},
+    // The read budgets add up to 39.5 s; the rest is for the fixture and its index run.
+    {timeout: 60000},
   );
 
   effectIt.effect(
