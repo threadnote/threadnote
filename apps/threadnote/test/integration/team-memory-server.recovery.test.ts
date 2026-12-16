@@ -83,7 +83,15 @@ describe('team memory volume recovery', () => {
         const handoffs = yield* Effect.scoped(
           Effect.gen(function* () {
             const git = yield* makeControlledGit;
-            const first = yield* startWriter(root, 'volume-1', remote, objectStore, git.runner);
+            const uploads = {blocked: false};
+            const firstStore: TeamMemoryObjectStore = {
+              ...objectStore,
+              put: (key, body) =>
+                Effect.suspend(() =>
+                  uploads.blocked ? Effect.die(new Error('The object store is down.')) : objectStore.put(key, body),
+                ),
+            };
+            const first = yield* startWriter(root, 'volume-1', remote, firstStore, git.runner);
             yield* first.remember('durable', 'pushed-note', 'The pushed note reached Git before the snapshot.');
             yield* eventually('the pushed note in Git', remoteHas(remote, durablePath('pushed-note')));
             const before = yield* first.remember('handoff', 'recovery-before', 'Handoff written before the snapshot.');
@@ -99,12 +107,13 @@ describe('team memory volume recovery', () => {
             const after = yield* first.remember('handoff', 'recovery-after', 'Handoff written after the snapshot.');
             yield* uploadedThrough(first.role, Number(after.sequence));
             expect(Number(missing.sequence)).toBe(4);
+            uploads.blocked = true;
             const lost = yield* first.remember(
               'durable',
               'lost-note',
               'This note was acknowledged but never uploaded.',
             );
-            // The volume is lost at once, before the feed uploads the last batch.
+            // The volume is lost before the feed could upload the last batch.
             expect(first.role.feed.uploadedThrough()).toBeLessThan(Number(lost.sequence));
             return {
               after: String(after.memoryUri),
