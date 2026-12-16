@@ -209,15 +209,19 @@ A record shows that a run happened and its exit status. `threadnote context pref
 
 ## Store
 
-Each record holds exactly `runner`, `targets`, `wholeSuite`, `exitStatus` and `observedAt`. The record lives under
-`~/.threadnote/test-runs/<worktree>/<session>/`. Both partition names are HMAC-SHA256 digests of the canonical Git
-worktree root and the host session id, keyed by a random secret in `~/.threadnote/test-runs/salt`. The salt is created
-`0600` on first use and replaced atomically when invalid. Directories are `0700` and files `0600`. The store refuses a
-symbolic link at the store directory, the salt, and each worktree or session partition, and then stores no record. A
-read treats a linked partition as empty. Every write and read removes records and session markers older than seven
-days. It also removes leftover temporary files in partitions whose modification time is older than seven days. It
-then removes empty partitions with a non-recursive rmdir,
-which keeps any directory in use.
+Each record holds `runner`, `targets`, `wholeSuite`, `exitStatus`, `observedAt` and `inexact`. `inexact: true` means
+that the command had a part that the other fields do not show and that can change which tests run or whether they pass.
+It is set unless every word of the command is in a short list of safe words, so a new option is inexact until the list
+names it. It does not change which commands are recorded. A record without the field counts as inexact. An inexact
+record never verifies an outcome; see [verified and reported](memory-code-citations.md#verified-and-reported).
+
+The record lives under `~/.threadnote/test-runs/<worktree>/<session>/`. Both partition names are HMAC-SHA256 digests of
+the canonical Git worktree root and the host session id, keyed by a random secret in `~/.threadnote/test-runs/salt`. The
+salt is created `0600` on first use and replaced atomically when invalid. Directories are `0700` and files `0600`. The
+store refuses a symbolic link at the store directory, the salt, and each worktree or session partition, and then stores
+no record. A read treats a linked partition as empty. Every write and read removes records and session markers older
+than seven days. It also removes leftover temporary files in partitions whose modification time is older than seven
+days. It then removes empty partitions with a non-recursive rmdir, which keeps any directory in use.
 
 `test-run-hook` runs after every shell call, so it writes no production log entry and no anonymous telemetry.
 
@@ -227,6 +231,11 @@ its session partition only when that marker exists. A payload without a session 
 to the `unknown` partition. `listTestRuns(home, worktreeRoot, sessionId?)` returns the matched session's records and
 every `unknown` record, each marked with its session state; an `unknown` record can never verify an outcome
 (`testRunCaptureVerifies`).
+
+A recorded outcome uses `listCurrentSessionTestRuns`, which returns the runs of exactly one host session, and only while
+no other session and no `unknown` run was seen at or after its last activity, and no part of that store is a symbolic
+link. Only a record of the same command verifies an outcome; see
+[recorded outcomes](memory-code-citations.md#recorded-outcomes).
 
 The [pre-finish check](prefinish-check.md) reads these records to show the run status of covering tests. It uses
 `testRunSessionActive` to tell `not-run` from `unknown`.

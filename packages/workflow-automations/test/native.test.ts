@@ -15,6 +15,7 @@ import {
   makeNativeWorkflowStateDecoder,
 } from '../src/native.js';
 import type {NativeWorkflowState} from '../src/native.js';
+import {WorkflowAutomationError, workflowAutomationErrorEnvelope} from '../src/contracts.js';
 import type {WorkflowWriteIntent} from '../src/contracts.js';
 import {decodeNativeCyclePlan, initializeNativeCycle} from '../src/cycle.js';
 import * as EffectString from 'effect/String';
@@ -816,5 +817,14 @@ describe('native workflow state', () => {
     ];
     for (const input of invalid)
       expect(caught(() => nativeAuthoringSaveByteBudget(input))).toMatchObject({code: 'authoring-capacity'});
+  });
+});
+
+describe('workflow error envelope', () => {
+  it('keeps a schema issue and its path on one line', () => {
+    const envelope = workflowAutomationErrorEnvelope(
+      WorkflowAutomationError.make({code: 'invalid-request', message: 'Missing key\n  at ["report"]["selected"]'}),
+    );
+    expect(envelope.message).toBe('Missing key at ["report"]["selected"]');
   });
 });

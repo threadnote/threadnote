@@ -257,6 +257,30 @@ describe('native cycle pure domain', () => {
     );
   });
 
+  it('binds an open PR receipt to either a watch or an unwatched reason and keeps the reason after the merge', () => {
+    const {watch, ...open} = prDelivery('open');
+    const unwatched = {reason: 'This chat host cannot register a wakeup.'};
+    const published = recordNativeCycleDelivery(validateFirst(), 'one', {...open, unwatched});
+    expect(published.phases.one).toMatchObject({status: 'published', delivery: {unwatched}});
+    expect(decodeNativeCycleState(JSON.parse(JSON.stringify(published)))).toEqual(published);
+    const reread = (delivery: object) =>
+      decodeNativeCycleState({...published, phases: {...published.phases, one: {...published.phases.one, delivery}}});
+    for (const refused of [open, {...open, watch, unwatched}, {...open, unwatched: {reason: ' padded '}}]) {
+      expect(() => recordNativeCycleDelivery(validateFirst(), 'one', refused)).toThrow();
+      expect(() => reread(refused)).toThrow();
+    }
+    const merged = {...open, pr: {...open.pr, state: 'merged'}, unwatched};
+    const proven = {...merged, mergedSource: {headSha: gitSha, mergeCommit: gitSha}};
+    expect(() => recordNativeCycleDelivery(published, 'one', merged)).toThrow();
+    expect(() => recordNativeCycleDelivery(validateFirst(), 'one', proven)).toThrow('preserve how its open PR');
+    const {unwatched: _unwatched, ...rewritten} = proven;
+    expect(() => recordNativeCycleDelivery(published, 'one', rewritten)).toThrow('preserve how its open PR');
+    expect(recordNativeCycleDelivery(published, 'one', proven).phases.one).toMatchObject({
+      status: 'merged',
+      delivery: {unwatched, mergedSource: {mergeCommit: gitSha}},
+    });
+  });
+
   it('lets only a phase published while its PR was open merge above its delivered head', () => {
     const mergedHead = Effect.pipe('d', EffectString.repeat(40));
     const merged = {

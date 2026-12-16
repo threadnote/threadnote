@@ -108,6 +108,7 @@ effectIt.layer(layer)(it => {
       expect(captures).toHaveLength(1);
       expect(EffectArray.sort(EffectRecord.keys(captures[0].record), Order.String)).toEqual([
         'exitStatus',
+        'inexact',
         'observedAt',
         'runner',
         'targets',

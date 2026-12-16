@@ -229,50 +229,63 @@ describe('deferred code-anchor outbox', () => {
     }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
   );
 
-  effectIt.effect('finalizes a persisted busy intent when its exact-current lease becomes available', () =>
-    Effect.gen(function* () {
-      const fixture = yield* makeFixture();
-      const source = 'export const value = true;\n';
-      const file = 'src/value.ts';
-      yield* fixture.fs.makeDirectory(fixture.path.join(fixture.repository, 'src'));
-      yield* fixture.fs.writeFileString(fixture.path.join(fixture.repository, file), source);
-      const content = memoryContent(fixture.metadata, 'Preserve the busy intent.');
-      const graph = yield* exactCurrentCitationGraph(fixture, [
-        inventoryFile(file, source, fixture.path.join(fixture.repository, file)),
-      ]);
-      let refreshes = 0;
-      yield* stageDeferredCodeAnchorIntent(fixture.config, {
-        memoryContent: content,
-        memoryMetadata: fixture.metadata,
-        memoryUri: MEMORY_URI,
-        request: busyRequest(fixture.repository, [file]),
-      }).pipe(
-        Effect.provideService(CodeGraphQueryService, graph.query),
-        Effect.provideService(
-          DeferredCodeAnchorRefreshScheduler,
-          DeferredCodeAnchorRefreshScheduler.of({
-            schedule: () => Effect.sync(() => void refreshes++),
-          }),
-        ),
-      );
-      expect(refreshes).toBe(0);
-      const store = yield* ResourceStore;
-      yield* store.write(resourceStoreLocation(fixture.config), MEMORY_URI, content, {mode: 'create'});
-      const receipt = yield* finalizeDeferredCodeAnchors(fixture.config).pipe(
-        Effect.provideService(CodeGraphQueryService, graph.query),
-        Effect.provideService(CodeGraphStore, graph.store),
-      );
-      expect(receipt).toMatchObject({finalizedCount: 1, pendingCount: 0, failedCount: 0});
-      expect(yield* hasDeferredCodeAnchorIntent(fixture.config, MEMORY_URI)).toBe(false);
-      const saved = parseMemoryDocument(
-        MEMORY_URI,
-        yield* store.read(resourceStoreLocation(fixture.config), MEMORY_URI),
-      );
-      expect(saved?.body).toBe('Preserve the busy intent.');
-      expect(saved?.metadata.codeCitations).toEqual([
-        expect.objectContaining({path: file, sourceSnapshotId: graph.status.readySnapshot!.id}),
-      ]);
-    }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
+  effectIt.effect(
+    'finalizes a persisted busy intent when its exact-current lease becomes available and keeps the outcome',
+    () =>
+      Effect.gen(function* () {
+        const fixture = yield* makeFixture();
+        const source = 'export const value = true;\n';
+        const file = 'src/value.ts';
+        yield* fixture.fs.makeDirectory(fixture.path.join(fixture.repository, 'src'));
+        yield* fixture.fs.writeFileString(fixture.path.join(fixture.repository, file), source);
+        const outcome: MemoryMetadata['outcome'] = {
+          attempted: 'Retry the capture',
+          result: 'succeeded',
+          verification: {
+            command: 'bun test src',
+            status: 'verified',
+            run: {runner: 'bun-test', exitStatus: 0, observedAt: '2026-08-29T00:00:00.000Z'},
+          },
+        };
+        const metadata = {...fixture.metadata, outcome};
+        const content = memoryContent(metadata, 'Preserve the busy intent.');
+        const graph = yield* exactCurrentCitationGraph(fixture, [
+          inventoryFile(file, source, fixture.path.join(fixture.repository, file)),
+        ]);
+        let refreshes = 0;
+        yield* stageDeferredCodeAnchorIntent(fixture.config, {
+          memoryContent: content,
+          memoryMetadata: metadata,
+          memoryUri: MEMORY_URI,
+          request: busyRequest(fixture.repository, [file]),
+        }).pipe(
+          Effect.provideService(CodeGraphQueryService, graph.query),
+          Effect.provideService(
+            DeferredCodeAnchorRefreshScheduler,
+            DeferredCodeAnchorRefreshScheduler.of({
+              schedule: () => Effect.sync(() => void refreshes++),
+            }),
+          ),
+        );
+        expect(refreshes).toBe(0);
+        const store = yield* ResourceStore;
+        yield* store.write(resourceStoreLocation(fixture.config), MEMORY_URI, content, {mode: 'create'});
+        const receipt = yield* finalizeDeferredCodeAnchors(fixture.config).pipe(
+          Effect.provideService(CodeGraphQueryService, graph.query),
+          Effect.provideService(CodeGraphStore, graph.store),
+        );
+        expect(receipt).toMatchObject({finalizedCount: 1, pendingCount: 0, failedCount: 0});
+        expect(yield* hasDeferredCodeAnchorIntent(fixture.config, MEMORY_URI)).toBe(false);
+        const saved = parseMemoryDocument(
+          MEMORY_URI,
+          yield* store.read(resourceStoreLocation(fixture.config), MEMORY_URI),
+        );
+        expect(saved?.body).toBe('Preserve the busy intent.');
+        expect(saved?.metadata.outcome).toEqual(outcome);
+        expect(saved?.metadata.codeCitations).toEqual([
+          expect.objectContaining({path: file, sourceSnapshotId: graph.status.readySnapshot!.id}),
+        ]);
+      }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
   );
 
   effectIt.effect('persists a verified selected project scope while legacy requests remain unselected', () =>

@@ -6,6 +6,7 @@ import {
   type ReviewedMemorySupportV1,
 } from './reviewed-support.js';
 import type {MemoryKind, MemoryStatus} from './types.js';
+import {formatMemoryOutcomeLine, parseMemoryOutcomeLines, type MemoryOutcome} from './outcome.js';
 import {
   MAX_TOPIC_MAINTENANCE_BYTES,
   validateTopicMaintenanceManifest,
@@ -144,6 +145,8 @@ export interface MemoryMetadata {
   readonly consolidationError?: string;
   readonly corpusProvenance?: CorpusProvenanceReferenceV1;
   readonly corpusProvenanceError?: boolean;
+  /** What a durable memory's author tried and how it ended. It survives only rewrites that keep the same body. */
+  readonly outcome?: MemoryOutcome;
   readonly createdAt?: string;
   readonly evidence?: readonly string[];
   /** Private, immutable imported-note evidence identity; historical text lives in a bounded pin. */
@@ -395,6 +398,7 @@ export function parseMemoryDocument(uri: string, content: string): MemoryRecord 
       consolidationError,
       corpusProvenance,
       corpusProvenanceError: corpusProvenanceLines.length > 0 && corpusProvenance === undefined ? true : undefined,
+      outcome: parseMemoryOutcomeLines(lines, kind),
       createdAt: memoryHeaderValueFromLines(lines, 'created_at'),
       evidence: canonicalResourceInputs(memoryHeaderValues(lines, 'evidence')),
       obsidianEvidence,
@@ -701,6 +705,7 @@ export function formatMemoryDocument(title: 'MEMORY' | 'HANDOFF', metadata: Memo
       metadata.corpusProvenance
         ? memoryHeaderLine('corpus_provenance', JSON.stringify(metadata.corpusProvenance))
         : undefined,
+      formatMemoryOutcomeLine(metadata.kind, metadata.outcome),
       memoryHeaderLine('candidate_id', metadata.candidateId),
       memoryHeaderLine('source_hash', metadata.sourceHash),
       memoryHeaderLine('supersedes', metadata.supersedes),

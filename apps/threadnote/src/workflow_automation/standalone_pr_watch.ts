@@ -55,7 +55,7 @@ const bindingIdentity = (binding: typeof bindingSchema.Type) => {
 };
 
 /** A watch monitors a PR only while it is unstopped, bound to a consumer, open on that PR and has a live collector. */
-const nativeWatchMonitorsPr = (watch: {readonly envelope: NativeWatchEnvelope} | undefined, prUrl: string) =>
+export const nativeWatchMonitorsPr = (watch: {readonly envelope: NativeWatchEnvelope} | undefined, prUrl: string) =>
   watch !== undefined &&
   !watch.envelope.stopRequested &&
   Predicate.isNotNullish(watch.envelope.state.consumer) &&

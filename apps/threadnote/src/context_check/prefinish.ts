@@ -13,6 +13,7 @@ import {CommandExecutor} from '@threadnote/platform/command';
 import {hasGlob} from '@threadnote/platform/glob';
 import {AGENT_RESPONSE_ESTIMATED_BYTES_PER_TOKEN} from '@threadnote/protocol/agent-response';
 import type {MemoryRecord} from '@threadnote/memory/document';
+import {memoryOutcomeRank, memoryOutcomeStatus, type MemoryOutcomeStatus} from '@threadnote/memory/outcome';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {openCodeGraphContractSnapshot} from '../code_graph/commands/contract.js';
 import {readActiveProjectMemoryRecords} from '../memory/maintenance/records.js';
@@ -116,7 +117,13 @@ export interface PrefinishReport {
   readonly memories: {
     readonly total: number;
     readonly omitted: number;
-    readonly entries: readonly {readonly uri: string; readonly kind: string; readonly topic?: string}[];
+    readonly entries: readonly {
+      readonly uri: string;
+      readonly kind: string;
+      readonly topic?: string;
+      /** Status of the recorded outcome. Verified outcomes come first, then reported ones. */
+      readonly outcome?: MemoryOutcomeStatus;
+    }[];
   };
   readonly mayHaveUnresolvedCalls: boolean;
   readonly unresolvedReasons: CodeGraphContractEvidence['unresolvedReasons'];
@@ -427,7 +434,7 @@ export const prefinishSessionId = (
     (value): value is string => value !== undefined && EffectString.trim(value) !== '',
   );
 
-/** Active memories that cite a changed file of this repository, in URI order. */
+/** Active memories that cite a changed file of this repository: outcomes first, then in URI order. */
 export function prefinishCitedMemories(
   records: readonly MemoryRecord[],
   repositoryId: string,
@@ -436,13 +443,22 @@ export function prefinishCitedMemories(
 ): PrefinishReport['memories'] {
   const cited = EffectArray.sort(
     selectAffectedMemories(records, repositoryId, changedPaths, caseMode),
-    Order.mapInput(Order.String, (record: MemoryRecord) => record.uri),
+    Order.combine(
+      Order.mapInput(Order.Number, (record: MemoryRecord) =>
+        memoryOutcomeRank(memoryOutcomeStatus(record.metadata.outcome)),
+      ),
+      Order.mapInput(Order.String, (record: MemoryRecord) => record.uri),
+    ),
   );
-  const entries = EffectArray.map(cited, record => ({
-    uri: record.uri,
-    kind: record.metadata.kind,
-    ...(record.metadata.topic === undefined ? {} : {topic: record.metadata.topic}),
-  }));
+  const entries = EffectArray.map(cited, record => {
+    const outcome = memoryOutcomeStatus(record.metadata.outcome);
+    return {
+      uri: record.uri,
+      kind: record.metadata.kind,
+      ...(record.metadata.topic === undefined ? {} : {topic: record.metadata.topic}),
+      ...(outcome === undefined ? {} : {outcome}),
+    };
+  });
   return {total: entries.length, omitted: 0, entries};
 }
 
@@ -543,7 +559,9 @@ export function renderPrefinishReport(report: PrefinishReport): string {
     `Memories cited to changed files: ${report.memories.total}${omitted(report.memories.omitted)}.`,
     ...EffectArray.map(
       report.memories.entries,
-      memory => `- ${memory.uri} (${memory.kind}${memory.topic === undefined ? '' : `: ${shown(memory.topic)}`})`,
+      memory =>
+        `- ${memory.uri} (${memory.kind}${memory.topic === undefined ? '' : `: ${shown(memory.topic)}`}` +
+        `${memory.outcome === undefined ? '' : `; ${memory.outcome} outcome`})`,
     ),
     report.symbolVectors === 'absent'
       ? 'Symbol vectors: absent; the check does not need them.'

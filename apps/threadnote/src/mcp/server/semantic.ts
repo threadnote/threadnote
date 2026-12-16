@@ -24,7 +24,7 @@ export function registerSemanticTool(server: EffectMcpServerRegistry): void {
   );
 }
 
-const responseFormat = McpInput.literals(['agent', 'dual'], 'dual adds structured content');
+const responseFormat = McpInput.literals(['agent', 'dual'], 'dual adds structure');
 // The advertised request stays compact: the handler decodes the full SemanticAgentQuery, so its refusals and
 // limits stay the single authority. Opaque view and cursor values pass through unchanged.
 const PositionIndex = Schema.Finite.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0));

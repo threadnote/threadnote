@@ -71,10 +71,11 @@ const prepare = () =>
       report: report(incremental, 'incremental', [finding]),
     });
     const leaf = yield* snapshot('invalid-leaf', incremental.snapshotId);
-    // A well-formed review of another tree is recorded as an invalid attempt; malformed input would store nothing.
+    // An orchestrator review is recorded as an invalid attempt; other semantic failures store nothing.
     const otherTree = {
       ...report(leaf, 'incremental', [{...finding, state: 'carried'}]),
-      snapshotTree: '0000000000000000000000000000000000000000',
+      selected: ['orchestrator'],
+      lanes: [{name: 'orchestrator', status: 'complete'}],
     };
     for (const attemptId of ['invalid-one', 'invalid-two'])
       expect(

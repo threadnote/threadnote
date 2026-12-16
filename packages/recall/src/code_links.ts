@@ -4,6 +4,7 @@ import * as SqlClient from 'effect/sql/SqlClient';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import type {MemoryCodeCitationV1} from '@threadnote/memory/code/citation';
 import {parseMemoryDocument} from '@threadnote/memory/document';
+import {memoryOutcomeRank, memoryOutcomeStatus} from '@threadnote/memory/outcome';
 import {recallCandidateIsEligible, type RecallEligibilityPolicy} from './eligibility.js';
 import {recallEligibilityPredicate} from './index/eligibility.js';
 import {
@@ -22,8 +23,19 @@ import * as Effect2 from 'effect';
 export const MAX_RECALL_CODE_LINK_ANCHORS = 8;
 export const MAX_RECALL_CODE_LINK_RESULTS = 24;
 const RECALL_CODE_LINK_CANONICAL_BACKFILL_FACTOR = 4;
+/** Links of one selector that are checked for an outcome when the normal window cannot hold them all. */
+const RECALL_CODE_LINK_OUTCOME_SCAN_LIMIT = 2_048;
 
-export type RecallCodeLinkAnchor = MemoryCodeCitationV1;
+/** A repository path without graph evidence. It finds the memories cited to the file in any version. */
+export interface RecallCodeLinkPathAnchor {
+  readonly id: string;
+  readonly path: string;
+  readonly repositoryId: string;
+  readonly repositoryIdentityKind: MemoryCodeCitationV1['repositoryIdentityKind'];
+  readonly target: {readonly kind: 'path'};
+}
+
+export type RecallCodeLinkAnchor = MemoryCodeCitationV1 | RecallCodeLinkPathAnchor;
 
 export type RecallCodeLinkMatchKind = 'file-content' | 'file-path' | 'symbol-locator' | 'symbol-node';
 
@@ -81,6 +93,7 @@ interface RecallCodeLinkSelectionRow {
   readonly anchor_id: string;
   readonly anchor_ordinal: number;
   readonly citation_ordinal: number;
+  readonly outcome_rank: number;
   readonly match_kind: RecallCodeLinkMatchKind;
   readonly selector_digest: string;
   readonly source_path: string;
@@ -170,10 +183,16 @@ export const selectRecallCodeLinks = Effect.fn('recall.selectCodeLinks')(functio
   for (const selector of selectors) {
     const anchorRows = rowsByAnchor.get(selector.anchorOrdinal) ?? [];
     const remaining = scanLimit - anchorRows.length;
-    if (remaining <= 0) continue;
-    const rawRows = yield* selectBoundedRawCodeLinkRows(sql, selector, options.allowedUriScopes, scanLimit + 1);
+    const rawRows =
+      remaining <= 0 ? [] : yield* selectBoundedRawCodeLinkRows(sql, selector, options.allowedUriScopes, scanLimit + 1);
     const rawSearchHasMore = rawRows.length > scanLimit;
-    const boundedRawRows = rawRows.slice(0, scanLimit);
+    // A hot file can have more citing memories than the window. The window then takes the outcomes first, from the
+    // first RECALL_CODE_LINK_OUTCOME_SCAN_LIMIT links of the selector. An outcome after that limit can be cut.
+    const outcomeRows =
+      remaining <= 0 || rawSearchHasMore
+        ? yield* selectOutcomeRawCodeLinkRows(sql, selector, options.allowedUriScopes, scanLimit)
+        : [];
+    const boundedRawRows = uniqueRawSelectionRows([...outcomeRows, ...rawRows]).slice(0, scanLimit);
     if (boundedRawRows.length === 0) continue;
     const selectorRows = yield* sql.unsafe<RecallCodeLinkSelectionRow>(
       `WITH query_selectors(selector_kind, selector_digest, anchor_id, anchor_ordinal, match_rank) AS (
@@ -195,6 +214,7 @@ export const selectRecallCodeLinks = Effect.fn('recall.selectCodeLinks')(functio
          document.uri,
          document.source_path,
          code_link.citation_ordinal,
+         ${OUTCOME_RANK_SQL} AS outcome_rank,
          current.anchor_id,
          current.anchor_ordinal,
          current.selector_kind AS match_kind,
@@ -237,7 +257,7 @@ export const selectRecallCodeLinks = Effect.fn('recall.selectCodeLinks')(functio
                )
              )
          )
-       ORDER BY document.uri COLLATE BINARY, code_link.citation_ordinal, document.id
+       ORDER BY outcome_rank, document.uri COLLATE BINARY, code_link.citation_ordinal, document.id
        LIMIT ?`,
       [
         ...selectorParameters,
@@ -248,7 +268,7 @@ export const selectRecallCodeLinks = Effect.fn('recall.selectCodeLinks')(functio
         MATCH_KIND_RANK[selector.selectorKind],
         ...EffectArray.flatMap(boundedRawRows, row => [row.document_id, row.document_uri, row.citation_ordinal]),
         ...scope.params,
-        remaining,
+        remaining <= 0 ? scanLimit : remaining,
       ],
     );
     if (rawSearchHasMore && selectorRows.length < remaining) truncatedSelectorCount += 1;
@@ -281,23 +301,58 @@ export const selectRecallCodeLinks = Effect.fn('recall.selectCodeLinks')(functio
               selector => selector.selectorKind === row.match_kind && selector.selectorDigest === row.selector_digest,
             );
           return citationStillMatches
-            ? ({
-                anchorOrdinal: row.anchor_ordinal,
-                citationId: citation.id,
-                citationOrdinal: row.citation_ordinal,
-                matchKind: row.match_kind,
-                uri: row.uri,
-              } satisfies RecallCodeLinkMatch)
+            ? {
+                match: {
+                  anchorOrdinal: row.anchor_ordinal,
+                  citationId: citation.id,
+                  citationOrdinal: row.citation_ordinal,
+                  matchKind: row.match_kind,
+                  uri: row.uri,
+                } satisfies RecallCodeLinkMatch,
+                outcomeRank: memoryOutcomeRank(memoryOutcomeStatus(record.metadata.outcome)),
+              }
             : undefined;
         }),
         Effect.orElseSucceed(() => undefined),
       ),
     {concurrency: 4},
   );
-  const selected = EffectArray.filter(matches, (match): match is RecallCodeLinkMatch => match !== undefined);
+  // A row that an older version indexed has no outcome, so the limit must cut after a sort by the live outcome.
+  const selected = EffectArray.filter(matches, match => match !== undefined).sort(
+    (left, right) => left.outcomeRank - right.outcomeRank,
+  );
   const canonicalMismatchCount = matches.length - selected.length;
   if (canonicalMismatchCount > 0) options.onCanonicalMismatch?.(canonicalMismatchCount);
-  return selected.slice(0, limit);
+  return EffectArray.map(selected.slice(0, limit), ({match}) => match);
+});
+
+/** SQL form of `memoryOutcomeRank` for the indexed candidate. */
+const OUTCOME_RANK_SQL = `CASE json_extract(document.candidate_json, '$.outcome')
+  WHEN 'verified' THEN ${memoryOutcomeRank('verified')}
+  WHEN 'reported' THEN ${memoryOutcomeRank('reported')}
+  ELSE ${memoryOutcomeRank(undefined)} END`;
+
+const selectOutcomeRawCodeLinkRows = Effect.fn('recall.selectOutcomeRawCodeLinkRows')(function* (
+  sql: SqlClient.SqlClient,
+  selector: RecallCodeLinkQuerySelector,
+  allowedUriScopes: readonly string[] | undefined,
+  queryLimit: number,
+) {
+  const pages = yield* Effect.forEach(
+    buildBoundedRecallCodeLinkRawQueries(selector, allowedUriScopes, RECALL_CODE_LINK_OUTCOME_SCAN_LIMIT),
+    query =>
+      sql.unsafe<RecallCodeLinkRawSelectionRow>(
+        `SELECT code_link.document_id, code_link.document_uri, code_link.citation_ordinal
+         FROM (${query.sql}) AS code_link
+         INNER JOIN documents AS document ON document.id = code_link.document_id
+         WHERE json_extract(document.candidate_json, '$.outcome') IS NOT NULL
+         ORDER BY ${OUTCOME_RANK_SQL}, code_link.document_uri COLLATE BINARY, code_link.citation_ordinal
+         LIMIT ?`,
+        [...query.params, queryLimit],
+      ),
+    {concurrency: 1},
+  );
+  return pages.flat();
 });
 
 const selectBoundedRawCodeLinkRows = Effect.fn('recall.selectBoundedRawCodeLinkRows')(function* (
@@ -311,12 +366,16 @@ const selectBoundedRawCodeLinkRows = Effect.fn('recall.selectBoundedRawCodeLinkR
     query => sql.unsafe<RecallCodeLinkRawSelectionRow>(query.sql, query.params),
     {concurrency: 1},
   );
-  const selected = new Map<string, RecallCodeLinkRawSelectionRow>();
-  for (const row of pages.flat()) {
-    selected.set(`${row.document_id}:${row.citation_ordinal}`, row);
-  }
-  return [...selected.values()].sort(compareRawSelectionRows).slice(0, queryLimit);
+  return [...uniqueRawSelectionRows(pages.flat())].sort(compareRawSelectionRows).slice(0, queryLimit);
 });
+
+function uniqueRawSelectionRows(
+  rows: readonly RecallCodeLinkRawSelectionRow[],
+): readonly RecallCodeLinkRawSelectionRow[] {
+  return [
+    ...new Map(EffectArray.map(rows, row => [`${row.document_id}:${row.citation_ordinal}`, row] as const)).values(),
+  ];
+}
 
 /** @internal Build separately seekable exact/descendant URI lanes for the bounded raw selector scan. */
 export function buildBoundedRecallCodeLinkRawQueries(
@@ -369,12 +428,10 @@ function canonicalRecordMatchesQuery(
 }
 
 function selectorsForCitation(
-  citation: MemoryCodeCitationV1,
+  citation: RecallCodeLinkAnchor,
 ): readonly Omit<IndexedRecallCodeLink, 'citationOrdinal'>[] {
-  const selectorInputs: Array<readonly [RecallCodeLinkMatchKind, unknown]> = [
-    ['file-path', citation.path],
-    ['file-content', citation.fileContentHash.value],
-  ];
+  const selectorInputs: Array<readonly [RecallCodeLinkMatchKind, unknown]> = [['file-path', citation.path]];
+  if ('fileContentHash' in citation) selectorInputs.push(['file-content', citation.fileContentHash.value]);
   if (citation.target.kind === 'symbol') {
     selectorInputs.push(
       ['symbol-node', citation.target.nodeId],
@@ -460,6 +517,7 @@ function compareQuerySelectors(left: RecallCodeLinkQuerySelector, right: RecallC
 
 function compareFairSelectionRows(left: RecallCodeLinkFairSelectionRow, right: RecallCodeLinkFairSelectionRow): number {
   return (
+    left.outcome_rank - right.outcome_rank ||
     left.anchor_rank - right.anchor_rank ||
     left.match_rank - right.match_rank ||
     left.anchor_ordinal - right.anchor_ordinal ||
