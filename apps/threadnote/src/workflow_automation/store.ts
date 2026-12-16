@@ -5,6 +5,7 @@ import {fromPromise, fromPromiseInterruptible} from '@threadnote/platform/errors
 import {runtimeLstat} from '@threadnote/platform/system';
 import {memoryIdFromIdentityAlias} from '@threadnote/memory/identity-alias';
 import {FileLockTimeout, fileLockBusyMessage, withExclusiveFileLock} from '@threadnote/platform/file/lock';
+import {replaceFileWithReaders} from '@threadnote/platform/file/replace';
 import {sha256HexSync} from '../workflow_memory/native_digest.js';
 import {WorkflowAutomationError} from '@threadnote/workflow-automations/contracts';
 import {
@@ -891,7 +892,7 @@ export const writePreparedNativeWorkflowState = Effect.fn('workflowAutomation.wr
         'Native run state changed after it was read. Retry from its current receipt.',
       );
     if (beforeCommit) yield* beforeCommit;
-    yield* fs.rename(temporary, file);
+    yield* replaceFileWithReaders(temporary, file);
     const result = {state: validated, revision};
     if (cache) cache.native = {file, bytes: serialized, ...result, state: immutableWorkflowImage(validated)};
     return result;

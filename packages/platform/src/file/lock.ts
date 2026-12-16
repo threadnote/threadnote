@@ -592,7 +592,7 @@ function tryWriteLockToken(
   });
 }
 
-function isWindowsSharingViolation(error: unknown, platform: NodeJS.Platform): boolean {
+export function isWindowsSharingViolation(error: unknown, platform: NodeJS.Platform): boolean {
   if (!(error instanceof PlatformError.PlatformError)) return false;
   if (platform !== 'win32') return false;
 

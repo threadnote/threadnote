@@ -1745,6 +1745,8 @@ effectIt.effect('starts no new session wake after a stop once the in-flight wake
         // The wake ends, and the collector loop's own tick settles it before the drain first looks at the stop.
         while ((yield* f.read()).envelope.notification?.outbox !== null) {
           yield* f.dispatch().pipe(adapter);
+          // A lock or a replaced file that this read held open is tried again on the test clock.
+          yield* TestClock.adjust(100);
           yield* TestClock.withLive(Effect.sleep(5));
         }
         yield* advanceUntilDone(yield* f.drain().pipe(adapter, Effect.forkChild), 100);
