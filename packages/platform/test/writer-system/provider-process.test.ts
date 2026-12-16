@@ -1835,6 +1835,32 @@ it.skipIf(!supported)('retains the native unreaped group anchor while independen
   }
 });
 
+it.skipIf(process.platform === 'win32' || !supported)(
+  'keeps ownership known when the leader exits before the kill signal',
+  async () => {
+    const provider = spawn('process.exit(3)');
+    const output = new Response(provider.stdout).text(),
+      errors = new Response(provider.stderr).text();
+    try {
+      await output;
+      await errors;
+      // `ps` sees the exit without reaping the child; an observation through the owner would reap it.
+      await until(
+        () => Bun.spawnSync(['ps', '-o', 'stat=', '-p', String(provider.pid)]).stdout.toString(),
+        state => EffectString.startsWith('Z')(state),
+      );
+      runtimeTerminateOwnedProviderTree(provider.handle, 'kill');
+      const final = await until(
+        () => runtimeObserveOwnedProviderTree(provider.handle),
+        value => value.state !== 'running',
+      );
+      expect(final).toMatchObject({leaderExitCode: 3, state: 'drained'});
+    } finally {
+      await stop(provider);
+    }
+  },
+);
+
 it.skipIf(process.platform === 'win32' || !supported).each([0, -1, 1])(
   'retains the POSIX child reservation across zero waits and classifies terminal wait %i',
   async terminal => {

@@ -14,6 +14,7 @@ import {describe, expect} from 'vitest';
 import {
   CODE_GRAPH_INDEX_COMPLETION_DRAIN_GAP_MILLISECONDS,
   CODE_GRAPH_INDEX_COMPLETION_DRAIN_MILLISECONDS,
+  CODE_GRAPH_INDEX_COMPLETION_DRAIN_SLICE_MILLISECONDS,
   drainCodeGraphAfterBuild,
   makeCodeGraphLifecycleOpportunityRunner,
   releaseRemovedWorktreeViews,
@@ -666,7 +667,8 @@ describe('code graph lifecycle opportunities', () => {
         Effect.gen(function* () {
           const page = (cleanup: 'file-blob-cache' | 'none' | 'retired-snapshot', remaining = true) =>
             ({...emptyMaintenanceResult(), cleanup, remaining, rowsDeleted: 1}) as const;
-          const drain = (pages: readonly CodeGraphRoutineMaintenanceResult[]) =>
+          const pagesPerSlice = 5;
+          const drain = (pages: readonly CodeGraphRoutineMaintenanceResult[], pagesInSlice = pagesPerSlice) =>
             Effect.gen(function* () {
               const kicks = yield* Ref.make(0);
               const unexpected = () => Effect.die(TestError.make({message: 'unexpected maintenance lane'}));
@@ -675,6 +677,7 @@ describe('code graph lifecycle opportunities', () => {
                   kickOrdinary: () =>
                     Ref.getAndUpdate(kicks, count => count + 1).pipe(
                       Effect.map(count => pages[Math.min(count, pages.length - 1)] ?? emptyMaintenanceResult()),
+                      Effect.delay(`${CODE_GRAPH_INDEX_COMPLETION_DRAIN_SLICE_MILLISECONDS / pagesInSlice} millis`),
                     ),
                   kickReconciliation: unexpected,
                   kickResidual: unexpected,
@@ -689,16 +692,21 @@ describe('code graph lifecycle opportunities', () => {
               return yield* Ref.get(kicks);
             });
 
-          // The first page runs at once and later pages wait for the gap, so the budget admits one page per gap plus one.
           // A page that made no progress stops the drain.
           expect(yield* drain([{...emptyMaintenanceResult(), remaining: true}])).toBe(1);
           // A lease page reports no cleanup but more work; the drain continues through it to the retired rows.
           expect(yield* drain([page('none'), page('retired-snapshot'), page('retired-snapshot', false)])).toBe(3);
           expect(yield* drain([page('retired-snapshot'), {reason: 'writer-busy', state: 'deferred'}])).toBe(2);
           expect(yield* drain([page('retired-snapshot'), page('file-blob-cache')])).toBe(2);
-          expect(yield* drain([page('retired-snapshot')])).toBe(
-            CODE_GRAPH_INDEX_COMPLETION_DRAIN_MILLISECONDS / CODE_GRAPH_INDEX_COMPLETION_DRAIN_GAP_MILLISECONDS + 1,
+          const slices = Math.ceil(
+            CODE_GRAPH_INDEX_COMPLETION_DRAIN_MILLISECONDS /
+              (CODE_GRAPH_INDEX_COMPLETION_DRAIN_SLICE_MILLISECONDS +
+                CODE_GRAPH_INDEX_COMPLETION_DRAIN_GAP_MILLISECONDS),
           );
+          // Fast pages run back to back for one slice before each pause.
+          expect(yield* drain([page('retired-snapshot')])).toBe(slices * pagesPerSlice);
+          // A page that fills a slice is always followed by a pause.
+          expect(yield* drain([page('retired-snapshot')], 1)).toBe(slices);
         }),
     );
   });

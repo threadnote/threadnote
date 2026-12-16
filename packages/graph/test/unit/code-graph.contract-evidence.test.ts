@@ -515,6 +515,27 @@ effectIt.layer(citationPlatformLayer)(it => {
     );
 
     it.effect(
+      'finds value uses at their current lines in an importing file that changed after indexing',
+      () => {
+        const user =
+          "import {marker as found} from './marker';\nexport const strip = (text: string) => text.replace(found, '');\n";
+        return withIndexedFixture(
+          {'src/marker.ts': 'export const marker = /a/g;\n', 'src/edited.ts': user, 'src/moved.ts': user},
+          ({contract, write}) =>
+            Effect.gen(function* () {
+              yield* write('src/edited.ts', `// edited\n\n${EffectString.replaceAll('found', 'renamed')(user)}`);
+              yield* write('src/moved.ts', EffectString.replace('./marker', './other')(user));
+              const evidence = yield* contract({symbol: 'marker'});
+              expect(evidence.uses.sites).toEqual([
+                expect.objectContaining({path: 'src/edited.ts', line: 4, name: 'marker'}),
+              ]);
+            }),
+        );
+      },
+      60_000,
+    );
+
+    it.effect(
       'lists structural covering tests from two test files with their declaration and line',
       () =>
         withIndexedFixture(

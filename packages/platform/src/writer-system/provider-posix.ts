@@ -660,6 +660,16 @@ function makeOwned(input: {
         return fail('identity');
       }
       if (lib.symbols.kill(-pid, mode === 'kill' ? 9 : 15) !== 0) {
+        // macOS refuses to signal a group that has only zombies. The leader can exit at any time before the signal; then
+        // nothing is left to stop, and a later observation reaps it. Unlike that reap, this also accepts other zombies:
+        // launchd can still have to reap an orphaned member.
+        const members = listGroup(pid);
+        if (
+          members !== undefined &&
+          EffectArray.some(members, member => member.identity === identity) &&
+          EffectArray.every(members, member => member.zombie)
+        )
+          return;
         unknown = true;
         fail('identity');
       }

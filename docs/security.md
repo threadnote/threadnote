@@ -42,6 +42,24 @@ repository run `threadnote test-run-hook` after each shell call. The entry fails
 Cursor-family captures write their own session boundary. For those hosts, a `matched` record means that the host sent a
 session id, not that Threadnote observed a session start. See [Test-run capture](./test-run-capture.md).
 
+For the Claude Code `Stop` hook (`threadnote prefinish-hook`), the session partition also holds the HEAD commit and the
+time of the session start, HMAC digests, keyed by the same secret, of the paths that were dirty at that time and of the
+last checked state, a marker for a first timeout, and a marker that the session stays silent. It holds no path and no file content in clear
+text, and it expires seven days after the last activity of the session. The hook can give Claude one message per session
+with repository paths, symbol names and one shared literal. Each is bounded, control characters are escaped, paths are
+quoted, and the message first calls them untrusted. The message holds no source lines. The hook fails open. See
+[Claude Code Stop hook](./prefinish-check.md#claude-code-stop-hook).
+
+The managed Claude hooks run Git automatically, at session start and after turns, in the directory of the session and
+under the configuration of that repository. The baseline and the stop check turn off the file system monitor command, the
+Git hooks of the repository, external diff and text conversion commands, and the check inside submodules. They allow Git
+no transport protocol, so a partial clone fetches no missing object and the hook stays silent instead. Two effects
+remain. The diff can refresh the Git index, and then it takes the index lock for a moment. Content filters stay active,
+because Git LFS needs them: when Git compares a changed file, it can run a `clean` or `process` filter that the Git
+configuration defines. A cloned repository cannot define such a command by itself, but
+an unpacked archive with its own `.git` directory can. Do not start a session in a repository whose Git configuration you
+do not trust.
+
 The manager binds to loopback, uses a per-process bearer token, and never exposes a model or memory server. MCP uses
 stdio. Threadnote has no background daemon, listening storage port, or native HTTP MCP endpoint.
 
