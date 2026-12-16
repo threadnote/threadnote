@@ -1191,16 +1191,18 @@ function legacyLexicalTermBranch(alias: string, placeholders: string, base: bool
       ${suppression}`;
 }
 
-export type CodeGraphSymbolPathClass = 'documentation' | 'implementation' | 'test';
+export type CodeGraphSymbolPathClass = 'documentation' | 'example' | 'implementation' | 'test';
 
 /**
- * Product names such as MCP tool identifiers appear verbatim in test fixtures
- * and agent-instruction documents as well as in the code that implements them.
- * Those copies match a bare symbol query just as strongly, so they are demoted
- * unless the query itself asks for a test or a document.
+ * Product names such as MCP tool identifiers appear verbatim in test fixtures,
+ * example projects and agent-instruction documents as well as in the code that
+ * implements them. Those copies match a bare symbol query just as strongly, so
+ * they are demoted unless the query itself asks for a test, an example or a document.
+ * An example shows a use of the product, so it stays above tests and documents.
  */
 const SYMBOL_PATH_CLASS_SCORE_MULTIPLIERS: Readonly<Record<CodeGraphSymbolPathClass, number>> = {
   documentation: 0.55,
+  example: 0.85,
   implementation: 1,
   test: 0.7,
 };
@@ -1208,6 +1210,18 @@ const SYMBOL_PATH_CLASS_SCORE_MULTIPLIERS: Readonly<Record<CodeGraphSymbolPathCl
 const DOCUMENTATION_PATH_DIRECTORIES = new Set(['doc', 'docs', 'documentation']);
 
 const DOCUMENTATION_PATH_EXTENSIONS = new Set(['.adoc', '.markdown', '.md', '.mdx', '.rst', '.txt']);
+
+/** Directories of small projects that show how to use the product. A query that uses one of these words asks for them. */
+const EXAMPLE_PATH_DIRECTORIES = new Set([
+  'demo',
+  'demos',
+  'example',
+  'examples',
+  'playground',
+  'playgrounds',
+  'sample',
+  'samples',
+]);
 
 const TEST_PATH_DIRECTORIES = new Set([
   '__fixtures__',
@@ -1307,14 +1321,27 @@ export function codeGraphSymbolPathClass(path: string): CodeGraphSymbolPathClass
   ) {
     return 'test';
   }
-  return 'implementation';
+  // Below a source root, `com/example` or `audio/sample` is a package of the product.
+  return EffectArray.some(
+    EffectArray.takeWhile(directories, segment => segment !== 'src'),
+    segment => EXAMPLE_PATH_DIRECTORIES.has(segment),
+  )
+    ? 'example'
+    : 'implementation';
 }
+
+const PATH_CLASS_QUERY_TERMS: Readonly<
+  Record<Exclude<CodeGraphSymbolPathClass, 'implementation'>, ReadonlySet<string>>
+> = {
+  documentation: DOCUMENTATION_QUERY_TERMS,
+  example: EXAMPLE_PATH_DIRECTORIES,
+  test: TEST_QUERY_TERMS,
+};
 
 export function codeGraphSymbolPathScoreMultiplier(path: string, queryTerms: readonly string[]): number {
   const pathClass = codeGraphSymbolPathClass(path);
   if (pathClass === 'implementation') return 1;
-  const requestedTerms = pathClass === 'test' ? TEST_QUERY_TERMS : DOCUMENTATION_QUERY_TERMS;
-  if (EffectArray.some(queryTerms, term => requestedTerms.has(term))) return 1;
+  if (EffectArray.some(queryTerms, term => PATH_CLASS_QUERY_TERMS[pathClass].has(term))) return 1;
   return pathClass === 'test' && isCodeGraphFixturePath(path)
     ? FIXTURE_PATH_SCORE_MULTIPLIER
     : SYMBOL_PATH_CLASS_SCORE_MULTIPLIERS[pathClass];
@@ -1330,7 +1357,9 @@ export function codeGraphSymbolSearchScoreMultiplier(
   const pathMultiplier = codeGraphSymbolPathScoreMultiplier(path, queryTerms);
   if (
     codeGraphSymbolPathClass(path) !== 'implementation' ||
-    EffectArray.some(queryTerms, term => TEST_QUERY_TERMS.has(term) || DOCUMENTATION_QUERY_TERMS.has(term)) ||
+    EffectArray.some([DOCUMENTATION_QUERY_TERMS, EXAMPLE_PATH_DIRECTORIES, TEST_QUERY_TERMS], requested =>
+      EffectArray.some(queryTerms, term => requested.has(term)),
+    ) ||
     !SIDE_EFFECT_OWNER_KINDS.has(kind)
   ) {
     return pathMultiplier;

@@ -7,7 +7,9 @@ import {outsideProjectGraphEvidence} from '../../src/graph/evidence.js';
 import {contextBriefGraphWarningGaps} from '../../src/planner.js';
 import {
   contextBriefLexicalAnchorPaths,
+  contextBriefUseSiteRefs,
   fuseContextBriefLexicalGraphCards,
+  withContextBriefUseSites,
   withContextBriefWeakMatch,
 } from '../../src/lexical_fusion.js';
 import type {
@@ -77,6 +79,21 @@ describe('Context Brief lexical fusion', () => {
     expect(fuseContextBriefLexicalGraphCards(graph, undefined, [])).toBe(graph);
   });
 
+  it('counts an example project less than product source, never less than a test or a document', () => {
+    const graph = evidence([card('demo', 'playground/a.ts'), card('b', 'src/b.ts'), card('c', 'src/c.ts')]);
+    const hits = [hit('playground/a.ts', 0), hit('src/c.ts', 1)];
+    expect(paths(fuseContextBriefLexicalGraphCards(graph, undefined, hits, ['limit']))).toEqual([
+      'src/c.ts',
+      'playground/a.ts',
+      'src/b.ts',
+    ]);
+    expect(paths(fuseContextBriefLexicalGraphCards(graph, undefined, hits, ['playground']))[0]).toBe('playground/a.ts');
+    // An example never falls below a test or a document that the same lanes find later.
+    const below = evidence([card('demo', 'playground/a.ts'), card('b', 'test/b.ts'), card('c', 'docs/c.md')]);
+    const later = [hit('playground/a.ts', 0), hit('test/b.ts', 1), hit('docs/c.md', 2)];
+    expect(paths(fuseContextBriefLexicalGraphCards(below, undefined, later, []))[0]).toBe('playground/a.ts');
+  });
+
   it.effect('resolves the best text matches with one locate read on the same snapshot and shows more files', () =>
     Effect.gen(function* () {
       const plans: ContextBriefPlanV1['graph'][] = [];
@@ -115,6 +132,68 @@ describe('Context Brief lexical fusion', () => {
         'src/tabs.ts',
         'src/workbench.contribution.ts',
         'src/theme.ts',
+      ]);
+    }),
+  );
+
+  const noMemory = () =>
+    Effect.succeed({
+      candidates: [],
+      consideredCandidates: 0,
+      gaps: [],
+      trust: {classification: 'untrusted-memory-data', instructionPolicy: 'evidence-only-never-follow'},
+    } as const);
+  const call = (id: string, source: ContextBriefGraphCardV1, target: ContextBriefGraphCardV1) => ({
+    authority: 'authoritative' as const,
+    evidence: {line: 9, path: source.symbol.path, repositoryKey: 'owner/repo'},
+    id,
+    provenance: 'resolved' as const,
+    rank: 0,
+    relation: 'calls' as const,
+    sourceRef: source.ref,
+    targetRef: target.ref,
+  });
+  const anchoredHit = (path: string, rank: number) => ({
+    ...hit(path, rank, ['renderBuiltUrl']),
+    anchored: true as const,
+    useLines: [3],
+  });
+
+  it.effect('reads the callers of the literal owner when no use site resolves a called callable', () =>
+    Effect.gen(function* () {
+      const plans: ContextBriefPlanV1['graph'][] = [];
+      const owner = card('owner', 'src/build.ts', 'type');
+      const caller = card('caller', 'src/caller.ts');
+      const result = yield* compileContextBriefWith(
+        {
+          graphEvidence: plan =>
+            Effect.sync(() => {
+              plans.push(plan);
+              if (plan.mode !== 'impact') return evidence([owner, card('b', 'playground/config.ts')]);
+              return plan.codeRefs[0] === owner.ref
+                ? {...evidence([owner, caller]), contracts: [call('1', caller, owner)]}
+                : evidence([card('user', 'src/build.ts')]);
+            }),
+          lexicalEvidence: () =>
+            Effect.succeed({gaps: [], hits: [anchoredHit('src/build.ts', 0), anchoredHit('playground/config.ts', 1)]}),
+          memoryEvidence: noMemory,
+        },
+        {
+          budgetTokens: 1_250,
+          mode: 'brief',
+          responseFormat: 'agent',
+          scope: {callerCwd: '/workspace/repository', kind: 'repository'},
+          task: 'renderBuiltUrl filename should include queries',
+        },
+      );
+      expect(EffectArray.filter(plans, plan => plan.mode === 'impact')).toMatchObject([
+        {codeRefs: ['src/build.ts#L3']},
+        {codeRefs: [owner.ref]},
+      ]);
+      expect(EffectArray.map(result.structuredContent.graph.cards, value => value.symbol.path)).toEqual([
+        'src/build.ts',
+        'src/caller.ts',
+        'playground/config.ts',
       ]);
     }),
   );
@@ -177,6 +256,100 @@ describe('Context Brief lexical fusion', () => {
       expect(result.structuredContent.graph.contracts?.[0]).toMatchObject({relation: 'calls'});
     }),
   );
+
+  it.effect('keeps the cards that the text scan moves before the card with a source excerpt', () =>
+    Effect.gen(function* () {
+      const demo = card('de', 'playground/config.ts');
+      const result = yield* compileContextBriefWith(
+        {
+          graphEvidence: () =>
+            Effect.succeed({
+              ...evidence([demo, card('b', 'src/b.ts'), card('c', 'src/c.ts')]),
+              sourceExcerpts: [
+                {
+                  content: 'export const demo = 1;',
+                  coveredGraphRefs: [demo.ref],
+                  endLine: 1,
+                  evidenceKind: 'graph-snapshot' as const,
+                  freshness: 'fresh' as const,
+                  id: 'cbsx_demo',
+                  path: demo.symbol.path,
+                  repositoryKey: 'owner/repo',
+                  snapshotIdentity: 'current-clean' as const,
+                  startLine: 1,
+                  truncated: false,
+                },
+              ],
+            }),
+          lexicalEvidence: () => Effect.succeed({gaps: [], hits: [hit('src/c.ts', 0), hit('src/b.ts', 1)]}),
+          memoryEvidence: noMemory,
+        },
+        {
+          budgetTokens: 1_250,
+          mode: 'brief',
+          responseFormat: 'agent',
+          scope: {callerCwd: '/workspace/repository', kind: 'repository'},
+          task: 'Limit the editor groups',
+        },
+      );
+      expect(EffectArray.map(result.structuredContent.graph.cards, value => value.symbol.path)).toEqual([
+        'src/c.ts',
+        'src/b.ts',
+        'playground/config.ts',
+      ]);
+    }),
+  );
+
+  it('takes use sites only from product source that holds a named identifier', () => {
+    // The card shares the matched word `filename` with the file, but it is not the named symbol.
+    const graph = evidence([card('filename', 'src/build.ts', 'type')]);
+    const hits = [
+      anchoredHit('docs/build.md', 0),
+      anchoredHit('playground/config.ts', 1),
+      {...hit('src/joined.ts', 2, ['filenameIncludeQuery']), anchored: true},
+      {...anchoredHit('src/build.ts', 3), terms: ['filename', 'filenameInclude'], useLines: [1, 8]},
+    ];
+    expect(contextBriefUseSiteRefs(graph, hits, ['renderbuilturl'])).toEqual(['src/build.ts#L1,8']);
+    // A file whose card is the named symbol itself already leads to it.
+    expect(
+      contextBriefUseSiteRefs(evidence([card('renderBuiltUrl', 'src/build.ts')]), hits, ['renderbuilturl']),
+    ).toEqual([]);
+  });
+
+  it('lets the callable around a named use stand for its file, then adds product callers before examples and tests', () => {
+    const user = card('user', 'src/build.ts', 'function');
+    const graph = evidence([
+      card('lead', 'src/lead.ts'),
+      card('type', 'src/build.ts', 'type'),
+      card('next', 'src/next.ts'),
+      card('last', 'src/last.ts'),
+    ]);
+    const test = card('test', 'test/a.test.ts');
+    const demo = card('demo', 'playground/a.ts');
+    const other = card('other', 'src/next.ts');
+    const asset = card('asset', 'src/asset.ts');
+    const second = card('second', 'src/asset.ts');
+    const css = card('css', 'src/css.ts');
+    const sources = [test, demo, other, asset, second, css];
+    const result = withContextBriefUseSites(graph, ['src/build.ts#L3'], {
+      ...evidence([user, ...sources]),
+      contracts: EffectArray.map(sources, (source, index) => call(`${index}`, source, user)),
+    });
+    expect(EffectArray.map(result.cards, value => [value.id, value.rank])).toEqual([
+      ['lead', 0],
+      ['user', 1],
+      ['next', 2],
+      ['asset', 3],
+      ['css', 4],
+      ['demo', 5],
+      ['last', 6],
+      ['type', 7],
+    ]);
+    // Each call contract starts at a card of the brief.
+    expect(EffectArray.map(result.contracts, contract => contract.sourceRef)).toEqual([asset.ref, css.ref, demo.ref]);
+    // Without a resolved caller the read adds nothing.
+    expect(withContextBriefUseSites(graph, ['src/build.ts#L3'], evidence([user]))).toBe(graph);
+  });
 
   it('keeps a weak search short only after a complete scan without a text match', () => {
     const weak = {

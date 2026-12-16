@@ -1,7 +1,7 @@
 import {Array as EffectArray, Effect, FileSystem, Schema} from 'effect';
 import * as EffectString from 'effect/String';
-import {repositoryIdentityWords, taskSearchQuery} from '@threadnote/graph/query/task_discovery';
-import {codeGraphSymbolPathClass} from '@threadnote/graph/store/query/core';
+import {repositoryIdentityWords, taskSearchQuery, withoutExamplePhrase} from '@threadnote/graph/query/task_discovery';
+import {codeGraphSymbolPathClass, codeGraphSymbolPathScoreMultiplier} from '@threadnote/graph/store/query/core';
 import {
   CommandExecutor,
   CommandFailed,
@@ -20,6 +20,7 @@ import type {ContextBriefLexicalEvidenceV1, ContextBriefLexicalHitV1} from './ty
 export const CONTEXT_BRIEF_LEXICAL_MAXIMUM_PATTERNS = 12;
 export const CONTEXT_BRIEF_LEXICAL_MAXIMUM_HITS = 5;
 export const CONTEXT_BRIEF_LEXICAL_MAXIMUM_TERMS = 4;
+const CONTEXT_BRIEF_LEXICAL_MAXIMUM_USE_LINES = 16;
 /** The scan of all tracked files stops at this time, so the scan never makes a brief much slower. */
 export const CONTEXT_BRIEF_LEXICAL_CODE_SCAN_MILLISECONDS = 2_500;
 export const CONTEXT_BRIEF_LEXICAL_CONFIG_SCAN_MILLISECONDS = 2_500;
@@ -55,9 +56,9 @@ export const CONTEXT_BRIEF_LEXICAL_CONFIG_PATHSPECS: readonly string[] = [
   ':(exclude)*lock.json',
 ];
 
-const PATH_CLASS_ORDER = {documentation: 2, implementation: 0, test: 1} as const;
+const PATH_CLASS_ORDER = {documentation: 2, example: 0, implementation: 0, test: 1} as const;
 
-const CONFIG_FILE = /\.(?:xml|json|jsonc|properties|ya?ml|toml|gradle|gradle\.kts)$/iu;
+export const CONTEXT_BRIEF_LEXICAL_CONFIG_FILE = /\.(?:xml|json|jsonc|properties|ya?ml|toml|gradle|gradle\.kts)$/iu;
 /** Language grammars, minified bundles, source maps and test snapshots: a text match there is data, not a change site. */
 const DATA_FILE =
   /\.(?:tmLanguage(?:\.json|\.ya?ml)?|tmGrammar\.json|tmTheme|tmPreferences|sublime-syntax|min\.js|min\.css|map|snap)$/iu;
@@ -84,6 +85,12 @@ const GENERIC_WORDS: ReadonlySet<string> = new Set([
   'user',
   'value',
 ]);
+
+/**
+ * A named identifier counts as this many words of the same rarity. It beats words that join by chance, but a common
+ * identifier never beats a file that covers the rare words of the task.
+ */
+const NAMED_WORD_WEIGHT = 4;
 
 interface PatternCandidate {
   readonly pattern: string;
@@ -140,6 +147,18 @@ export function contextBriefLexicalPatterns(
   return patterns.slice(0, CONTEXT_BRIEF_LEXICAL_MAXIMUM_PATTERNS);
 }
 
+export interface ContextBriefLexicalTaskWords {
+  readonly explicit: readonly string[];
+  /**
+   * The explicit identifiers in camel or snake case: not file names, versions or quoted words. A dotted
+   * key counts only when one of its parts has that form, and an option of one lower-case word never counts.
+   */
+  readonly named: readonly string[];
+  /** Every path and word of the task, also the words inside a path. They say which files the task asks for. */
+  readonly terms: readonly string[];
+  readonly words: readonly string[];
+}
+
 /**
  * The task's explicit identifiers (dotted, snake or camel case; lower case) and its content words (lower case,
  * singular, three letters or more), in task order. Request, question and function words are not content words.
@@ -147,14 +166,12 @@ export function contextBriefLexicalPatterns(
 export function contextBriefLexicalTaskWords(
   task: string,
   identityWords: ReadonlySet<string> = new Set(),
-): {
-  readonly explicit: readonly string[];
-  readonly words: readonly string[];
-} {
+): ContextBriefLexicalTaskWords {
   const explicit: string[] = [];
+  const named: string[] = [];
   const words: string[] = [];
   for (const raw of EffectString.split(/\s+/u)(taskSearchQuery(EffectString.slice(0, 4_096)(task), identityWords))) {
-    const token = EffectString.replace(/^[`'"([{<]+|[`'")\]}>.,;:!?]+$/gu, '')(raw);
+    const token = EffectString.replace(/^[`'"([{<]+|[`'"()\]}>.,;:!?]+$/gu, '')(raw);
     // A quoted or backticked word names a literal or identifier as written, so it is a pattern of its own.
     const quoted = /^[`'"]/u.test(raw) && /[`'"][.,;:!?)]*$/u.test(raw);
     if (/^\p{L}+(?:'s|’s)?$/u.test(token) && !/\p{Ll}\p{Lu}/u.test(token) && !(quoted && token.length >= 4)) {
@@ -171,10 +188,15 @@ export function contextBriefLexicalTaskWords(
       (quoted || /[._]/u.test(token) || /\p{L}-\p{L}/u.test(token) || /\p{Ll}\p{Lu}/u.test(token))
     ) {
       const identifier = EffectString.toLowerCase(token);
-      if (!explicit.includes(identifier)) explicit.push(identifier);
+      if (explicit.includes(identifier)) continue;
+      explicit.push(identifier);
+      if (/\p{Ll}\p{Lu}|[\p{L}\p{N}]_[\p{L}\p{N}]/u.test(token) && !/\.[a-z]{1,5}$/u.test(token))
+        named.push(identifier);
     }
   }
-  return {explicit, words};
+  const lowerTask = EffectString.toLowerCase(withoutExamplePhrase(EffectString.slice(0, 4_096)(task)));
+  const paths = EffectArray.filter(EffectString.split(/[\s`'"()<>,;:]+/u)(lowerTask), EffectString.includes('/'));
+  return {explicit, named, terms: [...paths, ...EffectString.split(/[^\p{L}\p{N}]+/u)(lowerTask)], words};
 }
 
 const TASK_PATHS_MAXIMUM = 32;
@@ -228,16 +250,17 @@ export function parseContextBriefLexicalGrepOutput(stdout: string): readonly Con
  * a file with many matches of common words only. Ties prefer the file whose one matched text joins the most task
  * words (`trimTrailingWhitespace` over separate `trailingWhitespace` and `trimWhitespace`), then more and rarer
  * matched texts, then registration and configuration files, then the path. Each hit names the line that covers
- * the most task words. `words` are the explicit identifiers and content words of the task, in lower case, and
- * `explicit` are the identifiers among them. A hit outside a data file anchors the task when one matched text holds an
- * explicit identifier or joins three or more task words; two joined words (`SandboxBlock`) can be chance.
+ * the most task words. A named identifier weighs more than words that only join on a line. An example, a test and a
+ * document count less than product source, unless the `terms` of the task ask for that class. A hit outside a data file
+ * anchors the task when one matched text holds an explicit identifier or joins three or more task words; two joined
+ * words (`SandboxBlock`) can be chance.
  */
 export function rankContextBriefLexicalHits(
   matches: readonly ContextBriefLexicalMatch[],
-  words: readonly string[],
-  explicit: readonly string[] = [],
+  {explicit, named, terms: taskTerms, words: contentWords}: ContextBriefLexicalTaskWords,
   maximumHits: number = CONTEXT_BRIEF_LEXICAL_MAXIMUM_HITS,
 ): readonly ContextBriefLexicalHitV1[] {
+  const words = [...explicit, ...contentWords];
   const covered = new Map<string, readonly string[]>();
   const wordsOf = (key: string) => {
     let found = covered.get(key);
@@ -265,7 +288,8 @@ export function rankContextBriefLexicalHits(
     for (const word of file.words) wordCounts.set(word, (wordCounts.get(word) ?? 0) + 1);
   }
   const rarity = (key: string) => Math.log2(1 + files.size / (fileCounts.get(key) ?? 1));
-  const wordWeight = (word: string) => Math.log2(1 + files.size / (wordCounts.get(word) ?? 1));
+  const wordWeight = (word: string) =>
+    (named.includes(word) ? NAMED_WORD_WEIGHT : 1) * Math.log2(1 + files.size / (wordCounts.get(word) ?? 1));
   // Sum in task word order, so two files that cover the same words get the same score.
   const coverage = (keys: Iterable<string>) => {
     const found = new Set(EffectArray.flatMap([...keys], wordsOf));
@@ -295,7 +319,7 @@ export function rankContextBriefLexicalHits(
     const data = DATA_FILE.test(path);
     const lowerPath = EffectString.toLowerCase(path);
     return {
-      config: CONFIG_FILE.test(path),
+      config: CONTEXT_BRIEF_LEXICAL_CONFIG_FILE.test(path),
       data,
       anchored:
         !data &&
@@ -308,14 +332,23 @@ export function rankContextBriefLexicalHits(
           );
           return joined.length >= 3 || EffectArray.some(found, word => explicit.includes(word));
         }),
-      coverage: coverage(file.terms.keys()),
+      coverage: coverage(file.terms.keys()) * codeGraphSymbolPathScoreMultiplier(path, taskTerms),
       pathClass: PATH_CLASS_ORDER[codeGraphSymbolPathClass(path)],
-      pathWords: EffectArray.filter(words, word => EffectString.includes(word)(lowerPath)).length,
+      pathWords:
+        EffectArray.filter(words, word => EffectString.includes(word)(lowerPath)).length +
+        Number(taskTerms.includes(lowerPath)),
       joined: Math.max(...EffectArray.map([...file.terms.keys()], key => wordsOf(key).length)),
       line: bestLine,
       path,
       score: EffectArray.reduce(terms, 0, (sum, [key]) => sum + rarity(key)),
       terms: EffectArray.map(terms, ([, text]) => text),
+      useLines: EffectArray.flatMap([...file.lines], ([line, keys]) =>
+        EffectArray.some([...keys], key => EffectArray.some(named, name => EffectString.includes(name)(key)))
+          ? [line]
+          : [],
+      )
+        .sort((left, right) => left - right)
+        .slice(0, CONTEXT_BRIEF_LEXICAL_MAXIMUM_USE_LINES),
     };
   }).sort(
     (left, right) =>
@@ -337,6 +370,7 @@ export function rankContextBriefLexicalHits(
     rank,
     terms: hit.terms.slice(0, CONTEXT_BRIEF_LEXICAL_MAXIMUM_TERMS),
     ...(hit.anchored ? {anchored: true} : {}),
+    ...(hit.useLines.length === 0 ? {} : {useLines: hit.useLines}),
   }));
 }
 
@@ -439,7 +473,6 @@ export const readContextBriefLexicalEvidence = Effect.fn('contextBrief.lexicalEv
   if (typeof index === 'string') return {gaps: [index], hits: []} satisfies ContextBriefLexicalEvidenceV1;
   const patterns = contextBriefLexicalPatterns(task, index.identityWords);
   if (patterns.length === 0) return {gaps: [], hits: []} satisfies ContextBriefLexicalEvidenceV1;
-  const {explicit, words} = contextBriefLexicalTaskWords(task, index.identityWords);
   const left = yield* readDeadlineRemaining(deadline, 100);
   const scan = (pathspecs: readonly string[], timeoutMs: number) =>
     timeoutMs <= 0
@@ -520,6 +553,6 @@ export const readContextBriefLexicalEvidence = Effect.fn('contextBrief.lexicalEv
   ];
   return {
     gaps,
-    hits: rankContextBriefLexicalHits(matches, [...explicit, ...words], explicit),
+    hits: rankContextBriefLexicalHits(matches, contextBriefLexicalTaskWords(task, index.identityWords)),
   } satisfies ContextBriefLexicalEvidenceV1;
 });

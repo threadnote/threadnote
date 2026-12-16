@@ -81,6 +81,22 @@ such as `toolName`. A mixed shape stores no record. The Claude rule that a `Post
 exit 0 applies only to Claude. A failure event never stores `0`: a failure message that reports exit code 0 stores
 `"nonzero"`.
 
+### Hook files and trust
+
+Cursor runs all matching hooks from every source: the user file `~/.cursor/hooks.json` and the project file
+`.cursor/hooks.json`. The desktop install writes the user file, so a committed project file needs no Threadnote entries
+for the desktop.
+
+- A project hook runs only when the workspace is trusted. A user hook does not need this.
+- User hooks do not run in Cursor-hosted cloud agents. Such an agent needs the committed project file
+  (`--target cloud --project`). A self-hosted worker runs the user hooks of the worker.
+- If the same managed entries are in both files, all managed hooks run twice, and each test run is stored twice. The
+  latest matching run decides the result, so sequential duplicates do not change it. Keep the entries in one file.
+  `install-hooks cursor --apply --project <repository>` without `--target cloud` writes the project file.
+- A plain Shell call has no working directory, so the hook stores no run. This holds also when other runs of the
+  session were recorded. To record it, start the command with `cd <worktree root> && `. Without any record,
+  `context prefinish` reports the run status as unknown or, in an active session, as not run.
+
 ### Desktop payloads (measured)
 
 The fixtures `cursor-*.json` are sanitized copies of payloads that a temporary user hook recorded on 2026-12-13 from a

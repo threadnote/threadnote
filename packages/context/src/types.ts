@@ -306,6 +306,8 @@ export interface ContextBriefLexicalHitV1 {
   readonly terms: readonly string[];
   /** The hit names an explicit task identifier or joins three or more task words, so it can lead a weak search. */
   readonly anchored?: boolean;
+  /** @internal Lines that hold a code-shaped identifier of the task, in file order. Never projected. */
+  readonly useLines?: readonly number[];
 }
 
 export interface ContextBriefLexicalEvidenceV1 {

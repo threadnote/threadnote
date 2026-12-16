@@ -167,29 +167,115 @@ function redactCredentialAssignments(content: string): string {
   // Keep both positions: searching again at each separator is quadratic when the other one is absent or far away.
   let colon = -1;
   let equals = -1;
+  let newline = -1;
   while (search < content.length) {
     if (colon < search) colon = indexOrEnd(content, ':', search);
     if (equals < search) equals = indexOrEnd(content, '=', search);
     const separator = Math.min(colon, equals);
     if (separator === content.length) break;
+    search = separator + 1;
     let keyEnd = separator;
     while (keyEnd > cursor && isAssignmentWhitespace(content[keyEnd - 1])) keyEnd -= 1;
-    let keyStart = keyEnd;
-    while (keyStart > cursor && isCredentialKeyCharacter(content[keyStart - 1])) keyStart -= 1;
-    const key = Effect.pipe(content, EffectString.slice(keyStart, keyEnd), EffectString.toLowerCase);
-    let valueStart = separator + 1;
-    while (valueStart < content.length && isAssignmentWhitespace(content[valueStart])) valueStart += 1;
-    const valueEnd = sensitiveCredentialKey(key) ? credentialValueEnd(content, valueStart) : undefined;
-    if (valueEnd === undefined) {
-      search = separator + 1;
-      continue;
+    let nameEnd = keyEnd;
+    if (nameEnd > cursor && isQuote(content[nameEnd - 1])) {
+      nameEnd -= 1;
+      while (nameEnd > cursor && content[nameEnd - 1] === '\\') nameEnd -= 1;
     }
-    output.push(Effect.pipe(content, EffectString.slice(cursor, valueStart)), '[REDACTED]');
+    let keyStart = nameEnd;
+    while (keyStart > cursor && isCredentialKeyCharacter(content[keyStart - 1])) keyStart -= 1;
+    const key = Effect.pipe(content, EffectString.slice(keyStart, nameEnd), EffectString.toLowerCase);
+    if (!sensitiveCredentialKey(key)) continue;
+    let valueStart = search;
+    let onLaterLine = false;
+    while (valueStart < content.length && isAssignmentWhitespace(content[valueStart])) {
+      if (content[valueStart] === '\n') onLaterLine = true;
+      valueStart += 1;
+    }
+    let valueEnd: number | undefined;
+    let delimiter = '';
+    if (nameEnd === keyEnd) {
+      valueEnd = credentialValueEnd(content, valueStart);
+    } else {
+      JSON_NUMBER.lastIndex = valueStart;
+      if (JSON_NUMBER.test(content)) {
+        valueEnd = JSON_NUMBER.lastIndex;
+        delimiter = Effect.pipe(content, EffectString.slice(nameEnd, keyEnd));
+      } else {
+        let quote = valueStart;
+        while (content[quote] === '\\') quote += 1;
+        const escapes = quote - valueStart;
+        if (!isQuote(content[quote])) continue;
+        // The same quote at a different escape level closes the string that contains the key.
+        if (content[quote] === content[keyEnd - 1] && escapes !== keyEnd - 1 - nameEnd) continue;
+        if (newline < valueStart) newline = indexOrEnd(content, '\n', valueStart);
+        valueStart = quote + 1;
+        valueEnd = quotedValueEnd(content, valueStart, escapes, newline, onLaterLine);
+      }
+    }
+    if (valueEnd === undefined) continue;
+    output.push(Effect.pipe(content, EffectString.slice(cursor, valueStart)), delimiter, '[REDACTED]', delimiter);
     cursor = valueEnd;
     search = valueEnd;
   }
   output.push(Effect.pipe(content, EffectString.slice(cursor)));
   return EffectArray.join(output, '');
+}
+
+function isQuote(value: string | undefined): boolean {
+  return value === '"' || value === "'";
+}
+
+const JSON_NUMBER = /-?\d+(?:\.\d+)?(?:e[+-]?\d+)?(?=[\s,}\]\\"']|$)/iy;
+const KEY_SEPARATOR = / *:/y;
+
+function quotedValueEnd(
+  content: string,
+  start: number,
+  escapes: number,
+  lineEnd: number,
+  onLaterLine: boolean,
+): number | undefined {
+  const quote = content[start - 1];
+  let closing = indexOrEnd(content, quote, start);
+  while (closing < lineEnd) {
+    let run = 0;
+    while (content[closing - run - 1] === '\\') run += 1;
+    // Each JSON string level doubles the backslashes and adds one, so a longer run can be an escaped quote.
+    if (run % (2 * (escapes + 1)) === escapes) break;
+    closing = indexOrEnd(content, quote, closing + 1);
+  }
+  let end = closing - escapes;
+  if (closing >= lineEnd) {
+    end = lineEnd < content.length ? nextLineCueStart(content, start, lineEnd) : lineEnd;
+  } else if (onLaterLine) {
+    // In YAML the string on the next line can be a nested key.
+    KEY_SEPARATOR.lastIndex = closing + 1;
+    if (KEY_SEPARATOR.test(content)) return undefined;
+  }
+  return end > start ? end : undefined;
+}
+
+/**
+ * The credential can be on the next line, where the rules find it only after its key or scheme. Returns the start of a
+ * sensitive key, a scheme, or both at the end of the line; `lineEnd` when there is none.
+ */
+function nextLineCueStart(content: string, start: number, lineEnd: number): number {
+  const back = (from: number, matches: (value: string | undefined) => boolean) => {
+    let index = from;
+    while (index > start && matches(content[index - 1])) index -= 1;
+    return index;
+  };
+  const textEnd = back(lineEnd, isAssignmentWhitespace);
+  const tail = Effect.pipe(content, EffectString.slice(Math.max(start, textEnd - 7), textEnd));
+  const schemeStart = textEnd - (/\b(?:bearer|basic)$/i.exec(tail)?.[0].length ?? 0);
+  const separator = back(schemeStart, isAssignmentWhitespace) - 1;
+  if (separator > start && (content[separator] === ':' || content[separator] === '=')) {
+    const keyEnd = back(separator, isAssignmentWhitespace);
+    const keyStart = back(keyEnd, isCredentialKeyCharacter);
+    const key = Effect.pipe(content, EffectString.slice(keyStart, keyEnd), EffectString.toLowerCase);
+    if (sensitiveCredentialKey(key)) return keyStart;
+  }
+  return schemeStart < textEnd ? schemeStart : lineEnd;
 }
 
 function sensitiveCredentialKey(key: string): boolean {
@@ -243,11 +329,8 @@ function credentialValueEnd(content: string, start: number): number | undefined 
 
 function isCredentialKeyCharacter(value: string | undefined): boolean {
   if (!value) return false;
-  const code = Effect.pipe(
-    value,
-    EffectString.charCodeAt(0),
-    Effect.Option.getOrElse(() => NaN),
-  );
+  // oxlint-disable-next-line effecttsgo/prefer-effect-string -- This runs for each key character; an Option for each one makes JSON 1.5 times slower.
+  const code = value.charCodeAt(0);
   return (
     value === '_' ||
     value === '.' ||
