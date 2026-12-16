@@ -1,0 +1,158 @@
+import {Array as EffectArray, Context, Effect, FileSystem, Option, Order, Path, Schema} from 'effect';
+import {memoryRecordCallerContentHash} from '@threadnote/memory/content-hash';
+import {parseMemoryDocument} from '@threadnote/memory/document';
+import {sha256HexSync} from '@threadnote/platform/sha256';
+import {SHARE_PURGE_TOMBSTONE_FILE} from './core.js';
+
+export {SHARE_PURGE_TOMBSTONE_FILE} from './core.js';
+
+const Digest = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u));
+const CommitId = Schema.String.check(Schema.isPattern(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u));
+
+/**
+ * One purged version of a memory, by hash only. `fileDigest` is the SHA-256 of the file bytes; the Git checks compare
+ * it. `contentHash` is the caller content hash, which a `remember_context` is checked against; it is absent when the
+ * version did not parse as a memory.
+ */
+export const SharePurgedVersionSchema = Schema.Struct({
+  fileDigest: Digest,
+  contentHash: Schema.optionalKey(Digest),
+});
+export type SharePurgedVersion = typeof SharePurgedVersionSchema.Type;
+
+/**
+ * The tombstone of one purged path. `pendingRewrite` is set while the remote still holds the old history, because it
+ * rejected the forced push: `onto` is the remote head that the deletion was committed on, so the versions in it and in
+ * the commits before it are known and are not a new return of the memory.
+ */
+const TombstoneEntry = Schema.Struct({
+  pathHash: Digest,
+  versions: Schema.Array(SharePurgedVersionSchema),
+  /** When the path was purged last, in epoch milliseconds. */
+  purgedAt: Schema.Finite,
+  pendingRewrite: Schema.optionalKey(Schema.Struct({onto: CommitId})),
+});
+export type SharePurgeTombstone = typeof TombstoneEntry.Type;
+
+const TombstoneFile = Schema.Struct({version: Schema.Literal(1), entries: Schema.Array(TombstoneEntry)});
+const decodeFile = Schema.decodeUnknownOption(Schema.fromJsonString(TombstoneFile));
+
+/** The hash of a path in a share. It names the path alone, so the server and each laptop clone compute the same one. */
+export const sharePurgePathHash = (relativePath: string) =>
+  sha256HexSync(`threadnote-share-purge-path-v1\0${relativePath}`);
+
+/** The file digest of a version: the SHA-256 of its bytes. */
+export const sharePurgeFileDigest = (content: string | Uint8Array) =>
+  sha256HexSync(typeof content === 'string' ? new TextEncoder().encode(content) : content);
+
+/** Both hashes of one version of a memory. `uri` only lets the document parse; it is not in any hash. */
+export const sharePurgedVersion = (uri: string, content: string | Uint8Array): SharePurgedVersion => {
+  const text = typeof content === 'string' ? content : new TextDecoder().decode(content);
+  const record = Option.getOrUndefined(Option.liftThrowable(() => parseMemoryDocument(uri, text))());
+  return {
+    fileDigest: sharePurgeFileDigest(content),
+    ...(record === undefined ? {} : {contentHash: memoryRecordCallerContentHash(record)}),
+  };
+};
+
+/** The union of two version lists, one entry per file digest; a known content hash wins over an absent one. */
+export const mergeSharePurgedVersions = (
+  left: readonly SharePurgedVersion[],
+  right: readonly SharePurgedVersion[],
+): readonly SharePurgedVersion[] => {
+  const merged = new Map<string, SharePurgedVersion>();
+  for (const version of [...left, ...right]) {
+    const known = merged.get(version.fileDigest);
+    merged.set(version.fileDigest, known?.contentHash === undefined ? version : known);
+  }
+  return EffectArray.sort(
+    [...merged.values()],
+    Order.mapInput(Order.String, (version: SharePurgedVersion) => version.fileDigest),
+  );
+};
+
+/** Decodes the tombstone file; `undefined` when it does not parse. */
+export const decodeSharePurgeTombstones = (text: string): readonly SharePurgeTombstone[] | undefined =>
+  Option.getOrUndefined(Option.map(decodeFile(text), file => file.entries));
+
+/** The file text of a tombstone list, sorted and with fixed key order, so the same entries give the same bytes. */
+export const encodeSharePurgeTombstones = (entries: readonly SharePurgeTombstone[]) =>
+  `${JSON.stringify(
+    {
+      entries: EffectArray.map(mergeSharePurgeTombstones(entries, []), entry => ({
+        pathHash: entry.pathHash,
+        purgedAt: entry.purgedAt,
+        versions: EffectArray.map(entry.versions, version => ({
+          fileDigest: version.fileDigest,
+          ...(version.contentHash === undefined ? {} : {contentHash: version.contentHash}),
+        })),
+        ...(entry.pendingRewrite === undefined ? {} : {pendingRewrite: {onto: entry.pendingRewrite.onto}}),
+      })),
+      version: 1,
+    },
+    undefined,
+    2,
+  )}\n`;
+
+/**
+ * Merges two tombstone lists, one entry per path. The versions are united, and the entry of the later purge decides
+ * the purge time and the pending rewrite; at the same time, `right` decides.
+ */
+export const mergeSharePurgeTombstones = (
+  left: readonly SharePurgeTombstone[],
+  right: readonly SharePurgeTombstone[],
+): readonly SharePurgeTombstone[] => {
+  const merged = new Map<string, SharePurgeTombstone>();
+  for (const entry of [...left, ...right]) {
+    const known = merged.get(entry.pathHash);
+    const latest = known !== undefined && known.purgedAt > entry.purgedAt ? known : entry;
+    merged.set(entry.pathHash, {...latest, versions: mergeSharePurgedVersions(known?.versions ?? [], entry.versions)});
+  }
+  return EffectArray.sort(
+    [...merged.values()],
+    Order.mapInput(Order.String, (entry: SharePurgeTombstone) => entry.pathHash),
+  );
+};
+
+/** The tombstone entry that a file matches: its path and the digest of its content, or `undefined`. */
+export const matchSharePurgeTombstone = (
+  entries: readonly SharePurgeTombstone[],
+  relativePath: string,
+  content: string | Uint8Array,
+): SharePurgeTombstone | undefined => {
+  if (entries.length === 0) return undefined;
+  const pathHash = sharePurgePathHash(relativePath);
+  const entry = Option.getOrUndefined(EffectArray.findFirst(entries, candidate => candidate.pathHash === pathHash));
+  if (entry === undefined) return undefined;
+  const digest = sharePurgeFileDigest(content);
+  return EffectArray.some(entry.versions, version => version.fileDigest === digest) ? entry : undefined;
+};
+
+/** True when a caller content hash is the one of any purged version of the share, whatever path it had. */
+export const isSharePurgedContentHash = (entries: readonly SharePurgeTombstone[], contentHash: string) =>
+  EffectArray.some(entries, entry => EffectArray.some(entry.versions, version => version.contentHash === contentHash));
+
+/**
+ * The tombstones in a share worktree: an empty list without the file. A file that does not parse also gives an empty
+ * list, with a warning: anyone who pushes to the share can damage it, and that must not stop the share.
+ */
+export const readSharePurgeTombstones = Effect.fn('share.readPurgeTombstones')(function* (worktree: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const text = yield* fs.readFileString(path.join(worktree, SHARE_PURGE_TOMBSTONE_FILE)).pipe(Effect.option);
+  if (Option.isNone(text)) return [] as readonly SharePurgeTombstone[];
+  const entries = decodeSharePurgeTombstones(text.value);
+  if (entries === undefined) yield* Effect.logWarning('The purge tombstone file of a share does not parse.');
+  return entries ?? [];
+});
+
+export type ShareIngestRefusal = (worktree: string, relativePath: string) => Effect.Effect<boolean>;
+
+/**
+ * The refusal that the team memory server gives the first ingest of a share clone: true for a file that must not enter
+ * the store, because it is purged. Without it, as on every laptop, the ingest takes every file.
+ */
+export const CurrentShareIngestRefusal = Context.Reference<ShareIngestRefusal | undefined>(
+  'threadnote/ShareIngestRefusal',
+  {defaultValue: () => undefined},
+);

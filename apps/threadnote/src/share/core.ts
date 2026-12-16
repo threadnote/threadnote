@@ -79,6 +79,13 @@ const SHAREABLE_ARTIFACT_DIR = 'agent-artifacts';
 
 const SHAREABLE_TOP_LEVEL_DIRS = [...SHAREABLE_MEMORY_KIND_DIRS, SHAREABLE_ARTIFACT_DIR];
 
+/**
+ * Share metadata: the purge tombstones of the team memory server, hashes only (see `purge_tombstone.ts`). It is
+ * a file at the share root that only the server writes, so it is not in `SHAREABLE_ROOT_FILES`: a laptop never
+ * stages it, and it is no memory, so ingest, health checks, snapshots and recall leave it out.
+ */
+const SHARE_PURGE_TOMBSTONE_FILE = '.threadnote-purge-tombstones.json';
+
 const SHAREABLE_ROOT_FILES = ['README.md', 'AGENTS.md', 'CLAUDE.md', 'SKILL.md', '.gitignore'];
 
 const ARTIFACT_INSTALL_METADATA_VERSION = 1;
@@ -1424,6 +1431,7 @@ export {
   PACK_ROOT_TOKEN,
   SHAREABLE_ARTIFACT_DIR,
   SHAREABLE_MEMORY_KIND_DIRS,
+  SHARE_PURGE_TOMBSTONE_FILE,
   SHAREABLE_ROOT_FILES,
   SHAREABLE_TOP_LEVEL_DIRS,
   SHARED_SEGMENT,

@@ -378,6 +378,7 @@
     "./share/index": "./src/share/index.ts",
     "./share/publish_notification": "./src/share/publish_notification.ts",
     "./share/publish_policy": "./src/share/publish_policy.ts",
+    "./share/purge_tombstone": "./src/share/purge_tombstone.ts",
     "./share/sync": "./src/share/sync.ts",
     "./standalone": "./src/standalone.ts",
     "./system_notification": "./src/system_notification.ts",
