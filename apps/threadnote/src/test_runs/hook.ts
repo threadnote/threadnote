@@ -18,7 +18,8 @@ const SESSION_BOUNDARY_TIMEOUT = '1 second';
 const MAXIMUM_SESSION_ID_LENGTH = 512;
 const MAXIMUM_PATH_LENGTH = 4_096;
 const CLAUDE_FAILURE_MESSAGE = /^Exit code (\d{1,3})\b/;
-const CLAUDE_TIMEOUT_MESSAGE = /^Exit code \d+\s+Command timed out/;
+/** The output of a failed Claude call after the `Exit code N` line. */
+const CLAUDE_TIMEOUT_MESSAGE = /^\s*Command timed out/;
 const CURSOR_FAILURE_MESSAGE = /^Command failed with exit code (\d{1,3})$/;
 
 type JsonRecord = Readonly<Record<string, unknown>>;
@@ -30,8 +31,8 @@ interface TestRunHookObservation {
   readonly exitStatus: TestRunExitStatus;
   /** The output of the command, read only for a runner summary and never stored. Empty when the host gives none. */
   readonly text: string;
-  /** The host shows that the exit status 0 hides another one, or that the command did not finish. */
-  readonly misleadingStatus: boolean;
+  /** The host shows that the exit status 0 stands for a nonzero one. */
+  readonly hidesFailure: boolean;
   readonly sessionId?: string;
   /** Hosts without a reliable session start write the boundary on capture. */
   readonly marksSessionBoundary: boolean;
@@ -92,7 +93,7 @@ function observation(
     cwd,
     exitStatus,
     marksSessionBoundary,
-    misleadingStatus: false,
+    hidesFailure: false,
     text: '',
     ...(sessionId === undefined ? {} : {sessionId}),
   };
@@ -165,20 +166,17 @@ function claudeExitStatus(payload: JsonRecord): TestRunExitStatus | undefined {
   }
 }
 
-function claudeOutput(payload: JsonRecord): Pick<TestRunHookObservation, 'misleadingStatus' | 'text'> {
+function claudeOutput(payload: JsonRecord): Pick<TestRunHookObservation, 'hidesFailure' | 'text'> {
   if (payload.hook_event_name === 'PostToolUseFailure') {
     const error = typeof payload.error === 'string' ? payload.error : '';
-    return {
-      text: EffectString.replace(/^[^\n]*\n?/u, '')(error),
-      misleadingStatus: CLAUDE_TIMEOUT_MESSAGE.test(error),
-    };
+    return {text: EffectString.replace(/^[^\n]*\n?/u, '')(error), hidesFailure: false};
   }
   const response = isJsonObject(payload.tool_response) ? payload.tool_response : {};
   const {returnCodeInterpretation, stderr, stdout} = response;
   return {
     text: `${typeof stdout === 'string' ? stdout : ''}\n${typeof stderr === 'string' ? stderr : ''}`,
     // Claude reports the nonzero status of a last `grep` without a match as a success with this field.
-    misleadingStatus: typeof returnCodeInterpretation === 'string' && returnCodeInterpretation !== '',
+    hidesFailure: typeof returnCodeInterpretation === 'string' && returnCodeInterpretation !== '',
   };
 }
 
@@ -209,10 +207,10 @@ const readPlainRun = Effect.fn('testRuns.readPlainRun')(function* (observation: 
 
 /** A run inside a larger command. Its own exit status is never known; at most its summary says how it ended. */
 const readCompoundRun = Effect.fn('testRuns.readCompoundRun')(function* (observation: TestRunHookObservation) {
-  const {exitStatus, misleadingStatus, text} = observation;
-  // Without an exit code, the call may have been stopped before the runner started.
-  if (typeof exitStatus !== 'number' || (misleadingStatus && exitStatus !== 0)) return undefined;
-  const compound = readCompoundTestRun(observation.command, misleadingStatus ? 1 : exitStatus);
+  const {exitStatus, hidesFailure, text} = observation;
+  // Without an exit code, or after a timeout, the call may have been stopped before the runner started.
+  if (typeof exitStatus !== 'number' || CLAUDE_TIMEOUT_MESSAGE.test(text)) return undefined;
+  const compound = readCompoundTestRun(observation.command, hidesFailure ? 1 : exitStatus);
   if (compound === undefined) return undefined;
   const locations = yield* Effect.forEach(
     compound.directories.length === 0 ? [observation.cwd] : compound.directories,

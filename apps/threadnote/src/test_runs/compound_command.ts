@@ -2,8 +2,8 @@ import {Array as EffectArray, Option} from 'effect';
 import * as EffectString from 'effect/String';
 import {
   ASSIGNMENT,
+  isPythonCommand,
   isTestInvocation,
-  MAXIMUM_COMMAND_LENGTH,
   normalizeAbsolute,
   stripPrefix,
   tokenize,
@@ -16,7 +16,7 @@ import {
  * commands around the runner. The exit status of such a command is not the status of the runner, so this module only
  * says which run was started, where, and whether the output of the command can be read as the runner's own.
  *
- * It fails closed. A word that changes how the shell reads or runs the rest of the command refuses all of it.
+ * It fails closed. One command name or assignment that is not known refuses the whole command.
  */
 
 export interface CompoundTestRun {
@@ -43,25 +43,35 @@ interface Pipeline {
   readonly stages: Stage[];
 }
 
-/** First words that change the shell, its control flow or the meaning of a later word. Only literal text is compared. */
-const REFUSED_COMMANDS: ReadonlySet<string> = new Set(
+/**
+ * Ordinary programs, and the builtins `cd`, `echo`, `export`, `pwd` and `true`. No other builtin, keyword or function is
+ * here, because it can stop the shell, define a name or change the directory. A name that is not here gives no record.
+ */
+const KNOWN_COMMANDS: ReadonlySet<string> = new Set(
   EffectString.split(' ')(
-    'if then elif else fi for while until do done case esac in select function repeat foreach end coproc { } [[ ]] ! ' +
-      'exit return break continue exec eval source . set setopt unsetopt shopt trap alias unalias builtin command ' +
-      'enable disable emulate autoload unfunction hash kill suspend logout bye noglob nocorrect - ' +
-      'chdir pushd popd',
+    'cd echo export pwd true ' +
+      'awk cat chmod cp curl cut date diff egrep find grep head jq ln ls mkdir mv rg rm sed sleep sort tail tee touch tr ' +
+      'uniq wc xargs env nice nohup timeout ' +
+      'bun bunx deno node npm npx pnpm pnpx yarn uv poetry pipenv cargo go make gh git ' +
+      'biome eslint oxfmt oxlint prettier tsc bazel bazelisk jest py.test pytest vitest',
   ),
 );
 
-/** Commands whose output has no line like a runner summary, as their words joined by a space. */
-const READ_ONLY_COMMANDS = [
-  /^git (?:diff --stat|status (?:--short|-s|--porcelain))(?: (?:--|--cached|--staged|--branch|-b|[^-\s]\S*))*$/u,
-];
-const QUIET_COMMANDS = [
-  ...READ_ONLY_COMMANDS,
+/**
+ * Assignments that only a program reads. zsh and bash give a meaning to names such as `status`, `path` and `UID`, and an
+ * assignment to one can stop the command or hide the runner.
+ */
+const PLAIN_ASSIGNMENT = /^(?:(?!BASH_|ZSH_)[A-Z][A-Z0-9]*_[A-Z0-9_]*|CI|DEBUG|TZ)=/u;
+
+/** Commands that change no file and whose output has no line like a runner summary, as words joined by a space. */
+const ALLOWED_AFTER =
+  /^git (?:diff --stat|status (?:--short|-s|--porcelain))(?: (?:--|--cached|--staged|--branch|-b|[^-\s]\S*))*$/u;
+/** Commands whose output has no line like a runner summary. */
+const ALLOWED_BEFORE = [
+  ALLOWED_AFTER,
   /^cd /u,
-  /^git add /u,
   /^export /u,
+  /^git add(?: (?:-A|--all|-u|--|[^-\s]\S*))*$/u,
   /^sed (?:-i|--in-place)/u,
   /^(?:tsc|oxfmt)(?: |$)/u,
   // Without one of these options, Prettier prints the file.
@@ -71,6 +81,8 @@ const QUIET_COMMANDS = [
 const TAIL_FILTER = /^(?:cat|tail(?: -n ?\d+| -\d+)?)$/u;
 const HEAD_FILTER = /^head(?: -n ?\d+| -\d+)?$/u;
 const GREP_OPTION = /^-(?:[EFGPahinvwxy]+|[ABC]\d+)$/u;
+/** A reporter that may not print the summary, so a summary in the output can come from a test. */
+const OTHER_REPORTER = / --(?:reporters|reporter[= ](?!(?:default|verbose|dot)(?: |$)))/iu;
 /** Redirections that neither fail nor take the output to or from a file. */
 const isSafeRedirection = (text: string) => /^(?:2>&1|[12&]?>\/dev\/null|<\/dev\/null)$/u.test(text);
 
@@ -89,34 +101,30 @@ export function readCompoundTestRun(command: string, hostStatus: number): Compou
   if (EffectArray.some(pipelines.slice(listStart, at + 1), ({join}) => join === '||')) return undefined;
   const directories = directoriesBefore(pipelines, listStart, at);
   if (directories === undefined) return undefined;
-
-  const {stages} = pipelines[at];
-  const hostPassed = hostStatus === 0;
-  const last = at === pipelines.length - 1;
-  const conditional = EffectArray.some(pipelines.slice(listStart, at), pipeline => !isDirectoryChange(pipeline));
-  const started =
-    !EffectArray.every(stages[0].redirections, isSafeRedirection) || canExpand(stages[0])
-      ? // A failed redirection or an unmatched pattern stops the command, and only its own status shows that.
-        hostPassed && last && stages.length === 1
-      : conditional
-        ? hostPassed && last
-        : // An expansion error in an earlier command can end the whole command.
-          hostPassed ||
-          !EffectArray.some(
-            pipelines.slice(0, at),
-            pipeline => !isDirectoryChange(pipeline) && EffectArray.some(pipeline.stages, canExpand),
-          );
   return {
-    words: stages[0].words,
+    words: pipelines[at].stages[0].words,
     directories,
-    started: started && hostStatus < SIGNAL_STATUS,
+    started: runnerStarted(pipelines, listStart, at, hostStatus),
     summary: summaryOf(pipelines, at),
   };
 }
 
+function runnerStarted(pipelines: readonly Pipeline[], listStart: number, at: number, hostStatus: number): boolean {
+  if (hostStatus >= SIGNAL_STATUS) return false;
+  const {stages} = pipelines[at];
+  const endsWithRunner = hostStatus === 0 && at === pipelines.length - 1;
+  // A failed redirection or an unmatched pattern stops the runner, and only its own status shows that.
+  if (canExpand(stages[0]) || !EffectArray.every(stages[0].redirections, isSafeRedirection))
+    return endsWithRunner && stages.length === 1;
+  // `A && runner`
+  if (EffectArray.some(pipelines.slice(listStart, at), pipeline => !isDirectoryChange(pipeline))) return endsWithRunner;
+  // An expansion error can end the whole command, and an unbalanced brace anywhere can refuse it.
+  return hostStatus === 0 || !EffectArray.some(pipelines, pipeline => EffectArray.some(pipeline.stages, canExpand));
+}
+
 /** The pipelines of a command, or `undefined` when the shell refuses its grammar or this module does. */
 function splitPipelines(command: string): readonly Pipeline[] | undefined {
-  const pieces = command.length > MAXIMUM_COMMAND_LENGTH ? undefined : tokenize(command, true);
+  const pieces = tokenize(command);
   if (pieces === undefined) return undefined;
   const pipelines: Pipeline[] = [];
   let stage: Stage = {words: [], redirections: []};
@@ -124,8 +132,11 @@ function splitPipelines(command: string): readonly Pipeline[] | undefined {
   let previous: Operator = ';';
   for (const piece of pieces) {
     if (piece.kind === 'word') stage.words.push(piece.word);
-    else if (piece.kind === 'redirection') stage.redirections.push(piece.text);
-    else if (isEmpty(stage)) {
+    else if (piece.kind === 'redirection') {
+      // zsh can end the command for a pattern in a file name.
+      if (/[*?[~^#{}]|[<>]=/u.test(piece.text)) return undefined;
+      stage.redirections.push(piece.text);
+    } else if (isEmpty(stage)) {
       // A newline continues the command after an operator, and is a blank line otherwise.
       if (piece.operator !== '\n') return undefined;
     } else {
@@ -147,32 +158,36 @@ const isEmpty = (stage: Stage) => stage.words.length === 0 && stage.redirections
 
 const canExpand = (stage: Stage) => EffectArray.some(stage.words, word => word.expands || word.dynamic);
 
-/** The first word that the shell runs, after assignments and `time`. */
-function commandWord(stage: Stage): Word | undefined {
-  const isPrefix = ({value}: Word) => ASSIGNMENT.test(value) || value === 'time' || value === '-p' || value === '--';
-  return EffectArray.dropWhile(stage.words, isPrefix)[0];
-}
-
-/** Whether every stage is an ordinary command, and a directory change is `cd` with one literal path and nothing else. */
+/** Whether the shell runs an ordinary command in every stage, and changes the directory only in a way that is read here. */
 function isReadable(pipeline: Pipeline): boolean {
   return EffectArray.every(pipeline.stages, stage => {
-    const word = commandWord(stage);
-    if (word === undefined) return true;
-    // zsh ends the whole command for an invalid name.
-    if (word.value === 'export') return EffectArray.every(stage.words.slice(1), ({value}) => ASSIGNMENT.test(value));
-    if (word.value !== 'cd') return !word.dynamic && !REFUSED_COMMANDS.has(word.value);
-    const [head, path] = stage.words;
+    const timed = stage.words[0]?.value === 'time';
+    const words = timed ? stage.words.slice(1) : stage.words;
+    // The launcher can have assignments too, for example `env CI=1 npx vitest`.
+    const launcher = words.slice(0, words.length - stripPrefix(words).length);
+    const command = EffectArray.dropWhile(words, isAssignment);
+    const assigned = [...launcher, ...(command[0]?.value === 'export' ? command.slice(1) : [])];
+    if (!EffectArray.every(EffectArray.filter(assigned, isAssignment), ({value}) => PLAIN_ASSIGNMENT.test(value)))
+      return false;
+    if (command.length === 0) return !timed;
+    const [{dynamic, value: name}, path] = command;
+    if (name === 'export') return EffectArray.every(command.slice(1), isAssignment);
+    if (name !== 'cd')
+      return !dynamic && (KNOWN_COMMANDS.has(name) || isPythonCommand(name) || EffectString.includes('/')(name));
     return (
       pipeline.stages.length === 1 &&
       stage.words.length === 2 &&
       stage.redirections.length === 0 &&
-      head === word &&
+      path !== undefined &&
       !canExpand(stage) &&
-      // `cd -` and `cd +1` use the directory stack; `..` in an absolute path can cross a symbolic link.
-      /^(?![-+]|\/(?:.*\/)?\.\.(?:\/|$))[^\n]+$/u.test(path.value)
+      // `cd -` and `cd +1` use the directory stack. The shell checks `missing` in `missing/..`, or follows it as a link.
+      /^[^-+\n][^\n]*$/u.test(path.value) &&
+      !/(?:^|\/)(?!\.{0,2}\/)[^/]+\/(?:.*\/)?\.\.(?:\/|$)/u.test(path.value)
     );
   });
 }
+
+const isAssignment = ({value}: Word) => ASSIGNMENT.test(value);
 
 const isDirectoryChange = (pipeline: Pipeline) => pipeline.stages[0].words[0]?.value === 'cd';
 
@@ -205,16 +220,19 @@ function directoriesBefore(
 }
 
 function summaryOf(pipelines: readonly Pipeline[], at: number): CompoundTestRun['summary'] {
-  const attributed = EffectArray.every(
-    pipelines,
-    ({stages}, index) =>
-      EffectArray.every(stages, stage => EffectArray.every(stage.redirections, isSafeRedirection)) &&
-      EffectArray.every(stages.slice(1), stage => isFilter(stage)) &&
-      (index === at ||
-        EffectArray.some(index < at ? QUIET_COMMANDS : READ_ONLY_COMMANDS, pattern =>
-          pattern.test(commandText(stages[0])),
-        )),
-  );
+  const runner = ` ${stageText(pipelines[at].stages[0].words)}`;
+  const attributed =
+    !OTHER_REPORTER.test(runner) &&
+    EffectArray.every(
+      pipelines,
+      ({stages}, index) =>
+        EffectArray.every(stages, stage => EffectArray.every(stage.redirections, isSafeRedirection)) &&
+        EffectArray.every(stages.slice(1), stage => isFilter(stage)) &&
+        (index === at ||
+          EffectArray.some(index < at ? ALLOWED_BEFORE : [ALLOWED_AFTER], pattern =>
+            pattern.test(commandText(stages[0])),
+          )),
+    );
   if (!attributed) return 'none';
   return EffectArray.every(pipelines[at].stages.slice(1), stage => TAIL_FILTER.test(stageText(stage.words)))
     ? 'any'

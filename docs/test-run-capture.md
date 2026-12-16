@@ -208,70 +208,40 @@ as a compound command, with its targets relative to the worktree root.
 ### Compound commands
 
 Agents often put a test run in a larger command, for example `npx tsc --noEmit; npx vitest run <file> 2>&1 | tail -15`.
-The exit status of such a command is not the exit status of the runner. The hook therefore stores the run with
-`exitStatus: "unknown"` and `inexact: true`. Such a record never verifies an outcome and never shows a pass.
+The exit status of such a command is not the exit status of the runner. The hook therefore stores the last recognized
+run with `exitStatus: "unknown"` and `inexact: true`, so the record never shows a pass.
 
-The compound grammar also accepts pipes, `||`, other commands before and after the runner, and heredocs. When more than
-one segment runs a test runner, the hook records the last one that it recognizes. The runner must be the first command
-of its pipeline.
+The command can have pipes, `&&`, `||`, `;`, heredocs and `cd`. These rules apply:
 
-- A heredoc has a delimiter of letters, digits and `_`. If the delimiter has no quotes, the text must have no backslash,
-  no backtick and no `$` form other than `$NAME`. `<<-` and `<<<` produce no record.
-- A background job, a subshell, command substitution or `|&` produces no record.
-- A command that starts with a variable, a shell keyword such as `if`, or a builtin that changes the shell, such as
-  `exit`, `exec`, `eval`, `source`, `set` or `trap`, produces no record.
-
-The hook stores the run only when it is certain that the runner started:
-
-| Command                                              | Certain when                                                                                                     |
-| ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| Only `cd` segments before the runner                 | always                                                                                                           |
-| `A; runner`                                          | the command exited 0, or no earlier command has an unquoted glob or a variable, because zsh can stop the command |
-| `A && runner`                                        | the command exited 0 and the pipeline of the runner is the last one                                              |
-| `A \|\| runner`                                      | never                                                                                                            |
-| The runner has a glob, a variable or a file redirect | the command exited 0 and ends with the runner, without a pipe                                                    |
-| Any command except `A \|\| runner`                   | the output has a summary that belongs to the runner (see below)                                                  |
-
-A `returnCodeInterpretation` text in a Claude payload counts as a nonzero exit, because Claude reports a `grep` without
-a match as a success. A call without an exit code, a call that timed out, and an exit status of 128 or more without a
-summary produce no record.
-
-The hook must also know the directory of the runner:
-
-- Without a `cd`, it is the directory that the host reports. A `cd` after the runner then produces no record, because
-  Claude reports the directory after the command.
-- A `cd` segment is `cd` and one literal path, without options, redirections or a pipe. `pushd`, `popd` and `cd -`
-  produce no record.
-- An absolute path starts again from that path and must have no `..`. A relative path after it must start with `.` or
-  `..`. A relative path before it has no effect.
-- A `cd` after `&&` is accepted only in the `&&` list of the runner. In another list, or after `||`, it produces no
-  record, because the shell can skip it.
-- Each directory in the resulting path must exist.
+- Each command is a common program, such as `git`, `grep`, `sed` or `npx`, a path with `/`, or `cd`, `echo`, `export`,
+  `pwd` or `true`. Any other name, keyword or shell builtin produces no record.
+- A shell assignment has an uppercase name with an underscore, such as `NO_COLOR=1`, or is `CI`, `DEBUG` or `TZ`. Other
+  names, such as `status` and `path`, can have a meaning in the shell and produce no record.
+- The hook must be sure that the shell started the runner. For example, `A || runner` and a failed `A && runner`
+  produce no record. A runner with a glob or a file redirection produces no record when a pipe or another command
+  follows it. The hook cannot see that a program is not installed.
+- The hook must be sure of the directory. Use `cd <absolute path>` before the runner, or no `cd`.
+- A call that timed out or has no exit code produces no record.
 
 ### Runner summary
 
 For a compound `vitest` or `jest` run at the worktree root, the record can have `output: "passed"` or
-`output: "failed"`. This is what the summary of the runner says. It is not an exit status: for example, Vitest prints a
-passed summary and exits 1 when the coverage is too low. The hook reads the output of Claude calls and of successful
-Cursor calls.
+`output: "failed"`. This is what the summary of the runner says, not its exit status. The hook reads it only when no
+other part of the command can print such a summary:
 
-The summary must belong to the runner:
+- Before the runner: `cd`, `export`, `sed -i`, `git add`, `git diff --stat`, `git status --short`, `tsc`, `oxfmt`, and
+  `prettier` with an option such as `--write` or `--check`.
+- After the runner: `git diff --stat` and `git status --short`.
+- Filters: `cat`, `tail`, `head` and `grep` without a file. `head` and `grep` can hide a failure, so they never give
+  `passed`.
+- Reporters on the command line: `default`, `verbose` and `dot`.
 
-- Before the runner, only these commands are allowed: `cd`, `export`, `sed -i`, `git add`, `git diff --stat`,
-  `git status --short`, `tsc`, `oxfmt`, and `prettier` with an option such as `--write` or `--check`.
-- After the runner, only `git diff --stat` and `git status --short` are allowed. Another command can change the tested
-  files.
-- Pipelines can have only these filters: `cat`, `tail` or `head` with a line count, and `grep` with one pattern and no
-  file.
-- No command has a redirection, except to `/dev/null` and `2>&1`.
-- The output has one summary. Two summaries, for example from a test that runs Vitest, give no `output`.
+Two summaries in the output give no `output` value. The hook can still read a wrong value in these cases:
 
-`failed` needs one summary line with a failed or error count. `passed` needs the complete summary without a failure, and
-only `cat` or `tail` as filters. `grep` and `head` can hide a line such as `Errors  1 error`, so they never give
-`passed`.
-
-These rules prevent a wrong reading of normal output. They do not stop an agent that prints a false summary. The agent
-can also write to the capture store.
+- The run fails after its summary, for example in a teardown or for a coverage limit. The value is then `passed`.
+- The runner prints no summary, but a test or a setup file prints one. This can occur with a reporter from the
+  configuration file, a setup that fails, or a run that `timeout` stops.
+- `grep` or `head` keeps the failed summary that a test printed and removes the real one. The value is then `failed`.
 
 ## Proof
 

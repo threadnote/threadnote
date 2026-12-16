@@ -140,6 +140,9 @@ const CASES: readonly (readonly [expected: Expected, call: Call])[] = [
   ['unread', {command: `${V} | grep x old.log`, stdout: SUMMARY}],
   ['unread', {command: `${V} | tail < old.log`, stdout: SUMMARY}],
   ['unread', {command: `npx prettier old.log; ${V} | tail`, stdout: SUMMARY}],
+  ['unread', {command: `git add -p; ${V} | tail`, stdout: SUMMARY}],
+  // This reporter prints no summary, so a test printed it.
+  ['unread', {command: `${V} --reporter=json | tail`, stdout: SUMMARY}],
   ['unread', {command: `git stash; ${V} | tail; git stash pop`, stdout: SUMMARY}],
   ['unread', {command: `npx vitest run b.test.ts | tail; ${V} | tail`, stdout: SUMMARY}],
   // The runner did not start, or only its own exit status could show it.
@@ -148,7 +151,7 @@ const CASES: readonly (readonly [expected: Expected, call: Call])[] = [
   ['none', {command: `true || ${V}`}],
   ['none', {command: `npx tsc && ${V} | tail`, error: 'Exit code 2\na.ts(1,1): error'}],
   ['failed', {command: `npx tsc && ${V}; git diff --stat`, error: `Exit code 1\n${FAILED}`}],
-  ['none', {command: `test -f x && ${V} | grep FAIL`, returnCodeInterpretation: 'No matches found'}],
+  ['none', {command: `rm x && ${V} | grep FAIL`, returnCodeInterpretation: 'No matches found'}],
   ['none', {command: `grep x *.md; ${V} | tail`, error: 'Exit code 1\nno matches found: *.md'}],
   ['unread', {command: `grep x a.md; ${V} | tail`, error: 'Exit code 1'}],
   ['none', {command: `npx vitest run src/*.test.ts | tail`}],
@@ -156,6 +159,13 @@ const CASES: readonly (readonly [expected: Expected, call: Call])[] = [
   ['none', {command: `sleep 999; ${V} | tail`, error: 'Exit code 143\nCommand timed out after 2m 0s'}],
   ['none', {command: `sleep 999; ${V} | tail`, error: 'Shell crashed'}],
   ['none', {command: `${V} | tail & wait`}],
+  // zsh gives a meaning to these names, and only a known command is sure to leave the shell alone.
+  ['none', {command: `status=0 ${V} | tail`}],
+  ['none', {command: `env path=src ${V} | tail`}],
+  ['none', {command: `status=0; ${V} | tail`, error: 'Exit code 1'}],
+  ['none', {command: `unset status; ${V} | tail`, error: 'Exit code 1'}],
+  ['none', {command: `echo {a}b}; ${V} | tail`, error: 'Exit code 1'}],
+  ['unread', {command: `NO_COLOR=1; CI=1 ${V} | tail`}],
   // Heredoc text is data, and a body that the shell expands is refused.
   ['none', {command: `cat > run.sh <<'E'\n${V}\nE`}],
   ['unread', {command: `cat <<E\nnpx vitest run b.test.ts\nE\n${V} | tail`, stdout: SUMMARY}],
@@ -167,6 +177,7 @@ const CASES: readonly (readonly [expected: Expected, call: Call])[] = [
   ['none', {command: `cd packages; ${V}`}],
   ['none', {command: `${V} | tail; cd packages`}],
   ['none', {command: `cd /repo/missing; cd ..; ${V}`}],
+  ['none', {command: `cd /repo; cd ./missing/../../other; ${V}`}],
   ['none', {command: `true && cd /other; ${V}`}],
   ['none', {command: `cd /other || true; cd -; ${V}`}],
   ['unread', {command: `cd packages; cd /repo; ${V}`}],
