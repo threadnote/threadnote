@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "seed": "fixed pilot order",
+  "runs": [
+    {
+      "index": 1,
+      "taskId": "vite#23586",
+      "repetition": 1,
+      "arm": "threadnote"
+    },
+    {
+      "index": 2,
+      "taskId": "vite#23586",
+      "repetition": 1,
+      "arm": "bare"
+    },
+    {
+      "index": 3,
+      "taskId": "vite#23586",
+      "repetition": 1,
+      "arm": "threadnote-structural"
+    }
+  ]
+}

@@ -1,0 +1,554 @@
+{
+  "schema": 1,
+  "studyId": "agent-efficiency-v1",
+  "queryDate": "2026-12-16T09:09:03.820Z",
+  "toolCommit": "d908a9c0304b7b3ef3ddac7b7088c78377e04dc6",
+  "toolTreeDirty": true,
+  "query": {
+    "since": "2026-07-01",
+    "until": "2026-12-15",
+    "limit": 1000
+  },
+  "qualification": "Rules 4.2.2 (fail-to-pass) and 4.2.3 (verifier time) are checked per task by prepare.",
+  "repositories": [
+    {
+      "id": "vite",
+      "search": "linked:issue merged:2026-07-01..2026-12-15",
+      "read": 132,
+      "candidates": 54,
+      "rejected": 78
+    }
+  ],
+  "tasks": [
+    {
+      "id": "vite#22828",
+      "repository": "vite",
+      "pr": {
+        "number": 22828,
+        "url": "https://github.com/vitejs/vite/pull/22828",
+        "mergedAt": "2026-07-02T02:19:12Z",
+        "mergeCommit": "c4acd6982a051fa10dbd7e3a37e00f0c467793b8"
+      },
+      "issue": {
+        "number": 19627,
+        "url": "https://github.com/vitejs/vite/issues/19627",
+        "title": "Vite module runner stacktrace on first line is incorrect",
+        "body": "### Describe the bug\n\nYet another very minor stack trace issue. It's likely due to `\"use strict\"` appended on runtime side evaluation. Recording it here so I have a place to point to for one test failure on oxc module runner https://github.com/vitejs/rolldown-vite/pull/85.\n\n- repro3.js\n\n```js\nthrow new Error('__TEST__')\n```\n\n- vite2.js\n\n```js\nimport { createServerModuleRunner } from \"vite\";\nimport { createServer } from \"vite\";\n\nasync function main() {\n  const server = await createServer({ configFile: false})\n  const runner = createServerModuleRunner(server.environments.ssr, {\n    // same issues for any interceptor\n    sourcemapInterceptor: \"prepareStackTrace\"\n  });\n  await runner.import(process.argv[2]);\n}\n\nmain()\n```\n\nOn Node:\n\n```js\n$ node repro3.js\nfile:///dir/repro3.js:1\nthrow new Error('__TEST__')\n      ^\n\nError: __TEST__\n    at file:///dir/repro3.js:1:7\n```\n\nOn Vite:\n\n```js\n$ node vite2.js repro3.js\n[vite] connected.\n/dir/repro3.js:3  <-- ❓ (probably rewriting this is not supported or node's bug)\n\"use strict\";throw new Error('__TEST__')\n                   ^\n\nError: __TEST__\n    at /dir/repro3.js:1:18  <-- ❓❓\n```\n\n### Reproduction\n\nhttps://stackblitz.com/github/hi-ogawa/reproductions/tree/main/oxc-source-map-call-stack-column?file=README.md\n\n### Steps to reproduce\n\nDownload stackblitz and test it locally\n\n### System Info\n\n```shell\nSystem:\n    OS: Linux 5.0 undefined\n    CPU: (8) x64 Intel(R) Core(TM) i9-9880H CPU @ 2.30GHz\n    Memory: 0 Bytes / 0 Bytes\n    Shell: 1.0 - /bin/jsh\n  Binaries:\n    Node: 18.20.3 - /usr/local/bin/node\n    Yarn: 1.22.19 - /usr/local/bin/yarn\n    npm: 10.2.3 - /usr/local/bin/npm\n    pnpm: 8.15.6 - /usr/local/bin/pnpm\n  npmPackages:\n    vite: ^6.2.1 => 6.2.1\n```\n\n### Used Package Manager\n\nnpm\n\n### Logs\n\n_No response_\n\n### Validations\n\n- [x] Follow our [Code of Conduct](https://github.com/vitejs/vite/blob/main/CODE_OF_CONDUCT.md)\n- [x] Read the [Contributing Guidelines](https://github.com/vitejs/vite/blob/main/CONTRIBUTING.md).\n- [x] Read the [docs](https://vite.dev/guide).\n- [x] Check that there isn't [already an issue](https://github.com/vitejs/vite/issues) that reports the same bug to avoid creating a duplicate.\n- [x] Make sure this is a Vite issue and not a framework-specific issue. For example, if it's a Vue SFC related bug, it should likely be reported to [vuejs/core](https://github.com/vuejs/core) instead.\n- [x] Check that this is a concrete bug. For Q&A open a [GitHub Discussion](https://github.com/vitejs/vite/discussions) or join our [Discord Chat Server](https://chat.vite.dev/).\n- [x] The provided reproduction is a [minimal reproducible example](https://stackoverflow.com/help/minimal-reproducible-example) of the bug.",
+        "agentText": "Vite module runner stacktrace on first line is incorrect\n\n### Describe the bug\n\nYet another very minor stack trace issue. It's likely due to `\"use strict\"` appended on runtime side evaluation. Recording it here so I have a place to point to for one test failure on oxc module runner\n\n- repro3.js\n\n```js\nthrow new Error('__TEST__')\n```\n\n- vite2.js\n\n```js\nimport { createServerModuleRunner } from \"vite\";\nimport { createServer } from \"vite\";\n\nasync function main() {\n  const server = await createServer({ configFile: false})\n  const runner = createServerModuleRunner(server.environments.ssr, {\n    // same issues for any interceptor\n    sourcemapInterceptor: \"prepareStackTrace\"\n  });\n  await runner.import(process.argv[2]);\n}\n\nmain()\n```\n\nOn Node:\n\n```js\n$ node repro3.js\nfile:///dir/repro3.js:1\nthrow new Error('__TEST__')\n      ^\n\nError: __TEST__\n    at file:///dir/repro3.js:1:7\n```\n\nOn Vite:\n\n```js\n$ node vite2.js repro3.js\n[vite] connected.\n/dir/repro3.js:3  <-- ❓ (probably rewriting this is not supported or node's bug)\n\"use strict\";throw new Error('__TEST__')\n                   ^\n\nError: __TEST__\n    at /dir/repro3.js:1:18  <-- ❓❓\n```\n\n### Reproduction\n\n### Steps to reproduce\n\nDownload stackblitz and test it locally\n\n### System Info\n\n```shell\nSystem:\n    OS: Linux 5.0 undefined\n    CPU: (8) x64 Intel(R) Core(TM) i9-9880H CPU @ 2.30GHz\n    Memory: 0 Bytes / 0 Bytes\n    Shell: 1.0 - /bin/jsh\n  Binaries:\n    Node: 18.20.3 - /usr/local/bin/node\n    Yarn: 1.22.19 - /usr/local/bin/yarn\n    npm: 10.2.3 - /usr/local/bin/npm\n    pnpm: 8.15.6 - /usr/local/bin/pnpm\n  npmPackages:\n    vite: ^6.2.1 => 6.2.1\n```\n\n### Used Package Manager\n\nnpm\n\n### Logs\n\n_No response_\n\n### Validations\n\n- [x] Follow our Code of Conduct\n- [x] Read the Contributing Guidelines.\n- [x] Read the docs.\n- [x] Check that there isn't already an issue that reports the same bug to avoid creating a duplicate.\n- [x] Make sure this is a Vite issue and not a framework-specific issue. For example, if it's a Vue SFC related bug, it should likely be reported to vuejs/core instead.\n- [x] Check that this is a concrete bug. For Q&A open a GitHub Discussion or join our Discord Chat Server.\n- [x] The provided reproduction is a minimal reproducible example of the bug."
+      },
+      "parentCommit": "79d9116fa652a2dbe40ba92f6849928a98068ef7",
+      "files": {
+        "tests": [
+          "packages/vite/src/node/ssr/runtime/__tests__/server-source-maps.spec.ts"
+        ],
+        "source": [
+          "packages/vite/src/module-runner/esmEvaluator.ts",
+          "packages/vite/src/node/ssr/ssrStacktrace.ts"
+        ],
+        "excluded": []
+      },
+      "nonTestChangedLines": 12,
+      "category": "cross-file",
+      "topLevelDirectories": [
+        "packages/vite/src/module-runner",
+        "packages/vite/src/node/ssr"
+      ]
+    },
+    {
+      "id": "vite#23586",
+      "repository": "vite",
+      "pr": {
+        "number": 23586,
+        "url": "https://github.com/vitejs/vite/pull/23586",
+        "mergedAt": "2026-09-29T10:19:13Z",
+        "mergeCommit": "744269e5b2a155074910ddd275aecf2b83938496"
+      },
+      "issue": {
+        "number": 23487,
+        "url": "https://github.com/vitejs/vite/issues/23487",
+        "title": "Pass filenames including queries to `renderBuiltUrl` like <8.3.0",
+        "body": "https://github.com/vitejs/vite/pull/22886 made filenames passed to `renderBuiltUrl` not to contain the queries (and hashes). But Vinext returns URL containing queries from `renderBuiltUrl` and that causes final URL to be like `asset.svg?dpl=id?marker=value` (https://github.com/cloudflare/vinext/pull/3263, it was `asset.svg?dpl=id&marker=value` as the query injection was handled by `renderBuiltUrl`).\n\nTo fix this we need to either:\n\n- pass a new param to `renderBuiltUrl` that contains queries / hashes\n- include queries / hashes in the `filename` param of `renderBuiltUrl` as before\n\nAnother thing we need to decide is whether this query handling should exist on Rolldown (/ Rollup) side, or be handled by `urlId`.\n",
+        "agentText": "Pass filenames including queries to `renderBuiltUrl` like <8.3.0\n\n made filenames passed to `renderBuiltUrl` not to contain the queries (and hashes). But Vinext returns URL containing queries from `renderBuiltUrl` and that causes final URL to be like `asset.svg?dpl=id?marker=value` ( it was `asset.svg?dpl=id&marker=value` as the query injection was handled by `renderBuiltUrl`).\n\nTo fix this we need to either:\n\n- pass a new param to `renderBuiltUrl` that contains queries / hashes\n- include queries / hashes in the `filename` param of `renderBuiltUrl` as before\n\nAnother thing we need to decide is whether this query handling should exist on Rolldown (/ Rollup) side, or be handled by `urlId`."
+      },
+      "parentCommit": "a2bd6fa897c35c8a691671a7d70061c1cdd5c688",
+      "files": {
+        "tests": [
+          "packages/vite/src/node/__tests__/build.spec.ts"
+        ],
+        "source": [
+          "packages/vite/src/node/plugins/asset.ts",
+          "packages/vite/src/node/plugins/css.ts",
+          "packages/vite/src/node/plugins/html.ts"
+        ],
+        "excluded": []
+      },
+      "nonTestChangedLines": 73,
+      "category": "cross-file",
+      "topLevelDirectories": [
+        "packages/vite/src/node/plugins"
+      ]
+    },
+    {
+      "id": "storybook#36061",
+      "repository": "storybook",
+      "pr": {
+        "number": 36061,
+        "url": "https://github.com/storybookjs/storybook/pull/36061",
+        "mergedAt": "2026-10-20T11:31:18Z",
+        "mergeCommit": "a9fd07223bda0aa5b673cd9bd0dd0a5952109465"
+      },
+      "issue": {
+        "number": 35889,
+        "url": "https://github.com/storybookjs/storybook/issues/35889",
+        "title": "[Bug]: Source code transform is applied twice on docs pages",
+        "body": "### Describe the bug\n\nI found what I think is a bug in the docs addon where the source code transform is applied twice.\n\nSee https://stackblitz.com/edit/custom-css-in-story-code?file=src%2Fstories%2FSimpleComponent.stories.tsx for a reproduction. Look at the `CustomCSSWithSourceTransform` story to see the displayed source code.\n\n<img width=\"614\" height=\"700\" alt=\"Image\" src=\"https://github.com/user-attachments/assets/7167e035-46a8-45f4-9655-6d2c394a946c\" />\n\n\n### Reproduction link\n\nhttps://stackblitz.com/edit/custom-css-in-story-code?file=src%2Fstories%2FSimpleComponent.stories.tsx\n\n### Reproduction steps\n\n1. Click the \"SimpleComponent > Docs\" link in the Storybook menu\n2. Scroll down to the \"Custom CSS With Source Transform\" story\n3. Expand the example code block if necessary (click \"Show code\")\n\nResult: The source code has a style block prepended twice, indicating the transform has been applied twice\nExpected Result: The source code should have the style block prepended once, indicating the transform has been applied only once.\n\nYou can see the transform is only applied once as expected on the individual \"Custom CSS With Source Transform\" story page under the \"Code\" tab.\n\n### System\n\n```bash\n➜ npx storybook info\n\n\n│  Storybook Environment Info:\n│\n\n│  System:\n│  OS: macOS 15.7.1\n│  CPU: (12) arm64 Apple M2 Pro\n│  Shell: 5.9 - /bin/zsh\n│  Binaries:\n│  Node: 26.4.0 - /Users/mnoble/.volta/tools/image/node/26.4.0/bin/node\n│  Yarn: 1.22.22 - /Users/mnoble/.volta/tools/image/yarn/1.22.22/bin/yarn <-----\n│  active\n│  npm: 11.17.0 - /Users/mnoble/.volta/tools/image/node/26.4.0/bin/npm\n│  pnpm: 10.27.0 - /Users/mnoble/.volta/bin/pnpm\n│  Browsers:\n│  Chrome: 151.0.7922.110\n│  Firefox: 130.0\n│  Safari: 18.6\n│  npmPackages:\n│  @storybook/addon-a11y: ^10.4.6 => 10.4.6\n│  @storybook/addon-docs: ^10.4.6 => 10.4.6\n│  @storybook/addon-links: ^10.4.6 => 10.4.6\n│  @storybook/react-vite: ^10.4.6 => 10.4.6\n│  eslint-plugin-storybook: ^10.4.6 => 10.4.6\n│  storybook: ^10.4.6 => 10.4.6\n```\n\n### Additional context\n\n_No response_",
+        "agentText": "[Bug]: Source code transform is applied twice on docs pages\n\n### Describe the bug\n\nI found what I think is a bug in the docs addon where the source code transform is applied twice.\n\nSee  for a reproduction. Look at the `CustomCSSWithSourceTransform` story to see the displayed source code.\n\n### Reproduction link\n\n### Reproduction steps\n\n1. Click the \"SimpleComponent > Docs\" link in the Storybook menu\n2. Scroll down to the \"Custom CSS With Source Transform\" story\n3. Expand the example code block if necessary (click \"Show code\")\n\nResult: The source code has a style block prepended twice, indicating the transform has been applied twice\nExpected Result: The source code should have the style block prepended once, indicating the transform has been applied only once.\n\nYou can see the transform is only applied once as expected on the individual \"Custom CSS With Source Transform\" story page under the \"Code\" tab.\n\n### System\n\n```bash\n➜ npx storybook info\n\n│  Storybook Environment Info:\n│\n\n│  System:\n│  OS: macOS 15.7.1\n│  CPU: (12) arm64 Apple M2 Pro\n│  Shell: 5.9 - /bin/zsh\n│  Binaries:\n│  Node: 26.4.0 - /Users/mnoble/.volta/tools/image/node/26.4.0/bin/node\n│  Yarn: 1.22.22 - /Users/mnoble/.volta/tools/image/yarn/1.22.22/bin/yarn <-----\n│  active\n│  npm: 11.17.0 - /Users/mnoble/.volta/tools/image/node/26.4.0/bin/npm\n│  pnpm: 10.27.0 - /Users/mnoble/.volta/bin/pnpm\n│  Browsers:\n│  Chrome: 151.0.7922.110\n│  Firefox: 130.0\n│  Safari: 18.6\n│  npmPackages:\n│  @storybook/addon-a11y: ^10.4.6 => 10.4.6\n│  @storybook/addon-docs: ^10.4.6 => 10.4.6\n│  @storybook/addon-links: ^10.4.6 => 10.4.6\n│  @storybook/react-vite: ^10.4.6 => 10.4.6\n│  eslint-plugin-storybook: ^10.4.6 => 10.4.6\n│  storybook: ^10.4.6 => 10.4.6\n```\n\n### Additional context\n\n_No response_"
+      },
+      "parentCommit": "dbea63556b9a898cc179431d68621214b57069e3",
+      "files": {
+        "tests": [
+          "code/addons/docs/src/blocks/blocks/Source.test.tsx"
+        ],
+        "source": [
+          "code/addons/docs/src/blocks/blocks/Source.tsx",
+          "code/core/src/preview-api/modules/preview-web/emitTransformCode.ts"
+        ],
+        "excluded": []
+      },
+      "nonTestChangedLines": 28,
+      "category": "cross-file",
+      "topLevelDirectories": [
+        "code/addons/docs",
+        "code/core/src/preview-api"
+      ]
+    },
+    {
+      "id": "vue#15071",
+      "repository": "vue",
+      "pr": {
+        "number": 15071,
+        "url": "https://github.com/vuejs/core/pull/15071",
+        "mergedAt": "2026-07-16T00:18:57Z",
+        "mergeCommit": "ddc132d7c054ecd2029ddcc95bcba770cd44f022"
+      },
+      "issue": {
+        "number": 15070,
+        "url": "https://github.com/vuejs/core/issues/15070",
+        "title": "SSR memory leak after a render error in a dynamic component",
+        "body": "### Vue version\n\n3.5.39\n\n### Link to minimal reproduction\n\nhttps://stackblitz.com/edit/vitejs-vite-qfkzyzwp?file=leak.mjs\n\n### Steps to reproduce\n\n- download the reproduction from stackblitz (won't work there, needs to be run locally)\n- run `pnpm i && pnpm leak`\n- see the heap size & alive app instances grow with each request after the single failed render\n\nThe script renders 500 fresh SSR apps, which all get garbage-collected. Then renders **one** app whose slot content throws, then renders 500 more identical healthy apps, which will never be garbage collected afterwards.\n\nA dynamic component `<component :is>` with a `<slot />` is needed for this to reproduce.\n\nCard\n\n```vue\n<script setup>\n    defineProps({ tag: { type: String, default: 'div' } })\n</script>\n\n<template>\n    <component :is=\"tag\" class=\"card\">\n        <slot />\n    </component>\n</template>\n```\n\napp:\n\n```vue\n<script setup>\n    defineProps(['payload'])  // one request renders with `payload: null` → throws\n</script>\n\n<template>\n    <main>\n        <Card>{{ payload.title }}</Card>\n    </main>\n</template>\n```\n\n### What is expected?\n\nA failed `renderToString` should not affect subsequent renders and all apps rendered after it should get garbage collected.\n\n### What is actually happening?\n\nEvery app created after the single failed render is kept in memory forever.\n\n```\n--- phase 1: 500 healthy renders ---\nafter 500: created=500 finalized=500 alive=0 heap=20.6MB\n\n--- one crashing render (SSR render error) ---\nrender rejected as expected: Cannot read properties of null (reading 'title')\n\n--- phase 2: 500 healthy renders (identical to phase 1) ---\nafter 500: created=1001 finalized=500 alive=501 heap=29.0MB\n\nFINAL: created=1001 finalized=500 alive=501\n```\n\n### System Info\n\n```shell\n\n```\n\n### Any additional comments?\n\n_No response_",
+        "agentText": "SSR memory leak after a render error in a dynamic component\n\n### Vue version\n\n3.5.39\n\n### Link to minimal reproduction\n\n### Steps to reproduce\n\n- download the reproduction from stackblitz (won't work there, needs to be run locally)\n- run `pnpm i && pnpm leak`\n- see the heap size & alive app instances grow with each request after the single failed render\n\nThe script renders 500 fresh SSR apps, which all get garbage-collected. Then renders **one** app whose slot content throws, then renders 500 more identical healthy apps, which will never be garbage collected afterwards.\n\nA dynamic component `<component :is>` with a `<slot />` is needed for this to reproduce.\n\nCard\n\n```vue\n<script setup>\n    defineProps({ tag: { type: String, default: 'div' } })\n</script>\n\n<template>\n    <component :is=\"tag\" class=\"card\">\n        <slot />\n    </component>\n</template>\n```\n\napp:\n\n```vue\n<script setup>\n    defineProps(['payload'])  // one request renders with `payload: null` → throws\n</script>\n\n<template>\n    <main>\n        <Card>{{ payload.title }}</Card>\n    </main>\n</template>\n```\n\n### What is expected?\n\nA failed `renderToString` should not affect subsequent renders and all apps rendered after it should get garbage collected.\n\n### What is actually happening?\n\nEvery app created after the single failed render is kept in memory forever.\n\n```\n--- phase 1: 500 healthy renders ---\nafter 500: created=500 finalized=500 alive=0 heap=20.6MB\n\n--- one crashing render (SSR render error) ---\nrender rejected as expected: Cannot read properties of null (reading 'title')\n\n--- phase 2: 500 healthy renders (identical to phase 1) ---\nafter 500: created=1001 finalized=500 alive=501 heap=29.0MB\n\nFINAL: created=1001 finalized=500 alive=501\n```\n\n### System Info\n\n```shell\n\n```\n\n### Any additional comments?\n\n_No response_"
+      },
+      "parentCommit": "4d35ecadb6f625b0f7407ccee0e357c2dd8084c7",
+      "files": {
+        "tests": [
+          "packages/server-renderer/__tests__/ssrRender.spec.ts"
+        ],
+        "source": [
+          "packages/runtime-core/src/componentRenderContext.ts",
+          "packages/runtime-core/src/helpers/renderSlot.ts"
+        ],
+        "excluded": [
+          "vitest.config.ts"
+        ]
+      },
+      "nonTestChangedLines": 68,
+      "category": "cross-file",
+      "topLevelDirectories": [
+        ".",
+        "packages/runtime-core"
+      ]
+    }
+  ],
+  "rejected": [
+    {
+      "id": "vite#21483",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#22468",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#22792",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#22838",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#22841",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#22848",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#22875",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#22894",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#22912",
+      "rule": "4.2.4",
+      "reason": "0 non-test changed lines"
+    },
+    {
+      "id": "vite#22932",
+      "rule": "4.2.4",
+      "reason": "2 non-test changed lines"
+    },
+    {
+      "id": "vite#22939",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#22947",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#22951",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#23006",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#23013",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#23015",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#23024",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#23029",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#23041",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#23042",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#23073",
+      "rule": "4.2.4",
+      "reason": "4 non-test changed lines"
+    },
+    {
+      "id": "vite#23135",
+      "rule": "4.2.4",
+      "reason": "3 non-test changed lines"
+    },
+    {
+      "id": "vite#23147",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#23161",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#23185",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#23200",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#23223",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#23235",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#23280",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#23373",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#23387",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#23437",
+      "rule": "4.2.4",
+      "reason": "4 non-test changed lines"
+    },
+    {
+      "id": "vite#23449",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#23464",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#23469",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#23486",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#23499",
+      "rule": "4.2.4",
+      "reason": "4 non-test changed lines"
+    },
+    {
+      "id": "vite#23503",
+      "rule": "4.2.4",
+      "reason": "4 non-test changed lines"
+    },
+    {
+      "id": "vite#23505",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#23540",
+      "rule": "4.2.4",
+      "reason": "2 non-test changed lines"
+    },
+    {
+      "id": "vite#23541",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#23576",
+      "rule": "4.2.4",
+      "reason": "2 non-test changed lines"
+    },
+    {
+      "id": "vite#23581",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#23590",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#23624",
+      "rule": "4.2.4",
+      "reason": "415 non-test changed lines"
+    },
+    {
+      "id": "vite#23673",
+      "rule": "4.2.4",
+      "reason": "2 non-test changed lines"
+    },
+    {
+      "id": "vite#23678",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#23688",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#23697",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#23699",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#23702",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#23714",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#23728",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#23739",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#23759",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#23823",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#23833",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#23879",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#23898",
+      "rule": "4.2.4",
+      "reason": "4 non-test changed lines"
+    },
+    {
+      "id": "vite#23915",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#23922",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#23944",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#23954",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#23956",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#23959",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#23996",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#24014",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#24021",
+      "rule": "4.2.4",
+      "reason": "2 non-test changed lines"
+    },
+    {
+      "id": "vite#24028",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#24036",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#24075",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#24119",
+      "rule": "4.2.6",
+      "reason": "issue names lines of packages/vite/src/node/optimizer/scan.ts"
+    },
+    {
+      "id": "vite#24208",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#24246",
+      "rule": "4.2.4",
+      "reason": "1 non-test changed lines"
+    },
+    {
+      "id": "vite#24302",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#24382",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#24435",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    },
+    {
+      "id": "vite#24436",
+      "rule": "4.2.2",
+      "reason": "changes no runnable test file"
+    }
+  ]
+}

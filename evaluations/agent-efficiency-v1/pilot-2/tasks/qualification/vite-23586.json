@@ -1,0 +1,213 @@
+{
+  "schema": 1,
+  "taskId": "vite#23586",
+  "status": "qualified",
+  "baseCommit": "a2bd6fa897c35c8a691671a7d70061c1cdd5c688",
+  "snapshotCommit": "de07684abc82bec948f179ef411003104de58512",
+  "referenceTestFiles": [
+    "packages/vite/src/node/__tests__/build.spec.ts"
+  ],
+  "failToPass": [
+    "packages/vite/src/node/__tests__/build.spec.ts"
+  ],
+  "passToPass": [
+    "packages/vite/src/node/__tests__/assetSource.spec.ts",
+    "packages/vite/src/node/__tests__/config.spec.ts",
+    "packages/vite/src/node/__tests__/constants.spec.ts",
+    "packages/vite/src/node/__tests__/dev.spec.ts",
+    "packages/vite/src/node/__tests__/env.spec.ts",
+    "packages/vite/src/node/__tests__/environment.spec.ts",
+    "packages/vite/src/node/__tests__/external.spec.ts",
+    "packages/vite/src/node/__tests__/filterRegex.spec.ts",
+    "packages/vite/src/node/__tests__/html.spec.ts",
+    "packages/vite/src/node/__tests__/http.spec.ts"
+  ],
+  "verifierMs": 18793,
+  "isolation": "sandbox-exec",
+  "steps": [
+    {
+      "name": "merge fail-to-pass build",
+      "command": "corepack pnpm run build",
+      "exitCode": 0,
+      "durationMs": 4889,
+      "timedOut": false
+    },
+    {
+      "name": "merge fail-to-pass test",
+      "command": "npx vitest run packages/vite/src/node/__tests__/build.spec.ts",
+      "exitCode": 0,
+      "durationMs": 2362,
+      "timedOut": false
+    },
+    {
+      "name": "merge pass-to-pass packages/vite/src/node/__tests__/assetSource.spec.ts test",
+      "command": "npx vitest run packages/vite/src/node/__tests__/assetSource.spec.ts",
+      "exitCode": 0,
+      "durationMs": 596,
+      "timedOut": false
+    },
+    {
+      "name": "merge pass-to-pass packages/vite/src/node/__tests__/config.spec.ts test",
+      "command": "npx vitest run packages/vite/src/node/__tests__/config.spec.ts",
+      "exitCode": 0,
+      "durationMs": 1613,
+      "timedOut": false
+    },
+    {
+      "name": "merge pass-to-pass packages/vite/src/node/__tests__/constants.spec.ts test",
+      "command": "npx vitest run packages/vite/src/node/__tests__/constants.spec.ts",
+      "exitCode": 0,
+      "durationMs": 632,
+      "timedOut": false
+    },
+    {
+      "name": "merge pass-to-pass packages/vite/src/node/__tests__/dev.spec.ts test",
+      "command": "npx vitest run packages/vite/src/node/__tests__/dev.spec.ts",
+      "exitCode": 0,
+      "durationMs": 1308,
+      "timedOut": false
+    },
+    {
+      "name": "merge pass-to-pass packages/vite/src/node/__tests__/env.spec.ts test",
+      "command": "npx vitest run packages/vite/src/node/__tests__/env.spec.ts",
+      "exitCode": 0,
+      "durationMs": 664,
+      "timedOut": false
+    },
+    {
+      "name": "merge pass-to-pass packages/vite/src/node/__tests__/environment.spec.ts test",
+      "command": "npx vitest run packages/vite/src/node/__tests__/environment.spec.ts",
+      "exitCode": 0,
+      "durationMs": 1486,
+      "timedOut": false
+    },
+    {
+      "name": "merge pass-to-pass packages/vite/src/node/__tests__/external.spec.ts test",
+      "command": "npx vitest run packages/vite/src/node/__tests__/external.spec.ts",
+      "exitCode": 0,
+      "durationMs": 1258,
+      "timedOut": false
+    },
+    {
+      "name": "merge pass-to-pass packages/vite/src/node/__tests__/filterRegex.spec.ts test",
+      "command": "npx vitest run packages/vite/src/node/__tests__/filterRegex.spec.ts",
+      "exitCode": 0,
+      "durationMs": 1269,
+      "timedOut": false
+    },
+    {
+      "name": "merge pass-to-pass packages/vite/src/node/__tests__/html.spec.ts test",
+      "command": "npx vitest run packages/vite/src/node/__tests__/html.spec.ts",
+      "exitCode": 0,
+      "durationMs": 1313,
+      "timedOut": false
+    },
+    {
+      "name": "merge pass-to-pass packages/vite/src/node/__tests__/http.spec.ts test",
+      "command": "npx vitest run packages/vite/src/node/__tests__/http.spec.ts",
+      "exitCode": 0,
+      "durationMs": 1403,
+      "timedOut": false
+    },
+    {
+      "name": "parent build",
+      "command": "corepack pnpm run build",
+      "exitCode": 0,
+      "durationMs": 7205,
+      "timedOut": false
+    },
+    {
+      "name": "parent pass-to-pass packages/vite/src/node/__tests__/assetSource.spec.ts test",
+      "command": "npx vitest run packages/vite/src/node/__tests__/assetSource.spec.ts",
+      "exitCode": 0,
+      "durationMs": 796,
+      "timedOut": false
+    },
+    {
+      "name": "parent pass-to-pass packages/vite/src/node/__tests__/config.spec.ts test",
+      "command": "npx vitest run packages/vite/src/node/__tests__/config.spec.ts",
+      "exitCode": 0,
+      "durationMs": 2011,
+      "timedOut": false
+    },
+    {
+      "name": "parent pass-to-pass packages/vite/src/node/__tests__/constants.spec.ts test",
+      "command": "npx vitest run packages/vite/src/node/__tests__/constants.spec.ts",
+      "exitCode": 0,
+      "durationMs": 788,
+      "timedOut": false
+    },
+    {
+      "name": "parent pass-to-pass packages/vite/src/node/__tests__/dev.spec.ts test",
+      "command": "npx vitest run packages/vite/src/node/__tests__/dev.spec.ts",
+      "exitCode": 0,
+      "durationMs": 2127,
+      "timedOut": false
+    },
+    {
+      "name": "parent pass-to-pass packages/vite/src/node/__tests__/env.spec.ts test",
+      "command": "npx vitest run packages/vite/src/node/__tests__/env.spec.ts",
+      "exitCode": 0,
+      "durationMs": 953,
+      "timedOut": false
+    },
+    {
+      "name": "parent pass-to-pass packages/vite/src/node/__tests__/environment.spec.ts test",
+      "command": "npx vitest run packages/vite/src/node/__tests__/environment.spec.ts",
+      "exitCode": 0,
+      "durationMs": 2386,
+      "timedOut": false
+    },
+    {
+      "name": "parent pass-to-pass packages/vite/src/node/__tests__/external.spec.ts test",
+      "command": "npx vitest run packages/vite/src/node/__tests__/external.spec.ts",
+      "exitCode": 0,
+      "durationMs": 1335,
+      "timedOut": false
+    },
+    {
+      "name": "parent pass-to-pass packages/vite/src/node/__tests__/filterRegex.spec.ts test",
+      "command": "npx vitest run packages/vite/src/node/__tests__/filterRegex.spec.ts",
+      "exitCode": 0,
+      "durationMs": 1341,
+      "timedOut": false
+    },
+    {
+      "name": "parent pass-to-pass packages/vite/src/node/__tests__/html.spec.ts test",
+      "command": "npx vitest run packages/vite/src/node/__tests__/html.spec.ts",
+      "exitCode": 0,
+      "durationMs": 1346,
+      "timedOut": false
+    },
+    {
+      "name": "parent pass-to-pass packages/vite/src/node/__tests__/http.spec.ts test",
+      "command": "npx vitest run packages/vite/src/node/__tests__/http.spec.ts",
+      "exitCode": 0,
+      "durationMs": 1403,
+      "timedOut": false
+    },
+    {
+      "name": "parent with reference tests build",
+      "command": "corepack pnpm run build",
+      "exitCode": 0,
+      "durationMs": 5084,
+      "timedOut": false
+    },
+    {
+      "name": "parent fail-to-pass test",
+      "command": "npx vitest run packages/vite/src/node/__tests__/build.spec.ts",
+      "exitCode": 1,
+      "durationMs": 2120,
+      "timedOut": false
+    }
+  ],
+  "machine": {
+    "platform": "darwin",
+    "arch": "arm64",
+    "release": "27.3.0",
+    "cpus": 10,
+    "cpuModel": "Apple M1 Max",
+    "memoryBytes": 68719476736
+  },
+  "toolCommit": "d55d35a8b9d5d033c609b91d5ca0aa4270931e4c"
+}
