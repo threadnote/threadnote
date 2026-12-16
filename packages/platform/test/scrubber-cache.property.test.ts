@@ -134,4 +134,17 @@ describe('private scrubber matching clones', () => {
     const prefix = Effect.pipe('"k": 1,', EffectString.repeat(860_000));
     expect(redactCredentialText(`${prefix}password: "made-up-value"`)).toBe(`${prefix}password: [REDACTED]`);
   });
+
+  it('redacts many quoted keys on one line and many cut-off values', () => {
+    // In the first row, a search to the line end for each key exceeds the test timeout. The other rows check output.
+    const rows = [
+      ['"token": "a",', '"token": "[REDACTED]",', 800_000],
+      [`"token": 'a\n`, `"token": '[REDACTED]\n`, 1_000],
+      [String.raw`\"token\": \"a` + '\n', String.raw`\"token\": \"[REDACTED]` + '\n', 1_000],
+    ] as const;
+    for (const [row, expected, count] of rows)
+      expect(redactCredentialText(Effect.pipe(row, EffectString.repeat(count)))).toBe(
+        Effect.pipe(expected, EffectString.repeat(count)),
+      );
+  });
 });
