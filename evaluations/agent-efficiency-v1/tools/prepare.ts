@@ -273,6 +273,9 @@ async function prepareHome(arm: ThreadnoteArm): Promise<Record<string, unknown>>
   if (vectors) {
     await step('model-install', ['models', 'install', model]);
     await step('model-select', ['models', 'select', model, 'embedding']);
+  } else {
+    // `install` adds and selects the bundled embedding model, and no command clears that shared selection.
+    rmSync(join(slot.home, '.threadnote', 'models'), {recursive: true, force: true});
   }
   await step('mcp-install', ['mcp-install', 'claude', '--apply']);
   // The hooks capture test runs, which the pre-finish check reads.

@@ -6,71 +6,71 @@
   "baseCommit": "a2bd6fa897c35c8a691671a7d70061c1cdd5c688",
   "threadnoteVersion": "threadnote v6.0.0-beta.3",
   "seededFrom": null,
-  "indexWallMs": 59633,
+  "indexWallMs": 47594,
   "loadAverage": {
     "start": [
-      39.7109375,
-      30.591796875,
-      25.49853515625
+      37.341796875,
+      31.22314453125,
+      27.865234375
     ],
     "end": [
-      56,
-      36.880859375,
-      28.1923828125
+      31.60498046875,
+      30.70947265625,
+      27.8720703125
     ]
   },
-  "structureReadyMs": 16336,
-  "indexCpuMs": 201002.353,
+  "structureReadyMs": 15452,
+  "indexCpuMs": 196216.54,
   "cpuNote": "CPU time of the graph index command. In the arm with vectors it waits for them (--wait-vectors). structureReadyMs is the time from the command start until the structure is ready for queries.",
-  "diskBytes": 4801449984,
+  "diskBytes": 209080320,
   "steps": [
     {
       "name": "version",
       "exitCode": 0,
-      "wallMs": 1967,
-      "cpuMs": 239.384
+      "wallMs": 1987,
+      "cpuMs": 236.752
     },
     {
       "name": "install",
       "exitCode": 0,
       "wallMs": 1633,
-      "cpuMs": 1845.55
+      "cpuMs": 1867.35
     },
     {
       "name": "model-install",
       "exitCode": 0,
-      "wallMs": 189,
-      "cpuMs": 317.576
+      "wallMs": 199,
+      "cpuMs": 319.244
     },
     {
       "name": "model-select",
       "exitCode": 0,
-      "wallMs": 194,
-      "cpuMs": 326.116
+      "wallMs": 195,
+      "cpuMs": 322.883
     },
     {
       "name": "mcp-install",
       "exitCode": 0,
-      "wallMs": 923,
-      "cpuMs": 1115.325
+      "wallMs": 930,
+      "cpuMs": 1136.239
     },
     {
       "name": "install-hooks",
       "exitCode": 0,
-      "wallMs": 138,
-      "cpuMs": 226.593
+      "wallMs": 142,
+      "cpuMs": 233.813
     },
     {
       "name": "graph-index",
       "exitCode": 0,
-      "wallMs": 58908,
-      "cpuMs": 201002.353
+      "wallMs": 46879,
+      "cpuMs": 196216.54
     },
     {
       "name": "semantic-setup",
       "exitCode": 0,
-      "wallMs": 322,
-      "cpuMs": 550.663
+      "wallMs": 303,
+      "cpuMs": 522.221
     }
   ],
   "machine": {
@@ -81,5 +81,5 @@
     "cpuModel": "Apple M1 Max",
     "memoryBytes": 68719476736
   },
-  "toolCommit": "d55d35a8b9d5d033c609b91d5ca0aa4270931e4c"
+  "toolCommit": "63f8230ca4f663870715f55cd8d63bb14b43dba9"
 }

@@ -38,21 +38,13 @@
       },
       "parentCommit": "79d9116fa652a2dbe40ba92f6849928a98068ef7",
       "files": {
-        "tests": [
-          "packages/vite/src/node/ssr/runtime/__tests__/server-source-maps.spec.ts"
-        ],
-        "source": [
-          "packages/vite/src/module-runner/esmEvaluator.ts",
-          "packages/vite/src/node/ssr/ssrStacktrace.ts"
-        ],
+        "tests": ["packages/vite/src/node/ssr/runtime/__tests__/server-source-maps.spec.ts"],
+        "source": ["packages/vite/src/module-runner/esmEvaluator.ts", "packages/vite/src/node/ssr/ssrStacktrace.ts"],
         "excluded": []
       },
       "nonTestChangedLines": 12,
       "category": "cross-file",
-      "topLevelDirectories": [
-        "packages/vite/src/module-runner",
-        "packages/vite/src/node/ssr"
-      ]
+      "topLevelDirectories": ["packages/vite/src/module-runner", "packages/vite/src/node/ssr"]
     },
     {
       "id": "vite#23586",
@@ -72,9 +64,7 @@
       },
       "parentCommit": "a2bd6fa897c35c8a691671a7d70061c1cdd5c688",
       "files": {
-        "tests": [
-          "packages/vite/src/node/__tests__/build.spec.ts"
-        ],
+        "tests": ["packages/vite/src/node/__tests__/build.spec.ts"],
         "source": [
           "packages/vite/src/node/plugins/asset.ts",
           "packages/vite/src/node/plugins/css.ts",
@@ -84,9 +74,7 @@
       },
       "nonTestChangedLines": 73,
       "category": "cross-file",
-      "topLevelDirectories": [
-        "packages/vite/src/node/plugins"
-      ]
+      "topLevelDirectories": ["packages/vite/src/node/plugins"]
     },
     {
       "id": "storybook#36061",
@@ -106,9 +94,7 @@
       },
       "parentCommit": "dbea63556b9a898cc179431d68621214b57069e3",
       "files": {
-        "tests": [
-          "code/addons/docs/src/blocks/blocks/Source.test.tsx"
-        ],
+        "tests": ["code/addons/docs/src/blocks/blocks/Source.test.tsx"],
         "source": [
           "code/addons/docs/src/blocks/blocks/Source.tsx",
           "code/core/src/preview-api/modules/preview-web/emitTransformCode.ts"
@@ -117,10 +103,7 @@
       },
       "nonTestChangedLines": 28,
       "category": "cross-file",
-      "topLevelDirectories": [
-        "code/addons/docs",
-        "code/core/src/preview-api"
-      ]
+      "topLevelDirectories": ["code/addons/docs", "code/core/src/preview-api"]
     },
     {
       "id": "vue#15071",
@@ -140,23 +123,16 @@
       },
       "parentCommit": "4d35ecadb6f625b0f7407ccee0e357c2dd8084c7",
       "files": {
-        "tests": [
-          "packages/server-renderer/__tests__/ssrRender.spec.ts"
-        ],
+        "tests": ["packages/server-renderer/__tests__/ssrRender.spec.ts"],
         "source": [
           "packages/runtime-core/src/componentRenderContext.ts",
           "packages/runtime-core/src/helpers/renderSlot.ts"
         ],
-        "excluded": [
-          "vitest.config.ts"
-        ]
+        "excluded": ["vitest.config.ts"]
       },
       "nonTestChangedLines": 68,
       "category": "cross-file",
-      "topLevelDirectories": [
-        ".",
-        "packages/runtime-core"
-      ]
+      "topLevelDirectories": [".", "packages/runtime-core"]
     }
   ],
   "rejected": [

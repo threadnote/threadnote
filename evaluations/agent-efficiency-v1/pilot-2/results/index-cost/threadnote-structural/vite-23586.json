@@ -6,59 +6,59 @@
   "baseCommit": "a2bd6fa897c35c8a691671a7d70061c1cdd5c688",
   "threadnoteVersion": "threadnote v6.0.0-beta.3",
   "seededFrom": null,
-  "indexWallMs": 17001,
+  "indexWallMs": 16753,
   "loadAverage": {
     "start": [
-      36.029296875,
-      28.8447265625,
-      24.69482421875
+      34.48486328125,
+      30.03955078125,
+      27.3271484375
     ],
     "end": [
-      39.20849609375,
-      29.87109375,
-      25.130859375
+      33.83544921875,
+      30.15625,
+      27.41845703125
     ]
   },
-  "structureReadyMs": 16017,
-  "indexCpuMs": 24277.101,
+  "structureReadyMs": 15754,
+  "indexCpuMs": 24240.36,
   "cpuNote": "CPU time of the graph index command. In the arm with vectors it waits for them (--wait-vectors). structureReadyMs is the time from the command start until the structure is ready for queries.",
-  "diskBytes": 1844912128,
+  "diskBytes": 134586368,
   "steps": [
     {
       "name": "version",
       "exitCode": 0,
-      "wallMs": 1976,
-      "cpuMs": 242.983
+      "wallMs": 1975,
+      "cpuMs": 240.708
     },
     {
       "name": "install",
       "exitCode": 0,
-      "wallMs": 2108,
-      "cpuMs": 2035.252
+      "wallMs": 1730,
+      "cpuMs": 1950.701
     },
     {
       "name": "mcp-install",
       "exitCode": 0,
-      "wallMs": 1465,
-      "cpuMs": 1217.097
+      "wallMs": 1541,
+      "cpuMs": 1294.2
     },
     {
       "name": "install-hooks",
       "exitCode": 0,
-      "wallMs": 147,
-      "cpuMs": 236.106
+      "wallMs": 148,
+      "cpuMs": 241.739
     },
     {
       "name": "graph-index",
       "exitCode": 0,
-      "wallMs": 16313,
-      "cpuMs": 24277.101
+      "wallMs": 16042,
+      "cpuMs": 24240.36
     },
     {
       "name": "semantic-setup",
       "exitCode": 0,
-      "wallMs": 326,
-      "cpuMs": 554.784
+      "wallMs": 323,
+      "cpuMs": 532.11
     }
   ],
   "machine": {
@@ -69,5 +69,5 @@
     "cpuModel": "Apple M1 Max",
     "memoryBytes": 68719476736
   },
-  "toolCommit": "d55d35a8b9d5d033c609b91d5ca0aa4270931e4c"
+  "toolCommit": "63f8230ca4f663870715f55cd8d63bb14b43dba9"
 }
