@@ -397,8 +397,7 @@ process.stdout.write('Queued message bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb for th
     const duplicate = await cli('start', start, false);
     expect(duplicate.exitCode).not.toBe(0);
     expect(duplicate.stdout + duplicate.stderr).toContain('collector-busy');
-    const held = (await cli('inspect')).result;
-    expect(held.collector.pid).toBe(firstPid);
+    expect((await cli('inspect')).result.collector.pid).toBe(firstPid);
     expect(await readFile(counter, 'utf8')).toBe(requests);
     const premature = await cli('ack', {...consumer, deliveryId: delivery.id}, false);
     expect(premature.exitCode).not.toBe(0);
@@ -408,7 +407,8 @@ process.stdout.write('Queued message bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb for th
       stage('event-gate');
       await notified(1);
       const receiptDeadline = Date.now() + 10_000;
-      let notification = held.notification;
+      // A new read, so it also proves that the refused ack consumed nothing.
+      let notification = (await cli('inspect')).result.notification;
       while (notification?.status !== 'queued' && Date.now() < receiptDeadline)
         notification = (await cli('inspect')).result.notification;
       expect(notification).toMatchObject({status: 'queued', notifiedThrough: 0, consumedThrough: 0});
@@ -552,7 +552,7 @@ process.stdout.write('Queued message bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb for th
     await rm(root, {recursive: true, force: true});
   }
 }
-// The crash/restart scenarios need about 27 CLI processes, because each step must survive a new process. A hosted Linux
+// The crash/restart scenarios need about 28 CLI processes, because each step must survive a new process. A hosted Linux
 // shard runs four targets at once. There one process took 2.2 s, so these calls alone can take 60 s.
 const realCollectorTimeout = Math.max(120_000, slowPlatformTimeout(60_000));
 it(
