@@ -4,14 +4,16 @@ import {
   requireRecallRefinementRead,
   warmRecallRerankerWindow,
 } from '@threadnote/recall/sections_read';
+import {parseRecallCodeRefs, readRecallCodeRefMemories} from '../../recall/code_refs.js';
 import {deferRecallReadMaintenance} from '../../recall/read_maintenance.js';
+import {MAX_RECALL_CODE_LINK_ANCHORS} from '@threadnote/recall/code_links';
 import {isReadCleanupUnconfirmed} from '@threadnote/platform/read_deadline';
 import {optionalReadyRecallRead, withReadyRecallReadBoundary} from '../../recall/ready_read_boundary.js';
 import {Array as EffectArray} from 'effect';
 import {pipe as EffectArrayPipe} from 'effect';
 
 import type {CallToolResult} from '@modelcontextprotocol/sdk/types.js';
-import {DateTime, Effect, FileSystem, Option, Result, Schema} from 'effect';
+import {DateTime, Effect, FileSystem, Option, Path, Result, Schema} from 'effect';
 import {
   activePersonalMemoryUrisFromText,
   existingReferencedUris,
@@ -909,26 +911,29 @@ export function registerSearchTool(
       annotations: {readOnlyHint: true, destructiveHint: false},
       description,
       inputSchema: {
-        budgetTokens: McpInput.integer('Default 1500', {
+        budgetTokens: McpInput.integer(undefined, {
           minimum: RECALL_MCP_RESPONSE_MINIMUM_ESTIMATED_TOKENS,
           maximum: RECALL_MCP_RESPONSE_MAXIMUM_ESTIMATED_TOKENS,
         }),
-        query: McpInput.string('Query; optional when memoryRefs set'),
+        query: McpInput.string(),
         uri: McpInput.string('Scope subtree'),
         callerCwd: McpInput.string('Absolute cwd'),
-        inferScope: McpInput.boolean('false disables implicit scope selection'),
+        inferScope: McpInput.boolean('false: no implicit scope'),
         project: McpInput.string('Exact project + projectless; default checkout projects'),
         nodeLimit: McpInput.integer(undefined, {minimum: 1, maximum: 100}),
         includeArchived: McpInput.boolean(),
-        memoryRefs: McpInput.stringOrStrings('One-hop memory IDs/URIs', {
+        codeRefs: McpInput.stringOrStrings('Repo paths/cgs_', {
+          maximumItems: MAX_RECALL_CODE_LINK_ANCHORS,
+        }),
+        memoryRefs: McpInput.stringOrStrings('IDs/URIs', {
           maximumItems: 8,
         }),
-        relationTypes: McpInput.literalsOrLiterals(MEMORY_RELATION_TYPES, 'Relation-type filter', {
+        relationTypes: McpInput.literalsOrLiterals(MEMORY_RELATION_TYPES, undefined, {
           maximumItems: 5,
         }),
-        responseFormat: McpInput.literals(['dual', 'agent'], 'dual adds structured content'),
-        explain: McpInput.boolean('Include reasons and warnings'),
-        threshold: McpInput.number('Relevance floor; default THREADNOTE_RECALL_THRESHOLD or 0.3', {
+        responseFormat: McpInput.literals(['dual', 'agent'], 'dual adds structure'),
+        explain: McpInput.boolean('Add reasons'),
+        threshold: McpInput.number('Relevance floor; default 0.3', {
           minimum: 0,
           maximum: 1,
         }),
@@ -946,6 +951,7 @@ export function registerSearchTool(
       {
         budgetTokens,
         callerCwd,
+        codeRefs,
         explain,
         handoffScope,
         includeArchived,
@@ -999,11 +1005,23 @@ export function registerSearchTool(
         Effect2.pipe(query, effectOptionalString =>
           effectOptionalString == null ? undefined : Effect2.pipe(effectOptionalString, EffectString.trim),
         ) ?? '';
-      if (!normalizedQuery && memoryConnections === undefined) {
+      const requestedCodeRefs = normalizeStringOrStrings(codeRefs);
+      if (requestedCodeRefs.length > 0 && serverReads)
+        return argumentError(
+          `${name} codeRefs are not supported by the team memory server: it cannot read the caller's checkout.`,
+        );
+      if (requestedCodeRefs.length > 0 && !(callerCwd && (yield* Path.Path).isAbsolute(callerCwd)))
+        return argumentError(`${name} requires absolute callerCwd when codeRefs are provided.`);
+      const parsedCodeRefs = yield* Effect.try({
+        try: () => parseRecallCodeRefs(requestedCodeRefs),
+        catch: errorMessage,
+      }).pipe(Effect.result);
+      if (parsedCodeRefs._tag === 'Failure') return argumentError(`${name} ${parsedCodeRefs.failure}`);
+      if (!normalizedQuery && memoryConnections === undefined && requestedCodeRefs.length === 0) {
         return argumentError(
           EffectArray.join(
             [
-              `Threadnote MCP tool "${name}" needs either a non-empty "query" or at least one "memoryRefs" seed.`,
+              `Threadnote MCP tool "${name}" needs a non-empty "query", a "memoryRefs" seed or a "codeRefs" reference.`,
               'Pass JSON arguments to the tool call.',
               `Examples: ${name}({"query":"unity-ui-ccc latest handoff"}) or ${name}({"memoryRefs":["threadnote://memory/tn_example"]})`,
             ],
@@ -1055,6 +1073,7 @@ export function registerSearchTool(
         {
           budgetTokens,
           callerCwd,
+          codeRefs: parsedCodeRefs.success,
           inferScope,
           explain: explain === true,
           project:
@@ -1111,6 +1130,7 @@ interface RecallToolParams {
   readonly allowedUriScopes: readonly string[] | undefined;
   readonly budgetTokens: number | undefined;
   readonly callerCwd: string | undefined;
+  readonly codeRefs: readonly string[];
   readonly explain: boolean;
   readonly includeArchived: boolean;
   readonly inferScope?: boolean;
@@ -1219,6 +1239,18 @@ function runRecallTool(
           sections.push(result.warning.value);
         };
         appendSemanticWarning(semanticResult);
+        const codeLinked =
+          params.codeRefs.length === 0 || params.callerCwd === undefined
+            ? undefined
+            : yield* readRecallCodeRefMemories(config, {
+                allowedUriScopes: params.allowedUriScopes ?? (params.pinnedUri ? [params.pinnedUri] : undefined),
+                callerCwd: params.callerCwd,
+                codeRefs: params.codeRefs,
+                eligibility,
+                includeInactive: params.includeArchived,
+                project: params.project,
+              });
+        sections.push(...(codeLinked?.warnings ?? []));
         const rerankerCache = createRecallRerankerCache();
         const semanticPreflightModel = navigationOnly ? undefined : yield* prepareRecallSemanticPreflight(config);
         // Rejected admission performs no optional work, so its completed lexical proof can stand.
@@ -1239,6 +1271,7 @@ function runRecallTool(
                   allowedUriScopes: params.allowedUriScopes ?? (params.pinnedUri ? [params.pinnedUri] : undefined),
                   candidateUris,
                   closingCandidateUris: closingRead ? candidateUris : undefined,
+                  codeLinkedUris: codeLinked?.uris,
                   eligibility,
                   exact: closingRead ? undefined : workspaceContext.exactRead,
                   feedbackProjects: workspaceContext.feedbackProjects,
@@ -1613,12 +1646,12 @@ export function registerReadTool(
       description: `${description} Max ${MEMORY_READ_MAXIMUM_CONTENT_BYTES} bytes. Oversize: mode=outline or section, or offsetBytes=0.`,
       inputSchema: {
         mode: McpInput.literals(['content', 'outline']),
-        offsetBytes: McpInput.integer('UTF-8 byte offset of a bounded page; start at 0', {minimum: 0}),
+        offsetBytes: McpInput.integer('UTF-8 page offset from 0', {minimum: 0}),
         responseFormat: McpInput.literals(['agent', 'dual', 'text'], 'Default agent; text=canonical; dual=structured.'),
         section: McpInput.string(),
         sourceHash: McpInput.string('First page SHA-256; required when offsetBytes > 0'),
-        uri: McpInput.string('Memory pointer'),
-        uris: McpInput.stringOrStrings('Memory pointers'),
+        uri: McpInput.string(),
+        uris: McpInput.stringOrStrings(),
         ...storeReadMinSequenceInput(serverReads !== undefined),
       },
     },

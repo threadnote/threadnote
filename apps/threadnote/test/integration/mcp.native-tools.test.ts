@@ -1419,7 +1419,7 @@ describe('Threadnote MCP toolsets', () => {
             explain: {type: 'boolean'},
             nodeLimit: {maximum: 100, minimum: 1, type: 'integer'},
             project: {type: 'string'},
-            query: {description: expect.stringContaining('optional when memoryRefs'), type: 'string'},
+            query: {type: 'string'},
             responseFormat: {enum: ['dual', 'agent']},
             threshold: {maximum: 1, minimum: 0, type: 'number'},
           },
@@ -1509,7 +1509,7 @@ describe('Threadnote MCP toolsets', () => {
           project: 'threadnote',
         });
         expect(missingQueryAndMemoryRefs).toContain(
-          'needs either a non-empty "query" or at least one "memoryRefs" seed',
+          'needs a non-empty "query", a "memoryRefs" seed or a "codeRefs" reference',
         );
         const missingMemoryRefs = await callErrorText(client, 'recall_context', {
           query: 'threadnote',
@@ -3881,7 +3881,7 @@ describe('Threadnote MCP toolsets', () => {
             nodeId: {type: 'string', description: expect.stringMatching(/cgs_.*cgr_/u)},
             nodeLimit: {maximum: 200, minimum: 1, type: 'integer'},
             operation: {
-              enum: ['query', 'node', 'neighbors', 'explain', 'path', 'impact', 'topology', 'contract'],
+              enum: ['query', 'node', 'neighbors', 'explain', 'path', 'impact', 'topology', 'contract', 'check'],
             },
             project: {type: 'string'},
             responseFormat: {enum: ['dual', 'text', 'agent']},

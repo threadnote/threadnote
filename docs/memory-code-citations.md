@@ -235,6 +235,115 @@ later brief. Finding a relocation never edits the original citation.
 This distinction matters: a citation says which code evidence was captured. Even an `exact` receipt does not prove
 that a natural-language memory is a correct interpretation of that code.
 
+## Recorded outcomes
+
+A durable memory can record what an agent attempted and how it ended. Pass `outcome` to `remember_context`:
+
+```json
+{
+  "kind": "durable",
+  "project": "payments",
+  "topic": "session-lease-retry",
+  "callerCwd": "/workspace/payments",
+  "codeRefs": ["src/session.ts"],
+  "outcome": {
+    "attempted": "Retry the session lease once after a fence conflict",
+    "result": "succeeded",
+    "verification": "bunx vitest run src/session.test.ts"
+  },
+  "text": "One retry after a fence conflict is safe, because the fence rejects the stale writer."
+}
+```
+
+`result` is `succeeded`, `failed` or `partial`. `verification` is the test command that ran in the same session. Other
+memory kinds refuse `outcome`. A replacement without `outcome` drops the old one, as it does with citations. Rewrites
+that keep the body, such as a deferred citation finalization or a share publish, keep the outcome.
+
+The memory stores one header line, `outcome: <JSON>`. Readers of an older version ignore it, but an older remote
+importer that accepts only known headers refuses the document. A malformed, duplicate, oversized or non-durable line
+counts as no outcome.
+
+### Verified and reported
+
+**Claim the same test command that you ran.** Threadnote looks for that command in the runs that
+[test-run capture](test-run-capture.md) stored. It does not guess what another command ran. The outcome is `verified`
+only when all of these are true:
+
+- The MCP client is Claude Code over stdio, and its process has `CLAUDE_CODE_SESSION_ID`. Only runs of exactly that
+  session count.
+- `callerCwd` is in a Git worktree, and that session is the last one seen there. When another session was seen, or a
+  run without a session was captured, at or after the last activity of that session, the id can be out of date. The
+  outcome is then `reported`.
+- A captured run has the same runner and the same targets, or both are the whole suite. Neither command has a part
+  from the list below.
+- That run supports the claim: exit 0 for `succeeded`, a nonzero exit for `failed`, any exit for `partial`.
+- No newer related run contradicts the claim. A related run is another run of the same runner that may have run some of
+  the same tests.
+
+A related run never proves the command. For example, a whole-suite pass does not verify `vitest run src/a.test.ts`. But
+after `vitest run src/a.test.ts` passes, a passing suite leaves that claim `verified` and a failing suite makes it
+`reported`.
+
+A command with one of these parts never verifies, because the record does not show the part:
+
+- An environment assignment or an `export`, such as `CI=1 npm test`.
+- An option that is not in the short list of options that only change the output. The spelling must be exactly the one
+  below; `--name value` and `--name=value` are equal. The list for each runner is:
+  - `vitest`: `--run`, `--no-color`, and `--reporter` with `default`, `verbose`, `dot` or `json`
+  - `jest`: `--verbose`, `--silent`, `--colors`
+  - `bun test`: none
+  - `pytest`: `-q`, `-qq`, `-v`, `-vv`, `-vvv`, `-ra`, `-rA`, `--no-header`, and `--tb` with a built-in style
+  - `go test`: `-v`
+  - `cargo test`: `-q`, `--quiet`, `-v`, `--verbose`, `--color` with `auto`, `always` or `never`, and `--workspace` or
+    `--all`
+  - `bazel test`: `--verbose_failures`, and `--test_output` with `summary`, `errors` or `all`
+- A `--` among the arguments of the runner. For example, `vitest run -- a.test.ts` runs the whole suite.
+- In `go test`, a package after an option that follows a package. `go test ./a -v ./b` runs only `./a`.
+- A launcher other than `npx`, `bunx`, `bun x`, `pnpm exec` and `npm exec --` without options. So `yarn exec`,
+  `npm exec` without `--`, `uv run pytest`, `python -m pytest`, `timeout 60 pytest`, `yarn jest`, `bazelisk`,
+  `bun run bazel` and a binary with a path do not verify.
+- A quote, a backslash, a comment, a second command, or a redirection other than `2>&1` and `> /dev/null`. A leading
+  `cd <absolute path> &&` to the worktree root is allowed.
+- `cargo test` without `--workspace`, and extra arguments for a package script.
+- A subdirectory as the working directory, except for a package script such as `npm test`.
+- A glob or a `[parameter]`, a path that is not in its short form from the worktree root (`.`, `./src`, `src/`), a Bazel
+  label without `//`, and a target outside the worktree. Go packages keep their usual form, such as `./src` and `./...`.
+
+Otherwise the outcome is `reported`, and the receipt gives the reason. If a related run exists, the header keeps the
+exit status of the run that decided. A failure to read the captures never fails the write. The team memory server does
+not read the caller's checkout, so it always stores `reported`, without a command.
+
+Only Claude Code outcomes can be `verified`. Cursor, Grok Build, Codex and Cursor Cloud do not give the session id to
+the MCP process, so their outcomes are always `reported`. This also applies to another agent that starts from a Claude
+Code shell and inherits the variable, because its MCP client has a different name.
+
+### Retrieval
+
+`recall_context` accepts up to eight `codeRefs`: repository-relative paths or `cgs_` IDs, with an absolute `callerCwd`.
+Memories cited to that code come first: verified outcomes, then reported outcomes, then other notes. A path needs no
+ready graph; a `cgs_` ID does, and an unresolved reference gives a warning. Project, URI scope and lifecycle filters
+still apply. The edit hook and [`threadnote context prefinish`](prefinish-check.md) use the same order.
+
+### Limits
+
+- The command is not stored as you wrote it. The header holds the runner name and the targets that exist in the
+  worktree, for example `vitest src/session.test.ts`. Options, option values, environment assignments, wrappers and
+  URLs are never stored. A target that does not exist, a glob, or a test name that is not a plain identifier is
+  dropped. ` [arguments omitted]` at the end shows a dropped target or a part from the list above.
+  When the command is not a recognized test run, or no local worktree is available, no command is stored. The match uses the original command.
+- Recognized credentials in `attempted` are redacted before storage. This does not find every secret. Do not put
+  secrets in either field.
+- The header is not signed. A person or a tool that can edit the memory file can change it by hand. The client name and
+  the variable are statements of the local client, not a proof of identity.
+- `verified` is evidence from the author's machine. A recipient of a shared memory cannot check it again.
+- Environment variables that the shell already had, and changes to the configuration or a package script between the run
+  and the claim, are not seen.
+- It proves that the same test command ended as claimed. It does not prove that the memory text is correct, or that the
+  code did not change after the run.
+- The MCP process can keep the old id after `/clear` or a resume. Threadnote sees the change when the new session starts
+  in the same worktree with the SessionStart hook installed. If the new session starts in another worktree, an outcome
+  with a `callerCwd` in the old worktree can be verified by a run of the old session.
+
 ## Freshness states
 
 Each citation receives one status:

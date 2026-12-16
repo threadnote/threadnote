@@ -13,7 +13,7 @@ import {verifyNativePrRepository} from './cycle_delivery.js';
 import {fail} from './task_action_helpers.js';
 import type {NativeTaskActionRequest} from './task_actions.js';
 import {runNativePrWatchOperation} from './task_pr_watch.js';
-import {runNativeWatch} from './watch.js';
+import {runNativeWatch, standaloneNativeWatchIdPrefix} from './watch.js';
 import {
   isNativeWatchSessionWakeup,
   nativeWatchWakeupMatches,
@@ -44,7 +44,7 @@ const decode = (value: string, marker: string): unknown => {
   return JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
 };
 const standaloneWatchId = (checkout: string, prUrl: string) =>
-  'standalone-pr-' + EffectString.slice(0, 48)(sha256HexSync(stableJson({checkout, prUrl})));
+  standaloneNativeWatchIdPrefix + EffectString.slice(0, 48)(sha256HexSync(stableJson({checkout, prUrl})));
 const bindingIdentity = (binding: typeof bindingSchema.Type) => {
   const digest = sha256HexSync(stableJson(binding));
   return {
@@ -55,7 +55,7 @@ const bindingIdentity = (binding: typeof bindingSchema.Type) => {
 };
 
 /** A watch monitors a PR only while it is unstopped, bound to a consumer, open on that PR and has a live collector. */
-const nativeWatchMonitorsPr = (watch: {readonly envelope: NativeWatchEnvelope} | undefined, prUrl: string) =>
+export const nativeWatchMonitorsPr = (watch: {readonly envelope: NativeWatchEnvelope} | undefined, prUrl: string) =>
   watch !== undefined &&
   !watch.envelope.stopRequested &&
   Predicate.isNotNullish(watch.envelope.state.consumer) &&

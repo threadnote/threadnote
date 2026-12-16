@@ -1743,8 +1743,12 @@ function tokenAccounting(input: {
   readonly totalTokens: number;
 }) {
   const uncachedInputTokens = input.rawInputTokens - input.cachedInputTokens;
-  const newTokens =
-    input.cacheWriteTokens === null ? null : uncachedInputTokens + input.cacheWriteTokens + input.outputTokens;
+  // Cumulative totals can each be valid while one call's difference between them is not.
+  if ((input.cacheWriteTokens ?? 0) > uncachedInputTokens) {
+    throw new Error('Codex provider token components are inconsistent.');
+  }
+  // Codex counts cache writes inside input tokens, so adding them again would double-count.
+  const newTokens = input.cacheWriteTokens === null ? null : uncachedInputTokens + input.outputTokens;
   return {
     ...input,
     newTokens,
@@ -1859,7 +1863,9 @@ function cumulativeProviderUsage(events: readonly Record<string, unknown>[]): re
     const total = object(tokenUsage.total, 'total token usage');
     const parsed: CumulativeProviderTokens = {
       cacheWriteTokens:
-        total.cacheWriteTokens === undefined ? null : nonnegativeInteger(total.cacheWriteTokens, 'cache write tokens'),
+        total.cacheWriteInputTokens === undefined
+          ? null
+          : nonnegativeInteger(total.cacheWriteInputTokens, 'cache write tokens'),
       cachedInputTokens: nonnegativeInteger(total.cachedInputTokens, 'cached input tokens'),
       inputTokens: nonnegativeInteger(total.inputTokens, 'input tokens'),
       outputTokens: nonnegativeInteger(total.outputTokens, 'output tokens'),
@@ -1867,7 +1873,7 @@ function cumulativeProviderUsage(events: readonly Record<string, unknown>[]): re
       totalTokens: nonnegativeInteger(total.totalTokens, 'total tokens'),
     };
     if (
-      parsed.cachedInputTokens > parsed.inputTokens ||
+      parsed.cachedInputTokens + (parsed.cacheWriteTokens ?? 0) > parsed.inputTokens ||
       parsed.reasoningOutputTokens > parsed.outputTokens ||
       parsed.totalTokens !== parsed.inputTokens + parsed.outputTokens ||
       (previous !== null &&

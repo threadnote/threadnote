@@ -59,6 +59,14 @@ import {
   resolveMemoryScope,
   type MemoryScopeSource,
 } from './cursor_cloud_memory.js';
+import {MEMORY_OUTCOME_RESULTS, memoryOutcomeStatus} from '@threadnote/memory/outcome';
+import {
+  memoryOutcomeInputError,
+  outcomeHostSessionId,
+  resolveMemoryOutcome,
+  type ResolvedMemoryOutcome,
+} from '../../test_runs/outcome_match.js';
+import {SystemInfo} from '@threadnote/platform/system';
 import {teamMemoryWriterUnavailableResult} from '../../team_memory_server/forward.js';
 import {teamMemoryWriteFailure, type TeamMemoryWriter} from '../../team_memory_server/write_pipeline.js';
 import {
@@ -136,16 +144,21 @@ export function registerStoreTool(
         clearKeywords: McpInput.boolean('handoff/smoke allowed'),
         expectedContentHash: McpInput.string('hash from read/recall, or absent'),
         kind: McpInput.literals(['durable', 'handoff', 'incident', 'preference', 'smoke']),
+        outcome: Schema.optionalKey(
+          Schema.Struct({
+            attempted: Schema.String,
+            result: Schema.Literals(MEMORY_OUTCOME_RESULTS),
+            verification: McpInput.string('Test command run'),
+          }).annotate({description: 'durable only'}),
+        ),
         keywords: McpInput.stringOrStrings('Keywords; no smoke', {
           maximumItems: 32,
         }),
         // The server does not read the caller's checkout, so it infers no project from callerCwd.
         project: McpInput.string(
-          serverWrites
-            ? 'Namespace; a handoff without it has no project'
-            : 'Namespace; handoff default: repo name from callerCwd',
+          serverWrites ? 'Namespace; a handoff without it has no project' : 'Handoff default: callerCwd repo name',
         ),
-        references: McpInput.stringOrStrings('Memory URI(s)'),
+        references: McpInput.stringOrStrings('URIs'),
         relations: Schema.optionalKey(
           Schema.Array(
             Schema.Struct({
@@ -175,6 +188,7 @@ export function registerStoreTool(
         expectedContentHash,
         keywords,
         kind,
+        outcome,
         project,
         references,
         regenerateKeywords,
@@ -190,6 +204,13 @@ export function registerStoreTool(
       context: McpToolCallContext,
     ) {
       if (forwardsWrites) return teamMemoryWriterUnavailableResult();
+      if (outcome !== undefined) {
+        const outcomeError =
+          (kind ?? 'durable') === 'durable'
+            ? memoryOutcomeInputError(outcome)
+            : 'outcome is supported only for kind=durable.';
+        if (outcomeError !== undefined) return argumentError(`${name} ${outcomeError}`);
+      }
       // Accept the same compact memories/ pointers that recall returns and read_context resolves.
       const checkedReplaceUri = optionalReplaceUri(replaceUri, name, config.user);
       if (!checkedReplaceUri.ok) {
@@ -365,8 +386,18 @@ export function registerStoreTool(
         return argumentError(
           `${name} codeRefs are not supported by the team memory server: it cannot read the caller's checkout.`,
         );
+      const resolvedOutcome =
+        outcome === undefined
+          ? undefined
+          : yield* resolveMemoryOutcome(
+              config.agentContextHome,
+              outcome,
+              localCallerCwd,
+              outcomeHostSessionId(context.requestContext, (yield* SystemInfo).environment()),
+            );
       const metadata: MemoryMetadata = {
         kind: memoryKind,
+        ...(resolvedOutcome === undefined ? {} : {outcome: resolvedOutcome.outcome}),
         project: yield* resolveMemoryProject({callerCwd: localCallerCwd, kind: memoryKind, project}),
         references: checkedReferences.value,
         schemaVersion: MEMORY_SCHEMA_VERSION,
@@ -518,7 +549,7 @@ export function registerStoreTool(
           return withClearedKeywordReceipt(
             withClearedMemoryRelationReceipt(
               withClearedCodeCitationReceipt(
-                result,
+                withOutcomeReceipt(result, resolvedOutcome, replaceTarget?.metadata.outcome !== undefined),
                 replaceTarget?.metadata.codeCitations?.length,
                 codeCitations.length,
               ),
@@ -586,7 +617,7 @@ export function registerStoreTool(
               }
             : result;
         const relationReceiptResult = withClearedMemoryRelationReceipt(
-          projectedResult,
+          withOutcomeReceipt(projectedResult, resolvedOutcome, replaceTarget?.metadata.outcome !== undefined),
           replaceTarget?.metadata.relations?.length,
           authoredRelations.relations?.length ?? 0,
         );
@@ -673,6 +704,30 @@ function stringList(value: string | readonly string[] | undefined): readonly str
 function commonCitationSourceCommit(citations: readonly {readonly sourceCommit: string}[]): string | undefined {
   const commits = new Set(EffectArray.map(citations, citation => citation.sourceCommit));
   return commits.size === 1 ? citations[0]?.sourceCommit : undefined;
+}
+
+function withOutcomeReceipt(
+  result: CallToolResult,
+  resolved: ResolvedMemoryOutcome | undefined,
+  replacedOutcome: boolean,
+): CallToolResult {
+  if (result.isError === true || (resolved === undefined && !replacedOutcome)) return result;
+  const status = memoryOutcomeStatus(resolved?.outcome);
+  const reason = resolved?.reason;
+  const note =
+    status === undefined
+      ? 'Cleared the prior outcome; provide outcome to record it again.'
+      : `Outcome stored as ${status}${reason === undefined ? '' : `: ${reason}`}.`;
+  return {
+    ...result,
+    content: [...result.content, {type: 'text', text: note}],
+    structuredContent: {
+      ...(result.structuredContent ?? {}),
+      ...(status === undefined
+        ? {clearedOutcome: true}
+        : {outcome: {status, ...(reason === undefined ? {} : {reason})}}),
+    },
+  };
 }
 
 function withClearedCodeCitationReceipt(

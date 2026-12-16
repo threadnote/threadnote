@@ -1,3 +1,4 @@
+import * as EffectString from 'effect/String';
 import {Context, Effect, Schema} from 'effect';
 
 /** Versioned executor contracts are independent from immutable skill provenance. */
@@ -38,11 +39,14 @@ export class WorkflowAutomationError extends Schema.TaggedError<
   next: Schema.optionalKey(WorkflowNextCommandSchema),
 }) {}
 
+/** Keep a schema path on the line of its issue, so shell tools that expand `\n` cannot break the JSON envelope. */
+const singleLineSchemaPaths = (message: string) => EffectString.replace(/\s*\n\s+at \[/gu, ' at [')(message);
+
 /** The caller-visible refusal envelope shared by the CLI and MCP surfaces. */
 export const workflowAutomationErrorEnvelope = (error: WorkflowAutomationError) => ({
   status: 'error' as const,
   code: error.code,
-  message: error.message,
+  message: singleLineSchemaPaths(error.message),
   ...(error.retryable === undefined ? {} : {retryable: error.retryable}),
   ...(error.retryAfterMilliseconds === undefined ? {} : {retryAfterMilliseconds: error.retryAfterMilliseconds}),
   ...(error.gate === undefined ? {} : {gate: error.gate}),

@@ -872,7 +872,9 @@ function hybridRankRecallHits(
   const candidateUris = context.candidateUris
     ? new Set(EffectArray.map(context.candidateUris, uri => stripAnchor(uri)))
     : undefined;
-  const protectedUris = new Set(EffectArray.map(context.protectedUris ?? [], uri => stripAnchor(uri)));
+  const protectedUris = new Set(
+    EffectArray.map([...(context.protectedUris ?? []), ...(context.codeLinkedUris ?? [])], uri => stripAnchor(uri)),
+  );
   const allowedByCandidateSelection = (uri: string) =>
     candidateUris === undefined || candidateUris.has(stripAnchor(uri)) || protectedUris.has(stripAnchor(uri));
   const eligibleHits = EffectArray.filter(hits, hit => allowedByCandidateSelection(hit.uri));

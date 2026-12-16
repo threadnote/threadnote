@@ -19,6 +19,7 @@ const projectionKeys = [
   'fields',
   'kind',
   'memoryId',
+  'outcome',
   'relations',
   'status',
   'text',
@@ -34,6 +35,8 @@ export const makeRecallReadyValidator = Effect.fn('recall.makeReadyValidator')(f
   config: {account: string; agentContextHome: string; user: string; manifestPath?: string},
   selected: readonly RecallCandidate[],
   generation?: string,
+  /** An older version indexed the row without its outcome. The row stays eligible; serve this outcome and refresh. */
+  onMissingOutcome?: (uri: string, outcome: RecallCandidate['outcome']) => void,
 ) {
   // A ready-read worker request shares sources across its reads. An entry is bound to the content generation and to
   // the file identity (device, inode, size, modification time) seen before and after the read, so a changed file or
@@ -170,9 +173,15 @@ export const makeRecallReadyValidator = Effect.fn('recall.makeReadyValidator')(f
       // Check the complete indexed projection before caller/clock eligibility.
       if (
         !live ||
-        !EffectArray.every(projectionKeys, key => JSON.stringify(live[key]) === JSON.stringify(candidate[key]))
+        !EffectArray.every(
+          projectionKeys,
+          key =>
+            JSON.stringify(live[key]) === JSON.stringify(candidate[key]) ||
+            (key === 'outcome' && candidate.outcome === undefined),
+        )
       )
         return 'stale' as const;
+      if (live.outcome !== candidate.outcome) onMissingOutcome?.(candidate.uri, live.outcome);
       if (!options.includeInactive && live.status !== undefined && live.status !== 'active')
         return 'ineligible' as const;
       const now = yield* Clock.currentTimeMillis;

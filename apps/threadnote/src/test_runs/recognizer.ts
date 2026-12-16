@@ -5,10 +5,12 @@
  *
  * Recognition fails closed:
  * - Segments may be joined only by `&&`, `;` or a newline. Exactly one segment may run a test runner and it must be the
- *   last one, so the shell exit status belongs to it. Earlier segments may only be `export NAME=VALUE`; a directory
- *   change is refused because the host reports the directory after a successful command but before a failed one.
- *   Pipes, `||`, background jobs, subshells, command substitution, heredocs and unresolved variables yield no
- *   recognition.
+ *   last one, so the shell exit status belongs to it. Earlier segments may only be `export NAME=VALUE`. Pipes,
+ *   `||`, background jobs, subshells, command substitution, heredocs and unresolved variables yield no recognition.
+ * - A directory change is refused, because the host reports the directory after a successful command but before a failed
+ *   one. The exception is exactly `cd <literal absolute path> && <one runner call>`: `splitLeadingDirectory` returns
+ *   that path, and the caller must use it instead of the reported directory.
+ * - An unknown wrapper option yields no recognition, because it may change the directory (`env --chdir=/other`).
  * - A name or selection filter yields no recognition, because a record cannot say that only part of a target ran.
  * - Flags match by normalized name, so `--name=value`, kebab-case aliases and Go's `--name` and `-test.name` spellings
  *   are filters too. Outside Go, a single-dash group such as `-vk` is read letter by letter, getopt-style.
@@ -16,6 +18,8 @@
  * - Every stored target must consist of conservative path, pattern, pytest node or Bazel label characters, or the run
  *   yields no recognition.
  * - A run is whole-suite only from the worktree root, without targets or scope-changing flags.
+ * - A run is `inexact` unless every word of the command is known to leave the executed tests and their result alone, so a
+ *   new option, launcher or wrapper is inexact until a `neutral` list names it.
  */
 
 import {Array as EffectArray, Option} from 'effect';
@@ -45,6 +49,11 @@ export interface RecognizedTestRun {
   readonly runner: TestRunner;
   readonly targets: readonly string[];
   readonly wholeSuite: boolean;
+  /**
+   * The command has a part that the other fields do not show and that can change which tests run or whether they pass.
+   * Two such commands with equal fields can be different, so an inexact run or command is never proof.
+   */
+  readonly inexact?: true;
 }
 
 interface Word {
@@ -61,6 +70,30 @@ const MAXIMUM_COMMAND_LENGTH = 16_384;
 const PATH_TARGET = /^[A-Za-z0-9._\-+/*?[\]{},]+$/;
 const PYTEST_NODE = /^(?:::[A-Za-z0-9_\-.[\]]+)+$/;
 const BAZEL_LABEL = /^(?:\/\/)?[A-Za-z0-9._\-+/]*(?::[A-Za-z0-9._\-+/*]+)?$/;
+
+/**
+ * `cd`, one absolute path word and `&&`, matched as raw text because the tokenizer drops quoting, escapes and
+ * redirections. The word is wholly unquoted without characters that any shell expands, single-quoted or double-quoted.
+ */
+const LEADING_DIRECTORY = /^[ \t]*cd[ \t]+(?:(\/[A-Za-z0-9._\-+/,@%:]*)|'(\/[^'\n]*)'|"(\/[^"$`\\!\n]*)")[ \t]*&&/;
+
+/**
+ * Split exactly `cd <literal absolute path> && <one segment>` into the directory and the remaining command. Any other
+ * form returns `undefined`, and `recognizeTestRun` then refuses its `cd` segment. `..` is refused because the shell
+ * resolves it before symbolic links.
+ */
+export function splitLeadingDirectory(
+  command: string,
+): {readonly directory: string; readonly command: string} | undefined {
+  const match = LEADING_DIRECTORY.exec(command);
+  if (match === null) return undefined;
+  const directory = match[1] ?? match[2] ?? match[3];
+  if (EffectArray.contains(EffectString.split('/')(directory), '..')) return undefined;
+  const rest = sliceText(command, match[0].length);
+  const pieces = tokenize(rest);
+  if (pieces === undefined || EffectArray.some(pieces, piece => piece.kind === 'separator')) return undefined;
+  return {directory, command: rest};
+}
 
 /** Recognize a test run; `cwd` and `worktreeRoot` are absolute, canonical POSIX paths. */
 export function recognizeTestRun(command: string, cwd: string, worktreeRoot: string): RecognizedTestRun | undefined {
@@ -87,9 +120,67 @@ export function recognizeTestRun(command: string, cwd: string, worktreeRoot: str
       return undefined;
     }
   }
-  const recognized = recognizeInvocation(stripPrefix(nonEmpty[nonEmpty.length - 1]));
+  const segment = nonEmpty[nonEmpty.length - 1];
+  const invocation = stripPrefix(segment);
+  const recognized = recognizeInvocation(invocation);
   if (recognized === undefined || EffectArray.some(recognized.words, word => word.dynamic)) return undefined;
-  return finish(recognized, directory, root);
+  const run = finish(recognized, directory, root);
+  if (run === undefined) return undefined;
+  const exact =
+    isPlainCommand(command) &&
+    isNeutralLauncher(segment, invocation) &&
+    isExactInvocation(recognized, run, directory, root);
+  return exact ? run : {...run, inexact: true};
+}
+
+/**
+ * Whether the shell splits the command at blanks and changes nothing else: no quote, escape, expansion, pattern, comment,
+ * second command or redirection. Output may go to `/dev/null` or to one stream, because that cannot fail.
+ */
+const isPlainCommand = (command: string) =>
+  /^[A-Za-z0-9_\-./:,+= \t]*$/u.test(
+    EffectString.replace(/[ \t](?:2>&1|[12]?>[ \t]?\/dev\/null)(?=[ \t]|$)/gu, '')(command),
+  );
+
+/**
+ * Launchers that run the project's own binary and pass every later word to it. Any other prefix can change the package,
+ * directory or environment, or read an option of the runner as its own.
+ */
+const NEUTRAL_LAUNCHERS = new Set(['', 'npx', 'bunx', 'bun x', 'npm exec --', 'pnpm exec']);
+
+function isNeutralLauncher(segment: readonly Word[], invocation: readonly Word[]): boolean {
+  const launcher = segment.slice(0, segment.length - invocation.length);
+  return (
+    // A binary named by its path is not the one that the runner name finds.
+    segment[launcher.length] === invocation[0] &&
+    NEUTRAL_LAUNCHERS.has(
+      EffectArray.join(
+        EffectArray.map(launcher, word => word.value),
+        ' ',
+      ),
+    )
+  );
+}
+
+/** Whether the recorded fields say everything that the options, targets and directory say. */
+function isExactInvocation(
+  invocation: RecognizedInvocation,
+  run: RecognizedTestRun,
+  cwd: string,
+  root: string,
+): boolean {
+  if (!invocation.neutral || invocation.narrowed) return false;
+  if (endsWith(invocation.runner, '-test-script')) return true;
+  // A subdirectory can have its own configuration, module or workspace.
+  if (cwd !== root) return false;
+  return EffectArray.every(invocation.words, ({value}) => {
+    // An option parser can read these words as the value of a switch or as standard input.
+    if (/^(?:true|false|-)$/u.test(value)) return false;
+    const target = normalizeTarget(invocation.targetKind, value, cwd, root);
+    if (invocation.targetKind === 'go-package')
+      return target === WHOLE_WORKTREE ? run.wholeSuite : target !== undefined;
+    return target === value || (value === '//...' && run.wholeSuite);
+  });
 }
 
 interface RecognizedInvocation {
@@ -101,6 +192,8 @@ interface RecognizedInvocation {
    * run, so no target-free run is the whole suite.
    */
   readonly narrowed: boolean;
+  /** The runner reads every word as this module does, and every option is in the `neutral` list of its runner. */
+  readonly neutral: boolean;
   readonly targetKind: 'bazel-label' | 'go-package' | 'path';
 }
 
@@ -127,6 +220,8 @@ function isStorableTarget(kind: RecognizedInvocation['targetKind'], target: stri
 function shapeRun(invocation: RecognizedInvocation, cwd: string, root: string): RecognizedTestRun | undefined {
   const directory = repoRelative(cwd, root);
   if (directory === undefined) return undefined;
+  // These runners read the configuration in their working directory, which the record does not keep.
+  if (directory !== '' && JAVASCRIPT_RUNNERS.has(invocation.runner)) return undefined;
   const targets: string[] = [];
   let whole = false;
   for (const word of invocation.words) {
@@ -137,9 +232,12 @@ function shapeRun(invocation: RecognizedInvocation, cwd: string, root: string): 
   if (invocation.words.length > 0) {
     // Every candidate was dropped: the run is about something this record cannot name.
     if (targets.length === 0 && !whole) return undefined;
+    // A scope flag may change which files the targets collect, so a target cannot prove that a file ran.
+    if (targets.length > 0 && invocation.narrowed) return undefined;
     return {runner: invocation.runner, targets, wholeSuite: targets.length === 0 && !invocation.narrowed};
   }
   if (invocation.targetKind === 'bazel-label') return undefined;
+  if ((directory !== '' || invocation.targetKind === 'go-package') && invocation.narrowed) return undefined;
   if (invocation.targetKind === 'go-package') {
     // `go test` without packages tests only the package in the current directory.
     return {runner: invocation.runner, targets: [directory === '' ? '.' : directory], wholeSuite: false};
@@ -149,6 +247,7 @@ function shapeRun(invocation: RecognizedInvocation, cwd: string, root: string): 
 }
 
 const WHOLE_WORKTREE = '\u0000whole-worktree';
+const JAVASCRIPT_RUNNERS: ReadonlySet<TestRunner> = new Set(['vitest', 'jest', 'bun-test']);
 
 function normalizeTarget(
   kind: RecognizedInvocation['targetKind'],
@@ -226,6 +325,59 @@ function stripPrefix(segment: readonly Word[]): readonly Word[] {
   return words;
 }
 
+interface WrapperOptions {
+  /** Options whose value follows as a separate word, attached to a single-letter option or after `=`. */
+  readonly valued: readonly string[];
+  /** Options known to take no separate value. */
+  readonly booleans: readonly string[];
+}
+
+/** Only options that keep the working directory and still run the command once belong here. */
+const ENV_OPTIONS: WrapperOptions = {valued: ['-u', '--unset'], booleans: ['-i', '--ignore-environment']};
+const PLAIN_OPTIONS: WrapperOptions = {valued: [], booleans: ['-p']};
+const NICE_OPTIONS: WrapperOptions = {valued: ['-n', '--adjustment'], booleans: []};
+const TIMEOUT_OPTIONS: WrapperOptions = {
+  valued: ['-s', '--signal', '-k', '--kill-after'],
+  booleans: ['--foreground', '-v', '--verbose'],
+};
+const PACKAGE_OPTIONS: WrapperOptions = {
+  valued: ['-p', '--package'],
+  booleans: [
+    '-y',
+    '--yes',
+    '--no',
+    '--no-install',
+    '--bun',
+    '-q',
+    '--quiet',
+    '-s',
+    '--silent',
+    '--offline',
+    '--prefer-offline',
+  ],
+};
+const PROJECT_RUN_OPTIONS: WrapperOptions = {
+  valued: ['--with', '--extra', '--group', '--package', '-p'],
+  booleans: [
+    '-m',
+    '--module',
+    '--frozen',
+    '--locked',
+    '--no-sync',
+    '--offline',
+    '--isolated',
+    '--active',
+    '--all-extras',
+    '--all-groups',
+    '--dev',
+    '--no-dev',
+    '-q',
+    '--quiet',
+    '-v',
+    '--verbose',
+  ],
+};
+
 const RUNNER_BINARIES = new Set(['bazel', 'bazelisk', 'jest', 'py.test', 'pytest', 'vitest']);
 
 function stripWrapper(words: readonly Word[]): readonly Word[] {
@@ -233,41 +385,41 @@ function stripWrapper(words: readonly Word[]): readonly Word[] {
   if (head === undefined) return words;
   switch (head) {
     case 'env':
-      return skipOptions(words.slice(1), ['-u', '--unset']);
+      return skipOptions(words.slice(1), ENV_OPTIONS);
     case 'time':
     case 'command':
     case 'nohup':
     case 'exec':
-      return skipOptions(words.slice(1), []);
+      return skipOptions(words.slice(1), PLAIN_OPTIONS);
     case 'nice':
-      return skipOptions(words.slice(1), ['-n', '--adjustment']);
+      return skipOptions(words.slice(1), NICE_OPTIONS);
     case 'timeout': {
-      const rest = skipOptions(words.slice(1), ['-s', '--signal', '-k', '--kill-after']);
+      const rest = skipOptions(words.slice(1), TIMEOUT_OPTIONS);
       return rest.slice(1);
     }
     case 'npx':
     case 'bunx':
     case 'pnpx':
-      return skipOptions(words.slice(1), ['-p', '--package']);
+      return skipOptions(words.slice(1), PACKAGE_OPTIONS);
     case 'uv':
     case 'poetry':
     case 'pipenv':
-      return words[1]?.value === 'run' ? skipOptions(words.slice(2), []) : words;
+      return words[1]?.value === 'run' ? skipOptions(words.slice(2), PROJECT_RUN_OPTIONS) : words;
     case 'python':
     case 'python3':
       return words[1]?.value === '-m' && words[2]?.value === 'pytest' ? words.slice(2) : words;
     case 'bun':
-      if (words[1]?.value === 'x') return skipOptions(words.slice(2), ['-p', '--package']);
+      if (words[1]?.value === 'x') return skipOptions(words.slice(2), PACKAGE_OPTIONS);
       return words[1]?.value === '--bun' && words[2] !== undefined && RUNNER_BINARIES.has(words[2].value)
         ? words.slice(2)
         : words;
     case 'npm':
       return words[1]?.value === 'exec' || words[1]?.value === 'x'
-        ? skipOptions(words.slice(2), ['-p', '--package'])
+        ? skipOptions(words.slice(2), PACKAGE_OPTIONS)
         : words;
     case 'pnpm':
     case 'yarn':
-      if (words[1]?.value === 'exec' || words[1]?.value === 'dlx') return skipOptions(words.slice(2), []);
+      if (words[1]?.value === 'exec' || words[1]?.value === 'dlx') return skipOptions(words.slice(2), PACKAGE_OPTIONS);
       return words[1] !== undefined && RUNNER_BINARIES.has(words[1].value) ? words.slice(1) : words;
     default: {
       const slash = lastIndexOfText(head, '/');
@@ -279,7 +431,8 @@ function stripWrapper(words: readonly Word[]): readonly Word[] {
   }
 }
 
-function skipOptions(words: readonly Word[], valued: readonly string[]): readonly Word[] {
+/** The words after the wrapper options, or no words when an option is unknown. */
+function skipOptions(words: readonly Word[], options: WrapperOptions): readonly Word[] {
   let index = 0;
   while (index < words.length) {
     const value = words[index].value;
@@ -289,20 +442,24 @@ function skipOptions(words: readonly Word[], valued: readonly string[]): readonl
       continue;
     }
     if (!startsWith(value, '-') || value === '-') break;
-    index += EffectArray.contains(valued, value) ? 2 : 1;
+    const name = startsWith(value, '--') ? EffectString.split('=')(value)[0] : sliceText(value, 0, 2);
+    if (EffectArray.contains(options.valued, name)) index += value === name ? 2 : 1;
+    else if (EffectArray.contains(options.booleans, value)) index += 1;
+    else return [];
   }
   return words.slice(index);
 }
 
-interface FlagGrammar {
-  /** Flags whose value follows as a separate word, attached to a single-letter flag or after `=`. */
-  readonly valued: readonly string[];
-  /** Flags known to take no separate value. */
-  readonly booleans: readonly string[];
+interface FlagGrammar extends WrapperOptions {
   /** Flags that narrow the run by name, tag, shard, change set or failure history; any value form refuses the run. */
   readonly filters: readonly string[];
   /** Flags that change the root, configuration, project or package. */
   readonly scopes: readonly string[];
+  /**
+   * Options that change neither which tests run nor whether they pass, in their exact spelling and, for a valued option,
+   * as `--name=value` with each safe value. Leave an option out when in doubt.
+   */
+  readonly neutral: readonly string[];
 }
 
 const VITEST_FLAGS: FlagGrammar = {
@@ -350,6 +507,7 @@ const VITEST_FLAGS: FlagGrammar = {
   ],
   filters: ['-t', '--testNamePattern', '--shard', '--changed', '--related', '--exclude'],
   scopes: ['-c', '--config', '-r', '--root', '--dir', '--project', '--workspace', '--mode'],
+  neutral: ['--run', '--no-color', '--reporter=default', '--reporter=verbose', '--reporter=dot', '--reporter=json'],
 };
 const JEST_FLAGS: FlagGrammar = {
   valued: [
@@ -362,8 +520,6 @@ const JEST_FLAGS: FlagGrammar = {
     '--rootDir',
     '--roots',
     '--testTimeout',
-    '--bail',
-    '-b',
     '--coverageDirectory',
     '--coverageReporters',
     '--outputFile',
@@ -371,6 +527,8 @@ const JEST_FLAGS: FlagGrammar = {
     '--seed',
   ],
   booleans: [
+    '--bail',
+    '-b',
     '--ci',
     '--coverage',
     '--collectCoverage',
@@ -404,6 +562,7 @@ const JEST_FLAGS: FlagGrammar = {
     '-f',
   ],
   scopes: ['-c', '--config', '--selectProjects', '--rootDir', '--roots', '--projects'],
+  neutral: ['--silent', '--verbose', '--colors'],
 };
 const BUN_TEST_FLAGS: FlagGrammar = {
   valued: [
@@ -421,6 +580,7 @@ const BUN_TEST_FLAGS: FlagGrammar = {
   booleans: ['--coverage', '--bail', '--todo', '--update-snapshots', '-u', '--silent', '--concurrent'],
   filters: ['-t', '--test-name-pattern', '--only'],
   scopes: ['--cwd', '--config', '-c'],
+  neutral: [],
 };
 const PYTEST_FLAGS: FlagGrammar = {
   valued: [
@@ -429,6 +589,7 @@ const PYTEST_FLAGS: FlagGrammar = {
     '-o',
     '-n',
     '-W',
+    '--override-ini',
     '--rootdir',
     '--maxfail',
     '--junitxml',
@@ -476,7 +637,23 @@ const PYTEST_FLAGS: FlagGrammar = {
     '--co',
     '--collect-only',
   ],
-  scopes: ['-c', '--rootdir', '--confcutdir', '--pyargs'],
+  scopes: ['-c', '-o', '--override-ini', '--rootdir', '--confcutdir', '--pyargs'],
+  neutral: [
+    '-q',
+    '-qq',
+    '-v',
+    '-vv',
+    '-vvv',
+    '-ra',
+    '-rA',
+    '--no-header',
+    '--tb=auto',
+    '--tb=long',
+    '--tb=short',
+    '--tb=line',
+    '--tb=native',
+    '--tb=no',
+  ],
 };
 const GO_TEST_FLAGS: FlagGrammar = {
   valued: [
@@ -502,6 +679,7 @@ const GO_TEST_FLAGS: FlagGrammar = {
   booleans: ['-v', '-race', '-cover', '-short', '-json', '-failfast', '-x', '-benchmem', '-trimpath'],
   filters: ['-run', '-skip', '-bench', '-list'],
   scopes: ['-C'],
+  neutral: ['-v'],
 };
 const CARGO_TEST_FLAGS: FlagGrammar = {
   valued: [
@@ -537,6 +715,17 @@ const CARGO_TEST_FLAGS: FlagGrammar = {
   ],
   filters: ['--test', '--bin', '--example', '--bench', '--lib', '--doc', '--bins', '--tests', '--exclude'],
   scopes: ['-p', '--package', '--manifest-path'],
+  neutral: [
+    '--workspace',
+    '--all',
+    '-q',
+    '--quiet',
+    '-v',
+    '--verbose',
+    '--color=auto',
+    '--color=always',
+    '--color=never',
+  ],
 };
 const BAZEL_TEST_FLAGS: FlagGrammar = {
   valued: [
@@ -570,6 +759,7 @@ const BAZEL_TEST_FLAGS: FlagGrammar = {
   ],
   filters: ['--test_filter', '--test_tag_filters', '--test_size_filters', '--test_lang_filters', '--test_arg'],
   scopes: ['--config', '--define', '--platforms', '--bazelrc'],
+  neutral: ['--verbose_failures', '--test_output=summary', '--test_output=errors', '--test_output=all'],
 };
 
 const VITEST_OTHER_COMMANDS = new Set(['bench', 'dev', 'init', 'list', 'related', 'typecheck', 'watch']);
@@ -584,7 +774,9 @@ function recognizeInvocation(words: readonly Word[]): RecognizedInvocation | und
       if (subcommand === 'run') return positional('vitest', rest.slice(1), VITEST_FLAGS, 'path');
       // watch, dev, bench, list, related, typecheck and init are not one completed test run.
       if (subcommand !== undefined && VITEST_OTHER_COMMANDS.has(subcommand)) return undefined;
-      return positional('vitest', rest, VITEST_FLAGS, 'path');
+      const run = positional('vitest', rest, VITEST_FLAGS, 'path');
+      // After an option, a plain first word can still be a subcommand such as `list`.
+      return run !== undefined && /^[a-z]+$/u.test(run.words[0]?.value ?? '') ? {...run, neutral: false} : run;
     }
     case 'jest':
       return positional('jest', words.slice(1), JEST_FLAGS, 'path');
@@ -596,13 +788,19 @@ function recognizeInvocation(words: readonly Word[]): RecognizedInvocation | und
     case 'cargo':
       return second === 'test' ? cargoTest(words.slice(2)) : undefined;
     case 'bazel':
-    case 'bazelisk':
       return bazelTest(words.slice(1));
+    case 'bazelisk': {
+      const run = bazelTest(words.slice(1));
+      // Bazelisk can select another Bazel version.
+      return run === undefined ? undefined : {...run, neutral: false};
+    }
     case 'bun':
       if (second === 'test') return positional('bun-test', words.slice(2), BUN_TEST_FLAGS, 'path');
       if (second === 'run' && words[2]?.value === 'bazel') {
         const rest = words[3]?.value === '--' ? words.slice(4) : words.slice(3);
-        return bazelTest(rest);
+        const run = bazelTest(rest);
+        // The package script can add options.
+        return run === undefined ? undefined : {...run, neutral: false};
       }
       return packageScript('bun', words.slice(1));
     case 'npm':
@@ -623,14 +821,18 @@ function positional(
   const flags = flagSets(runner, grammar);
   const targets: Word[] = [];
   let narrowed = false;
+  let neutral = true;
   let index = 0;
   let optionsEnded = false;
+  let optionAfterTarget = false;
   while (index < words.length) {
     const word = words[index];
     const value = word.value;
     index += 1;
     if (!optionsEnded && value === '--') {
       optionsEnded = true;
+      // Vitest ignores the files after it and runs the whole suite.
+      neutral = false;
       continue;
     }
     if (runner === 'go-test' && value === '-args') return undefined;
@@ -638,12 +840,17 @@ function positional(
     if (targetKind === 'bazel-label' && (startsWith(value, '-/') || startsWith(value, '-:'))) return undefined;
     if (optionsEnded || !startsWith(value, '-') || value === '-') {
       targets.push(word);
+      // Go ends the package list at the first option after a package.
+      if (runner === 'go-test' && optionAfterTarget) neutral = false;
       continue;
     }
+    optionAfterTarget = targets.length > 0;
     const equals = indexOfText(value, '=');
     const name = flagKey(runner, equals >= 0 ? sliceText(value, 0, equals) : value);
     if (flags.filters.has(name)) return undefined;
     if (flags.scopes.has(name)) narrowed = true;
+    const spelled = flags.valued.has(name) && equals < 0 ? `${value}=${words[index]?.value ?? ''}` : value;
+    if (!EffectArray.contains(grammar.neutral, spelled)) neutral = false;
     if (flags.booleans.has(name)) continue;
     if (flags.valued.has(name)) {
       if (equals < 0) index += 1;
@@ -656,7 +863,7 @@ function positional(
     if (group.scoped) narrowed = true;
     if (group.valueFollows) index += 1;
   }
-  return {runner, words: targets, narrowed, targetKind};
+  return {runner, words: targets, narrowed, neutral, targetKind};
 }
 
 /**
@@ -731,7 +938,7 @@ function cargoTest(words: readonly Word[]): RecognizedInvocation | undefined {
       EffectArray.contains(CARGO_HARNESS_FILTERS, EffectString.split('=')(word.value)[0]),
   );
   if (parsed.words.length > 0 || harnessFilter) return undefined;
-  return {...parsed, narrowed: parsed.narrowed || !workspace};
+  return {...parsed, narrowed: parsed.narrowed || !workspace, neutral: parsed.neutral && separator < 0};
 }
 
 function bazelTest(words: readonly Word[]): RecognizedInvocation | undefined {
@@ -765,9 +972,19 @@ function packageScript(
     runner: `${manager}-test-script`,
     words: [],
     narrowed: scoped || extra.length > 0,
+    // Only npm and pnpm know `run-script`.
+    neutral: command !== 'run-script' || manager === 'npm' || manager === 'pnpm',
     targetKind: 'path',
   };
 }
+
+/**
+ * The character after `$` in a plain `$NAME`. Every other form, such as `$'...'`, `${...}` or `$[...]`, has its own
+ * quoting rules, so a word or segment could end elsewhere.
+ */
+const PLAIN_PARAMETER = /^[A-Za-z0-9_]$/;
+/** The complete word after `>&` or `<&`; any other word is a file name. */
+const DUPLICATED_DESCRIPTOR = /^(?:\d+|-)(?=[ \t\n;&|]|$)/;
 
 /** A minimal POSIX shell word splitter that refuses every construct it cannot resolve statically. */
 function tokenize(command: string): readonly Piece[] | undefined {
@@ -824,9 +1041,9 @@ function tokenize(command: string): readonly Piece[] | undefined {
       let cursor = index + 1;
       if (command[cursor] === '>' || command[cursor] === '|') cursor += 1;
       if (command[cursor] === '&') {
-        cursor += 1;
-        while (cursor < command.length && /[\d-]/.test(command[cursor])) cursor += 1;
-        index = cursor;
+        const descriptor = DUPLICATED_DESCRIPTOR.exec(sliceText(command, cursor + 1));
+        if (descriptor === null) return undefined;
+        index = cursor + 1 + descriptor[0].length;
         continue;
       }
       const consumed = skipRedirectionTarget(command, cursor);
@@ -868,7 +1085,7 @@ function tokenize(command: string): readonly Piece[] | undefined {
         }
         if (inner === '`') return undefined;
         if (inner === '$') {
-          if (command[cursor + 1] === '(') return undefined;
+          if (!PLAIN_PARAMETER.test(command[cursor + 1] ?? '')) return undefined;
           dynamic = true;
         }
         if (inner === '\\' && cursor + 1 < command.length && includesText('"\\$`\n', command[cursor + 1])) {
@@ -885,7 +1102,7 @@ function tokenize(command: string): readonly Piece[] | undefined {
       continue;
     }
     if (character === '$') {
-      if (next === '(') return undefined;
+      if (!PLAIN_PARAMETER.test(next ?? '')) return undefined;
       dynamic = true;
     }
     if ((character === '{' || character === '}') && !started && (next === undefined || next === ' ')) return undefined;
@@ -898,13 +1115,15 @@ function tokenize(command: string): readonly Piece[] | undefined {
   return pieces;
 }
 
-/** Skip whitespace and one redirection target word; refuse a dynamic or missing target. */
+/** Skip whitespace and one redirection target word; refuse a dynamic, quoted, escaped or missing target. */
 function skipRedirectionTarget(command: string, start: number): number | undefined {
   let cursor = start;
   while (command[cursor] === ' ' || command[cursor] === '\t') cursor += 1;
+  // zsh reads `>!` as an overwrite of the next word.
+  if (command[cursor] === '!') return undefined;
   const begin = cursor;
   while (cursor < command.length && !includesText(' \t\n;&|<>()', command[cursor])) {
-    if (command[cursor] === '$' || command[cursor] === '`' || command[cursor] === '"' || command[cursor] === "'") {
+    if (includesText('$`"\'\\', command[cursor])) {
       return undefined;
     }
     cursor += 1;

@@ -32,6 +32,8 @@ export function makeRemoteDocument(
     codeCitations: codeCitations === undefined ? prior?.metadata.codeCitations : codeCitations,
     createdAt: prior?.metadata.createdAt ?? prior?.metadata.timestamp ?? timestamp,
     kind: input.kind,
+    // The outcome described the replaced text.
+    outcome: undefined,
     memoryId:
       prior?.metadata.memoryId ?? memoryId ?? `tn_${Effect.pipe(randomUuidV4(), EffectString.replaceAll('-', ''))}`,
     project: input.project,

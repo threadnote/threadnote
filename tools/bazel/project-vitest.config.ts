@@ -1,1 +1,1 @@
-export {default} from '../../vitest.config.js';
+export {default} from '../ci/vitest-ci.config.js';

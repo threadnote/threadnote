@@ -6,6 +6,7 @@ export const MEMORY_RECALL_EMPTY_GAP = 'memory-recall-no-active-durable-or-hando
 export const CONTEXT_BRIEF_NO_PROJECT_MEMORY_GAP = 'no-project-memory-for-repository';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import type {MemoryRecord} from '@threadnote/memory/document';
+import {describeMemoryOutcome, memoryOutcomeStatus} from '@threadnote/memory/outcome';
 import {isMemoryId} from '@threadnote/memory/identity-alias';
 import {consolidationSections} from '@threadnote/memory/consolidation';
 import {
@@ -455,6 +456,7 @@ export function contextBriefMemoryCandidate(
     throw new Error('Context Brief memory candidate must be durable or handoff.');
   }
   const sourceCommit = boundedSourceCommit(record.metadata.sourceCommit);
+  const outcomeStatus = memoryOutcomeStatus(record.metadata.outcome);
   const topic = contextBriefTopicProjection(record, topicAttention);
   const codeCitations = topic?.citations ?? record.metadata.codeCitations ?? [];
   const citationIds = new Set(EffectArray.map(codeCitations, citation => citation.id));
@@ -486,6 +488,9 @@ export function contextBriefMemoryCandidate(
     ...(memoryIdentityResolvable && record.metadata.memoryId !== undefined && isMemoryId(record.metadata.memoryId)
       ? {memoryId: record.metadata.memoryId}
       : {}),
+    ...(outcomeStatus === undefined || record.metadata.outcome === undefined
+      ? {}
+      : {outcome: {status: outcomeStatus, summary: describeMemoryOutcome(record.metadata.outcome)}}),
     ...(record.metadata.project === undefined ? {} : {project: record.metadata.project}),
     rank,
     ...(sourceCommit === undefined ? {} : {sourceCommit}),

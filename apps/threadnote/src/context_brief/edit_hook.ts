@@ -1,6 +1,7 @@
 import {Array as EffectArray} from 'effect';
 import {Console, Effect, FileSystem, Path} from 'effect';
 import {resolveRepositoryIdentity} from '@threadnote/graph/repository';
+import {memoryOutcomeRank} from '@threadnote/memory/outcome';
 import {readHookPayload} from '../hooks.js';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {compileContextBrief} from './index.js';
@@ -34,8 +35,13 @@ export function renderCodeBriefEditContext(brief: ContextBriefV1): string | unde
     ),
   );
   if (memories.length === 0) return undefined;
-  const lines = EffectArray.flatMap(memories.slice(0, 2), memory => [
+  // The sort is stable: memories without an outcome keep the order of the brief.
+  const ranked = memories.sort(
+    (left, right) => memoryOutcomeRank(left.outcome?.status) - memoryOutcomeRank(right.outcome?.status),
+  );
+  const lines = EffectArray.flatMap(ranked.slice(0, 2), memory => [
     `- Read and verify ${memory.uri} against current source before editing.`,
+    ...(memory.outcome === undefined ? [] : [`  Recorded outcome: ${memory.outcome.summary}`]),
     ...(memory.actionCard === undefined
       ? [`  Evidence: ${memory.excerpt}`]
       : [

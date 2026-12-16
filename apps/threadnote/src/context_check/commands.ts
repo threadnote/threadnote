@@ -202,7 +202,7 @@ export function selectAffectedMemories(
   );
 }
 
-const changedRepositoryPaths = Effect.fn('contextCheck.changedPaths')(function* (cwd: string, base: string) {
+export const changedRepositoryPaths = Effect.fn('contextCheck.changedPaths')(function* (cwd: string, base: string) {
   const repository = yield* resolveRepositoryIdentity(cwd);
   const command = yield* CommandExecutor;
   const bounded = {cwd: repository.repoRoot, maxOutputBytes: 1_048_576, timeoutMs: 30_000};

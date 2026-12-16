@@ -353,13 +353,9 @@ describe('team memory phase 1 read consistency', () => {
           shares: ['docs'],
           writer,
         });
-        const call = (args: Readonly<Record<string, unknown>>) =>
+        const call = (args: Readonly<Record<string, unknown>>, name = 'remember_context') =>
           Effect.map(
-            fixture.stateless(
-              'tools/call',
-              {arguments: {callerCwd: repository, kind: 'handoff', ...args}, name: 'remember_context'},
-              'remember_context',
-            ),
+            fixture.stateless('tools/call', {arguments: {callerCwd: repository, kind: 'handoff', ...args}, name}, name),
             response => {
               const envelope = teamMemoryJsonRpc(response.body);
               return Predicate.isObject(envelope) && Predicate.isObject(envelope.result) ? envelope.result : {};
@@ -372,6 +368,9 @@ describe('team memory phase 1 read consistency', () => {
         expect(stored).not.toContain('server-side-repo');
         const cited = yield* call({codeRefs: ['src/index.ts'], text: 'task: cited handoff', topic: 'cited'});
         expect(cited.isError).toBe(true);
+        const recalled = yield* call({codeRefs: ['src/index.ts'], kind: undefined, query: 'handoff'}, 'recall_context');
+        expect(recalled.isError).toBe(true);
+        expect(JSON.stringify(recalled.content)).toContain('codeRefs are not supported by the team memory server');
       }).pipe(provideTestLayer(ApplicationLayer)),
     60_000,
   );

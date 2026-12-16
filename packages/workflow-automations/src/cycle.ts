@@ -225,6 +225,8 @@ export const NativeCycleDeliverySchema = Schema.Struct({
   commitEvidence: Schema.optionalKey(text()),
   pr: Schema.optionalKey(prSchema),
   watch: Schema.optionalKey(watchSchema),
+  /** The PR was delivered open without a Threadnote watch. The merged receipt keeps this history. */
+  unwatched: Schema.optionalKey(Schema.Struct({reason: text(1024)})),
   mergedSource: Schema.optionalKey(
     Schema.Struct({headSha: gitObject, mergeCommit: gitObject, advancedTree: Schema.optionalKey(gitObject)}),
   ),
@@ -235,6 +237,11 @@ export const NativeCycleDeliverySchema = Schema.Struct({
   Schema.makeFilter(delivery => {
     if (delivery.mergedSource && (delivery.delivery !== 'pr' || delivery.pr?.state !== 'merged'))
       return 'Verified merge source requires a merged PR receipt.';
+    if (delivery.unwatched) {
+      if (delivery.delivery !== 'pr' || delivery.watch) return 'Only a PR receipt without a watch can be unwatched.';
+      if (delivery.unwatched.reason !== EffectString.trim(delivery.unwatched.reason))
+        return 'Trim the unwatched reason.';
+    }
     const identity = delivery.providerIdentity;
     if (!!identity !== !!delivery.userAuthority) return 'Retain both caller authority and provider identity.';
     if (!identity) return undefined;
@@ -554,6 +561,7 @@ export function decodeNativeCycleState(value: unknown): NativeCycleState {
         err('PR receipt does not match plan metadata.');
       if (
         pr.state === 'open' &&
+        !r.delivery.unwatched &&
         (!r.delivery.watch ||
           r.delivery.watch.prUrl !== pr.url ||
           r.delivery.watch.headSha !== pr.headSha ||
@@ -575,6 +583,9 @@ export function decodeNativeCycleState(value: unknown): NativeCycleState {
           !Effect.pipe(r.delivery.watch.evidence, EffectString.trim))
       )
         err('Merged PR watch evidence does not match the receipt.');
+      // No watch can prove this merge, so only the provider proof that finish records can.
+      if (pr.state === 'merged' && r.delivery.unwatched && !r.delivery.mergedSource)
+        err('An unwatched merged PR receipt requires its verified merge source.');
       if (pr.state === 'merged' && r.status !== 'merged') err('Merged receipt has an inconsistent phase status.');
       if (pr.state === 'open' && r.status !== 'published') err('Open PR has an inconsistent phase status.');
     }
@@ -894,19 +905,26 @@ export function recordNativeCycleDelivery(value: NativeCycleState, idValue: stri
     if (pr.state === 'open') {
       const w = d.watch;
       if (
-        !w ||
-        w.prUrl !== pr.url ||
-        w.headSha !== d.headSha ||
-        w.state !== 'active' ||
-        !nativeCycleAbsolutePath(w.stateDir) ||
-        !Effect.pipe(w.consumerId, EffectString.trim) ||
-        !Effect.pipe(w.evidence, EffectString.trim)
+        !d.unwatched &&
+        (!w ||
+          w.prUrl !== pr.url ||
+          w.headSha !== d.headSha ||
+          w.state !== 'active' ||
+          !nativeCycleAbsolutePath(w.stateDir) ||
+          !Effect.pipe(w.consumerId, EffectString.trim) ||
+          !Effect.pipe(w.evidence, EffectString.trim))
       )
-        err('Open PR requires a matching watch.');
+        err('Open PR requires a matching watch or an unwatched reason.');
     } else {
       // Only a phase whose open PR had an active watch at its head saw the commits that later moved that head.
       const prior = r.delivery;
-      if (d.mergedSource && prior && (prior.pr?.state !== 'open' || canonical(prior.watch) !== canonical(d.watch)))
+      if (prior?.unwatched?.reason !== d.unwatched?.reason)
+        err('A merged PR receipt must preserve how its open PR was delivered.');
+      if (
+        d.mergedSource &&
+        prior &&
+        (prior.pr?.state !== 'open' || canonical(prior.watch ?? null) !== canonical(d.watch ?? null))
+      )
         err('Provider-verified merge must preserve the published PR watch receipt.');
       // A first receipt of an already merged PR has no watch, and its provider head is the delivered head.
       if (d.mergedSource && !prior && (r.status !== 'validated' || d.watch || d.mergedSource.headSha !== pr.headSha))

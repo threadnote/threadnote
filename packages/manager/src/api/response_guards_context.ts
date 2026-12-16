@@ -240,6 +240,12 @@ const ApiSchema8042 = Schema.Struct({
   topic: Schema.optionalKey(ApiSchema320),
   uri: Schema.String,
   memoryId: Schema.optionalKey(ApiSchema320),
+  outcome: Schema.optionalKey(
+    Schema.Struct({
+      status: Schema.Union([Schema.Literal('verified'), Schema.Literal('reported')]),
+      summary: Schema.String,
+    }),
+  ),
   actionCard: Schema.optionalKey(ApiSchema8128),
   authority: Schema.optionalKey(ApiSchema8138),
   topicMaintenance: Schema.optionalKey(ApiSchema8140),

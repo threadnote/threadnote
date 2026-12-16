@@ -2,6 +2,7 @@ import {SecureRandom} from 'effect/crypto';
 import * as Array from 'effect/Array';
 import * as Clock from 'effect/Clock';
 import * as Effect from 'effect/Effect';
+import * as EffectString from 'effect/String';
 import * as Schema from 'effect/Schema';
 import {SystemInfo} from '@threadnote/platform/system';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
@@ -116,6 +117,9 @@ const load = Effect.fn('workflowWatch.load')(function* (config: RuntimeConfig, w
   return stored;
 });
 
+/** Standalone PR watch IDs start with this prefix; every other watch belongs to a workflow. */
+export const standaloneNativeWatchIdPrefix = 'standalone-pr-';
+
 const health = Effect.fn('workflowWatch.health')(function* (
   stored: Effect.Success<ReturnType<typeof load>>,
   now: number,
@@ -131,6 +135,16 @@ const health = Effect.fn('workflowWatch.health')(function* (
     envelope.notification?.target.host === 'codex' &&
     outbox?.status === 'failed' &&
     outbox.error === 'host-command-failed';
+  const deliveryError = codexChildRefused
+    ? 'host-codex-spawned-subagent'
+    : ambiguous
+      ? 'host-delivery-ambiguous'
+      : (outbox?.error ?? null);
+  const sessionWakeUnconfirmed =
+    isNativeWatchSessionWakeup(envelope.notification?.target) &&
+    (ambiguous || outbox?.status === 'failed') &&
+    deliveryError === 'host-delivery-ambiguous' &&
+    (envelope.stopRequested || envelope.state.prState !== 'open');
   const sourceErrors = Array.flatMap(envelope.state.sources, source =>
     source.error ? [{source: source.source, ...source.error}] : [],
   );
@@ -165,11 +179,13 @@ const health = Effect.fn('workflowWatch.health')(function* (
       leaseMaintainedAt: envelope.notification ? (consumer?.lastSeenAt ?? null) : null,
     },
     monitoring:
-      alive && consumerLive
-        ? envelope.notification
-          ? 'collector-and-event-subscription-recorded'
-          : 'collector-and-consumer-recorded'
-        : 'interrupted',
+      alive && envelope.stopRequested
+        ? 'stopping'
+        : alive && consumerLive
+          ? envelope.notification
+            ? 'collector-and-event-subscription-recorded'
+            : 'collector-and-consumer-recorded'
+          : 'interrupted',
     notification: envelope.notification
       ? {
           host: envelope.notification.target.host,
@@ -180,17 +196,19 @@ const health = Effect.fn('workflowWatch.health')(function* (
           consumedThrough: outbox?.consumedThrough ?? null,
           attempts: outbox?.attempts ?? 0,
           nextAttemptAt: outbox?.nextAttemptAt ?? null,
-          error: codexChildRefused
-            ? 'host-codex-spawned-subagent'
-            : ambiguous
-              ? 'host-delivery-ambiguous'
-              : (outbox?.error ?? null),
+          error: deliveryError,
           ...(codexChildRefused
             ? {
                 guidance:
                   "Ask the owning top-level Codex conversation to register future watches. Preserve this watch's owner and retained events.",
               }
-            : {}),
+            : sessionWakeUnconfirmed
+              ? {
+                  guidance: EffectString.startsWith(standaloneNativeWatchIdPrefix)(envelope.state.watchId)
+                    ? 'The last session wake did not confirm. Handle the pending events through inspect, relay and ack.'
+                    : 'The last session wake did not confirm. Call workflow_task_finish; it carries unacknowledged events into closeout.',
+                }
+              : {}),
           notifiedThrough: envelope.notification.notifiedThrough,
           lastReceipt: envelope.notification.lastReceipt ?? null,
         }
@@ -561,11 +579,7 @@ export const runNativeWatchCollector = Effect.fn('workflowWatch.collector')(func
             yield* notifier.tick();
             if (before.envelope.stopRequested) {
               yield* finish('stopped', 'stop-requested', 'watcher_stopped');
-              if (
-                !isNativeWatchSessionWakeup(before.envelope.notification?.target) ||
-                before.envelope.notification?.outbox?.status !== 'sending'
-              )
-                yield* drain();
+              yield* drain();
               return;
             }
             if (before.envelope.state.prState !== 'open') {
@@ -924,6 +938,17 @@ const runNativeWatchCommand = Effect.fn('workflowWatch.run')(function* (
         yield* from(() => assertQualifiedBinding(existing?.envelope));
         if (existing && existing.envelope.state.pr !== pr)
           return yield* fail('watch-identity-conflict', 'This watch belongs to another PR.');
+        // A stopped watch of a closed PR starts no new session wake, so its recovery would do nothing.
+        if (
+          request.recoverWakeup &&
+          existing?.envelope.stopRequested &&
+          existing.envelope.state.prState !== 'open' &&
+          isNativeWatchSessionWakeup(existing.envelope.notification?.target)
+        )
+          return yield* fail(
+            'watch-stopped',
+            'A stopped watch cannot wake its session again. Call workflow_task_finish to carry its events into closeout.',
+          );
         let envelope = existing?.envelope ?? {
           ...initialEnvelope(yield* from(() => initializeNativeWatch(request.watchId, pr, now))),
           ...(owner ? {owner} : {}),
@@ -947,7 +972,12 @@ const runNativeWatchCommand = Effect.fn('workflowWatch.run')(function* (
         const collector = envelope.collector;
         if (collector && (yield* nativeWatchCollectorAlive(collector))) {
           if (request.command !== 'renew' && !(unrecorded && !envelope.stopRequested))
-            return yield* fail('collector-busy', 'This watch already has a live collector; use its existing relay.');
+            return yield* fail(
+              'collector-busy',
+              envelope.stopRequested
+                ? 'The stopped collector is still exiting; retry after it exits, within about 10 minutes.'
+                : 'This watch already has a live collector; use its existing relay.',
+            );
           const stored = yield* writeNativeWatch(config, {...envelope, state}, existing!.revision);
           yield* releaseDroppedClaim(existing?.envelope, stored.envelope);
           return {stored, token: null};
