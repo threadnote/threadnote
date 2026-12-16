@@ -385,10 +385,10 @@ teammate with `threadnote` on the `PATH` gets the managed hooks from it, and
 `threadnote install-hooks cursor --remove --apply` does not stop them, because it changes only the user file. When both
 files have the entries, the check still gives at most one message per session.
 
-The cloud environment needs `threadnote` on the `PATH`, in a version newer than 6.0.0-beta.3, and a code graph, built
-with `threadnote graph index --no-vectors` before the agent edits. Without them the check is silent. The default machine
-has no `threadnote`. Make sure that your setup ran: in one measured environment, the `install` command of
-`.cursor/environment.json` had not run.
+The cloud environment needs `threadnote` on the `PATH` before the first prompt, in a version newer than 6.0.0-beta.3,
+because that prompt stores the baseline. It also needs a code graph, built with `threadnote graph index --no-vectors`
+before the agent edits. Without them the check is silent. The default machine has no `threadnote`. Make sure that your
+setup ran: in one measured environment, the `install` command of `.cursor/environment.json` had not run.
 
 In a real cloud session, the installed command gave its message once, and later turns were silent. Cursor loads the hook
 file when the chat starts and can reuse an older checkout of the environment, so start a new agent after you commit the
