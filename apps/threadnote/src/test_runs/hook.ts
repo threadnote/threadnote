@@ -18,7 +18,7 @@ const SESSION_BOUNDARY_TIMEOUT = '1 second';
 const MAXIMUM_SESSION_ID_LENGTH = 512;
 const MAXIMUM_PATH_LENGTH = 4_096;
 const CLAUDE_FAILURE_MESSAGE = /^Exit code (\d{1,3})\b/;
-/** The output of a failed Claude call after the `Exit code N` line. */
+/** The text of a failed Claude call after `Exit code N`. */
 const CLAUDE_TIMEOUT_MESSAGE = /^\s*Command timed out/;
 const CURSOR_FAILURE_MESSAGE = /^Command failed with exit code (\d{1,3})$/;
 
@@ -169,7 +169,7 @@ function claudeExitStatus(payload: JsonRecord): TestRunExitStatus | undefined {
 function claudeOutput(payload: JsonRecord): Pick<TestRunHookObservation, 'hidesFailure' | 'text'> {
   if (payload.hook_event_name === 'PostToolUseFailure') {
     const error = typeof payload.error === 'string' ? payload.error : '';
-    return {text: EffectString.replace(/^[^\n]*\n?/u, '')(error), hidesFailure: false};
+    return {text: EffectString.replace(/^Exit code \d+/u, '')(error), hidesFailure: false};
   }
   const response = isJsonObject(payload.tool_response) ? payload.tool_response : {};
   const {returnCodeInterpretation, stderr, stdout} = response;

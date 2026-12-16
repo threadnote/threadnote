@@ -61,7 +61,10 @@ const KNOWN_COMMANDS: ReadonlySet<string> = new Set(
  * Assignments that only a program reads. zsh and bash give a meaning to names such as `status`, `path` and `UID`, and an
  * assignment to one can stop the command or hide the runner.
  */
-const PLAIN_ASSIGNMENT = /^(?:(?!BASH_|ZSH_)[A-Z][A-Z0-9]*_[A-Z0-9_]*|CI|DEBUG|TZ)=/u;
+const PLAIN_ASSIGNMENT = /^(?:(?!BASH_|ZSH_|TRY_)[A-Z][A-Z0-9]*_[A-Z0-9_]*|CI|DEBUG|TZ)=/u;
+
+/** With `=`, the word can be an assignment such as `path[1]=/bin`. */
+const PROGRAM_PATH = /^[^=]*\/[^=]*$/u;
 
 /** Commands that change no file and whose output has no line like a runner summary, as words joined by a space. */
 const ALLOWED_AFTER =
@@ -133,8 +136,8 @@ function splitPipelines(command: string): readonly Pipeline[] | undefined {
   for (const piece of pieces) {
     if (piece.kind === 'word') stage.words.push(piece.word);
     else if (piece.kind === 'redirection') {
-      // zsh can end the command for a pattern in a file name.
-      if (/[*?[~^#{}]|[<>]=/u.test(piece.text)) return undefined;
+      // zsh can end the command for a pattern in a file name, and reads `<1-9>` as a pattern.
+      if (/[*?[~^#{}]|[<>]=|<\d*-\d*$/u.test(piece.text)) return undefined;
       stage.redirections.push(piece.text);
     } else if (isEmpty(stage)) {
       // A newline continues the command after an operator, and is a blank line otherwise.
@@ -163,17 +166,23 @@ function isReadable(pipeline: Pipeline): boolean {
   return EffectArray.every(pipeline.stages, stage => {
     const timed = stage.words[0]?.value === 'time';
     const words = timed ? stage.words.slice(1) : stage.words;
-    // The launcher can have assignments too, for example `env CI=1 npx vitest`.
-    const launcher = words.slice(0, words.length - stripPrefix(words).length);
     const command = EffectArray.dropWhile(words, isAssignment);
-    const assigned = [...launcher, ...(command[0]?.value === 'export' ? command.slice(1) : [])];
+    // After the assignments of `env`, or the command itself.
+    const program = command[0]?.value === 'env' ? EffectArray.dropWhile(command.slice(1), isAssignment) : command;
+    const assigned = [
+      ...words.slice(0, words.length - program.length),
+      ...(command[0]?.value === 'export' ? command.slice(1) : []),
+    ];
     if (!EffectArray.every(EffectArray.filter(assigned, isAssignment), ({value}) => PLAIN_ASSIGNMENT.test(value)))
       return false;
+    // Any other launcher, such as `timeout`, runs an assignment as a program.
+    const launcher = program.slice(0, program.length - stripPrefix(program).length);
+    if (EffectArray.some(launcher, isAssignment)) return false;
     if (command.length === 0) return !timed;
     const [{dynamic, value: name}, path] = command;
     if (name === 'export') return EffectArray.every(command.slice(1), isAssignment);
     if (name !== 'cd')
-      return !dynamic && (KNOWN_COMMANDS.has(name) || isPythonCommand(name) || EffectString.includes('/')(name));
+      return !dynamic && (KNOWN_COMMANDS.has(name) || isPythonCommand(name) || PROGRAM_PATH.test(name));
     return (
       pipeline.stages.length === 1 &&
       stage.words.length === 2 &&

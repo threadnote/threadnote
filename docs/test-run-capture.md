@@ -217,9 +217,10 @@ The command can have pipes, `&&`, `||`, `;`, heredocs and `cd`. These rules appl
   `pwd` or `true`. Any other name, keyword or shell builtin produces no record.
 - A shell assignment has an uppercase name with an underscore, such as `NO_COLOR=1`, or is `CI`, `DEBUG` or `TZ`. Other
   names, such as `status` and `path`, can have a meaning in the shell and produce no record.
-- The hook must be sure that the shell started the runner. For example, `A || runner` and a failed `A && runner`
-  produce no record. A runner with a glob or a file redirection produces no record when a pipe or another command
-  follows it. The hook cannot see that a program is not installed.
+- The hook must be sure that the shell started the runner. `A || runner` produces no record. These commands also produce
+  no record, unless the output has the summary of the runner (see below): a failed `A && runner`, and a runner with a
+  glob or a file redirection that a pipe or another command follows. The hook cannot see that a program is not
+  installed.
 - The hook must be sure of the directory. Use `cd <absolute path>` before the runner, or no `cd`.
 - A call that timed out or has no exit code produces no record.
 
