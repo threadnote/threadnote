@@ -352,13 +352,16 @@ install, a repair and a removal refuse a hook file that is a symbolic link.
 | Grok Build CLI (`grok`, also installed as `cursor-agent`) | not proven    | no real run                                      |
 | Cursor Cloud                                              | not installed | none from a real run                             |
 
-Measured means that a temporary hook recorded real payloads and that the host used the hook output. For `codex exec`,
-the built Threadnote command also ran in real sessions of both versions: it gave one message, and it was silent in a
-later turn. In a later Cursor desktop run, through the Grok agent service (`cursor_version` `"headless"`),
-`sessionStart` did fire, and `user_email` and `transcript_path` were null. That run showed that Cursor appends the
-payload to the command text as a heredoc, so the commands are now wrapped in `sh -c '...'`. The corrected Threadnote
-commands have not run in Cursor yet. Version 2026.12.15 of the Cursor CLI is no longer available: its command now starts
-the Grok Build CLI.
+Measured means that a temporary hook recorded real payloads and that the host used the hook output. The built Threadnote
+command also ran in real sessions. In `codex exec` with both versions it gave one message, and in 0.177.4 it was silent
+in a later turn. In Cursor desktop 3.32.25 it gave one message, and it was silent at the stop after the agent's answer;
+a later turn was not tested there.
+
+That Cursor version ran the agent through the Grok agent service (`cursor_version` `"headless"`). `sessionStart` did
+fire, and `user_email` and `transcript_path` were null. Cursor appends the payload to the command text as a heredoc, so
+the commands are wrapped in `sh -c '...'`. Cursor shows the message as Markdown, so a name such as `__NAME__` can appear
+in the chat without its underscores. The agent gets the exact text. Version 2026.12.15 of the Cursor CLI is no longer
+available: its command now starts the Grok Build CLI.
 
 The commands of this check need a POSIX `sh`. They are not tested on Windows.
 
