@@ -164,20 +164,22 @@ const canExpand = (stage: Stage) => EffectArray.some(stage.words, word => word.e
 /** Whether the shell runs an ordinary command in every stage, and changes the directory only in a way that is read here. */
 function isReadable(pipeline: Pipeline): boolean {
   return EffectArray.every(pipeline.stages, stage => {
-    const timed = stage.words[0]?.value === 'time';
+    const timed = stage.words[0]?.value === 'time' && !stage.words[0].quoted;
     const words = timed ? stage.words.slice(1) : stage.words;
     const command = EffectArray.dropWhile(words, isAssignment);
     // After the assignments of `env`, or the command itself.
     const program = command[0]?.value === 'env' ? EffectArray.dropWhile(command.slice(1), isAssignment) : command;
-    const assigned = [
-      ...words.slice(0, words.length - program.length),
-      ...(command[0]?.value === 'export' ? command.slice(1) : []),
-    ];
+    const prefix = words.slice(0, words.length - program.length);
+    if (EffectArray.some(prefix, word => isAssignment(word) && word.quoted)) return false;
+    const assigned = [...prefix, ...(command[0]?.value === 'export' ? command.slice(1) : [])];
     if (!EffectArray.every(EffectArray.filter(assigned, isAssignment), ({value}) => PLAIN_ASSIGNMENT.test(value)))
       return false;
     // Any other launcher, such as `timeout`, runs an assignment as a program.
-    const launcher = program.slice(0, program.length - stripPrefix(program).length);
-    if (EffectArray.some(launcher, isAssignment)) return false;
+    const launcher = words.slice(0, words.length - stripPrefix(words).length);
+    if (EffectArray.some(launcher.slice(prefix.length), isAssignment)) return false;
+    // An option of `env` can hide the runner.
+    if (EffectArray.some(launcher, ({value}, index) => value === 'env' && hasOption(words.slice(index + 1))))
+      return false;
     if (command.length === 0) return !timed;
     const [{dynamic, value: name}, path] = command;
     if (name === 'export') return EffectArray.every(command.slice(1), isAssignment);
@@ -197,6 +199,10 @@ function isReadable(pipeline: Pipeline): boolean {
 }
 
 const isAssignment = ({value}: Word) => ASSIGNMENT.test(value);
+
+/** Whether an option comes first, or directly after assignments. */
+const hasOption = (words: readonly Word[]) =>
+  EffectString.startsWith('-')(EffectArray.dropWhile(words, isAssignment)[0]?.value ?? '');
 
 const isDirectoryChange = (pipeline: Pipeline) => pipeline.stages[0].words[0]?.value === 'cd';
 

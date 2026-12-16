@@ -164,6 +164,8 @@ const CASES: readonly (readonly [expected: Expected, call: Call])[] = [
   ['none', {command: `env path=src ${V} | tail`}],
   ['none', {command: `timeout 60 CI=1 ${V} 2>&1 | tail`}],
   ['none', {command: `path[1]=/nowhere; ${V} | tail`}],
+  ['none', {command: `env -u FOO_X PATH=/nowhere ${V} | tail`}],
+  ['none', {command: `"CI=1" ${V} | tail`}],
   ['none', {command: `status=0; ${V} | tail`, error: 'Exit code 1'}],
   ['none', {command: `unset status; ${V} | tail`, error: 'Exit code 1'}],
   ['none', {command: `echo {a}b}; ${V} | tail`, error: 'Exit code 1'}],

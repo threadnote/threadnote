@@ -63,6 +63,8 @@ export interface Word {
   readonly dynamic: boolean;
   /** The word has an unquoted character, such as a glob or a brace, that can be an error in zsh. */
   readonly expands: boolean;
+  /** A quote or an escape comes before an unquoted `NAME=`, so the shell reads the word as a command or an argument. */
+  readonly quoted: boolean;
 }
 
 export type Operator = ';' | '\n' | '&&' | '||' | '|';
@@ -1038,14 +1040,16 @@ export function tokenize(command: string): readonly Piece[] | undefined {
   let value = '';
   let dynamic = false;
   let expands = false;
+  let quoted = false;
   let started = false;
   let index = 0;
   let heredoc: {readonly delimiter: string; readonly literal: boolean; readonly lineEnd: number} | undefined;
   const flush = () => {
-    if (started) pieces.push({kind: 'word', word: {value, dynamic, expands}});
+    if (started) pieces.push({kind: 'word', word: {value, dynamic, expands, quoted}});
     value = '';
     dynamic = false;
     expands = false;
+    quoted = false;
     started = false;
   };
   while (index < command.length) {
@@ -1103,6 +1107,7 @@ export function tokenize(command: string): readonly Piece[] | undefined {
       value = '';
       dynamic = false;
       expands = false;
+      quoted = false;
       started = false;
       if (character === '<' && next === '<') {
         const opening = heredoc === undefined ? HEREDOC.exec(sliceText(command, index)) : null;
@@ -1141,6 +1146,7 @@ export function tokenize(command: string): readonly Piece[] | undefined {
         continue;
       }
       if (next === undefined) return undefined;
+      quoted ||= !ASSIGNMENT.test(value);
       value += next;
       started = true;
       index += 2;
@@ -1149,12 +1155,14 @@ export function tokenize(command: string): readonly Piece[] | undefined {
     if (character === "'") {
       const end = indexOfFrom(command, "'", index + 1);
       if (end < 0) return undefined;
+      quoted ||= !ASSIGNMENT.test(value);
       value += sliceText(command, index + 1, end);
       started = true;
       index = end + 1;
       continue;
     }
     if (character === '"') {
+      quoted ||= !ASSIGNMENT.test(value);
       let cursor = index + 1;
       let closed = false;
       while (cursor < command.length) {
