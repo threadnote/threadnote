@@ -1,7 +1,12 @@
 import {SecureRandom} from 'effect/crypto';
 import {Array as EffectArray} from 'effect';
 import {Console, Effect, FileSystem, Option, Path, PlatformError, Schema} from 'effect';
-import {CODEX_HOOKS_PATH, HOOK_CODEX_RESUME_COMMAND} from '../constants.js';
+import {
+  CODEX_HOOKS_PATH,
+  HOOK_CODEX_PREFINISH_COMMAND,
+  HOOK_CODEX_RESUME_COMMAND,
+  HOOK_PREFINISH_HOST_TIMEOUT_SECONDS,
+} from '../constants.js';
 import {expandPath} from '@threadnote/platform/paths';
 import {isJsonObject, parseJsonConfigObject} from '../utils.js';
 import type {HooksInstallOptions} from '../types.js';
@@ -17,21 +22,32 @@ class CodexHooksConfigError extends Schema.TaggedError<CodexHooksConfigError, {r
   },
 ) {}
 
-const managedCommand = {
-  type: 'command',
-  command: HOOK_CODEX_RESUME_COMMAND,
-  timeout: 15,
-  statusMessage: 'Loading Threadnote continuation context',
-} as const;
+// Codex trusts a hook by its content, so a changed entry stops until the user reviews it again.
+const MANAGED_CODEX_HOOKS = [
+  {
+    event: 'UserPromptSubmit',
+    description: 'once per session and evidence generation',
+    entry: {
+      type: 'command',
+      command: HOOK_CODEX_RESUME_COMMAND,
+      timeout: 15,
+      statusMessage: 'Loading Threadnote continuation context',
+    },
+  },
+  {
+    event: 'Stop',
+    description: 'names unchanged code that the changes of the session can affect, at most once per session',
+    entry: {type: 'command', command: HOOK_CODEX_PREFINISH_COMMAND, timeout: HOOK_PREFINISH_HOST_TIMEOUT_SECONDS},
+  },
+] as const;
 
-function isManagedCommand(value: unknown): boolean {
-  return isJsonObject(value) && value.type === managedCommand.type && value.command === HOOK_CODEX_RESUME_COMMAND;
-}
+const isCommand = (value: unknown, command: string): boolean =>
+  isJsonObject(value) && value.type === 'command' && value.command === command;
 
-function withoutManagedCodexResumeHookGroups(entries: readonly unknown[]): unknown[] {
+function withoutCommandGroups(entries: readonly unknown[], command: string): unknown[] {
   return EffectArray.flatMap(entries, entry => {
     if (!isJsonObject(entry) || !EffectArray.isArray(entry.hooks)) return [entry];
-    const hooks = EffectArray.filter(entry.hooks, hook => !isManagedCommand(hook));
+    const hooks = EffectArray.filter(entry.hooks, hook => !isCommand(hook, command));
     if (hooks.length === entry.hooks.length) return [entry];
     return hooks.length === 0 ? [] : [{...entry, hooks}];
   });
@@ -40,11 +56,13 @@ function withoutManagedCodexResumeHookGroups(entries: readonly unknown[]): unkno
 /** Preserve every unrelated Codex hook and identify Threadnote ownership by its exact command. */
 export function withCodexHooks(input: JsonObject, remove = false): JsonObject {
   const hooks = isJsonObject(input.hooks) ? {...input.hooks} : {};
-  const existing = EffectArray.isArray(hooks.UserPromptSubmit) ? hooks.UserPromptSubmit : [];
-  const retained = withoutManagedCodexResumeHookGroups(existing);
-  if (!remove) retained.push({hooks: [managedCommand]});
-  if (retained.length > 0) hooks.UserPromptSubmit = retained;
-  else delete hooks.UserPromptSubmit;
+  for (const {event, entry} of MANAGED_CODEX_HOOKS) {
+    const existing = EffectArray.isArray(hooks[event]) ? hooks[event] : [];
+    const retained = withoutCommandGroups(existing, entry.command);
+    if (!remove) retained.push({hooks: [entry]});
+    if (retained.length > 0) hooks[event] = retained;
+    else delete hooks[event];
+  }
 
   const next: Record<string, unknown> = {...input};
   if (EffectRecord.keys(hooks).length > 0 || isJsonObject(input.hooks)) next.hooks = hooks;
@@ -81,11 +99,14 @@ export const runCodexHooksInstall = Effect.fn('hooks.installCodex')(function* (o
     return;
   }
   yield* Console.log(`${apply ? 'Updating' : 'Would update'} ${configPath}:`);
-  yield* Console.log(
-    remove
-      ? `  - UserPromptSubmit: ${HOOK_CODEX_RESUME_COMMAND}`
-      : `  + UserPromptSubmit: ${HOOK_CODEX_RESUME_COMMAND} (once per session and evidence generation)`,
-  );
+  for (const {description, entry, event} of MANAGED_CODEX_HOOKS) {
+    yield* Console.log(remove ? `  - ${event}: ${entry.command}` : `  + ${event}: ${entry.command} (${description})`);
+  }
+  if (!remove) {
+    yield* Console.log(
+      'Codex skips a new or changed hook until you review it: use /hooks in the Codex CLI, or Settings > Hooks in the app.',
+    );
+  }
   if (!apply) {
     yield* Console.log('\nRe-run with --apply to actually modify the file.');
     return;
@@ -103,7 +124,7 @@ export const runCodexHooksInstall = Effect.fn('hooks.installCodex')(function* (o
     }
     yield* fs.rename(temporary, configPath);
   }).pipe(Effect.ensuring(fs.remove(temporary, {force: true}).pipe(Effect.ignore)));
-  yield* Console.log(`${remove ? 'Removed' : 'Installed'} threadnote-managed Codex resume hook.`);
+  yield* Console.log(`${remove ? 'Removed' : 'Installed'} threadnote-managed Codex hooks.`);
 });
 
 export const hasManagedCodexHooks = Effect.fn('hooks.hasManagedCodexHooks')(function* () {
@@ -111,11 +132,21 @@ export const hasManagedCodexHooks = Effect.fn('hooks.hasManagedCodexHooks')(func
   const configPath = yield* expandPath(CODEX_HOOKS_PATH);
   if (!(yield* fs.exists(configPath))) return false;
   const parsed = parseJsonConfigObject(yield* fs.readFileString(configPath));
-  if (!parsed || !isJsonObject(parsed.hooks) || !EffectArray.isArray(parsed.hooks.UserPromptSubmit)) return false;
-  return EffectArray.some(
-    parsed.hooks.UserPromptSubmit,
-    entry => isJsonObject(entry) && EffectArray.isArray(entry.hooks) && EffectArray.some(entry.hooks, isManagedCommand),
-  );
+  const hooks = parsed?.hooks;
+  if (!isJsonObject(hooks)) return false;
+  return EffectArray.some(MANAGED_CODEX_HOOKS, ({entry: {command}, event}) => {
+    const entries = hooks[event];
+    return (
+      EffectArray.isArray(entries) &&
+      EffectArray.some(
+        entries,
+        group =>
+          isJsonObject(group) &&
+          EffectArray.isArray(group.hooks) &&
+          EffectArray.some(group.hooks, hook => isCommand(hook, command)),
+      )
+    );
+  });
 });
 
 export const hasCurrentCodexHooks = Effect.fn('hooks.hasCurrentCodexHooks')(function* () {

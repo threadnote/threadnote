@@ -53,6 +53,23 @@ describe('Cursor hook config', () => {
         ],
         postToolUse: [capture],
         postToolUseFailure: [capture],
+        beforeSubmitPrompt: [
+          {
+            _threadnote: 'managed',
+            type: 'command',
+            command: 'threadnote prefinish-hook --host cursor >/dev/null 2>&1 || true',
+            timeout: 5,
+          },
+        ],
+        stop: [
+          {
+            _threadnote: 'managed',
+            type: 'command',
+            command: `sh -c 'out=$(threadnote prefinish-hook --host cursor 2>/dev/null) && printf "%s" "$out" || true'`,
+            loop_limit: 1,
+            timeout: 12,
+          },
+        ],
       },
     });
     expect(cursorHooksAreCurrent(withCursorHooks({}, 'desktop'), 'desktop')).toBe(true);
@@ -65,18 +82,20 @@ describe('Cursor hook config', () => {
       ],
       postToolUse: [capture],
       postToolUseFailure: [capture],
+      beforeSubmitPrompt: [],
+      stop: [],
     });
     const desktop = withCursorHooks({}, 'desktop');
     if (!isJsonObject(desktop.hooks)) throw new Error('Expected desktop cursor hooks.');
-    const {postToolUse: _capture, postToolUseFailure: _failure, ...lifecycleHooks} = desktop.hooks;
-    expect(cursorHooksAreCurrent({...desktop, hooks: lifecycleHooks}, 'desktop')).toBe(false);
+    const {stop: _stop, ...withoutStop} = desktop.hooks;
+    expect(cursorHooksAreCurrent({...desktop, hooks: withoutStop}, 'desktop')).toBe(false);
   });
 
   it('preserves unrelated hooks through idempotent installs, target changes, and removal', () => {
     fc.assert(
       fc.property(
         fc.dictionary(
-          fc.constantFrom('sessionStart', 'preCompact', 'workspaceOpen', 'stop', 'custom'),
+          fc.constantFrom('sessionStart', 'preCompact', 'workspaceOpen', 'beforeSubmitPrompt', 'stop', 'custom'),
           fc.array(fc.record({command: fc.string(), timeout: fc.nat({max: 120})}), {maxLength: 5}),
         ),
         fc.jsonValue(),
@@ -128,7 +147,14 @@ describe('Cursor hook config', () => {
       expect(JSON.parse(yield* fs.readFileString(configPath))).toEqual({
         version: 1,
         metadata: {preserve: true},
-        hooks: {sessionStart: [user], preCompact: [], stop: [], postToolUse: [], postToolUseFailure: []},
+        hooks: {
+          sessionStart: [user],
+          preCompact: [],
+          stop: [],
+          postToolUse: [],
+          postToolUseFailure: [],
+          beforeSubmitPrompt: [],
+        },
       });
     }).pipe(provideTestLayer(TestLayer)),
   );

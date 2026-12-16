@@ -12,8 +12,8 @@ import {
   THREADNOTE_HOOK_MARKER,
   THREADNOTE_HOOK_MARKER_VALUE,
 } from './constants.js';
-import {runCursorHooksInstall} from './cursor/hooks.js';
-import {runCodexHooksInstall} from './codex/hooks.js';
+import {hasCurrentCursorHooks, hasManagedCursorHooks, runCursorHooksInstall} from './cursor/hooks.js';
+import {hasCurrentCodexHooks, hasManagedCodexHooks, runCodexHooksInstall} from './codex/hooks.js';
 import {runOmpHooksInstall} from './omp_hooks.js';
 import {parseAgentClient} from './mcp/index.js';
 import {captureConsole} from './effect/console.js';
@@ -29,6 +29,7 @@ import {checkForThreadnoteUpdate} from './release/check.js';
 import {expandPath} from '@threadnote/platform/paths';
 import {exists, isJsonObject, parseJsonConfigObject, resolveRepoName} from './utils.js';
 import {getThreadnoteVersion} from '@threadnote/workspace/runtime-version';
+import {errorMessage} from '@threadnote/platform/errors';
 import {withSetupMutationLock} from './setup/lock.js';
 import {readAutoUpdateStatus, triggerAutoUpdateIfEnabled} from './release/auto_update.js';
 import {markSessionBaseline} from './context_check/session_baseline.js';
@@ -114,6 +115,26 @@ export function runHooksInstall(config: RuntimeConfig, agent: AgentClient, optio
     ? operation
     : withSetupMutationLock(config.agentContextHome, operation);
 }
+
+/**
+ * Updates the user hook files of Codex and Cursor that already have managed entries, so that an existing install gets
+ * new ones. A file that Threadnote refuses to change gives a warning and does not stop the repair.
+ */
+export const repairCodexAndCursorHooks = Effect.fn('hooks.repairCodexAndCursor')(function* (
+  config: RuntimeConfig,
+  dryRun: boolean,
+) {
+  const repair = <E, R>(
+    client: 'codex' | 'cursor',
+    managed: Effect.Effect<boolean, E, R>,
+    current: Effect.Effect<boolean, E, R>,
+  ) =>
+    Effect.gen(function* () {
+      if ((yield* managed) && !(yield* current)) yield* runHooksInstall(config, client, {apply: !dryRun, dryRun});
+    }).pipe(Effect.catch(error => Console.warn(`WARN ${client} hooks were not repaired: ${errorMessage(error)}`)));
+  yield* repair('codex', hasManagedCodexHooks(), hasCurrentCodexHooks());
+  yield* repair('cursor', hasManagedCursorHooks(), hasCurrentCursorHooks());
+});
 
 function runClaudeHooksInstall(options: {readonly apply: boolean; readonly remove: boolean}) {
   return Effect.gen(function* () {

@@ -1,6 +1,13 @@
 import {Array as EffectArray} from 'effect';
 import {Console, Effect, FileSystem, Path, Schema} from 'effect';
-import {HOOK_TEST_RUN_COMMAND, THREADNOTE_HOOK_MARKER, THREADNOTE_HOOK_MARKER_VALUE} from '../constants.js';
+import {
+  HOOK_CURSOR_BASELINE_COMMAND,
+  HOOK_CURSOR_PREFINISH_COMMAND,
+  HOOK_PREFINISH_HOST_TIMEOUT_SECONDS,
+  HOOK_TEST_RUN_COMMAND,
+  THREADNOTE_HOOK_MARKER,
+  THREADNOTE_HOOK_MARKER_VALUE,
+} from '../constants.js';
 import {expandPath, getInvocationCwd} from '@threadnote/platform/paths';
 import {isJsonObject, parseJsonConfigObject} from '../utils.js';
 import type {HooksInstallOptions} from '../types.js';
@@ -45,6 +52,16 @@ export function withCursorHooks(input: JsonObject, target: CursorHookTarget, rem
     }
     for (const event of testRunCaptureEvents) {
       append(event, {type: 'command', command: HOOK_TEST_RUN_COMMAND, matcher: 'Shell', timeout: 5});
+    }
+    // Not in Cloud: there is no evidence from a real run.
+    if (target === 'desktop') {
+      append('beforeSubmitPrompt', {type: 'command', command: HOOK_CURSOR_BASELINE_COMMAND, timeout: 5});
+      append('stop', {
+        type: 'command',
+        command: HOOK_CURSOR_PREFINISH_COMMAND,
+        loop_limit: 1,
+        timeout: HOOK_PREFINISH_HOST_TIMEOUT_SECONDS,
+      });
     }
   }
   const next = {...input};
@@ -93,7 +110,7 @@ export const runCursorHooksInstall = Effect.fn('hooks.installCursor')(function* 
   yield* Console.log(
     target === 'cloud'
       ? 'Cursor hosted Cloud: managed project preCompact command hook and Shell test-run capture (postToolUse, postToolUseFailure). sessionStart, sessionEnd, and workspaceOpen are unavailable; hooks begin only in a writable environment.'
-      : 'Cursor desktop: managed sessionStart and preCompact command hooks and Shell test-run capture (postToolUse, postToolUseFailure). workspaceOpen is supported by Cursor but is not used by Threadnote.',
+      : 'Cursor desktop: managed sessionStart and preCompact command hooks and Shell test-run capture (postToolUse, postToolUseFailure), and the pre-finish check (beforeSubmitPrompt, stop). workspaceOpen is supported by Cursor but is not used by Threadnote.',
   );
   if (!remove && target === 'desktop') {
     yield* Console.log(

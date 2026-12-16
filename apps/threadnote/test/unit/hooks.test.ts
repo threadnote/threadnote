@@ -15,12 +15,14 @@ import {
   renderSessionStartOutput,
   renderSessionStartRecallQueue,
   renderSessionStartUpdateBanner,
+  repairCodexAndCursorHooks,
   runHooksInstall,
   threadnoteHooksAreCurrent,
   withThreadnoteHooks,
 } from '@threadnote/threadnote/hooks';
 import {codexHooksAreCurrent, withCodexHooks} from '@threadnote/threadnote/codex/hooks';
-import {isJsonObject} from '@threadnote/platform/json';
+import {cursorHooksAreCurrent, withCursorHooks} from '@threadnote/threadnote/cursor/hooks';
+import {isJsonObject, type JsonObject} from '@threadnote/platform/json';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
 
@@ -335,10 +337,63 @@ effectIt.layer(Layer.mergeAll(BunFileSystem.layer, BunPath.layer, TestSystemInfo
       expect(yield* read).toEqual(original);
     }),
   );
+
+  it.effect('repairs only existing Codex and Cursor installs, and a refused file does not stop the other', () =>
+    EffectCore.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-repair-hooks-'});
+      const system = SystemInfo.of({...(yield* SystemInfo), homeDirectory: home, environment: () => ({})});
+      const config: RuntimeConfig = {
+        account: 'local',
+        agentContextHome: path.join(home, '.threadnote'),
+        agentId: 'threadnote',
+        manifestPath: path.join(home, 'manifest.yaml'),
+        user: 'tester',
+      };
+      const codexPath = path.join(home, '.codex', 'hooks.json');
+      const cursorPath = path.join(home, '.cursor', 'hooks.json');
+      const repair = (dryRun = false) =>
+        captureConsole(repairCodexAndCursorHooks(config, dryRun).pipe(EffectCore.provideService(SystemInfo, system)));
+      const read = (file: string) => EffectCore.map(fs.readFileString(file), (raw): JsonObject => JSON.parse(raw));
+
+      yield* repair();
+      expect(yield* fs.exists(codexPath)).toBe(false);
+      expect(yield* fs.exists(cursorPath)).toBe(false);
+
+      // The entries of an install from before the pre-finish check.
+      const {Stop: _stop, ...codexHooks} = hooksOf(withCodexHooks({}));
+      const {beforeSubmitPrompt: _baseline, stop: _check, ...cursorHooks} = hooksOf(withCursorHooks({}, 'desktop'));
+      const oldCodex = JSON.stringify({hooks: codexHooks});
+      const target = path.join(home, 'linked.json');
+      yield* fs.makeDirectory(path.dirname(codexPath));
+      yield* fs.makeDirectory(path.dirname(cursorPath));
+      yield* fs.writeFileString(target, oldCodex);
+      yield* fs.symlink(target, codexPath);
+      yield* fs.writeFileString(cursorPath, JSON.stringify({version: 1, hooks: cursorHooks}));
+      yield* repair(true);
+      expect(cursorHooksAreCurrent(yield* read(cursorPath), 'desktop')).toBe(false);
+      yield* repair();
+      expect(yield* fs.readFileString(target)).toBe(oldCodex);
+      expect(cursorHooksAreCurrent(yield* read(cursorPath), 'desktop')).toBe(true);
+
+      yield* fs.remove(codexPath);
+      yield* fs.writeFileString(codexPath, oldCodex);
+      const repaired = yield* repair();
+      expect(codexHooksAreCurrent(yield* read(codexPath))).toBe(true);
+      expect(repaired.output).toContain('/hooks');
+      expect((yield* repair()).output).toBe('');
+    }),
+  );
 });
 
-describe('Codex resume hook install', () => {
-  it('adds one bounded UserPromptSubmit command and removes only that exact command', () => {
+const hooksOf = (settings: JsonObject): JsonObject => {
+  if (!isJsonObject(settings.hooks)) throw new Error('Expected installed hook settings.');
+  return settings.hooks;
+};
+
+describe('Codex hook install', () => {
+  it('adds the managed commands after user hooks and removes only those exact commands', () => {
     const other = {hooks: [{type: 'command', command: 'other-hook', timeout: 3}], matcher: 'preserve-me'};
     const input = {
       custom: true,
@@ -351,7 +406,18 @@ describe('Codex resume hook install', () => {
     expect(installed).toMatchObject({
       custom: true,
       hooks: {
-        Stop: input.hooks.Stop,
+        Stop: [
+          input.hooks.Stop[0],
+          {
+            hooks: [
+              {
+                command: `sh -c 'out=$(threadnote prefinish-hook --host codex 2>/dev/null) && printf "%s" "$out" || true'`,
+                timeout: 12,
+                type: 'command',
+              },
+            ],
+          },
+        ],
         UserPromptSubmit: [
           other,
           {
@@ -368,13 +434,15 @@ describe('Codex resume hook install', () => {
       },
     });
     expect(withCodexHooks(installed, true)).toEqual(input);
+    const {UserPromptSubmit} = hooksOf(installed);
+    expect(codexHooksAreCurrent({...input, hooks: {...input.hooks, UserPromptSubmit}})).toBe(false);
   });
 
   it('preserves arbitrary unrelated command order across install and removal', () => {
     fc.assert(
       fc.property(fc.array(fc.string({maxLength: 24}), {minLength: 1, maxLength: 30}), suffixes => {
         const entries = EffectArray.map(suffixes, suffix => ({hooks: [{type: 'command', command: `other-${suffix}`}]}));
-        const input = {hooks: {UserPromptSubmit: entries}};
+        const input = {hooks: {UserPromptSubmit: entries, Stop: entries}};
         const installed = withCodexHooks(input);
 
         expect(withCodexHooks(installed)).toEqual(installed);
