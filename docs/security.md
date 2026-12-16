@@ -34,21 +34,23 @@ a checkout keeps the newest 32. `threadnote graph purge` removes them with the r
 The test-run capture hook (`threadnote test-run-hook`) stores only the runner, repo-relative targets, the whole-suite
 flag, the exit status and the observation time of a recognized test command. It never stores the command line,
 environment values or output. Records live under `~/.threadnote/test-runs` in `0700` directories and `0600` files,
-partitioned by HMAC digests of the worktree root and the host session id (keyed by a random per-home secret), and
-expire after seven days. The hook prints nothing and fails open. Claude Code, Cursor desktop and Cloud agents, and the
-Grok Build Terminal UI run it. Threadnote writes managed entries to the user `~/.cursor/hooks.json`, which desktop
-agents and the Terminal UI read. A committed Cursor Cloud `.cursor/hooks.json` makes every cloud agent in that
-repository run the managed hooks. Among them are `threadnote test-run-hook` after each shell call and
-`threadnote prefinish-hook` at each prompt and at the end of a turn. These two fail open when `threadnote` is missing.
-Cursor-family captures write their own session boundary. For those hosts, a `matched` record means that the host sent a
-session id, not that Threadnote observed a session start. See [Test-run capture](./test-run-capture.md).
+partitioned by HMAC digests of the worktree root and the host session id (keyed by a random per-home secret), and expire
+after seven days. The hook prints nothing and fails open. Claude Code, Cursor desktop and Cloud agents, and the Grok
+Build Terminal UI run it. Threadnote writes managed entries to the user `~/.cursor/hooks.json`, which desktop agents and
+the Terminal UI read. A committed `.cursor/hooks.json` makes every cloud agent in that repository, and [Cursor desktop
+in a trusted workspace](./prefinish-check.md#codex-and-cursor-stop-hooks), run the managed hooks, such as
+`threadnote test-run-hook` after each shell call and `threadnote prefinish-hook` at each prompt and at the end of a
+turn; both fail open when `threadnote` is missing. Cursor-family captures write their own session boundary. For those
+hosts, a `matched` record means that the host sent a session id, not that Threadnote observed a session start. See
+[Test-run capture](./test-run-capture.md).
 
 For the stop hooks of Claude Code, Codex, Cursor desktop, Cursor Cloud and the interactive Cursor CLI
-(`threadnote prefinish-hook`), the session partition also holds the HEAD commit and the time of the session start (for Codex and Cursor, of the first
-prompt), HMAC digests, keyed by the same secret, of the paths that were dirty at that time and of the last checked
-state, a marker for a first timeout, and a marker that the session stays silent, after a message, a failed baseline or a
-second timeout. It holds no path and no file content in clear text, and it expires seven days after the last activity of
-the session. The hook fails open. The prompt hooks of Codex and Cursor do not store the prompt for this check.
+(`threadnote prefinish-hook`), the session partition also holds the HEAD commit and the time of the session start (for
+Codex and Cursor, of the first prompt), HMAC digests, keyed by the same secret, of the paths that were dirty at that
+time and of the last checked state, a marker for a first timeout, and a marker that the session stays silent, after a
+message, a failed baseline or a second timeout. It holds no path and no file content in clear text, and it expires seven
+days after the last activity of the session. The hook fails open. The prompt hooks of Codex and Cursor do not store the
+prompt for this check.
 
 The hook can give the agent one message per session with repository paths, symbol names and the shared literals. The
 agent gets it as additional context in Claude Code, as a continuation prompt in Codex, and as a user prompt in Cursor.

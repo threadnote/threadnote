@@ -70,13 +70,13 @@ Threadnote installs `threadnote test-run-hook` for three Cursor-family surfaces.
 | Cloud agent (Grok Build, Cursor Cloud) | committed `.cursor/hooks.json`, by `--target cloud --project <repository>` | measured in Cursor Cloud, see below |
 | Grok Build Terminal UI (`grok`)        | reads `~/.cursor/hooks.json` and `.grok/hooks/*.json`                      | inferred                            |
 
-The managed entries are `postToolUse` and `postToolUseFailure`. Each runs `sh -c 'threadnote test-run-hook >/dev/null
-2>&1 || true'` with matcher `Shell` and a 5-second timeout. They sit beside the managed `preCompact`,
-`beforeSubmitPrompt` and `stop` entries, and on desktop also beside `sessionStart`.
-`threadnote install-hooks cursor --remove --apply` removes them with the other managed entries. A re-run of the install changes nothing. An entry without the `sh -c`
-wrapper stores no run in Cursor: `threadnote repair` updates the user file, and you must install the committed project
-file again. A cloud VM needs `threadnote` on its `PATH` to store records. Without it, the entry exits 0, prints nothing
-and stores nothing, and the agent continues.
+The managed entries are `postToolUse` and `postToolUseFailure`. Each runs
+`sh -c 'threadnote test-run-hook >/dev/null 2>&1 || true'` with matcher `Shell` and a 5-second timeout. They sit beside
+the managed `preCompact`, `beforeSubmitPrompt` and `stop` entries, and on desktop also beside `sessionStart`.
+`threadnote install-hooks cursor --remove --apply` removes them with the other managed entries. A re-run of the install
+changes nothing. An entry without the `sh -c` wrapper stores no run in Cursor: `threadnote repair` updates the user
+file, and you must install the committed project file again. A cloud VM needs `threadnote` on its `PATH` to store
+records. Without it, the entry exits 0, prints nothing and stores nothing, and the agent continues.
 
 The hook tells hosts apart by payload shape. Claude Code sends snake_case fields with `tool_name` `Bash`. Cursor desktop
 and Cloud send snake_case fields with `tool_name` `Shell` and camelCase events. The Terminal UI sends camelCase fields
@@ -143,11 +143,9 @@ payload without a session id goes to the `unknown` partition.
 
 ### Cloud payloads (measured)
 
-A committed project hook recorded real Cursor Cloud turns on 2026-12-16 (`cursor_version` `"1.0.0"`). `postToolUse` ran
-for the Shell tool. The payload has snake_case fields, `tool_name` `"Shell"`, and the keys `command`, `cwd`, `duration`,
-`timeout`, `tool_input` and `tool_output`. `session_id` equals `conversation_id` and starts with `bc-`. A later turn kept
-the same id. `workspace_roots` was `["/workspace"]`. It is not measured whether Threadnote stored a test run in Cursor
-Cloud.
+A committed project hook recorded real Cursor Cloud turns on 2026-12-16. `postToolUse` ran for the Shell tool, with the
+same event and tool names and the same `session_id` rule as on desktop. A later turn kept the id. `postToolUseFailure`
+and the storage of a test run were not measured.
 
 ### Inferred surface
 

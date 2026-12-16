@@ -116,7 +116,7 @@ export const runCursorHooksInstall = Effect.fn('hooks.installCursor')(function* 
   if (!remove) {
     yield* Console.log(
       target === 'cloud'
-        ? 'For the pre-finish check, the cloud environment must install threadnote on PATH and build the code graph (`threadnote graph index --no-vectors`) before the agent starts. Without them the check is silent.'
+        ? 'The pre-finish check also needs the code graph: run `threadnote graph index --no-vectors` in the cloud environment before the agent edits. Without it the check is silent.'
         : options.project
           ? 'If the user hook file also has these entries, Cursor runs both, and each test run is stored twice.'
           : "Cursor runs these user hooks beside the hooks in a project's .cursor/hooks.json, so that file needs no change on desktop.",
