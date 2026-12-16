@@ -42,12 +42,15 @@ repository run `threadnote test-run-hook` after each shell call. The entry fails
 Cursor-family captures write their own session boundary. For those hosts, a `matched` record means that the host sent a
 session id, not that Threadnote observed a session start. See [Test-run capture](./test-run-capture.md).
 
-For the Claude Code `Stop` hook (`threadnote prefinish-hook`), the session partition also holds the HEAD commit and the
-time of the session start, and HMAC digests, keyed by the same secret, of the paths that were dirty at that time and of
-the last checked state. It holds no path and no file content in clear text, and it expires seven days after the last
-activity of the session. The hook can give Claude one message per session with repository paths, symbol names and one
-shared literal. Each is bounded, control characters are escaped, and the message calls them untrusted. The message holds
-no source lines. The hook fails open. See [Claude Code Stop hook](./prefinish-check.md#claude-code-stop-hook).
+For the stop hooks of Claude Code, Codex and Cursor desktop (`threadnote prefinish-hook`), the session partition also
+holds the HEAD commit and the time of the session start (for Codex and Cursor, of the first prompt), and HMAC digests,
+keyed by the same secret, of the paths that were dirty at that time and of the last checked state. It holds no path and
+no file content in clear text, and it expires seven days after the last activity of the session. The hook can give the
+agent one message per session with repository paths, symbol names and one shared literal. Each is bounded, control
+characters are escaped, and the message calls them untrusted. The message holds no source lines. The hook fails open.
+The prompt hooks of Codex and Cursor do not store the prompt for this check. See [Claude Code Stop
+hook](./prefinish-check.md#claude-code-stop-hook) and [Codex and Cursor stop
+hooks](./prefinish-check.md#codex-and-cursor-stop-hooks).
 
 The manager binds to loopback, uses a per-process bearer token, and never exposes a model or memory server. MCP uses
 stdio. Threadnote has no background daemon, listening storage port, or native HTTP MCP endpoint.

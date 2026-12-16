@@ -71,9 +71,9 @@ Threadnote installs `threadnote test-run-hook` for three Cursor-family surfaces.
 
 The managed entries are `postToolUse` and `postToolUseFailure`. Each runs `threadnote test-run-hook >/dev/null 2>&1 ||
 true` with matcher `Shell` and a 5-second timeout. They sit beside the managed `preCompact` entry, and on desktop also
-beside `sessionStart`. `threadnote install-hooks cursor --remove --apply` removes them with the other managed entries.
-A re-run of the install changes nothing. A cloud VM needs `threadnote` on its `PATH` to store records. Without it, the
-entry exits 0, prints nothing and stores nothing, and the agent continues.
+beside `sessionStart`, `beforeSubmitPrompt` and `stop`. `threadnote install-hooks cursor --remove --apply` removes them
+with the other managed entries. A re-run of the install changes nothing. A cloud VM needs `threadnote` on its `PATH` to
+store records. Without it, the entry exits 0, prints nothing and stores nothing, and the agent continues.
 
 The hook tells hosts apart by payload shape. Claude Code sends snake_case fields with `tool_name` `Bash`. Cursor desktop
 and Cloud send snake_case fields with `tool_name` `Shell` and camelCase events. The Terminal UI sends camelCase fields
@@ -297,9 +297,12 @@ no other session and no `unknown` run was seen at or after its last activity, an
 link. Only a record of the same command verifies an outcome; see
 [recorded outcomes](memory-code-citations.md#recorded-outcomes).
 
-A session partition can also hold `prefinish-*.json` files of the
-[Claude Code Stop hook](prefinish-check.md#claude-code-stop-hook). They expire together, seven days after the last
-activity of the session.
+A session partition can also hold `prefinish-*.json` files of the stop hooks of
+[Claude Code](prefinish-check.md#claude-code-stop-hook) and of
+[Codex and Cursor](prefinish-check.md#codex-and-cursor-stop-hooks). The Claude `SessionStart` hook, the Codex
+`UserPromptSubmit` hook and the Cursor `beforeSubmitPrompt` hook write the baseline file. The stop hooks write the other
+files. They expire together, seven days after the last activity of the session. They are not a session boundary marker,
+so a Codex session has no marker and its run status stays `unknown`.
 
 The [pre-finish check](prefinish-check.md) reads these records to show the run status of covering tests. It uses
 `testRunSessionActive` to tell `not-run` from `unknown`.
