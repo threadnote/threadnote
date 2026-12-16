@@ -280,8 +280,9 @@ the canonical Git worktree root and the host session id, keyed by a random secre
 salt is created `0600` on first use and replaced atomically when invalid. Directories are `0700` and files `0600`. The
 store refuses a symbolic link at the store directory, the salt, and each worktree or session partition, and then stores
 no record. A read treats a linked partition as empty. Every write and read of a record, and each session start, removes
-records and session markers older than seven days. It also removes leftover temporary files in partitions whose modification time is older than seven
-days. It then removes empty partitions with a non-recursive rmdir, which keeps any directory in use.
+records and session markers older than seven days. It also removes leftover temporary files in partitions whose
+modification time is older than seven days. It then removes empty partitions with a non-recursive rmdir, which keeps any
+directory in use.
 
 `test-run-hook` runs after every shell call, so it writes no production log entry and no anonymous telemetry.
 
@@ -299,10 +300,7 @@ link. Only a record of the same command verifies an outcome; see
 
 A session partition can also hold `prefinish-*.json` files of the stop hooks of
 [Claude Code](prefinish-check.md#claude-code-stop-hook) and of
-[Codex and Cursor](prefinish-check.md#codex-and-cursor-stop-hooks). The Claude `SessionStart` hook, the Codex
-`UserPromptSubmit` hook and the Cursor `beforeSubmitPrompt` hook write the baseline file. The stop hooks write the other
-files. They expire together, seven days after the last activity of the session. They are not a session boundary marker,
-so a Codex session has no marker and its run status stays `unknown`.
+[Codex and Cursor](prefinish-check.md#codex-and-cursor-stop-hooks). They are not a session boundary marker.
 
 The [pre-finish check](prefinish-check.md) reads these records to show the run status of covering tests. It uses
 `testRunSessionActive` to tell `not-run` from `unknown`.
