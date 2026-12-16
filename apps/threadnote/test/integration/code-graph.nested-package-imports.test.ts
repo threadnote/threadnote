@@ -58,8 +58,14 @@ const calls = (graph: StoredCodeGraph) => {
 };
 
 const comparable = (graph: StoredCodeGraph) => ({
-  edges: EffectArray.sort(graph.edges, Order.mapInput(Order.String, (edge: {readonly id: string}) => edge.id)),
-  symbols: EffectArray.sort(graph.symbols, Order.mapInput(Order.String, (symbol: {readonly id: string}) => symbol.id)),
+  edges: EffectArray.sort(
+    graph.edges,
+    Order.mapInput(Order.String, (edge: {readonly id: string}) => edge.id),
+  ),
+  symbols: EffectArray.sort(
+    graph.symbols,
+    Order.mapInput(Order.String, (symbol: {readonly id: string}) => symbol.id),
+  ),
 });
 
 const indexGraph = Effect.fnUntraced(function* (root: string, home: string, incrementalOverlay = true) {
@@ -76,7 +82,10 @@ const indexGraph = Effect.fnUntraced(function* (root: string, home: string, incr
   return {graph: yield* store.loadGraph(layout.databasePath, summary.snapshot.id), summary};
 });
 
-const inRepository = <A, E, R>(files: Readonly<Record<string, string>>, use: (root: string) => Effect.Effect<A, E, R>) =>
+const inRepository = <A, E, R>(
+  files: Readonly<Record<string, string>>,
+  use: (root: string) => Effect.Effect<A, E, R>,
+) =>
   Effect.acquireUseRelease(
     Effect.sync(() => {
       const root = mkdtempSync(join(tmpdir(), 'threadnote-nested-package-'));
