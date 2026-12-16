@@ -268,8 +268,11 @@ counts as no outcome.
 Threadnote compares the command with the runs that [test-run capture](test-run-capture.md) stored. The outcome is
 `verified` only when all of these are true:
 
-- `callerCwd` is in a Git worktree, and the session that stores the memory is the only session seen in that worktree
-  since it started. A run of an earlier session, or of a session that cannot be identified, does not count.
+- The MCP client is Claude Code over stdio, and its process has `CLAUDE_CODE_SESSION_ID`. Only runs of exactly that
+  session count.
+- `callerCwd` is in a Git worktree, and that session is the last one seen there. When another session was seen, or a
+  run without a session was captured, at or after the last activity of that session, the id can be out of date. The
+  outcome is then `reported`.
 - A captured run has the same runner and covers every target of the command: the same target, a target that includes
   it, or a whole-suite run that collects it. A whole-suite command needs a whole-suite run. When the runner
   configuration cannot be read statically, only the same target counts.
@@ -277,8 +280,11 @@ Threadnote compares the command with the runs that [test-run capture](test-run-c
 
 Otherwise the outcome is `reported`, and the receipt gives the reason. If the newest matching run contradicts the
 claim, the header keeps the observed exit status. A failure to read the captures never fails the write. The team memory
-server does not read the caller's checkout, so it always stores `reported`. Codex has no test-run capture, so a
-Codex run never verifies an outcome, and an outcome from Codex is `reported`. The limits below name the one exception.
+server does not read the caller's checkout, so it always stores `reported`.
+
+Only Claude Code outcomes can be `verified`. Cursor, Grok Build, Codex and Cursor Cloud do not give the session id to
+the MCP process, so their outcomes are always `reported`. This also applies to another agent that starts from a Claude
+Code shell and inherits the variable, because its MCP client has a different name.
 
 ### Retrieval
 
@@ -289,19 +295,19 @@ still apply. The edit hook and [`threadnote context prefinish`](prefinish-check.
 
 ### Limits
 
-- Recognized credentials in `attempted` are redacted before storage. In the command, the value of every assignment and
-  of every option with a credential name is redacted. A command with an expansion, an escape, a subshell, a heredoc,
-  more than one line or an open quote is stored as `[REDACTED]`. This does not change the match, which uses the original
-  command. Do not put secrets in either field.
-- The header is not signed. A person or a tool that can edit the memory file can change it by hand.
+- Recognized credentials in `attempted` are redacted before storage. In the command, everything after the first `=` of
+  a word is redacted, except in a plain `--long=value` option without a credential name. The value of every option or
+  header with a credential name is redacted. A command that contains `$`, a backtick, a backslash or a parenthesis,
+  even in quotes, is stored as `[REDACTED]`. So is a command with a heredoc, more than one line or an open quote. This
+  does not change the match, which uses the original command. Do not put secrets in either field.
+- The header is not signed. A person or a tool that can edit the memory file can change it by hand. The client name and
+  the variable are statements of the local client, not a proof of identity.
 - `verified` is evidence from the author's machine. A recipient of a shared memory cannot check it again.
 - It proves that a matching test run ended as claimed. It does not prove that the memory text is correct, or that the
   code did not change after the run.
-- A session that Threadnote has not observed in the worktree cannot be detected. Codex sessions are never observed, so
-  an outcome from Codex can be verified by a run that another host captured in the same worktree. A Cursor-family
-  conversation is observed at its first captured run, or at its start when the host runs the desktop `sessionStart`
-  hook for that worktree. Grok Build desktop sessions and Cursor Cloud did not run that hook. There, a new conversation
-  that stores an outcome before its first captured run can be verified by a run of the previous conversation.
+- The MCP process can keep the old id after `/clear` or a resume. Threadnote sees the change when the new session starts
+  in the same worktree with the SessionStart hook installed. If the new session starts in another worktree, an outcome
+  with a `callerCwd` in the old worktree can be verified by a run of the old session.
 
 ## Freshness states
 

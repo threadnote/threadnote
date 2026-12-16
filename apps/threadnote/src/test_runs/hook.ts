@@ -160,14 +160,8 @@ export const captureTestRunFromPayload = Effect.fn('testRuns.capture')(function*
   return true;
 });
 
-interface TestRunSessionStart {
-  readonly captureUnproven?: boolean;
-  readonly cwd?: string;
-  readonly sessionId?: string;
-}
-
 /** Write a session boundary for a hook payload carrying `session_id` and an absolute `cwd`. Never fails. */
-export function markTestRunSessionBoundary(home: string, input: TestRunSessionStart) {
+export function markTestRunSessionBoundary(home: string, input: {readonly cwd?: string; readonly sessionId?: string}) {
   return writeSessionBoundaryForInput(home, input).pipe(
     Effect.timeoutOrElse({duration: SESSION_BOUNDARY_TIMEOUT, orElse: () => Effect.void}),
     Effect.ignoreCause,
@@ -176,13 +170,13 @@ export function markTestRunSessionBoundary(home: string, input: TestRunSessionSt
 
 const writeSessionBoundaryForInput = Effect.fn('testRuns.markSessionBoundary')(function* (
   home: string,
-  input: TestRunSessionStart,
+  input: {readonly cwd?: string; readonly sessionId?: string},
 ) {
   const sessionId = boundedText(input.sessionId, MAXIMUM_SESSION_ID_LENGTH);
   if (sessionId === undefined) return;
   const location = yield* resolveTestRunLocation(input.cwd);
   if (location === undefined) return;
-  yield* writeTestRunSessionBoundary(home, location.worktreeRoot, sessionId, input.captureUnproven);
+  yield* writeTestRunSessionBoundary(home, location.worktreeRoot, sessionId);
 });
 
 /** The PostToolUse hook entrypoint: bounded stdin, no stdout, no stderr, exit 0. */

@@ -2,7 +2,6 @@ import {Console, Effect, Path} from 'effect';
 import {captureConsole} from '../effect/console.js';
 import {SystemInfo} from '@threadnote/platform/system';
 import {boundSessionStartOutput, readHookPayload, runPreCompactHook, runSessionStartHook} from '../hooks.js';
-import {markTestRunSessionBoundary} from '../test_runs/hook.js';
 import type {CursorHookEvent} from './hooks.js';
 import type {HookRunnerOptions} from '../types.js';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
@@ -12,22 +11,7 @@ export const runCursorHook = Effect.fn('hooks.runCursor')(function* (
   event: CursorHookEvent,
   options: HookRunnerOptions = {},
 ) {
-  // The session id equals the conversation id that the Shell capture uses. A conversation without a captured run then
-  // has its own marker, so it does not inherit the runs of an earlier conversation.
-  const readPayload = readHookPayload().pipe(
-    Effect.tap(payload =>
-      event === 'sessionStart' && options.dryRun !== true
-        ? Effect.forEach(payload?.workspaceRoots ?? [], cwd =>
-            markTestRunSessionBoundary(config.agentContextHome, {
-              captureUnproven: true,
-              cwd,
-              sessionId: payload?.sessionId,
-            }),
-          )
-        : Effect.void,
-    ),
-  );
-  yield* runCursorHookWith(event, readPayload, sessionId =>
+  yield* runCursorHookWith(event, readHookPayload(), sessionId =>
     Effect.gen(function* () {
       if (event === 'sessionStart') yield* runSessionStartHook(config, options);
       else yield* runPreCompactHook(config, {...options, sourceAgentClient: 'cursor', sessionId});

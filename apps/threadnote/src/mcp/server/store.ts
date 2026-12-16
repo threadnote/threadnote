@@ -62,9 +62,11 @@ import {
 import {MEMORY_OUTCOME_RESULTS, memoryOutcomeStatus} from '@threadnote/memory/outcome';
 import {
   memoryOutcomeInputError,
+  outcomeHostSessionId,
   resolveMemoryOutcome,
   type ResolvedMemoryOutcome,
 } from '../../test_runs/outcome_match.js';
+import {SystemInfo} from '@threadnote/platform/system';
 import {teamMemoryWriterUnavailableResult} from '../../team_memory_server/forward.js';
 import type {TeamMemoryWriter} from '../../team_memory_server/write_pipeline.js';
 import {teamMemorySourceAgentClient} from '../../team_memory_server/config.js';
@@ -338,7 +340,12 @@ export function registerStoreTool(
       const resolvedOutcome =
         outcome === undefined
           ? undefined
-          : yield* resolveMemoryOutcome(config.agentContextHome, outcome, localCallerCwd);
+          : yield* resolveMemoryOutcome(
+              config.agentContextHome,
+              outcome,
+              localCallerCwd,
+              outcomeHostSessionId(context.requestContext, (yield* SystemInfo).environment()),
+            );
       const metadata: MemoryMetadata = {
         kind: memoryKind,
         ...(resolvedOutcome === undefined ? {} : {outcome: resolvedOutcome.outcome}),
