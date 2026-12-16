@@ -231,6 +231,8 @@ export interface CodeGraphReference {
   readonly lookupTiers: readonly (readonly string[])[];
   readonly provenance: CodeGraphProvenance;
   readonly relation: CodeGraphRelation;
+  /** Files reached only by relative specifiers. The workspace attributor uses and removes it; it is never stored. */
+  readonly relativeTargetPaths?: readonly string[];
   readonly resolutionDomain: string;
   readonly sourceId?: string;
   readonly sourceName: string;

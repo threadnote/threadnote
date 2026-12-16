@@ -5,7 +5,7 @@ import * as EffectString from 'effect/String';
 import {typescriptQualifiedKey} from './extractor_syntax.js';
 import type {CodeGraphFileFacts, CodeGraphSymbol} from './types.js';
 
-interface MemberTarget {
+export interface MemberTarget {
   readonly name: string;
   readonly path: string;
 }

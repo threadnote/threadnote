@@ -1,9 +1,10 @@
 import {Array as EffectArray, Option as EffectOption} from 'effect';
 import {describe, expect, it} from 'vitest';
 import * as FC from 'fast-check';
+import {enrichPersistedTypeScriptReexports} from '@threadnote/graph/indexer/resolution_candidate_closure';
 import {createWorkspaceAttributor} from '@threadnote/graph/workspace';
 import type {CodeGraphWorkspace, CodeGraphWorkspaceProject} from '@threadnote/graph/languages/types';
-import type {CodeGraphFileFacts, CodeGraphReference} from '@threadnote/graph/types';
+import type {CodeGraphEdge, CodeGraphFileFacts, CodeGraphReference} from '@threadnote/graph/types';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
 
@@ -30,6 +31,16 @@ function attribute(
   projects: readonly CodeGraphWorkspaceProject[],
   lookupTiers: readonly (readonly string[])[],
   path = 'app/main.ts',
+  relativeTargetPaths?: readonly string[],
+) {
+  return attributeReference(projects, lookupTiers, path, relativeTargetPaths).lookupTiers;
+}
+
+function attributeReference(
+  projects: readonly CodeGraphWorkspaceProject[],
+  lookupTiers: readonly (readonly string[])[],
+  path: string,
+  relativeTargetPaths?: readonly string[],
 ) {
   const workspace: CodeGraphWorkspace = {projects, diagnostics: [], fingerprint: 'fixture', workspaces: []};
   const reference: CodeGraphReference = {
@@ -39,12 +50,13 @@ function attribute(
     lookupTiers,
     provenance: 'syntactic',
     relation: 'calls',
+    ...(relativeTargetPaths === undefined ? {} : {relativeTargetPaths}),
     resolutionDomain: 'typescript',
     sourceName: 'main',
     targetName: 'value',
   };
   const facts: CodeGraphFileFacts = {path, symbols: [], edges: [], references: [reference], diagnostics: []};
-  return createWorkspaceAttributor(workspace)([facts])[0].references![0].lookupTiers;
+  return createWorkspaceAttributor(workspace)([facts])[0].references![0];
 }
 
 function pathKey(path: string, suffix = 'name:value') {
@@ -109,6 +121,74 @@ describe('workspace reference scopes', () => {
       ),
     ]);
     expect(attribute(projects, [[pathKey('hidden/index.ts')]])).toEqual([[]]);
+  });
+
+  it('gives a file reached by a relative specifier the scope of its owner', () => {
+    const projects = [project('app', 'app'), project('lib', 'lib')];
+    const scoped = (scope: string, key: string) =>
+      Effect.pipe(key, EffectString.replace('typescript:', `typescript:${scope}:`));
+    const target = pathKey('lib/build.ts');
+    const unowned = pathKey('shared/util.ts');
+    expect(attribute(projects, [[target]])).toEqual([[]]);
+    expect(attribute(projects, [[target, unowned]], 'app/main.ts', ['lib/build.ts', 'shared/util.ts'])).toEqual([
+      [scoped('lib', target), unowned],
+    ]);
+    // The marker of one file gives no access to another file.
+    expect(attribute(projects, [[target]], 'app/main.ts', ['lib/other.ts'])).toEqual([[]]);
+    // An importer without a project keeps unscoped keys for everything else.
+    expect(attribute(projects, [[target]], 'scripts/run.ts')).toEqual([[target]]);
+    expect(attribute(projects, [[target, unowned]], 'scripts/run.ts', ['lib/build.ts'])).toEqual([
+      [unowned, scoped('lib', target)],
+    ]);
+  });
+
+  it('removes the relative marker before facts are stored', () => {
+    const projects = [project('app', 'app')];
+    for (const path of ['app/main.ts', 'scripts/run.ts'])
+      for (const marker of [['app/util.ts'], []])
+        expect(attributeReference(projects, [[pathKey('app/util.ts')]], path, marker)).not.toHaveProperty(
+          'relativeTargetPaths',
+        );
+  });
+
+  it('follows stored reexports with the scope that a full index gives', () => {
+    const key = (scope: string, path: string) => `typescript:${scope}:path:${encodeURIComponent(path)}:name:value`;
+    const enrich = (specifier: string, barrelDependencies: readonly string[], dependencies: readonly string[] = []) => {
+      const projects = [
+        project('app', 'app', dependencies),
+        project('barrel', 'barrel', barrelDependencies),
+        project('lib', 'lib'),
+      ];
+      const reference = attributeReference(projects, [[pathKey('barrel/index.ts')]], 'app/main.ts', [
+        'barrel/index.ts',
+      ]);
+      const edge: CodeGraphEdge = {
+        confidence: 1,
+        evidencePath: 'app/main.ts',
+        evidenceSpan: reference.evidenceSpan,
+        id: 'import',
+        provenance: 'syntactic',
+        relation: 'imports',
+        sourceName: 'app/main.ts',
+        targetName: `import:${encodeURIComponent(specifier)}:value:value`,
+      };
+      const facts = {path: 'app/main.ts', symbols: [], edges: [edge], references: [reference], diagnostics: []};
+      const reexports = [
+        {importedName: 'value', localName: 'value', sourcePath: 'barrel/index.ts', targetPath: 'lib/build.ts'},
+      ];
+      return enrichPersistedTypeScriptReexports([facts], reexports, {
+        projects,
+        diagnostics: [],
+        fingerprint: 'fixture',
+        workspaces: [],
+      })?.[0].references?.[0].lookupTiers;
+    };
+    expect(enrich('../barrel', [])).toEqual([[key('lib', 'lib/build.ts')]]);
+    expect(enrich('barrel', ['lib'], ['barrel', 'lib'])).toEqual([[key('lib', 'lib/build.ts')]]);
+    // A bare import gives no access to what the barrel reexports from another package.
+    expect(enrich('barrel', ['lib'], ['barrel'])).toEqual([[key('barrel', 'lib/build.ts')]]);
+    // The stored reexport of a declared dependency can be bare, so the caller must rebuild.
+    expect(enrich('../barrel', ['lib'])).toBeUndefined();
   });
 
   it('preserves ordered resolution outcomes while pruning impossible scopes without mutating inputs', () => {

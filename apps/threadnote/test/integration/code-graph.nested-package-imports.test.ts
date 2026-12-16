@@ -145,14 +145,14 @@ describe('relative imports across a nested package.json', () => {
     },
     {
       label: 'an added file that takes precedence over the old target',
-      files: {[`${LIB}/index/index.ts`]: 'export {};\n', [`${LIB}/build/index.ts`]: 'export {};\n'},
-      expected: [`direct -> ${LIB}/build.ts#build`],
+      files: {[`${LIB}/build.js`]: 'export function kept() { return 3; }\n'},
+      expected: [`direct -> ${LIB}/build.ts#build`, `member -> ${LIB}/build.js#kept`],
     },
     {
       label: 'an edited importer',
       files: {
         [`${TESTS}/helper.spec.ts`]:
-          'import {helped} from "./helper";\nexport function helper() { const value = helped(); return value; }\n',
+          'import {helped} from "./helper";\nexport function helper() { return helped() + 1; }\n',
       },
       expected: [`helper -> ${LIB}/build.ts#build`],
     },

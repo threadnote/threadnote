@@ -60,6 +60,7 @@ import {
   resolveLegacyDocumentReference,
   resolveLookupTiers,
 } from './resolution/lookup.js';
+import {isRelativeSpecifier, moduleCandidates, relativeModuleBase} from './relative_modules.js';
 import {fixtureScopedReference, fixtureScopedSymbol} from './resolution/fixture.js';
 import type {
   CodeGraphEdge,
@@ -73,6 +74,8 @@ import type {
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
+
+export {moduleCandidates};
 
 interface ExtractionContext {
   readonly contentHash: string;
@@ -388,7 +391,7 @@ function referenceForLegacyEdge(
           [typescriptCallableKey(targetPath, binding.imported, 'name', 'implementation')],
           [typescriptNameKey(targetPath, binding.imported)],
         ],
-        {aliasLookupKeys, exportedOnly: true},
+        {aliasLookupKeys, exportedOnly: true, relativeTargetPaths: relativeTargets(binding.specifier, targetPath)},
       ),
     ];
   }
@@ -396,7 +399,11 @@ function referenceForLegacyEdge(
     const targetPath = resolveModulePath(edge.evidencePath, edge.targetName, existingPaths, packages, aliases, cache);
     return targetPath === undefined
       ? []
-      : [referenceForEdge(edge, 'typescript', [[`typescript:module:${lookupComponent(targetPath)}`]])];
+      : [
+          referenceForEdge(edge, 'typescript', [[`typescript:module:${lookupComponent(targetPath)}`]], {
+            relativeTargetPaths: relativeTargets(edge.targetName, targetPath),
+          }),
+        ];
   }
   if (edge.relation === 'depends_on') {
     return [referenceForEdge(edge, 'workspace', [[`workspace:package:${lookupComponent(edge.targetName)}`]])];
@@ -417,25 +424,31 @@ function referenceForLegacyEdge(
       aliases,
       cache,
     );
-    return targetPath === undefined
-      ? []
-      : [
-          referenceForEdge(
-            edge,
-            'typescript',
-            Namespaces.namespaceMemberLookupTiers(
-              imported.imported,
-              name =>
-                factsByPath === undefined
-                  ? [{name, path: targetPath}]
-                  : transitiveTypeScriptReexportTargets(targetPath, name, factsByPath, (from, specifier) =>
-                      resolveModulePath(from, specifier, existingPaths, packages, aliases, cache),
-                    ),
-              targets => typescriptReferenceLookupTiersForTargets(targets, edge.relation, arity),
-            ),
-            {arity, exportedOnly: true},
-          ),
-        ];
+    if (targetPath === undefined) return [];
+    const reexportTargets = (name: string): readonly TypeScriptReexportTarget[] =>
+      factsByPath === undefined
+        ? [{name, path: targetPath, relative: true}]
+        : transitiveTypeScriptReexportTargets(targetPath, name, factsByPath, (from, specifier) =>
+            resolveModulePath(from, specifier, existingPaths, packages, aliases, cache),
+          );
+    const relativeTargetPaths = new Set<string>();
+    const lookupTiers = Namespaces.namespaceMemberLookupTiers(
+      imported.imported,
+      name => {
+        const targets = reexportTargets(name);
+        if (isRelativeSpecifier(imported.specifier))
+          for (const target of targets) if (target.relative) relativeTargetPaths.add(target.path);
+        return targets;
+      },
+      targets => typescriptReferenceLookupTiersForTargets(targets, edge.relation, arity),
+    );
+    return [
+      referenceForEdge(edge, 'typescript', lookupTiers, {
+        arity,
+        exportedOnly: true,
+        relativeTargetPaths: [...relativeTargetPaths],
+      }),
+    ];
   }
   if (
     Effect.pipe(edge.targetName, EffectString.startsWith('this.')) ||
@@ -456,8 +469,12 @@ function referenceForLegacyEdge(
   ];
 }
 
+function relativeTargets(specifier: string, targetPath: string): readonly string[] {
+  return isRelativeSpecifier(specifier) ? [targetPath] : [];
+}
+
 function typescriptReferenceLookupTiersForTargets(
-  targets: readonly TypeScriptReexportTarget[],
+  targets: readonly Namespaces.MemberTarget[],
   relation: CodeGraphRelation,
   arity?: number,
 ): readonly (readonly string[])[] {
@@ -481,6 +498,7 @@ function referenceForEdge(
     readonly aliasLookupKeys?: readonly string[];
     readonly arity?: number;
     readonly exportedOnly?: boolean;
+    readonly relativeTargetPaths?: readonly string[];
   } = {},
 ): CodeGraphReference {
   return {
@@ -493,6 +511,7 @@ function referenceForEdge(
     lookupTiers,
     provenance: edge.provenance,
     relation: edge.relation,
+    ...(options.relativeTargetPaths?.length ? {relativeTargetPaths: options.relativeTargetPaths} : {}),
     resolutionDomain,
     sourceId: edge.sourceId,
     sourceName: edge.sourceName,
@@ -1374,11 +1393,8 @@ function resolveModulePath(
   const cached = cache.modulePaths.get(cacheKey);
   if (cached) return Option.getOrUndefined(cached);
   const bases: string[] = [];
-  if (Effect.pipe(target, EffectString.startsWith('.'))) {
-    const relative = normalizeContainedSegments([
-      ...Effect.pipe(sourcePath, EffectString.split('/')).slice(0, -1),
-      ...Effect.pipe(target, EffectString.split('/')),
-    ]);
+  if (isRelativeSpecifier(target)) {
+    const relative = relativeModuleBase(sourcePath, target);
     if (relative !== undefined) bases.push(relative);
   } else {
     for (const candidate of aliasCandidates(sourcePath, target, aliases)) bases.push(candidate);
@@ -1931,28 +1947,6 @@ function edgeId(
     ),
     EffectString.slice(0, 32),
   )}`;
-}
-
-/** The files that a module path without a package can name, in resolution order. */
-export function moduleCandidates(base: string): readonly string[] {
-  const withoutRuntimeExtension = Effect.pipe(base, EffectString.replace(/\.(?:mjs|cjs|js|jsx)$/i, ''));
-  return [
-    base,
-    withoutRuntimeExtension,
-    `${withoutRuntimeExtension}.ts`,
-    `${withoutRuntimeExtension}.tsx`,
-    `${withoutRuntimeExtension}.mts`,
-    `${withoutRuntimeExtension}.cts`,
-    `${base}.ts`,
-    `${base}.tsx`,
-    `${base}.js`,
-    `${base}.jsx`,
-    `${base}.mts`,
-    `${base}.cts`,
-    `${base}/index.ts`,
-    `${base}/index.tsx`,
-    `${base}/index.js`,
-  ];
 }
 
 function boundedMarkdownSection(content: string, start: number): string {

@@ -1,10 +1,13 @@
 import {Array as EffectArray} from 'effect';
 import {parseImportBindingTarget} from './extractor_syntax.js';
+import {isRelativeSpecifier} from './relative_modules.js';
 import type {CodeGraphFileFacts} from './types.js';
 
 export interface TypeScriptReexportTarget {
   readonly name: string;
   readonly path: string;
+  /** Every reexport on the way uses a relative specifier. */
+  readonly relative: boolean;
 }
 
 type ResolveModule = (sourcePath: string, specifier: string) => string | undefined;
@@ -49,8 +52,17 @@ function collectReexportTargets(
     if (!binding || binding.local !== name || binding.imported === '*' || binding.imported === 'default') return [];
     const targetPath = resolveModule(path, binding.specifier);
     if (targetPath === undefined) return [];
-    return collectReexportTargets(targetPath, binding.imported, factsByPath, resolveModule, nextVisited);
+    const relative = isRelativeSpecifier(binding.specifier);
+    return EffectArray.map(
+      collectReexportTargets(targetPath, binding.imported, factsByPath, resolveModule, nextVisited),
+      target => (relative ? target : {...target, relative}),
+    );
   });
-  if (targets.length === 0) return [{name, path}];
-  return [...new Map(EffectArray.map(targets, target => [`${target.path}\0${target.name}`, target])).values()];
+  if (targets.length === 0) return [{name, path, relative: true}];
+  const byKey = new Map<string, TypeScriptReexportTarget>();
+  for (const target of targets) {
+    const key = `${target.path}\0${target.name}`;
+    if (target.relative || !byKey.has(key)) byKey.set(key, target);
+  }
+  return [...byKey.values()];
 }
