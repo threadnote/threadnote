@@ -1,6 +1,5 @@
 import {Array as EffectArray, Effect, Option, Order, Predicate, Record as EffectRecord} from 'effect';
 import * as EffectString from 'effect/String';
-import {escapeRegExp} from '@threadnote/platform/glob';
 import {AGENT_RESPONSE_ESTIMATED_BYTES_PER_TOKEN} from '@threadnote/protocol/agent-response';
 import type * as ts from 'typescript/ast';
 import type {Node as TreeSitterNode} from 'web-tree-sitter';
@@ -28,8 +27,18 @@ import {
   exactFirstCodeGraphEndpointMatches,
   parseCodeGraphEndpointSelector,
 } from './selector.js';
+import {
+  simpleName,
+  TREE_SITTER_CALL_TYPES,
+  treeSitterValueUses,
+  typeScriptValueUseCollector,
+  valueUseRange,
+  type CodeValueUse,
+} from './value_uses.js';
 
 const SITE_LIMIT = 12;
+const USE_LIMIT = 8;
+const IMPORTER_LIMIT = 3;
 const TEST_LIMIT = 8;
 export const CODE_GRAPH_CONTRACT_MAXIMUM_TOKENS = 1_500;
 const SITE_LINE_LIMIT = 6;
@@ -50,8 +59,6 @@ const PARSE_CHARACTER_LIMIT = 2 * 1_048_576;
 const REQUEST_PARSE_CHARACTER_LIMIT = 4 * 1_048_576;
 /** Caller and importer files that the value-use scan reads at most. */
 const VALUE_SCAN_FILE_LIMIT = 32;
-/** Spelled target names checked in one Go, Python or Rust file; more matches leave the file unscanned. */
-const VALUE_MATCH_LIMIT = 256;
 const CALLER_RELATIONS = ['calls', 'constructs'] as const;
 const TEST_RELATIONS = ['calls', 'constructs', 'references', 'tests'] as const;
 const READ_RELATIONS = [...TEST_RELATIONS, 'imports', 'reexports'] as const;
@@ -83,6 +90,8 @@ interface CodeGraphContractSite {
   readonly endLine: number;
   /** Qualified name of the declaration that makes the call. */
   readonly caller?: string;
+  /** Qualified name of the called target. */
+  readonly target?: string;
   /** Exact source text of the whole call expression, at most the line limit; absent when stale. */
   readonly text?: string;
   readonly truncated?: true;
@@ -90,6 +99,16 @@ interface CodeGraphContractSite {
   readonly stale?: true;
   /** The file was not read because the source byte limit was reached; it may be current. */
   readonly unread?: true;
+}
+
+/** A place that uses a target as a value: an argument, a receiver, a stored or returned reference. */
+interface CodeGraphContractUse {
+  readonly path: string;
+  readonly line: number;
+  /** Name of the used target. */
+  readonly name: string;
+  /** Exact source text: the line of the use, from the start of its call when that is at most three lines. */
+  readonly text: string;
 }
 
 interface CodeGraphContractTest {
@@ -125,6 +144,19 @@ export interface CodeGraphContractEvidence {
     readonly omitted: number;
     readonly sites: readonly CodeGraphContractSite[];
   };
+  /** Value uses in the files that declare a target or have a resolved import of it; a separate count from calls. */
+  readonly uses: {
+    readonly total: number;
+    readonly omitted: number;
+    readonly sites: readonly CodeGraphContractUse[];
+  };
+  /** Files that import a target, when neither a call nor a value use was found. */
+  readonly importers: {readonly total: number; readonly paths: readonly string[]};
+  /**
+   * Only for a selector with changed paths: the files outside them that call or use a target, and the calls inside
+   * them. The callers and the uses above leave out the changed paths.
+   */
+  readonly outside?: {readonly files: number; readonly callsInChangedFiles: number};
   readonly tests: {
     readonly total: number;
     readonly omitted: number;
@@ -148,7 +180,13 @@ export interface CodeGraphContractEvidence {
  */
 export type CodeGraphContractSelector =
   | {readonly kind: 'file'; readonly value: string}
-  | {readonly kind: 'ids'; readonly value: string; readonly ids: readonly string[]}
+  | {
+      readonly kind: 'ids';
+      readonly value: string;
+      readonly ids: readonly string[];
+      /** Sites in these paths are only counted, and the shown sites cover as many other files as possible. */
+      readonly changedPaths?: ReadonlySet<string>;
+    }
   | {readonly kind: 'symbol'; readonly value: string}
   | {readonly kind: 'query'; readonly value: string};
 
@@ -175,9 +213,9 @@ interface ParsedSourceFacts {
   readonly calls: ReadonlyMap<string, {readonly start: number; readonly end: number}>;
   /** Enclosing test title per requested span key, for TypeScript and JavaScript test callbacks. */
   readonly testTitles: ReadonlyMap<string, string>;
-  /** A target name is used as a value, not as a callee, so dynamic calls may exist. */
-  readonly valueReference: boolean;
-  /** False when the value-use scan stopped at its match bound before it found a value use. */
+  /** Places that use a target name as a value, not as a callee, so dynamic calls may exist. */
+  readonly valueUses: readonly CodeValueUse[];
+  /** False when the value-use scan stopped at its match bound. */
   readonly valueScanComplete: boolean;
 }
 
@@ -190,81 +228,7 @@ function spanOffsets(index: SourceLineIndex, span: CodeGraphSpan) {
   return {start, end: Math.max(start, offset(span.endLine, span.endColumn))};
 }
 
-const TREE_SITTER_CALL_TYPES: Readonly<Record<'go' | 'python' | 'rust', ReadonlySet<string>>> = {
-  go: new Set(['call_expression', 'composite_literal']),
-  python: new Set(['call']),
-  rust: new Set(['call_expression', 'macro_invocation', 'struct_expression']),
-};
-
 const TREE_SITTER_ASSETS = {go: GO_GRAMMAR, python: PYTHON_GRAMMAR, rust: RUST_GRAMMAR} as const;
-
-function treeSitterValueReference(language: 'go' | 'python' | 'rust', node: TreeSitterNode): boolean {
-  const parent = node.parent;
-  if (parent === null) return false;
-  for (let ancestor: TreeSitterNode | null = parent; ancestor !== null; ancestor = ancestor.parent) {
-    if (
-      ancestor.type === 'import_statement' ||
-      ancestor.type === 'import_from_statement' ||
-      ancestor.type === 'import_spec' ||
-      ancestor.type === 'use_declaration' ||
-      ancestor.type === 'token_tree'
-    )
-      return false;
-  }
-  const field = (name: string) => parent.childForFieldName(name);
-  const isField = (name: string) => field(name)?.equals(node) === true;
-  const calledThrough = (callee: TreeSitterNode) => {
-    const grand = callee.parent;
-    return grand !== null && TREE_SITTER_CALL_TYPES[language].has(grand.type) && isCallee(language, grand, callee);
-  };
-  if (TREE_SITTER_CALL_TYPES[language].has(parent.type) && isCallee(language, parent, node)) return false;
-  if (
-    [
-      'function_definition',
-      'class_definition',
-      'function_declaration',
-      'method_declaration',
-      'function_item',
-      'struct_item',
-      'keyword_argument',
-      'parameters',
-      'typed_parameter',
-      'parameter_declaration',
-      'parameter',
-    ].includes(parent.type) &&
-    (isField('name') || isField('pattern') || parent.type === 'parameters')
-  )
-    return false;
-  // A member name: called through its owner is a call; otherwise it names another object's member.
-  if (parent.type === 'attribute' && isField('attribute')) return false;
-  if (parent.type === 'selector_expression' && isField('field')) return false;
-  if (parent.type === 'scoped_identifier' && isField('name')) return !calledThrough(parent);
-  return true;
-}
-
-function isCallee(language: 'go' | 'python' | 'rust', call: TreeSitterNode, node: TreeSitterNode): boolean {
-  const callee =
-    call.childForFieldName('function') ??
-    call.childForFieldName('macro') ??
-    call.childForFieldName('type') ??
-    call.childForFieldName('name');
-  if (callee === null) return false;
-  if (callee.equals(node)) return true;
-  return language === 'go' && callee.type === 'parenthesized_expression' && callee.namedChildren[0]?.equals(node);
-}
-
-/** Offsets where a name is spelled as a whole identifier, at most the limit plus one so that overflow is visible. */
-function nameOffsets(content: string, names: ReadonlySet<string>, limit: number) {
-  const offsets: {readonly name: string; readonly offset: number}[] = [];
-  for (const name of names) {
-    const pattern = new RegExp(`(?<![\\p{L}\\p{N}_$])${escapeRegExp(name)}(?![\\p{L}\\p{N}_$])`, 'gu');
-    for (let match = pattern.exec(content); match !== null; match = pattern.exec(content)) {
-      offsets.push({name, offset: match.index});
-      if (offsets.length > limit) return offsets;
-    }
-  }
-  return offsets;
-}
 
 const parseTreeSitterSource = Effect.fn('codeGraph.contract.parseTreeSitter')(function* (
   language: 'go' | 'python' | 'rust',
@@ -283,56 +247,10 @@ const parseTreeSitterSource = Effect.fn('codeGraph.contract.parseTreeSitter')(fu
         node = node.parent;
       if (node !== null) calls.set(spanKey(span), {start: node.startIndex, end: node.endIndex});
     }
-    const matches = nameOffsets(content, valueNames, VALUE_MATCH_LIMIT);
-    const valueReference = EffectArray.some(matches.slice(0, VALUE_MATCH_LIMIT), ({name, offset}) => {
-      const node = root.descendantForIndex(offset, offset + name.length - 1);
-      return (
-        node !== null &&
-        node.type === 'identifier' &&
-        node.startIndex === offset &&
-        node.text === name &&
-        treeSitterValueReference(language, node)
-      );
-    });
-    return {
-      calls,
-      testTitles: new Map(),
-      valueReference,
-      valueScanComplete: valueReference || matches.length <= VALUE_MATCH_LIMIT,
-    };
+    const {complete, uses} = treeSitterValueUses(language, root, content, valueNames);
+    return {calls, testTitles: new Map(), valueUses: uses, valueScanComplete: complete};
   });
 });
-
-function typeScriptValueReference(ast: typeof ts, node: ts.Identifier): boolean {
-  const parent = node.parent;
-  if (parent === undefined) return false;
-  if ((ast.isCallExpression(parent) || ast.isNewExpression(parent)) && parent.expression === node) return false;
-  if (ast.isPropertyAccessExpression(parent) && parent.name === node) return false;
-  if (
-    ast.isImportSpecifier(parent) ||
-    ast.isImportClause(parent) ||
-    ast.isNamespaceImport(parent) ||
-    ast.isExportSpecifier(parent) ||
-    ast.isTypeReferenceNode(parent) ||
-    ast.isExpressionWithTypeArguments(parent) ||
-    ast.isTypeQueryNode(parent) ||
-    ast.isQualifiedName(parent) ||
-    ast.isPropertyAssignment(parent) ||
-    ast.isPropertyDeclaration(parent) ||
-    parent.kind === ast.SyntaxKind.PropertySignature ||
-    ast.isMethodDeclaration(parent) ||
-    ast.isMethodSignatureDeclaration(parent) ||
-    ast.isFunctionDeclaration(parent) ||
-    ast.isClassDeclaration(parent) ||
-    ast.isInterfaceDeclaration(parent) ||
-    ast.isTypeAliasDeclaration(parent) ||
-    ast.isParameterDeclaration(parent) ||
-    ast.isBindingElement(parent)
-  )
-    return ast.isPropertyAssignment(parent) && parent.initializer === node;
-  if (ast.isVariableDeclaration(parent) && parent.name === node) return false;
-  return true;
-}
 
 function typeScriptTestTitle(ast: typeof ts, file: ts.SourceFile, node: ts.Node): string | undefined {
   for (let current: ts.Node | undefined = node.parent; current !== undefined; current = current.parent) {
@@ -363,7 +281,7 @@ function parseTypeScriptSource(
   const testRanges = EffectArray.map(testSpans, span => ({key: spanKey(span), ...spanOffsets(index, span)}));
   const calls = new Map<string, {readonly start: number; readonly end: number}>();
   const testTitles = new Map<string, string>();
-  let valueReference = false;
+  const collector = scanValues ? typeScriptValueUseCollector(ast, file, names) : undefined;
   const visit = (node: ts.Node): void => {
     const start = node.getStart(file, false);
     const end = node.end;
@@ -371,8 +289,8 @@ function parseTypeScriptSource(
       // Visiting parents first lets a smaller enclosing call replace a larger one.
       for (const range of ranges) if (start <= range.start && end >= range.end) calls.set(range.key, {start, end});
     }
+    if (ast.isIdentifier(node)) collector?.visit(node);
     if (ast.isIdentifier(node) && names.has(node.text)) {
-      if (scanValues && typeScriptValueReference(ast, node)) valueReference = true;
       for (const range of testRanges)
         if (!testTitles.has(range.key) && start >= range.start && start < Math.max(range.end, range.start + 1)) {
           const title = typeScriptTestTitle(ast, file, node);
@@ -394,7 +312,7 @@ function parseTypeScriptSource(
     const title = located === undefined ? undefined : typeScriptTestTitle(ast, file, located);
     if (title !== undefined) testTitles.set(range.key, title);
   }
-  return {calls, testTitles, valueReference, valueScanComplete: true};
+  return {calls, testTitles, valueUses: collector?.result() ?? [], valueScanComplete: true};
 }
 
 const parseSource = (
@@ -428,19 +346,38 @@ function boundedSiteText(text: string): {readonly text: string; readonly truncat
 }
 
 function lineText(content: string, index: SourceLineIndex, line: number): string {
-  const start = index.lineStarts[line - 1];
+  return linesText(content, index, line, line);
+}
+
+function linesText(content: string, index: SourceLineIndex, first: number, last: number): string {
+  const start = index.lineStarts[first - 1];
   if (start === undefined) return '';
-  const next = index.lineStarts[line] ?? content.length;
-  return capLine(EffectString.trim(EffectString.slice(start, next)(content)));
+  const next = index.lineStarts[last] ?? content.length;
+  const lines = EffectString.split(/\r\n|\r|\n/u)(EffectString.trim(EffectString.slice(start, next)(content)));
+  return EffectArray.join(EffectArray.map(lines, capLine), '\n');
+}
+
+/** Stable order with the first entry of each file before the second of any file. */
+function spreadOverFiles<Entry>(entries: readonly Entry[], pathOf: (entry: Entry) => string): readonly Entry[] {
+  const seen = new Map<string, number>();
+  const ranked = EffectArray.map(entries, entry => {
+    const rank = seen.get(pathOf(entry)) ?? 0;
+    seen.set(pathOf(entry), rank + 1);
+    return {entry, rank};
+  });
+  return EffectArray.map(
+    EffectArray.sort(
+      ranked,
+      Order.mapInput(Order.Number, (item: (typeof ranked)[number]) => item.rank),
+    ),
+    item => item.entry,
+  );
 }
 
 const edgeOrder = Order.mapInput(
   Order.Tuple([Order.String, Order.Number, Order.Number, Order.String]),
   (edge: CodeGraphEdge) => [edge.evidencePath, edge.evidenceSpan.line, edge.evidenceSpan.column, edge.id] as const,
 );
-
-/** The last name segment, so that a qualified member such as `Store.restore` matches its call text `restore`. */
-const simpleName = (name: string) => EffectArray.lastNonEmpty(EffectString.split(/[.:#]/u)(name)) ?? name;
 
 const PACKAGE_MANIFEST_LIMIT = 64;
 const normalizeRepositoryPath = (value: string) =>
@@ -675,9 +612,14 @@ export const readCodeGraphContractEvidence = Effect.fn('codeGraph.contract.read'
       return true;
     });
   };
-  const callerEdges = dedupe(
+  const changedPaths = input.selector.kind === 'ids' ? input.selector.changedPaths : undefined;
+  const isChanged = (path: string) => changedPaths?.has(path) === true;
+  const sourceCalls = dedupe(
     EffectArray.filter(authoritative, edge => isCall(edge) && !isTestSourcePath(edge.evidencePath)),
   );
+  const outsideCalls = EffectArray.filter(sourceCalls, edge => !isChanged(edge.evidencePath));
+  const callerEdges =
+    changedPaths === undefined ? outsideCalls : spreadOverFiles(outsideCalls, edge => edge.evidencePath);
   const testEdges = dedupe(EffectArray.filter(authoritative, edge => isTestSourcePath(edge.evidencePath)));
   const shownCallers = callerEdges.slice(0, SITE_LIMIT);
   const shownTests = testEdges.slice(0, TEST_LIMIT);
@@ -694,12 +636,30 @@ export const readCodeGraphContractEvidence = Effect.fn('codeGraph.contract.read'
             ),
             ...EffectArray.map(targets, target => target.path),
           ],
-          path => !isTestSourcePath(path),
+          path => !isTestSourcePath(path) && !isChanged(path),
         ),
       ),
     ],
     Order.String,
   );
+  // A name is a use of the target only in a file that declares the target or is linked to it by a resolved edge.
+  const linkedNames = new Map<string, Set<string>>();
+  const link = (path: string, name: string) => {
+    const known = linkedNames.get(path);
+    if (known === undefined) linkedNames.set(path, new Set([name]));
+    else known.add(name);
+  };
+  // Nested declarations and members are never spelled as a bare name outside their owner.
+  const spelledTargets = new Map(
+    EffectArray.flatMap(targets, target =>
+      simpleName(target.qualifiedName) === target.qualifiedName ? [[target.id, target.name] as const] : [],
+    ),
+  );
+  for (const target of targets) if (spelledTargets.has(target.id)) link(target.path, target.name);
+  for (const edge of incoming) {
+    const name = edge.targetId === undefined ? undefined : spelledTargets.get(edge.targetId);
+    if (name !== undefined && AUTHORITATIVE_PROVENANCES.has(edge.provenance)) link(edge.evidencePath, name);
+  }
   const scanPaths = new Set(EffectArray.take(scanCandidates, VALUE_SCAN_FILE_LIMIT));
   const shownPaths = EffectArray.map([...shownCallers, ...shownTests], edge => edge.evidencePath);
   const paths = [...new Set([...shownPaths, ...scanPaths])];
@@ -759,9 +719,38 @@ export const readCodeGraphContractEvidence = Effect.fn('codeGraph.contract.read'
           Effect.map(Option.getOrUndefined),
         );
     if (scanPaths.has(path) && (!scanValues || facts?.valueScanComplete === true)) scanned += 1;
-    if (facts?.valueReference === true) unresolvedReasons.add('value-reference');
+    if (facts !== undefined && facts.valueUses.length > 0) unresolvedReasons.add('value-reference');
     parsed.set(path, {content, index, ...(facts === undefined ? {} : {facts})});
   }
+  const declaringPaths = new Set(EffectArray.map(targets, target => target.path));
+  const foundUses = EffectArray.flatMap([...parsed], ([path, {content, index, facts}]) => {
+    const seen = new Set<string>();
+    const found: CodeGraphContractUse[] = [];
+    for (const use of facts?.valueUses ?? []) {
+      const {firstLine, line} = valueUseRange(use, offset => sourcePositionAt(index, offset).line);
+      const key = `${use.name}:${line}`;
+      if (linkedNames.get(path)?.has(use.name) !== true || seen.has(key)) continue;
+      seen.add(key);
+      found.push({path, line, name: use.name, text: linesText(content, index, firstLine, line)});
+    }
+    return found;
+  });
+  const outsideFirst = EffectArray.sort(
+    foundUses,
+    Order.mapInput(
+      Order.Tuple([Order.Boolean, Order.String, Order.Number]),
+      (use: CodeGraphContractUse) => [declaringPaths.has(use.path), use.path, use.line] as const,
+    ),
+  );
+  const uses = changedPaths === undefined ? outsideFirst : spreadOverFiles(outsideFirst, use => use.path);
+  const importEdges = EffectArray.filter(
+    incoming,
+    edge => (edge.relation === 'imports' || edge.relation === 'reexports') && !isChanged(edge.evidencePath),
+  );
+  const importerPaths =
+    callerEdges.length > 0 || uses.length > 0
+      ? []
+      : [...new Set(EffectArray.map(EffectArray.sort(importEdges, edgeOrder), edge => edge.evidencePath))];
   if (scanned < scanCandidates.length)
     warnings.push(
       `Value-use scan covered ${scanned} of ${scanCandidates.length} caller, importer, and declaring files; other files may call the target dynamically.`,
@@ -788,7 +777,13 @@ export const readCodeGraphContractEvidence = Effect.fn('codeGraph.contract.read'
   const sites = EffectArray.map(shownCallers, (edge): CodeGraphContractSite => {
     const source = parsed.get(edge.evidencePath);
     const caller = ownerName(edge);
-    const base = {path: edge.evidencePath, ...(caller === undefined ? {} : {caller})};
+    const target = EffectArray.findFirst(targets, candidate => candidate.id === edge.targetId);
+    const base = {
+      path: edge.evidencePath,
+      ...(caller === undefined ? {} : {caller}),
+      // One selected symbol is the target of every site, so only a wider selection names it.
+      ...(targets.length < 2 || Option.isNone(target) ? {} : {target: capLine(target.value.qualifiedName)}),
+    };
     if (source === undefined)
       return {
         ...base,
@@ -837,6 +832,23 @@ export const readCodeGraphContractEvidence = Effect.fn('codeGraph.contract.read'
     })),
     targetsOmitted: allTargets.length - Math.min(SHOWN_TARGET_LIMIT, targets.length),
     callers: {total: callerEdges.length, omitted: callerEdges.length - sites.length, sites},
+    uses: {
+      total: uses.length,
+      omitted: Math.max(0, uses.length - USE_LIMIT),
+      sites: EffectArray.take(uses, USE_LIMIT),
+    },
+    importers: {total: importerPaths.length, paths: EffectArray.take(importerPaths, IMPORTER_LIMIT)},
+    ...(changedPaths === undefined
+      ? {}
+      : {
+          outside: {
+            files: new Set([
+              ...EffectArray.map(callerEdges, edge => edge.evidencePath),
+              ...EffectArray.map(uses, use => use.path),
+            ]).size,
+            callsInChangedFiles: sourceCalls.length - outsideCalls.length,
+          },
+        }),
     tests: {total: testEdges.length, omitted: testEdges.length - tests.length, label: 'structural', entries: tests},
     mayHaveUnresolvedCalls: unresolvedReasons.size > 0,
     unresolvedReasons: EffectArray.sort([...unresolvedReasons], Order.String),
@@ -874,7 +886,13 @@ function boundCodeGraphContractEvidence(
   while (size(current) > maximumBytes) {
     const {sites} = current.callers;
     const {entries} = current.tests;
-    if (sites.length > 0 && sites.length >= entries.length * 2)
+    const uses = current.uses.sites;
+    if (uses.length > 0 && uses.length >= sites.length)
+      current = {
+        ...current,
+        uses: {...current.uses, omitted: current.uses.omitted + 1, sites: uses.slice(0, -1)},
+      };
+    else if (sites.length > 0 && sites.length >= entries.length * 2)
       current = {
         ...current,
         callers: {...current.callers, omitted: current.callers.omitted + 1, sites: sites.slice(0, -1)},
@@ -935,6 +953,18 @@ export function renderCodeGraphContractEvidence(evidence: CodeGraphContractEvide
     if (note !== undefined) lines.push(`- ${location}${caller} ${note}`);
     else lines.push(`- ${location}${caller}`, indent(site.text ?? ''));
   }
+  lines.push(
+    `Value uses (not calls): ${evidence.uses.total} found; shown ${evidence.uses.sites.length}; omitted ${evidence.uses.omitted}.`,
+  );
+  for (const use of evidence.uses.sites) lines.push(`- ${use.path}:${use.line} ${use.name}`, indent(use.text));
+  if (evidence.targets.length > 0 && callers.total === 0 && evidence.uses.total === 0)
+    lines.push(
+      `This does not prove that nothing uses the target.${
+        evidence.importers.total === 0
+          ? ''
+          : ` ${evidence.importers.total} ${evidence.importers.total === 1 ? 'file imports' : 'files import'} it: ${EffectArray.join(evidence.importers.paths, ', ')}${evidence.importers.total > evidence.importers.paths.length ? ', …' : ''}.`
+      }`,
+    );
   lines.push(
     `Tests (structural reference, not proof of execution or assertion): ${tests.total} referencing ${tests.total === 1 ? 'site' : 'sites'}; shown ${tests.entries.length}; omitted ${tests.omitted}.`,
   );
