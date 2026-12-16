@@ -40,6 +40,7 @@ import type {
   CodeGraphReference,
 } from '../types.js';
 import {createWorkspaceAttributor} from '../workspace.js';
+import {createReexportTerminalScope} from './reexport_scopes.js';
 import {
   classifyWorkspaceTransition,
   type WorkspaceTransition,
@@ -729,6 +730,7 @@ const assessSelectedResolutionCandidateClosure = Effect.fn('codeGraph.assessSele
       input.scan.reexports,
       input.scan.directAliasSymbolConflictIdentities,
       new Set(EffectArray.map(input.selectedFiles, file => file.path)),
+      input.currentWorkspace,
     );
     if (facts === undefined) {
       return {mode: 'fallback', reason: 'project-closure-incomplete'} satisfies IncrementalOverlayPreassessment;
@@ -831,6 +833,7 @@ function enrichResolutionCandidateFacts(
   baseReexports: readonly ProjectResolutionReexportKeys[],
   directAliasSymbolConflictIdentities: ReadonlySet<string>,
   selectedPaths: ReadonlySet<string>,
+  workspace: CodeGraphWorkspace,
 ): readonly CodeGraphFileFacts[] | undefined {
   const currentReferences = EffectArray.filter(
     EffectArray.flatMap(facts, file => file.references ?? []),
@@ -876,7 +879,7 @@ function enrichResolutionCandidateFacts(
     return undefined;
   }
   const effective = boundedReusableReexportsFromKeys([...retainedBase, ...currentReexports]);
-  return effective === undefined ? undefined : enrichPersistedTypeScriptReexports(facts, effective);
+  return effective === undefined ? undefined : enrichPersistedTypeScriptReexports(facts, effective, workspace);
 }
 
 function isStaticReexportReference(reference: CodeGraphReference): boolean {
@@ -1057,9 +1060,14 @@ function parsedReusableReexportKeys(reexport: ProjectResolutionReexportKeys):
   };
 }
 
+/**
+ * Follows stored reexports to their declarations, as a full index does for files in one batch. `undefined` means that
+ * the traversal is too large or that a scope is undecided.
+ */
 export function enrichPersistedTypeScriptReexports(
   facts: readonly CodeGraphFileFacts[],
   reexports: readonly CodeGraphReusableReexport[],
+  workspace: CodeGraphWorkspace,
 ): readonly CodeGraphFileFacts[] | undefined {
   if (reexports.length === 0) return facts;
   const provenance = new Map<string, CodeGraphReusableReexport[]>();
@@ -1070,22 +1078,32 @@ export function enrichPersistedTypeScriptReexports(
     provenance.set(key, values);
   }
   const terminalResolver = createPersistedReexportTerminalResolver(provenance);
+  const terminalScope = createReexportTerminalScope(
+    workspace,
+    seed => provenance.get(reusableReexportSeedKey(seed)) ?? [],
+  );
+  let undecidedScope = false;
   const enriched = EffectArray.map(facts, file => {
     if (!file.references) return file;
     return {
       ...file,
       references: EffectArray.map(file.references, reference =>
-        enrichPersistedTypeScriptReference(reference, provenance, terminalResolver),
+        enrichPersistedTypeScriptReference(reference, provenance, terminalResolver, (target, terminalPath) => {
+          const scope = terminalScope(file, reference, target, terminalPath);
+          if (scope === undefined) undecidedScope = true;
+          return scope ?? target.lookupPrefix;
+        }),
       ),
     };
   });
-  return terminalResolver.exhausted() ? undefined : enriched;
+  return terminalResolver.exhausted() || undecidedScope ? undefined : enriched;
 }
 
 function enrichPersistedTypeScriptReference(
   reference: CodeGraphReference,
   provenance: ReadonlyMap<string, readonly CodeGraphReusableReexport[]>,
   terminalResolver: PersistedReexportTerminalResolver,
+  scopeOf: (target: TypeScriptPathNameLookupTarget, terminalPath: string) => string,
 ): CodeGraphReference {
   if (reference.resolutionDomain !== 'typescript' || !isPersistedReexportEnrichableRelation(reference.relation)) {
     return reference;
@@ -1108,7 +1126,7 @@ function enrichPersistedTypeScriptReference(
               EffectArray.map(
                 terminalResolver.resolve(target) ?? [],
                 terminal =>
-                  `${target.lookupPrefix}path:${encodeURIComponent(terminal.path)}:${
+                  `${scopeOf(target, terminal.path)}path:${encodeURIComponent(terminal.path)}:${
                     target.member === undefined
                       ? `name:${encodeURIComponent(terminal.name)}`
                       : `qualified:${encodeURIComponent(`${terminal.name}.${target.member}`)}`

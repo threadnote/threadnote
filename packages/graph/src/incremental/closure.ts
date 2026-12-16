@@ -49,6 +49,8 @@ export interface ProjectIncrementalClosureInput {
   readonly maxFiles?: number;
   readonly maxSourceBytes?: number;
   readonly modifiedPaths: readonly string[];
+  /** Files outside the declared projects that import the closure by a relative path. */
+  readonly relativeImporterPaths?: readonly string[];
   readonly projects: readonly CodeGraphWorkspaceProject[];
   readonly seedProjectIds: readonly string[];
   readonly workspaceDiagnostics: readonly string[];
@@ -310,7 +312,7 @@ export function selectProjectIncrementalClosure(
   const closureResolutionDomains = new Set(EffectArray.map(projectIds, id => projectsById.get(id)!.resolutionDomain));
 
   const indexesByDomain = projectPathIndexesByDomain(input.projects);
-  const affected = new Set(input.modifiedPaths);
+  const affected = new Set([...input.modifiedPaths, ...(input.relativeImporterPaths ?? [])]);
   let pathOwnershipChecks = 0;
   for (const file of input.files) {
     for (const [domain, indexes] of indexesByDomain) {

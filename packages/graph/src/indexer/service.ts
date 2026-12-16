@@ -1215,6 +1215,7 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
                           workspace,
                         ).pipe(withIncrementalLimits);
                         let preassessment: IncrementalOverlayPreassessment;
+                        let committedReady: CodeGraphSnapshot | undefined;
                         let incrementalBuilding: CodeGraphSnapshot | undefined;
                         if (Option.isSome(reusableDirtyBase)) {
                           committedBase = reusableDirtyBase.value.committedBase;
@@ -1236,7 +1237,7 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
                             extractorSet,
                             inventory.scope?.scopeKey,
                           );
-                          const committedReady =
+                          committedReady =
                             (yield* store.currentLexicalReadySnapshotById(
                               layout.databasePath,
                               lexicalPhysicalSnapshotIdentity(committedLogicalId, 'full'),
@@ -1245,6 +1246,7 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
                             lexicalSnapshotLogicalIdentity(committedCommitReady) === committedLogicalId
                               ? committedCommitReady
                               : undefined);
+                          // Without a ready base, importers outside the closure are unknown: assess again after the build.
                           preassessment = yield* assessIncrementalOverlayCompatibility(
                             {
                               // The assessment rejects a committed extractor set other than this one.
@@ -1348,7 +1350,7 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
                                 store,
                               },
                               workspace,
-                              preassessment,
+                              committedReady || Option.isSome(reusableDirtyBase) ? preassessment : undefined,
                             ).pipe(withIncrementalLimits),
                           );
                         }

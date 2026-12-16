@@ -70,6 +70,7 @@ function unresolvedEdgesToNames(
   baseSnapshotId: string | undefined,
   names: readonly string[],
   relations: readonly CodeGraphRelation[],
+  condition = '',
 ) {
   const placeholders = (values: readonly string[]) =>
     EffectArray.join(
@@ -82,7 +83,7 @@ function unresolvedEdgesToNames(
   ) => `SELECT ${columns} FROM edges AS ${alias} INDEXED BY ${CODE_GRAPH_UNRESOLVED_SIMPLE_NAME_INDEX}
           WHERE snapshot_id = ? AND target_id IS NULL
             AND ${CODE_GRAPH_EDGE_TARGET_SIMPLE_NAME_SQL} IN (${placeholders(names)})
-            AND relation IN (${placeholders(relations)})`;
+            AND relation IN (${placeholders(relations)}) ${condition}`;
   return {
     base: `${lookup('base_edges')}
             AND NOT EXISTS (
@@ -128,7 +129,7 @@ export function codeGraphUnresolvedEdgesToNamesQueryStatement(
   };
 }
 
-/** The distinct importer path and specifier of the unresolved imports that name one of the simple names. */
+/** The distinct importer path and specifier of the unresolved relative imports that name one of the simple names. */
 export function codeGraphUnresolvedImportersQueryStatement(
   snapshotId: string,
   baseSnapshotId: string | undefined,
@@ -141,6 +142,7 @@ export function codeGraphUnresolvedImportersQueryStatement(
     baseSnapshotId,
     names,
     ['imports', 'reexports'],
+    "AND substr(target_name, 1, 1) = '.'",
   );
   return {
     parameters: [...parameters, limit],
