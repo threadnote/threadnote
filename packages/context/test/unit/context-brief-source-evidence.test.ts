@@ -72,7 +72,51 @@ describe('Context Brief source evidence', () => {
       ]);
       const agent = projectContextBriefAgentView(source.structuredContent, true);
       expect(agent.graph?.sources).toEqual(source.structuredContent.graph.sources);
-      expect(agent.answer).toContain('already read');
+      expect(agent.answer).toBe('Locations: src/answer.ts:1. Source of this location is included in full.');
+    }),
+  );
+
+  it.effect('claims only the named locations whose whole source is in the brief', () =>
+    Effect.gen(function* () {
+      const base = graphEvidence(true);
+      const source = base.sourceExcerpts![0];
+      const cards = EffectArray.map(['a', 'b', 'c'], (digit, rank) => ({
+        ...base.cards[0],
+        id: `cbgc_${digit}`,
+        rank,
+        ref: `cgs_${Effect2.pipe(digit, EffectString.repeat(32))}`,
+        symbol: {...base.cards[0].symbol, path: `src/${digit}.ts`},
+      }));
+      const answer = (shown: readonly number[], truncated = false) =>
+        compileContextBriefWith(
+          {
+            graphEvidence: () =>
+              Effect.succeed({
+                ...base,
+                cards,
+                sourceExcerpts: EffectArray.map(shown, index => ({
+                  ...source,
+                  coveredGraphRefs: [cards[index].ref],
+                  id: `cbsx_${index}`,
+                  path: cards[index].symbol.path,
+                  truncated,
+                })),
+              }),
+            memoryEvidence: () => Effect.succeed(emptyMemoryEvidence()),
+          },
+          request(),
+        ).pipe(
+          Effect.map(brief => {
+            expect(brief.structuredContent.graph.sources).toHaveLength(shown.length);
+            return projectContextBriefAgentView(brief.structuredContent, true).answer;
+          }),
+        );
+      const locations = 'Locations: src/a.ts:1; src/b.ts:1.';
+      // Source of a later card, or a cut excerpt, makes no claim.
+      expect(yield* answer([2])).toBe(locations);
+      expect(yield* answer([0, 1], true)).toBe(locations);
+      expect(yield* answer([1, 2])).toBe(`${locations} Source of src/b.ts:1 is included in full.`);
+      expect(yield* answer([0, 1])).toBe(`${locations} Source of these locations is included in full.`);
     }),
   );
 

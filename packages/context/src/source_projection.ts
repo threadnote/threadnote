@@ -34,11 +34,38 @@ export const CONTEXT_BRIEF_AGENT_VIEW_SOURCE_EXCERPT_FIELD_POLICY = {
   truncated: 'agent-view',
 } as const satisfies Readonly<Record<keyof ContextBriefSourceExcerptV1, 'agent-view' | 'audit-only' | 'represented'>>;
 
-export function contextBriefAnswerWithSourceReadSignal(brief: ContextBriefV1, answer: string): string {
-  return (brief.graph.sources?.length ?? 0) === 0
-    ? answer
-    : // The answer is already bounded and may end with a whole path, so the signal is appended without a cut.
-      `${answer} Source excerpts are included and already read.`;
+/**
+ * Say which of the locations that the answer names have their source in the brief, so an agent does not read them
+ * again. A cut excerpt does not count: its own marker names the next unread line.
+ */
+export function contextBriefAnswerWithSourceReadSignal(
+  brief: ContextBriefV1,
+  answer: string,
+  locations: readonly {readonly line: number; readonly path: string; readonly repositoryKey: string}[],
+): string {
+  const shown = EffectArray.filter(locations, location =>
+    EffectArray.some(
+      brief.graph.sources ?? [],
+      source =>
+        !source.truncated &&
+        source.repositoryKey === location.repositoryKey &&
+        source.path === location.path &&
+        source.startLine <= location.line &&
+        location.line <= source.endLine,
+    ),
+  );
+  if (shown.length === 0) return answer;
+  const named =
+    shown.length < locations.length
+      ? EffectArray.join(
+          EffectArray.map(shown, location => `${location.path}:${location.line}`),
+          '; ',
+        )
+      : shown.length === 1
+        ? 'this location'
+        : 'these locations';
+  // The answer is already bounded and may end with a whole path, so the signal is appended without a cut.
+  return `${answer} Source of ${named} is included in full.`;
 }
 
 /**
