@@ -45,8 +45,8 @@ const purgedDocuments = (database: Database, isPurged: (uri: string) => boolean)
  * memory until it is embedded, which never ends without a model. Each generation whose preparation names a purged
  * memory starts again: the next embedding pass prepares it from the store, which no longer has the memory.
  */
-const dropPreparedText = (database: Database, isPurged: (uri: string) => boolean) => {
-  if (tables(database, "name = 'idle_recall_targets'").length === 0) return;
+const dropPreparedText = (database: Database, isPurged: (uri: string) => boolean): boolean => {
+  if (tables(database, "name = 'idle_recall_targets'").length === 0) return false;
   const names = new Set<string>();
   const collect = (table: string, uri: string) => {
     if (tables(database, `name = '${table}'`).length === 0) return;
@@ -64,6 +64,7 @@ const dropPreparedText = (database: Database, isPurged: (uri: string) => boolean
     database.query('DELETE FROM idle_recall_targets WHERE generation = ?').run(generation);
     database.query("DELETE FROM vector_generations WHERE generation = ? AND state = 'building'").run(generation);
   }
+  return names.size > 0;
 };
 
 const quoted = (name: string) => `"${EffectString.replaceAll('"', '""')(name)}"`;
@@ -122,7 +123,10 @@ const overwriteDeleted = (database: Database) => {
       database.run('DROP TABLE threadnote_purge_filler');
     })();
   rewriteRows(database);
-  // A reader can hold the log; then the old pages are still in the file, and the purge tries again.
+};
+
+/** Moves the log into the file. A reader can hold the log; then the old pages are still there, and the purge tries again. */
+const checkpointLog = (database: Database) => {
   const checkpoint = database.query<{readonly busy: number}, []>('PRAGMA wal_checkpoint(TRUNCATE)').get();
   if (checkpoint?.busy === 1) throw IndexCompactionError.make({message: 'index-checkpoint-busy'});
 };
@@ -132,12 +136,14 @@ const overwriteDeleted = (database: Database) => {
  * of them hold the text of a memory that `isPurged` selects by URI. `refresh` first updates the index of each such
  * memory that a database still lists. A lexical database that no pointer names is an old generation: it is removed
  * when it lists a purged memory. The current one must not list it; otherwise the compaction fails, and the purge
- * tries again.
+ * tries again. `rewritten` keeps the databases that are done up to their checkpoint between the tries of one purge: the
+ * rewrite blocks the process for the time that it takes, so a busy checkpoint does not repeat it.
  */
 export const compactTeamMemoryIndexes = Effect.fnUntraced(function* (
   home: string,
   isPurged: (uri: string) => boolean,
   refresh: (uris: readonly string[]) => Effect.Effect<unknown, unknown>,
+  rewritten: Set<string> = new Set(),
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -157,6 +163,14 @@ export const compactTeamMemoryIndexes = Effect.fnUntraced(function* (
           database.close();
         }
       },
+    });
+  const compact = (file: string, changed: (database: Database) => boolean) =>
+    open(file, database => {
+      if (changed(database) || !rewritten.has(file)) {
+        overwriteDeleted(database);
+        rewritten.add(file);
+      }
+      checkpointLog(database);
     });
   const databases = (index: 'lexical' | 'vectors') =>
     Effect.map(
@@ -183,7 +197,10 @@ export const compactTeamMemoryIndexes = Effect.fnUntraced(function* (
 
   const listed = new Set<string>();
   for (const file of yield* databases('lexical'))
-    for (const uri of yield* open(file, database => purgedDocuments(database, isPurged))) listed.add(uri);
+    for (const uri of yield* open(file, database => purgedDocuments(database, isPurged))) {
+      listed.add(uri);
+      rewritten.delete(file);
+    }
   if (listed.size > 0) yield* refresh([...listed]);
 
   for (const file of yield* databases('lexical')) {
@@ -195,11 +212,8 @@ export const compactTeamMemoryIndexes = Effect.fnUntraced(function* (
       for (const suffix of ['', '-wal', '-shm']) yield* fs.remove(`${file}${suffix}`, {force: true});
       continue;
     }
-    yield* open(file, overwriteDeleted);
+    yield* compact(file, () => false);
   }
   for (const file of yield* databases('vectors'))
-    yield* open(file, database => {
-      dropPreparedText(database, isPurged);
-      overwriteDeleted(database);
-    });
+    yield* compact(file, database => dropPreparedText(database, isPurged));
 });
