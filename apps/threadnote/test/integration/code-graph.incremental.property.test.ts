@@ -13,7 +13,7 @@ import {Database} from 'bun:sqlite';
 import {describe, expect, it} from '@effect/vitest';
 import {TestClock} from 'effect/testing';
 import * as FC from 'fast-check';
-import {Effect, Option, Path} from 'effect';
+import {Deferred, Effect, Option, Path} from 'effect';
 import {CodeGraphIndexer} from '@threadnote/graph/indexer';
 import {codeGraphLayout} from '@threadnote/graph/layout';
 import {compareCodeUnits} from '@threadnote/graph/ordering';
@@ -842,56 +842,99 @@ describe('code graph incremental-overlay differential properties', () => {
     }
   });
 
-  native(it)('keeps explicit direct semantics when default and direct dirty requests overlap', async () => {
-    const scenario = {
-      baseTargets: [1, 0, 1],
-      dirty: new Set([0, 2]),
-      dirtyTargets: [2, 0, 1],
-      fileCount: 3,
-      salt: 67,
-    } satisfies DifferentialScenario;
-    const root = createRepository(scenario);
-    const home = join(root, '.threadnote-concurrent-mode-switch-home');
-    try {
-      await runEffect(
-        Effect.gen(function* () {
-          const indexer = yield* CodeGraphIndexer;
-          yield* indexer.index({cwd: root, threadnoteHome: home});
+  native(it.effect.each(['default', 'direct'] as const))(
+    'keeps explicit direct semantics and the leased first snapshot when the overlapping %s request finishes last',
+    last => {
+      const scenario = {
+        baseTargets: [1, 0, 1],
+        dirty: new Set([0, 2]),
+        dirtyTargets: [2, 0, 1],
+        fileCount: 3,
+        salt: 67,
+      } satisfies DifferentialScenario;
+      const first = last === 'default' ? 'direct' : 'default';
+      return Effect.acquireUseRelease(
+        Effect.sync(() => {
+          const root = createRepository(scenario);
+          return {home: join(root, '.threadnote-concurrent-mode-switch-home'), root};
         }),
-      );
-      applyDirtyScenario(root, scenario);
-      const result = await runEffect(
-        Effect.gen(function* () {
-          const indexer = yield* CodeGraphIndexer;
-          const path = yield* Path.Path;
-          const [defaultRequest, directRequest] = yield* Effect.all(
-            [
-              indexer.index({cwd: root, threadnoteHome: home}),
-              indexer.index({cwd: root, incrementalOverlay: false, threadnoteHome: home}),
-            ],
-            {concurrency: 2},
-          );
-          const databasePath = codeGraphLayout(
-            path,
-            home,
-            directRequest.identity.checkoutId,
-            directRequest.identity.worktreeId,
-          ).databasePath;
-          return {databasePath, defaultRequest, directRequest};
-        }),
-      );
+        ({home, root}) =>
+          Effect.gen(function* () {
+            const indexer = yield* CodeGraphIndexer;
+            const path = yield* Path.Path;
+            const store = yield* CodeGraphStore;
+            yield* indexer.index({cwd: root, threadnoteHome: home});
+            yield* Effect.sync(() => applyDirtyScenario(root, scenario));
+            const identity = yield* resolveRepositoryIdentity(root);
+            const databasePath = codeGraphLayout(path, home, identity.checkoutId, identity.worktreeId).databasePath;
+            const indexOptions = (mode: 'default' | 'direct') => ({
+              cwd: root,
+              ...(mode === 'direct' ? {incrementalOverlay: false} : {}),
+              threadnoteHome: home,
+            });
+            const firstOwnsBuild = yield* Deferred.make<void>();
+            const lastWaits = yield* Deferred.make<void>();
+            const firstLease = yield* Deferred.make<string>();
 
-      expect(isLexicalV2Snapshot(result.directRequest.snapshot.id)).toBe(true);
-      expect(result.directRequest.materialization?.mode).toBe('full');
-      expect(persistedLexicalLayoutMode(result.databasePath, result.directRequest.snapshot.id)).toBe('direct');
-      expect(result.directRequest.snapshot.baseSnapshotId).toBeUndefined();
-      if (result.defaultRequest.snapshot.baseSnapshotId !== undefined) {
-        expect(result.defaultRequest.snapshot.id).not.toBe(result.directRequest.snapshot.id);
-      }
-    } finally {
-      rmSync(root, {force: true, recursive: true});
-    }
-  });
+            // The first request keeps the repository lock until the last one waits for it, so they always overlap and
+            // finish in this order. A reader leases the first snapshot while that snapshot is the active one.
+            const [firstResult, lastResult] = yield* Effect.all(
+              [
+                indexer.index({
+                  ...indexOptions(first),
+                  onProgress: progress =>
+                    Effect.gen(function* () {
+                      if (progress.phase === 'registering' || progress.phase === 'waiting') return;
+                      yield* Deferred.succeed(firstOwnsBuild, undefined);
+                      yield* Deferred.await(lastWaits);
+                      if (progress.phase === 'activating' && progress.subphase === 'structural-ready') {
+                        const active = yield* store.readySnapshot(databasePath, identity.worktreeId);
+                        if (active === undefined) return yield* TestError.make({message: 'No active first snapshot.'});
+                        const token = yield* store.acquireSnapshotLease(databasePath, active.id, 10 * 60_000);
+                        yield* Deferred.succeed(firstLease, token);
+                      }
+                    }),
+                }),
+                Deferred.await(firstOwnsBuild).pipe(
+                  Effect.andThen(
+                    indexer.index({
+                      ...indexOptions(last),
+                      onProgress: progress =>
+                        progress.phase === 'waiting' ? Deferred.succeed(lastWaits, undefined) : Effect.void,
+                    }),
+                  ),
+                ),
+              ],
+              {concurrency: 2},
+            );
+            const direct = first === 'direct' ? firstResult : lastResult;
+            const incremental = first === 'direct' ? lastResult : firstResult;
+
+            expect(isLexicalV2Snapshot(direct.snapshot.id)).toBe(true);
+            expect(direct.materialization?.mode).toBe('full');
+            expect(direct.snapshot.baseSnapshotId).toBeUndefined();
+            expect(incremental.materialization?.mode).toBe('incremental-overlay');
+            expect(incremental.snapshot.baseSnapshotId).toBeDefined();
+            expect(incremental.snapshot.id).not.toBe(direct.snapshot.id);
+
+            // The last result owns the view. The lease keeps the displaced first result complete and readable.
+            expect((yield* store.readySnapshot(databasePath, identity.worktreeId))?.id).toBe(lastResult.snapshot.id);
+            expect(persistedSnapshotState(databasePath, firstResult.snapshot.id)).toBe('ready');
+            expect(persistedLexicalLayoutMode(databasePath, direct.snapshot.id)).toBe('direct');
+            expect(persistedLexicalLayoutMode(databasePath, incremental.snapshot.id)).toBe('overlay');
+            const lastGraph = normalizeGraph(yield* store.loadGraph(databasePath, lastResult.snapshot.id));
+            expect(lastGraph.symbols.length).toBeGreaterThan(0);
+            expect(normalizeGraph(yield* store.loadGraph(databasePath, firstResult.snapshot.id))).toEqual(lastGraph);
+
+            // Without a reader, the displaced dirty snapshot is garbage; the active one stays.
+            yield* store.releaseSnapshotLease(databasePath, yield* Deferred.await(firstLease));
+            expect(persistedSnapshotState(databasePath, firstResult.snapshot.id)).not.toBe('ready');
+            expect(normalizeGraph(yield* store.loadGraph(databasePath, lastResult.snapshot.id))).toEqual(lastGraph);
+          }),
+        ({root}) => Effect.sync(() => rmSync(root, {force: true, recursive: true})),
+      ).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive);
+    },
+  );
 
   it.effect('indexes the restored clean worktree while bounded cleanup discards an interrupted dirty build', () => {
     const scenario = {
