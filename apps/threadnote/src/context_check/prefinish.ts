@@ -580,16 +580,14 @@ function changedLines(report: PrefinishReport): readonly string[] {
   });
 }
 
-const otherProjectLines = ({otherProjects: {names, omitted, total}}: PrefinishReport): readonly string[] => {
-  if (total === 0) return [];
-  const more = omitted === 0 ? [] : [names.length === 0 ? `${omitted}` : `${omitted} more`];
-  const listed = [...EffectArray.map(names, shown), ...more];
-  const last = listed.length < 2 ? '' : ` and ${listed.at(-1)}`;
-  const projects = `${EffectArray.join(last === '' ? listed : listed.slice(0, -1), ', ')}${last}`;
-  return [
-    `Not checked: project${total === 1 ? '' : 's'} ${projects} can also use these files; run again with project <name> (CLI: --project <name>).`,
-  ];
-};
+const otherProjectLines = ({otherProjects: {names, omitted, total}}: PrefinishReport): readonly string[] =>
+  total === 0
+    ? []
+    : [
+        `Not checked: ${total} other project(s) can also use these files: ` +
+          `${EffectArray.join([...EffectArray.map(names, shown), ...(omitted === 0 ? [] : [`+${omitted} more`])], ', ')}; ` +
+          'run again with project <name> (CLI: --project <name>).',
+      ];
 
 const indirectTestLines = (tests: IndirectTests | undefined): readonly string[] =>
   tests === undefined
@@ -1081,7 +1079,7 @@ const readOtherProjects = Effect.fn('contextPrefinish.otherProjects')(function* 
   );
   return {
     dependencies: outside,
-    otherProjects: EffectArray.flatMap(projects, ({name}) => (name === selected.name ? [] : [name])),
+    otherProjects: EffectArray.filter(projects, name => name !== selected.name),
   };
 });
 
@@ -1101,7 +1099,7 @@ export const readPrefinishCheck = Effect.fn('contextPrefinish.read')(function* (
     if (input.project !== undefined) yield* resolveCodeGraphScopeRoute(config.manifestPath, input.cwd, input.project);
     return nothingToCheck(base, captureState);
   }
-  const selection = yield* selectCodeGraphScopeProject({
+  const {route, selection} = yield* selectCodeGraphScopeProject({
     manifestPath: config.manifestPath,
     cwd: input.cwd,
     project: input.project,
@@ -1111,6 +1109,7 @@ export const readPrefinishCheck = Effect.fn('contextPrefinish.read')(function* (
     cwd: input.cwd,
     ...(input.project === undefined ? {} : {project: input.project}),
     ...(selection === undefined ? {} : {selection}),
+    route,
     ...(input.beforeRead === undefined ? {} : {beforeRead: input.beforeRead}),
   });
   if ('unavailable' in opened) return opened satisfies PrefinishRead;

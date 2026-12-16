@@ -1,6 +1,11 @@
 import {Array as EffectArray, Effect, FileSystem, Option, Path} from 'effect';
 import * as EffectString from 'effect/String';
-import {ambiguousCodeGraphScope, CodeGraphScopeRoutingError, resolveGitWorktreeRoot} from './routing.js';
+import {
+  CodeGraphScopeRoutingError,
+  inferCodeGraphScopeRoute,
+  resolveGitWorktreeRoot,
+  type CodeGraphScopeRoute,
+} from './routing.js';
 
 /**
  * The choice of a graph project from paths in the request, for a directory that selects none of several projects.
@@ -150,9 +155,10 @@ const projectLine = (project: CodeGraphScopeProject) =>
   `- ${project.name}: ${EffectArray.join(project.roots, ', ') || 'full repository'}`;
 
 /**
- * Select the project before a scoped read starts. The result is undefined when the request names a project or the
- * directory decides. The first tier with evidence decides: one project is selected, and every other outcome fails
- * with the projects to choose from. A weaker tier never replaces evidence that selects nothing.
+ * Select the project before a scoped read starts. There is no selection when the request names a project or the
+ * directory decides; `route` is then the directory's route, if it was resolved, so that the read does not repeat it.
+ * The first tier with evidence decides: one project is selected, and every other outcome fails with the projects to
+ * choose from. A weaker tier never replaces evidence that selects nothing.
  */
 export const selectCodeGraphScopeProject = Effect.fn('codeGraph.selectScopeProject')(function* <
   E = never,
@@ -162,10 +168,14 @@ export const selectCodeGraphScopeProject = Effect.fn('codeGraph.selectScopeProje
   readonly cwd: string;
   readonly project: string | undefined;
   readonly tiers: readonly CodeGraphScopeEvidenceTier<E, R>[];
-}) {
-  if (input.project !== undefined) return undefined;
-  const ambiguous = yield* ambiguousCodeGraphScope(input.manifestPath, input.cwd);
-  if (ambiguous === undefined) return undefined;
+}): Effect.fn.Return<
+  {readonly selection?: CodeGraphScopeSelection; readonly route?: CodeGraphScopeRoute},
+  E | CodeGraphScopeRoutingError,
+  R | Effect.Services<ReturnType<typeof inferCodeGraphScopeRoute>>
+> {
+  if (input.project !== undefined) return {};
+  const {ambiguous, route} = yield* inferCodeGraphScopeRoute(input.manifestPath, input.cwd);
+  if (ambiguous === undefined) return {route};
   const projects = ambiguous.projects ?? [];
   const repository = yield* resolveCodeGraphScopeRepository(input.cwd);
   const notes: string[] = [];
@@ -207,10 +217,8 @@ export const selectCodeGraphScopeProject = Effect.fn('codeGraph.selectScopeProje
       );
     }
     return {
-      project: selected.name,
-      selectedFrom: tier.selectedFrom,
-      path: selected.paths[0] ?? '',
-    } satisfies CodeGraphScopeSelection;
+      selection: {project: selected.name, selectedFrom: tier.selectedFrom, path: selected.paths[0] ?? ''},
+    };
   }
   return yield* notes.length === 0 ? ambiguous : fail(ambiguous.message);
 });

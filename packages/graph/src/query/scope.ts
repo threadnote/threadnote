@@ -9,7 +9,7 @@ import {codeGraphIndexScopeMembershipDigest, type ResolvedCodeGraphIndexScope} f
 import type {CodeGraphLanguagePackRegistryShape} from '../languages/registry.js';
 import type {CodeGraphLayout} from '../layout.js';
 import type {CodeGraphAnalysisResult} from '../analysis.js';
-import {resolveCodeGraphScopeRoute} from '../scope/routing.js';
+import {resolveCodeGraphScopeRoute, type CodeGraphScopeRoute} from '../scope/routing.js';
 import {
   assessCodeGraphScopeApplicability,
   codeGraphScopeAdmissionEvidence,
@@ -140,6 +140,8 @@ export const observeCodeGraphQueryScope = Effect.fn('codeGraph.observeQueryScope
   languagePacks: CodeGraphLanguagePackRegistryShape,
   options: {
     readonly project?: string;
+    /** The route that the caller already resolved for this directory and project. */
+    readonly route?: CodeGraphScopeRoute;
     readonly manifestPath?: string;
     readonly onScopedRoute?: (project: CodeGraphQueryScope['project']) => Effect.Effect<void, unknown>;
     readonly preobservedWorktreeChanged?:
@@ -147,11 +149,13 @@ export const observeCodeGraphQueryScope = Effect.fn('codeGraph.observeQueryScope
   },
 ) {
   const path = yield* Path.Path;
-  const route = yield* resolveCodeGraphScopeRoute(
-    options.manifestPath ?? path.join(threadnoteHome, USER_MANIFEST_NAME),
-    cwd,
-    options.project,
-  );
+  const route =
+    options.route ??
+    (yield* resolveCodeGraphScopeRoute(
+      options.manifestPath ?? path.join(threadnoteHome, USER_MANIFEST_NAME),
+      cwd,
+      options.project,
+    ));
   if (route.state === 'full') return undefined;
   if (route.project.graph === undefined) return {project: route.project} satisfies CodeGraphQueryScope;
   yield* options.onScopedRoute?.(route.project) ?? Effect.void;

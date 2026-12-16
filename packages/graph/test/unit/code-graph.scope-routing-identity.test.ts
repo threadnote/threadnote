@@ -191,16 +191,15 @@ describe('fresh scope routing identity observations', () => {
 
         // A named project, a folder inside one root and a single configured graph need no evidence.
         yield* f.fs.makeDirectory(f.path.join(f.root, 'services/beta'), {recursive: true});
-        expect(yield* select({'code-ref': {paths: [alpha]}}, {project: 'beta'})).toBeUndefined();
-        expect(yield* select({'code-ref': {paths: [alpha]}}, {cwd: f.path.join(f.root, 'services/beta')})).toBe(
-          undefined,
-        );
+        expect(yield* select({'code-ref': {paths: [alpha]}}, {project: 'beta'})).toEqual({});
+        // The read that follows reuses the route of the folder.
+        const inside = yield* select({'code-ref': {paths: [alpha]}}, {cwd: f.path.join(f.root, 'services/beta')});
+        expect(inside).toMatchObject({route: {state: 'selected', project: {name: 'beta'}}});
+        expect(inside.selection).toBeUndefined();
         expect(reads).toEqual([]);
 
         expect(yield* select({'code-ref': {}, 'task-path': {paths: [alpha]}, 'text-match': {}})).toEqual({
-          project: 'alpha',
-          selectedFrom: 'task-path',
-          path: alpha,
+          selection: {project: 'alpha', selectedFrom: 'task-path', path: alpha},
         });
         expect(reads).toEqual(['code-ref', 'task-path']);
 
@@ -236,8 +235,10 @@ describe('fresh scope routing identity observations', () => {
           '- alpha: services/alpha/1.ts, services/alpha/2.ts, services/alpha/3.ts and 1 more\n- beta: services/beta/b.ts',
         );
         // The full-repository project is the choice only when no narrower root contains a path.
-        expect(yield* select({'code-ref': {paths: ['tools/x.ts', alpha]}})).toMatchObject({project: 'alpha'});
-        expect(yield* select({'code-ref': {paths: ['tools/x.ts']}})).toMatchObject({project: 'whole'});
+        expect(yield* select({'code-ref': {paths: ['tools/x.ts', alpha]}})).toMatchObject({
+          selection: {project: 'alpha'},
+        });
+        expect(yield* select({'code-ref': {paths: ['tools/x.ts']}})).toMatchObject({selection: {project: 'whole'}});
       }).pipe(TestClock.withLive),
     );
 
@@ -275,7 +276,7 @@ describe('fresh scope routing identity observations', () => {
         for (const root of [f.root, linked])
           expect(yield* observeGit(callerRepositoryProjects(f.manifest, root))).toMatchObject({
             commands: 1,
-            result: {success: EffectArray.map(['main', 'link', 'linked', 'folder'], name => ({name, roots: []}))},
+            result: {success: ['main', 'link', 'linked', 'folder']},
           });
       }).pipe(TestClock.withLive),
     );

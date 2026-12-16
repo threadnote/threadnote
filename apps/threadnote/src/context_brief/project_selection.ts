@@ -140,7 +140,7 @@ export const selectContextBriefProject = Effect.fn('contextBrief.selectProject')
         }),
       ),
   };
-  const selection = yield* selectCodeGraphScopeProject({
+  const {selection} = yield* selectCodeGraphScopeProject({
     manifestPath: config.manifestPath,
     cwd: request.scope.callerCwd,
     project: request.scope.project,

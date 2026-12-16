@@ -301,7 +301,7 @@ describe('context prefinish over a real Git worktree and graph', () => {
         expect(report(inside)).toMatchObject({notCovered: {total: 0}, dependencies: {total: 0}});
         const insideText = 'text' in inside ? inside.text : '';
         expect(insideText).toContain('was found in an unchanged file in project alpha;');
-        expect(insideText).toContain('Not checked: project beta can also use these files;');
+        expect(insideText).toContain('Not checked: 1 other project(s) can also use these files: beta;');
 
         yield* write('services/beta/index.ts', 'export const beta = 2;\n');
         const several = yield* check.pipe(Effect.flip);

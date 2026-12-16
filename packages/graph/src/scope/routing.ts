@@ -250,29 +250,31 @@ export const resolveCodeGraphScopeRoute = Effect.fn('codeGraph.resolveScopeRoute
 });
 
 /**
- * The ambiguous route of a directory, or undefined when the directory selects a project or the full repository. Fewer
- * than two configured graphs are never ambiguous, so most callers pay one manifest read. Every other routing failure
- * belongs to the read that follows.
+ * The route that a directory gives without a project name, or the error when several projects are possible. Both are
+ * absent for fewer than two configured graphs, which are never ambiguous, so most callers pay one manifest read here.
+ * They are also absent for every other routing failure, which belongs to the read that follows.
  */
-export const ambiguousCodeGraphScope = Effect.fn('codeGraph.ambiguousScope')(function* (
+export const inferCodeGraphScopeRoute = Effect.fn('codeGraph.inferScopeRoute')(function* (
   manifestPath: string,
   cwd: string,
-) {
+): Effect.fn.Return<
+  {readonly route?: CodeGraphScopeRoute; readonly ambiguous?: CodeGraphScopeRoutingError},
+  never,
+  Effect.Services<ReturnType<typeof resolveCodeGraphScopeRoute>>
+> {
   return yield* Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
-    if (!(yield* fs.exists(manifestPath))) return undefined;
+    if (!(yield* fs.exists(manifestPath))) return {};
     const raw = yield* fs.readFileString(manifestPath);
     const manifest = yield* Effect.try(() => parseSeedManifest(raw, manifestPath));
-    if (EffectArray.filter(manifest.projects, project => project.graph !== undefined).length < 2) return undefined;
-    yield* resolveCodeGraphScopeRoute(manifestPath, cwd);
-    return undefined;
-  }).pipe(Effect.catch(error => Effect.succeed(isAmbiguousCodeGraphScope(error) ? error : undefined)));
+    if (EffectArray.filter(manifest.projects, project => project.graph !== undefined).length < 2) return {};
+    return {route: yield* resolveCodeGraphScopeRoute(manifestPath, cwd)};
+  }).pipe(Effect.catch(error => Effect.succeed(isAmbiguousCodeGraphScope(error) ? {ambiguous: error} : {})));
 });
 
 /**
- * The configured projects of the repository whose worktree root is `worktreeRoot`, with no roots for a full-repository
- * project. One Git call lists the worktrees; each project then costs only file system reads, also for a project of
- * another repository.
+ * The names of the configured projects of the repository whose worktree root is `worktreeRoot`. One Git call lists the
+ * worktrees; each project then costs only file system reads, also for a project of another repository.
  */
 export const callerRepositoryProjects = Effect.fn('codeGraph.callerRepositoryProjects')(function* (
   manifestPath: string,
@@ -300,7 +302,7 @@ export const callerRepositoryProjects = Effect.fn('codeGraph.callerRepositoryPro
       return true;
     }),
   );
-  return EffectArray.map(projects, project => ({name: project.name, roots: project.graph?.roots ?? []}));
+  return EffectArray.map(projects, project => project.name);
 });
 
 /**

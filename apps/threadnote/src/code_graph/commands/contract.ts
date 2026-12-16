@@ -14,6 +14,7 @@ import {
 } from '@threadnote/graph/query/contract_evidence';
 import {codeGraphIndexCommand} from '@threadnote/graph/query/render';
 import {selectCompatibleReadyCodeGraphSnapshot} from '@threadnote/graph/query/ready_snapshot';
+import type {CodeGraphScopeRoute} from '@threadnote/graph/scope/routing';
 import {observeCodeGraphQueryScope, type CodeGraphQueryScope} from '@threadnote/graph/query/scope';
 import {codeGraphSnapshotRuntimeStaleReason} from '@threadnote/graph/query/snapshot_runtime';
 import {parseCodeGraphEndpointSelector} from '@threadnote/graph/query/selector';
@@ -77,6 +78,8 @@ export const openCodeGraphContractSnapshot = Effect.fn('codeGraph.contract.openS
     readonly project?: string;
     /** Set when the caller chose the project from request evidence; it replaces `project`. */
     readonly selection?: CodeGraphScopeSelection;
+    /** The route of `cwd`, when the choice of the project already resolved it. */
+    readonly route?: CodeGraphScopeRoute;
     readonly beforeRead?: CodeGraphReadyReadGuard;
   },
 ) {
@@ -90,6 +93,7 @@ export const openCodeGraphContractSnapshot = Effect.fn('codeGraph.contract.openS
   const projectScope = yield* observeCodeGraphQueryScope(config.agentContextHome, input.cwd, identity, languagePacks, {
     manifestPath: config.manifestPath,
     ...(requested === undefined ? {} : {project: requested}),
+    route: input.route,
   });
   const refused = input.beforeRead === undefined ? undefined : yield* input.beforeRead(identity, projectScope?.project);
   const project = projectScope === undefined ? {} : {project: projectScope.project.name};
@@ -201,7 +205,7 @@ export const readCodeGraphContract = Effect.fn('codeGraph.contract.forCheckout')
 ) {
   const path = yield* Path.Path;
   const named = selectorPath(input.selector);
-  const selection = yield* selectCodeGraphScopeProject({
+  const {route, selection} = yield* selectCodeGraphScopeProject({
     manifestPath: config.manifestPath,
     cwd: input.cwd,
     project: input.project,
@@ -220,6 +224,7 @@ export const readCodeGraphContract = Effect.fn('codeGraph.contract.forCheckout')
     cwd: input.cwd,
     ...(input.project === undefined ? {} : {project: input.project}),
     ...(selection === undefined ? {} : {selection}),
+    route,
     ...(input.beforeRead === undefined ? {} : {beforeRead: input.beforeRead}),
   });
   if ('unavailable' in opened) return opened satisfies CodeGraphContractRead;
