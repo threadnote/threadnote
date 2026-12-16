@@ -884,7 +884,7 @@ describe('the proof of a rewrite', () => {
       const lost = yield* gitIn(clone, 'rev-parse', 'HEAD');
       yield* laptopWrites(clone, file('last-note'), laptopNote('The last note.'));
       const real = yield* makeDefaultShareGitRunner();
-      const rewrite = (edit: (stream: string) => string) =>
+      const rewrite = (edit: (stream: string) => string, target = LEAKED) =>
         Effect.gen(function* () {
           const git = yield* makePurgeGit({
             ...real,
@@ -899,7 +899,9 @@ describe('the proof of a rewrite', () => {
               ),
           });
           const base = yield* gitIn(clone, 'rev-parse', 'HEAD');
-          return yield* git.rewrite(clone, base, [{digests: new Set(), mode: 'path', path: LEAKED, uri: LEAKED_URI}]);
+          return yield* git.rewrite(clone, base, [
+            {digests: new Set(), mode: 'path', path: target, uri: `${ROOT}/${target}`},
+          ]);
         });
       const withoutFile = (stream: string) =>
         EffectString.replace(/M 100644 [0-9a-f]+ \S*other-note\.md\n/u, '')(stream);
@@ -923,6 +925,14 @@ describe('the proof of a rewrite', () => {
         expect(yield* Effect.flip(rewrite(edit))).toMatchObject({message: 'git-rewrite-unproved'});
       const {tip} = yield* rewrite(stream => stream);
       expect(yield* gitIn(clone, 'ls-tree', '-r', '--name-only', tip)).toContain('other-note');
+      // A file that the first commit of the history has.
+      const seed = file('release-train');
+      expect(yield* gitIn(clone, 'log', '--format=%P', '--', seed)).toBe('');
+      const first = yield* rewrite(stream => stream, seed);
+      expect(yield* gitIn(clone, 'log', '--oneline', first.tip, '--', seed)).toBe('');
+      expect(yield* gitIn(clone, 'rev-list', '--count', first.tip)).toBe(
+        yield* gitIn(clone, 'rev-list', '--count', 'HEAD'),
+      );
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 });

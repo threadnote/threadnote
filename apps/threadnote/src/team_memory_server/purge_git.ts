@@ -321,7 +321,8 @@ export const makePurgeGit = Effect.fnUntraced(function* (git: ShareGitRunner) {
       bytes =>
         EffectArray.map(lines(new TextDecoder().decode(bytes)), (line): PurgeCommit => {
           const [commit = '', tree = '', ...parents] = EffectString.split(' ')(line);
-          return {commit, parents, tree};
+          // The line of a root commit ends with the space before its missing parents.
+          return {commit, parents: EffectArray.filter(parents, Boolean), tree};
         }),
     );
 
