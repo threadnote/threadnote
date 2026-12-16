@@ -25,6 +25,23 @@ names the ref and the commit, and says whether the commit is a merge base. A `ba
 The changed files are the tracked files that differ from the base, including uncommitted changes, plus untracked files
 that Git does not ignore. Rename detection is off, so a renamed file is a deleted file and an added file.
 
+## Graph project
+
+At the root of a repository with several scopes, the changed files select the project. The
+[selection rules](code-graph-scopes.md#select-from-the-request) apply. The output names the project and, when the
+changed files selected it, the file that decided. When they are in several projects, the error lists the projects and
+the changed files outside their roots. Without changed files the check succeeds and reads no graph.
+
+The check always lists every changed file of the worktree and marks the files outside the roots of the project:
+
+- `[not covered]` (`notCovered` in the JSON): the project graph does not hold the file. The check lists its changed
+  symbols from Git, but finds no users, linked declarations or tests for them.
+- `[dependency]` (`dependencies`): the project graph holds the file, but shows only its users and tests in this project.
+
+When the repository has other configured projects, one line names them (`otherProjects` in the JSON). The check does not
+read them, and they can use any of the changed files, also a file inside the roots of the selected project. Run the
+check again for each one. A project for the whole repository covers the others, so the line is absent.
+
 ## Changed symbols
 
 The check reads each changed file at the base commit and in the worktree, and takes the declarations of both with the
@@ -254,13 +271,14 @@ scripts use any test source. Helpers and fixtures in a test directory are not co
 ## Cited memories
 
 The check lists active memories of the project whose code citations name a changed file of this repository. The
-project is `project`, else the repository name. The list shows at most 5 memories and the total. Memories with a
+project is the repository name and, when a scope is selected, also the scope name. A selected project without a scope
+limits the list to that project. The list shows at most 5 memories and the total. Memories with a
 [verified outcome](memory-code-citations.md#recorded-outcomes) come first, then reported outcomes, then other memories.
 
 ## Bounds
 
-The output keeps totals and counts what it omits. It shows at most 20 changed files, 20 changed symbols, 20 test files
-and 5 memories, with at most 8 call sites and 6 value uses, and 4 of each for every linked declaration. Then it removes entries from the longest list until
+The output keeps totals and counts what it omits. It shows at most 20 changed files, 20 changed symbols, 20 test files,
+5 other project names and 5 memories, with at most 8 call sites and 6 value uses, and 4 of each for every linked declaration. Then it removes entries from the longest list until
 the output fits `budgetTokens`. The text leaves out empty parts, such as the run status when no test is listed; the
 JSON keeps them and also states whether symbol vectors are present. The check notes a graph snapshot that is not
 `HEAD` or is stale, and marks repository text as untrusted evidence.

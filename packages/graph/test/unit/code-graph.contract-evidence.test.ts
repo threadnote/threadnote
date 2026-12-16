@@ -405,6 +405,42 @@ effectIt.layer(citationPlatformLayer)(it => {
       );
 
     it.effect(
+      'names the declarations of the file when path#symbol matches none of them, without choosing one',
+      () => {
+        const others = EffectArray.join(
+          EffectArray.makeBy(14, index => `export const other${index} = ${index};`),
+          '\n',
+        );
+        return withIndexedFixture(
+          {
+            'src/invoice.ts': `${others}\nexport class InvoiceRecord {}\n`,
+            'src/use.ts': "import {InvoiceRecord} from './invoice';\nexport const one = () => new InvoiceRecord();\n",
+          },
+          ({contract}) =>
+            Effect.gen(function* () {
+              const evidence = yield* contract({symbol: 'src/invoice.ts#Invoice'});
+              expect(evidence.targets).toEqual([]);
+              expect(evidence.declarations).toMatchObject({path: 'src/invoice.ts', total: 15, omitted: 5});
+              expect(evidence.declarations?.entries).toHaveLength(10);
+              expect(evidence.declarations?.entries[0]).toEqual({
+                kind: 'class',
+                line: 15,
+                qualifiedName: 'InvoiceRecord',
+              });
+              const text = renderCodeGraphContractEvidence(evidence);
+              expect(text).toContain('- class InvoiceRecord (line 15)');
+              expect(text).not.toContain('Callers: 0');
+
+              const missing = yield* contract({symbol: 'src/missing.ts#Invoice'});
+              expect(missing.declarations).toBeUndefined();
+              expect(missing.warnings[0]).toContain('no declarations in "src/missing.ts"');
+            }),
+        );
+      },
+      60_000,
+    );
+
+    it.effect(
       'bounds 300 call sites and 40 referencing tests and keeps totals, omitted counts and the output budget',
       () => {
         const files: Record<string, string> = {'session.py': SESSION_PY};
