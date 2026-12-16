@@ -1,12 +1,8 @@
 import {Array as EffectArray, Effect} from 'effect';
 import * as SqlClient from 'effect/sql/SqlClient';
 import {configureConnection} from '../session.js';
+import type {CodeGraphModuleImporter} from '../shape.js';
 import {selectBaseSnapshotId} from './core.js';
-
-export interface CodeGraphModuleImporter {
-  readonly path: string;
-  readonly relation: 'imports' | 'reexports';
-}
 
 /**
  * Files outside `excludedPaths` with a resolved import of one of the target files. Rows of the snapshot and of its base
