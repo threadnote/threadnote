@@ -247,9 +247,10 @@ export function parseContextBriefLexicalGrepOutput(stdout: string): readonly Con
  * words (`trimTrailingWhitespace` over separate `trailingWhitespace` and `trimWhitespace`), then more and rarer
  * matched texts, then registration and configuration files, then the path. Each hit names the line that covers
  * the most task words. `words` are the explicit identifiers and content words of the task, in lower case, and
- * `explicit` and `named` are the identifiers among them. A named identifier weighs more than words that only join on a line. An example, a test and a
- * document count less than product source, unless the `terms` of the task ask for that class. A hit outside a data file anchors the task when one matched text holds an
- * explicit identifier or joins three or more task words; two joined words (`SandboxBlock`) can be chance.
+ * `explicit` and `named` are the identifiers among them. A named identifier weighs more than words that only join on
+ * a line. An example, a test and a document count less than product source, unless the `terms` of the task ask for
+ * that class. A hit outside a data file anchors the task when one matched text holds an explicit identifier or joins
+ * three or more task words; two joined words (`SandboxBlock`) can be chance.
  */
 export function rankContextBriefLexicalHits(
   matches: readonly ContextBriefLexicalMatch[],
@@ -557,24 +558,16 @@ export const readContextBriefLexicalEvidence = Effect.fn('contextBrief.lexicalEv
   const ranked = rankContextBriefLexicalHits(matches, [...taskWords.explicit, ...taskWords.words], taskWords);
   const hits = yield* Effect.forEach(ranked, hit => {
     const inFile = EffectArray.filter(matches, match => match.path === hit.path);
-    const shown = new Set(
-      EffectArray.map(
-        EffectArray.filter(inFile, match => match.line === hit.line),
-        match => match.text,
-      ),
+    const shown = EffectArray.filter(inFile, match => match.line === hit.line);
+    // Later lines with a matched text of the shown line.
+    const later = EffectArray.filter(
+      inFile,
+      match => match.line > hit.line && EffectArray.some(shown, ({text}) => text === match.text),
     );
-    // The shown line, then the other lines with the same matched text.
-    const lines = EffectArray.dedupe([
-      hit.line,
-      ...EffectArray.map(
-        EffectArray.filter(inFile, match => shown.has(match.text)),
-        match => match.line,
-      ),
-    ]);
-    if (lines.length === 1 || index.root === undefined) return Effect.succeed(hit);
+    if (later.length === 0 || index.root === undefined) return Effect.succeed(hit);
     return fs.readFileString(`${index.root}/${hit.path}`).pipe(
       Effect.map(source => {
-        const line = contextBriefLexicalUseLine(source, lines);
+        const line = contextBriefLexicalUseLine(source, [hit.line, ...EffectArray.map(later, match => match.line)]);
         return {...hit, id: `lexical:${hit.path}:${line}`, line};
       }),
       Effect.orElseSucceed(() => hit),

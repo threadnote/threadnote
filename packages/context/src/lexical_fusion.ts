@@ -40,8 +40,8 @@ export function contextBriefLexicalAnchorPaths(
  * fusion of the graph rank and the text rank. On a tie, a text match of two or more distinct terms ranks first,
  * because it joins task words that a graph search match names one at a time; a text match of one term yields to the
  * graph match, which often names the exact symbol. Examples, tests and documents count less than product source, unless
- * the words of the task (`taskTerms`) ask for that class. The order inside one file is kept. Only card order and the added
- * cards change: contracts, coverage, gaps and the validation fence stay those of the task read.
+ * the words of the task (`taskTerms`) ask for that class. The order inside one file is kept. Only card order and the
+ * added cards change: contracts, coverage, gaps and the validation fence stay those of the task read.
  */
 export function fuseContextBriefLexicalGraphCards(
   graph: ContextBriefGraphEvidenceV1,
