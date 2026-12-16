@@ -62,6 +62,8 @@ export interface NavigationReadEvidenceV1 {
    * from it (`navigationGraphDeadline`); absent means the base deadline.
    */
   readonly readySymbolCount?: number;
+  /** The selected graph project; `input.scope.project` also has a fixed name for a graph without one. */
+  readonly project?: string;
   readonly input: NavigationInput;
   readonly proofLocators: readonly NavigationProofLocator[];
   /** Only the owner-symbol and call-edge fields the proofs are closed against, so the parent can re-validate them. */
@@ -88,7 +90,13 @@ export type NavigationMemoryReadV1 =
   | {readonly status: 'unavailable'; readonly gaps: readonly string[]};
 
 export type NavigationReadResultV1 =
-  NavigationReadEvidenceV1 | {readonly status: 'unavailable'; readonly gaps: readonly string[]};
+  | NavigationReadEvidenceV1
+  | {
+      readonly status: 'unavailable';
+      readonly gaps: readonly string[];
+      /** The selected graph project, when the finished status found no ready snapshot. */
+      readonly project?: string;
+    };
 
 const LEASE_WAIT_MILLISECONDS = 250;
 /** Anchors offered to the semantic step for one answer. */
@@ -141,7 +149,11 @@ export const readNavigationEvidence = Effect.fn('navigation.readEvidence')(funct
   });
   const status = yield* withinReadDeadline(baseDeadline, readStatus);
   const ready = status.readySnapshot;
-  if (ready === undefined) return unavailable('navigation-graph-ready-snapshot-missing');
+  if (ready === undefined)
+    return {
+      ...unavailable('navigation-graph-ready-snapshot-missing'),
+      ...(status.projectCoverage === undefined ? {} : {project: status.projectCoverage.project}),
+    };
   const graphDeadline = navigationGraphDeadline(baseDeadline, deadline, {readySymbolCount: ready.symbolCount});
   return yield* withinReadDeadline(graphDeadline, readReady(config, request, graphDeadline, status, ready));
 });
@@ -274,6 +286,7 @@ const readLeased = Effect.fn('navigation.readLeased')(function* (
   const callEdgeIds = new Set(EffectArray.map(proofLocators, locator => locator.accepted.proof.callEdgeId));
   return {
     status: 'ok',
+    ...(status.projectCoverage === undefined ? {} : {project: status.projectCoverage.project}),
     identity: replyIdentity(identity),
     observation: {repository: observation.repository, snapshot: observation.snapshot, freshness: observation.freshness},
     repositoryIdentityKind: identity.remoteIdentity === undefined ? 'local' : 'remote',

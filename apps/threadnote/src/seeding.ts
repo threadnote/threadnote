@@ -9,6 +9,7 @@ import {DEFAULT_SEED_PATTERNS, SEED_STATE_FILE, USER_MANIFEST_NAME} from './cons
 import {buildGraphDocument, type DependencyFacts, extractDependencyFacts, resolveGraphEdges} from './graph.js';
 import {applicationError} from '@threadnote/platform/errors';
 import {parseResourceId, resourceIdWithoutAnchor} from '@threadnote/store/resource-id';
+import {threadnoteStorageLayout} from '@threadnote/store/layout';
 import {ResourceStore, type ResourceStoreMutation, type ResourceStoreShape} from '@threadnote/store/resource-store';
 import {SystemInfo} from '@threadnote/platform/system';
 import {readSeedManifest, uriSegment} from '@threadnote/workspace/manifest';
@@ -720,6 +721,11 @@ export function runSeedSkills(config: RuntimeConfig, options: SeedOptions) {
   return Effect.gen(function* () {
     const store = yield* ResourceStore;
     const catalogItems = yield* collectSkillCandidates(config);
+    const unsafeUris = yield* unsafeSkillCopies(
+      store,
+      config,
+      new Set(EffectArray.map(catalogItems, skillResourceUri)),
+    );
     const mutations: ResourceStoreMutation[] = [];
     yield* log(
       options.native === true
@@ -740,12 +746,78 @@ export function runSeedSkills(config: RuntimeConfig, options: SeedOptions) {
         });
       }
     }
-    if (options.dryRun !== true) {
-      yield* store.mutate(resourceStoreLocation(config), mutations);
+    if (options.dryRun === true) {
+      for (const uri of unsafeUris) yield* log(`Would remove unsafe skill resource: ${uri}`);
+    } else {
+      const location = resourceStoreLocation(config);
+      // Removals go first and one at a time: a failed write or removal must not keep the other unsafe copies.
+      const removals = yield* Effect.forEach(unsafeUris, uri =>
+        skillCopyOrWarn(uri, store.mutate(location, [{ignoreMissing: true, type: 'remove', uri}])),
+      );
+      const removed = EffectArray.filter(removals, Option.isSome).length;
+      if (removed > 0) yield* log(`Removed ${removed} unsafe skill resource(s).`);
+      yield* store.mutate(location, mutations);
     }
     yield* log(`Skill seed complete: ${catalogItems.length} unique catalog item(s).`);
   });
 }
+
+const SKILL_CATALOG_URI = 'threadnote://resources/agent-skills';
+// The form that `skillResourceUri` gives.
+const SKILL_COPY_PATH = /^[a-z0-9._-]+\/[a-z0-9._-]+-[0-9a-f]{12}\.md$/;
+
+function skillCopyOrWarn<A, E extends {readonly message: string}, R>(uri: string, effect: Effect.Effect<A, E, R>) {
+  return effect.pipe(
+    // The store throws for a name that a URI cannot hold, such as a folder `con`.
+    Effect.catchDefect(cause => Effect.fail(applicationError('access a stored skill copy', cause))),
+    Effect.asSome,
+    Effect.catch(error =>
+      log(`WARN an unsafe skill copy can remain: ${uri} (${error.message})`).pipe(Effect.as(Option.none<A>())),
+    ),
+  );
+}
+
+/**
+ * Finds stored skill copies that the current rules block. Only the stored text decides, because old versions and copies
+ * without a source have no record. `seededUris` are the copies of this run: a placeholder can make allowed text look
+ * blocked, and this run must not remove what it writes.
+ */
+const unsafeSkillCopies = Effect.fn('seeding.unsafeSkillCopies')(function* (
+  store: ResourceStoreShape,
+  config: RuntimeConfig,
+  seededUris: ReadonlySet<string>,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const {resourcesRoot} = threadnoteStorageLayout(
+    path,
+    config.agentContextHome,
+    config.account,
+    uriSegment(config.user),
+  );
+  // `store.list` creates missing storage roots and fails for a complete directory when one entry is bad.
+  const root = path.join(resourcesRoot, 'agent-skills');
+  const sources = yield* skillCopyOrWarn(SKILL_CATALOG_URI, optionOnSeedNotFound(fs.readDirectory(root)));
+  const unsafe: string[] = [];
+  for (const source of Option.getOrElse(Option.flatten(sources), () => []).sort()) {
+    const directory = path.join(root, source);
+    const names = yield* skillCopyOrWarn(
+      `${SKILL_CATALOG_URI}/${source}`,
+      fs
+        .stat(directory)
+        .pipe(Effect.flatMap(info => (info.type === 'Directory' ? fs.readDirectory(directory) : Effect.succeed([])))),
+    );
+    for (const name of Option.getOrElse(names, () => []).sort()) {
+      const uri = `${SKILL_CATALOG_URI}/${source}/${name}`;
+      if (!SKILL_COPY_PATH.test(`${source}/${name}`) || seededUris.has(uri)) continue;
+      const content = yield* skillCopyOrWarn(uri, store.read(resourceStoreLocation(config), uri));
+      // A copy that cannot be read stays.
+      if (Option.isNone(content)) continue;
+      if (applyScrubber(content.value, {redact: true}).blocker !== undefined) unsafe.push(uri);
+    }
+  }
+  return unsafe;
+});
 
 export const resolveRepoRoot = Effect.fn('seeding.resolveRepoRoot')(function* (repoInput: string) {
   const inputPath = yield* expandPath(repoInput);
@@ -1149,7 +1221,7 @@ const resolveAbsolutePattern = Effect.fn('seeding.resolveAbsolutePattern')(funct
 });
 
 function skillResourceUri(skill: SkillCandidate): string {
-  return `threadnote://resources/agent-skills/${uriSegment(skill.source)}/${skillResourceName(skill)}-${Effect2.pipe(skill.hash, EffectString.slice(0, 12))}.md`;
+  return `${SKILL_CATALOG_URI}/${uriSegment(skill.source)}/${skillResourceName(skill)}-${Effect2.pipe(skill.hash, EffectString.slice(0, 12))}.md`;
 }
 
 function skillResourceName(skill: SkillCandidate): string {

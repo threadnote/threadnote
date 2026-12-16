@@ -13,7 +13,7 @@ import type {Evidence} from '@threadnote/semantic/contracts';
 import {compileContextBriefNavigationWith, type NavigationLaneDependencies} from '@threadnote/context/navigation/lane';
 import {makeNavigationSemanticDependency} from './navigation_semantic_adapter.js';
 import {readNavigationEvidenceWithMemory} from './navigation_memory.js';
-import {selectContextBriefProject} from './project_selection.js';
+import {configuredContextBriefProject, selectContextBriefProject} from './project_selection.js';
 export {compileContextBriefWith, type ContextBriefCompilerDependencies} from '@threadnote/context/compiler';
 import {Cause, Clock, DateTime, Effect, Exit, Schema} from 'effect';
 import {CodeGraphScopeRoutingError} from '@threadnote/graph/scope/routing';
@@ -501,6 +501,7 @@ const compileSelectedContextBrief = Effect.fn('contextBrief.compileSelected')(fu
         ...dependencies,
         deadlines,
         ...(selection === undefined ? {} : {projectSelection: selection}),
+        graphProject: requested => configuredContextBriefProject(config, requested),
         ...(symbolBound
           ? {}
           : {lexicalEvidence: lexical === undefined ? readContextBriefLexicalEvidence : () => Effect.succeed(lexical)}),
