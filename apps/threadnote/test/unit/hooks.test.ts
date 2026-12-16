@@ -364,7 +364,10 @@ effectIt.layer(Layer.mergeAll(BunFileSystem.layer, BunPath.layer, TestSystemInfo
       // The entries of an install from before the pre-finish check.
       const {Stop: _stop, ...codexHooks} = hooksOf(withCodexHooks({}));
       const {beforeSubmitPrompt: _baseline, stop: _check, ...cursorHooks} = hooksOf(withCursorHooks({}, 'desktop'));
-      const oldCodex = JSON.stringify({hooks: codexHooks});
+      const ownHook = {hooks: [{type: 'command', command: 'own-hook'}]};
+      const promptHooks = codexHooks.UserPromptSubmit;
+      if (!EffectArray.isArray(promptHooks)) throw new Error('Expected prompt hooks.');
+      const oldCodex = JSON.stringify({hooks: {UserPromptSubmit: [...promptHooks, ownHook], Stop: [ownHook]}});
       const target = path.join(home, 'linked.json');
       yield* fs.makeDirectory(path.dirname(codexPath));
       yield* fs.makeDirectory(path.dirname(cursorPath));
@@ -381,6 +384,9 @@ effectIt.layer(Layer.mergeAll(BunFileSystem.layer, BunPath.layer, TestSystemInfo
       yield* fs.writeFileString(codexPath, oldCodex);
       const repaired = yield* repair();
       expect(codexHooksAreCurrent(yield* read(codexPath))).toBe(true);
+      expect(yield* read(codexPath)).toMatchObject({
+        hooks: {UserPromptSubmit: [...promptHooks, ownHook], Stop: [ownHook, {}]},
+      });
       expect(repaired.output).toContain('/hooks');
       expect((yield* repair()).output).toBe('');
     }),
@@ -434,7 +440,29 @@ describe('Codex hook install', () => {
       },
     });
     expect(withCodexHooks(installed, true)).toEqual(input);
-    const {UserPromptSubmit} = hooksOf(installed);
+    const {Stop, UserPromptSubmit} = hooksOf(installed);
+    if (!EffectArray.isArray(Stop) || !EffectArray.isArray(UserPromptSubmit)) throw new Error('Expected hook groups.');
+
+    // Codex stores trust by position: a user hook after ours stays there, and an old entry changes in place.
+    const followed = (stop: unknown, prompt: unknown) => ({
+      ...input,
+      hooks: {Stop: [input.hooks.Stop[0], stop, other], UserPromptSubmit: [other, prompt, other]},
+    });
+    const current = followed(Stop[1], UserPromptSubmit[1]);
+    expect(codexHooksAreCurrent(current)).toBe(true);
+    const old = (group: unknown) => {
+      if (!isJsonObject(group) || !EffectArray.isArray(group.hooks) || !isJsonObject(group.hooks[0]))
+        throw new Error('Expected a managed group.');
+      return {hooks: [{...group.hooks[0], timeout: 1}, other.hooks[0]]};
+    };
+    const mixed = (group: unknown) => ({
+      hooks: [...(isJsonObject(group) && EffectArray.isArray(group.hooks) ? group.hooks : []), other.hooks[0]],
+    });
+    const outdated = followed(old(Stop[1]), old(UserPromptSubmit[1]));
+    expect(codexHooksAreCurrent(outdated)).toBe(false);
+    expect(withCodexHooks(outdated)).toEqual(followed(mixed(Stop[1]), mixed(UserPromptSubmit[1])));
+    const duplicated = {...input, hooks: {...current.hooks, Stop: [...current.hooks.Stop, Stop[1]]}};
+    expect(withCodexHooks(duplicated)).toEqual(current);
     expect(codexHooksAreCurrent({...input, hooks: {...input.hooks, UserPromptSubmit}})).toBe(false);
   });
 
@@ -443,6 +471,17 @@ describe('Codex hook install', () => {
       fc.property(fc.array(fc.string({maxLength: 24}), {minLength: 1, maxLength: 30}), suffixes => {
         const entries = EffectArray.map(suffixes, suffix => ({hooks: [{type: 'command', command: `other-${suffix}`}]}));
         const input = {hooks: {UserPromptSubmit: entries, Stop: entries}};
+        const appended = hooksOf(withCodexHooks(input));
+        // The user can add hooks after the managed ones.
+        const later = (event: string) => {
+          const groups = appended[event];
+          return EffectArray.isArray(groups) ? [...groups, ...entries] : [];
+        };
+        const extended = {hooks: {UserPromptSubmit: later('UserPromptSubmit'), Stop: later('Stop')}};
+        expect(withCodexHooks(extended)).toEqual(extended);
+        expect(withCodexHooks(extended, true)).toEqual({
+          hooks: {UserPromptSubmit: [...entries, ...entries], Stop: [...entries, ...entries]},
+        });
         const installed = withCodexHooks(input);
 
         expect(withCodexHooks(installed)).toEqual(installed);

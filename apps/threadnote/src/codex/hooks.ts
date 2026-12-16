@@ -22,7 +22,8 @@ class CodexHooksConfigError extends Schema.TaggedError<CodexHooksConfigError, {r
   },
 ) {}
 
-// Codex trusts a hook by its content, so a changed entry stops until the user reviews it again.
+// Codex stores the trust of a hook by its position (event, group, hook) and its content. A changed or moved hook stops
+// until the user reviews it again, so an install must not move any hook.
 const MANAGED_CODEX_HOOKS = [
   {
     event: 'UserPromptSubmit',
@@ -41,16 +42,46 @@ const MANAGED_CODEX_HOOKS = [
   },
 ] as const;
 
+type ManagedCodexEntry = (typeof MANAGED_CODEX_HOOKS)[number]['entry'];
+
 const isCommand = (value: unknown, command: string): boolean =>
   isJsonObject(value) && value.type === 'command' && value.command === command;
 
-function withoutCommandGroups(entries: readonly unknown[], command: string): unknown[] {
-  return EffectArray.flatMap(entries, entry => {
-    if (!isJsonObject(entry) || !EffectArray.isArray(entry.hooks)) return [entry];
-    const hooks = EffectArray.filter(entry.hooks, hook => !isCommand(hook, command));
-    if (hooks.length === entry.hooks.length) return [entry];
-    return hooks.length === 0 ? [] : [{...entry, hooks}];
+const isCurrentEntry = (hook: unknown, entry: ManagedCodexEntry): boolean => {
+  const expected = EffectRecord.toEntries<string, unknown>({...entry});
+  return (
+    isJsonObject(hook) &&
+    EffectRecord.keys(hook).length === expected.length &&
+    EffectArray.every(expected, ([key, value]) => hook[key] === value)
+  );
+};
+
+/** The first managed entry stays at its position, replaced only when its content is old; duplicates go. */
+function withManagedEntry(groups: readonly unknown[], entry: ManagedCodexEntry, remove: boolean): unknown[] {
+  let placed = remove;
+  const next = EffectArray.flatMap(groups, group => {
+    if (!isJsonObject(group) || !EffectArray.isArray(group.hooks)) return [group];
+    if (!EffectArray.some(group.hooks, hook => isCommand(hook, entry.command))) return [group];
+    const hooks = EffectArray.flatMap(group.hooks, hook => {
+      if (!isCommand(hook, entry.command)) return [hook];
+      if (placed) return [];
+      placed = true;
+      return [isCurrentEntry(hook, entry) ? hook : entry];
+    });
+    return hooks.length === 0 ? [] : [{...group, hooks}];
   });
+  return placed ? next : [...next, {hooks: [entry]}];
+}
+
+/** Whether a removal moves an unrelated hook of the event to another position. */
+function removalMovesHooks(groups: unknown, command: string): boolean {
+  const managed = EffectArray.flatMap(EffectArray.isArray(groups) ? groups : [], group =>
+    isJsonObject(group) && EffectArray.isArray(group.hooks)
+      ? EffectArray.map(group.hooks, hook => isCommand(hook, command))
+      : [],
+  );
+  const first = managed.indexOf(true);
+  return first !== -1 && managed.includes(false, first);
 }
 
 /** Preserve every unrelated Codex hook and identify Threadnote ownership by its exact command. */
@@ -58,9 +89,8 @@ export function withCodexHooks(input: JsonObject, remove = false): JsonObject {
   const hooks = isJsonObject(input.hooks) ? {...input.hooks} : {};
   for (const {event, entry} of MANAGED_CODEX_HOOKS) {
     const existing = EffectArray.isArray(hooks[event]) ? hooks[event] : [];
-    const retained = withoutCommandGroups(existing, entry.command);
-    if (!remove) retained.push({hooks: [entry]});
-    if (retained.length > 0) hooks[event] = retained;
+    const next = withManagedEntry(existing, entry, remove);
+    if (next.length > 0) hooks[event] = next;
     else delete hooks[event];
   }
 
@@ -101,6 +131,13 @@ export const runCodexHooksInstall = Effect.fn('hooks.installCodex')(function* (o
   yield* Console.log(`${apply ? 'Updating' : 'Would update'} ${configPath}:`);
   for (const {description, entry, event} of MANAGED_CODEX_HOOKS) {
     yield* Console.log(remove ? `  - ${event}: ${entry.command}` : `  + ${event}: ${entry.command} (${description})`);
+  }
+  const hooks = isJsonObject(parsed.hooks) ? parsed.hooks : {};
+  if (
+    remove &&
+    EffectArray.some(MANAGED_CODEX_HOOKS, ({entry, event}) => removalMovesHooks(hooks[event], entry.command))
+  ) {
+    yield* Console.log('Codex can ask for a new review of your hooks that come after the removed ones.');
   }
   if (!remove) {
     yield* Console.log(

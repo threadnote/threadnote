@@ -317,7 +317,8 @@ that the installed Threadnote command ran in that host.
 
 **Codex.** The entry is `Stop` in `~/.codex/hooks.json`. The hook returns a `block` decision with the message as the
 reason, so Codex continues the turn once. Codex skips a new or changed hook until you review it, and `codex exec` gives
-no warning. Review it with `/hooks` in the Codex CLI, or in Settings > Hooks in the app.
+no warning. Review it with `/hooks` in the Codex CLI, or in Settings > Hooks in the app. An install or a repair does not
+move your own hooks. A removal moves the hooks after the removed entry, so Codex can ask you to review them again.
 
 **Cursor.** The entries are `beforeSubmitPrompt` and `stop` in `~/.cursor/hooks.json`, or in the project file with
 `--project`. Cursor sends the message as the next user prompt, so you see it in the chat as a prompt that you did not
