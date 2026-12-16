@@ -27,6 +27,13 @@ export const HOOK_CODE_BRIEF_COMMAND = 'threadnote code-brief-hook';
 export const HOOK_CODEX_RESUME_COMMAND = 'threadnote codex-resume-hook';
 /** Fails open: an older binary keeps these entries after a downgrade but rejects `test-run-hook`. */
 export const HOOK_TEST_RUN_COMMAND = 'threadnote test-run-hook >/dev/null 2>&1 || true';
+/**
+ * Fails open like the capture entries and keeps stdout only after exit 0: an older binary rejects `prefinish-hook` with
+ * its help text on stdout.
+ */
+export const HOOK_PREFINISH_COMMAND = `out=$(threadnote prefinish-hook 2>/dev/null) && printf '%s' "$out" || true`;
+/** Seconds. Above the 8 seconds of the check itself, for the process start and the payload read. */
+export const HOOK_PREFINISH_HOST_TIMEOUT_SECONDS = 12;
 export const THREADNOTE_CODEX_RESUME_PRELOAD_ENV = 'THREADNOTE_CODEX_RESUME_PRELOAD';
 export const HOOK_AUTO_PRECOMPACT_TOPIC = 'auto-precompact';
 export const DEFAULT_SEED_PATTERNS = [

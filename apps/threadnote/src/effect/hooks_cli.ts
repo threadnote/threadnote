@@ -6,6 +6,7 @@ import {boolean, optionalChoice, optionalString} from './cli/flags.js';
 import type {CliRuntimeRunner} from './cli_runtime_contract.js';
 import {readHookJson, runClaudeSessionStartHook, runSessionStartHook} from '../hooks.js';
 import {HOOK_CLAUDE_SESSION_START_FLAG} from '../constants.js';
+import {runClaudeStopHook} from '../context_check/claude_stop_hook.js';
 import {runTestRunHook} from '../test_runs/hook.js';
 
 export function makeInstallHooksCommand<E, R>(
@@ -78,10 +79,20 @@ export const makeCodexResumeHookCommand = <E, R>(
     handler,
   );
 
+/** These hooks run after each shell call or turn, so they write no production log entry. */
+export const UNLOGGED = {productionLog: {mode: 'never'}} as const;
+
 /** The PostToolUse Bash observer; it reads the hook payload itself and prints nothing. */
 export const makeTestRunHookCommand = (withRuntime: CliRuntimeRunner) =>
   Command.make('test-run-hook', {}, () => withRuntime(config => runTestRunHook(config, readHookJson()))).pipe(
     Command.withDescription('Record a recognized test run after a Bash tool call'),
+    Command.unlisted,
+  );
+
+/** The Claude Stop hook; it reads the hook payload itself and prints at most one hook result. */
+export const makePrefinishHookCommand = (withRuntime: CliRuntimeRunner) =>
+  Command.make('prefinish-hook', {}, () => withRuntime(config => runClaudeStopHook(config, readHookJson()))).pipe(
+    Command.withDescription('Name unchanged code that the changes of this session can affect'),
     Command.unlisted,
   );
 

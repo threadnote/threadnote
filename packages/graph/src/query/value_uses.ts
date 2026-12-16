@@ -1,4 +1,4 @@
-import {Array as EffectArray, Option} from 'effect';
+import {Array as EffectArray} from 'effect';
 import * as EffectString from 'effect/String';
 import {escapeRegExp} from '@threadnote/platform/glob';
 import type * as ts from 'typescript/ast';
@@ -24,7 +24,23 @@ export interface CodeValueNames {
   /** Names that mean the target without an import: its declaring file, or another file of its Go package. */
   readonly declared: ReadonlySet<string>;
   /** Resolved imports of the targets: the span of the import in the graph and the name of the target. */
-  readonly imports: readonly {readonly start: number; readonly end: number; readonly name: string}[];
+  readonly imports: readonly CodeValueImport[];
+  /** Imports of the targets in a TypeScript file that changed after indexing, where no graph span is valid. */
+  readonly importedAs?: readonly CodeValueImportSource[];
+}
+
+interface CodeValueImport {
+  readonly start: number;
+  readonly end: number;
+  /** The name of the target. */
+  readonly name: string;
+}
+
+/** A target as an import statement spells it. */
+export interface CodeValueImportSource {
+  readonly imported: string;
+  readonly module: string;
+  readonly name: string;
 }
 
 interface CodeValueUses {
@@ -397,23 +413,16 @@ function typeScriptShadowScope(ast: typeof ts, node: ts.Identifier): ts.Node | u
   return scope === undefined || ast.isSourceFile(scope) ? undefined : scope;
 }
 
-/**
- * Local names of the resolved imports. The span of an import edge covers one import specifier, which gives the module
- * and the imported name; every specifier of the file with the same two names the same target.
- */
-function typeScriptImportedNames(
-  ast: typeof ts,
-  file: ts.SourceFile,
-  imports: CodeValueNames['imports'],
-): ReadonlyMap<string, string> {
-  if (imports.length === 0) return new Map();
-  const specifiers: {
-    readonly end: number;
-    readonly imported: string;
-    readonly local: string;
-    readonly module: string;
-    readonly start: number;
-  }[] = [];
+interface TypeScriptImportSpecifier {
+  readonly end: number;
+  readonly imported: string;
+  readonly local: string;
+  readonly module: string;
+  readonly start: number;
+}
+
+function typeScriptImportSpecifiers(ast: typeof ts, file: ts.SourceFile): readonly TypeScriptImportSpecifier[] {
+  const specifiers: TypeScriptImportSpecifier[] = [];
   for (const statement of file.statements) {
     if (!ast.isImportDeclaration(statement) || !ast.isStringLiteral(statement.moduleSpecifier)) continue;
     const module = statement.moduleSpecifier.text;
@@ -425,23 +434,47 @@ function typeScriptImportedNames(
       for (const element of clause.namedBindings.elements)
         add(element, element.propertyName?.text ?? element.name.text, element.name.text);
   }
+  return specifiers;
+}
+
+/** The span of an import edge covers one import specifier, which gives the module and the imported name. */
+const importSources = (
+  specifiers: readonly TypeScriptImportSpecifier[],
+  imports: readonly CodeValueImport[],
+): readonly CodeValueImportSource[] =>
+  EffectArray.flatMap(imports, ({end, name, start}) =>
+    EffectArray.map(
+      EffectArray.filter(specifiers, specifier => specifier.start === start && specifier.end === end),
+      ({imported, module}) => ({imported, module, name}),
+    ),
+  );
+
+/** How the indexed content of a file spells its imports of the targets, to find them again in its current content. */
+export const typeScriptImportSources = (
+  ast: typeof ts,
+  file: ts.SourceFile,
+  imports: readonly CodeValueImport[],
+): readonly CodeValueImportSource[] => importSources(typeScriptImportSpecifiers(ast, file), imports);
+
+/** Local names of the imports; every specifier of the file with the same module and imported name is the target. */
+function typeScriptImportedNames(
+  ast: typeof ts,
+  file: ts.SourceFile,
+  {importedAs = [], imports}: CodeValueNames,
+): ReadonlyMap<string, string> {
   const imported = new Map<string, string>();
-  for (const edge of imports) {
-    const source = EffectArray.findFirst(
-      specifiers,
-      specifier => specifier.start === edge.start && specifier.end === edge.end,
-    );
-    if (Option.isNone(source)) continue;
+  if (imports.length === 0 && importedAs.length === 0) return imported;
+  const specifiers = typeScriptImportSpecifiers(ast, file);
+  for (const source of [...importSources(specifiers, imports), ...importedAs])
     for (const specifier of specifiers)
-      if (specifier.module === source.value.module && specifier.imported === source.value.imported)
-        imported.set(specifier.local, edge.name);
-  }
+      if (specifier.module === source.module && specifier.imported === source.imported)
+        imported.set(specifier.local, source.name);
   return imported;
 }
 
 /** Collect value uses while a TypeScript or JavaScript file is visited. */
 export function typeScriptValueUseCollector(ast: typeof ts, file: ts.SourceFile, names: CodeValueNames) {
-  const locals = localNames(names, typeScriptImportedNames(ast, file, names.imports));
+  const locals = localNames(names, typeScriptImportedNames(ast, file, names));
   const uses: LocalUse[] = [];
   const shadows: Shadow[] = [];
   let complete = true;

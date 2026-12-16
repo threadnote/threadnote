@@ -279,8 +279,8 @@ The record lives under `~/.threadnote/test-runs/<worktree>/<session>/`. Both par
 the canonical Git worktree root and the host session id, keyed by a random secret in `~/.threadnote/test-runs/salt`. The
 salt is created `0600` on first use and replaced atomically when invalid. Directories are `0700` and files `0600`. The
 store refuses a symbolic link at the store directory, the salt, and each worktree or session partition, and then stores
-no record. A read treats a linked partition as empty. Every write and read removes records and session markers older
-than seven days. It also removes leftover temporary files in partitions whose modification time is older than seven
+no record. A read treats a linked partition as empty. Every write and read of a record, and each session start, removes
+records and session markers older than seven days. It also removes leftover temporary files in partitions whose modification time is older than seven
 days. It then removes empty partitions with a non-recursive rmdir, which keeps any directory in use.
 
 `test-run-hook` runs after every shell call, so it writes no production log entry and no anonymous telemetry.
@@ -296,6 +296,8 @@ A recorded outcome uses `listCurrentSessionTestRuns`, which returns the runs of 
 no other session and no `unknown` run was seen at or after its last activity, and no part of that store is a symbolic
 link. Only a record of the same command verifies an outcome; see
 [recorded outcomes](memory-code-citations.md#recorded-outcomes).
+
+A session partition can also hold files of the [Claude Code Stop hook](prefinish-check.md#claude-code-stop-hook).
 
 The [pre-finish check](prefinish-check.md) reads these records to show the run status of covering tests. It uses
 `testRunSessionActive` to tell `not-run` from `unknown`.
