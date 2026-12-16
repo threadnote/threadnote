@@ -286,6 +286,8 @@ describe('outcome memory verification', () => {
           ['go test ./...', 'go test -count=0 ./...'],
           ['go test ./...', 'go test -exec true ./...'],
           ['go test ./...', 'go test ./a'],
+          ['go test ./a -v ./b', 'go test ./a ./b'],
+          ['npx vitest run -- src/session.test.ts', 'npx vitest run src/session.test.ts'],
           ['cargo test --workspace', 'cargo test --workspace --all-features'],
           ['cargo test --workspace', 'cargo test'],
           ['bazel test --test_env=SUITE=smoke //a:t', 'bazel test //a:t'],
@@ -451,7 +453,11 @@ describe('outcome memory verification', () => {
           expect(saved.structuredContent, label).toMatchObject({outcome: {status}});
           if (status === 'reported')
             expect(saved.structuredContent, label).toMatchObject({
-              outcome: {reason: expect.stringMatching(/does not prove exactly this command|ended with exit status/u)},
+              outcome: {
+                reason: expect.stringMatching(
+                  /does not prove exactly this command|run and claim the plain test command|ended with exit status/u,
+                ),
+              },
             });
           expect((yield* stored(saved.structuredContent)).outcome?.verification, label).toMatchObject({
             status,
@@ -531,6 +537,41 @@ describe('outcome memory verification', () => {
       const replaced = yield* remember({topic: 'session-lease', replaceUri: first.uri});
       expect(replaced.structuredContent).toMatchObject({clearedOutcome: true});
       expect((yield* stored(replaced.structuredContent)).outcome).toBeUndefined();
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('remember_context explains a command that can never be verified without its text', () =>
+    Effect.gen(function* () {
+      const {remember, run, start} = yield* fixture;
+      const verification = `API_TOKEN=${FAKE} ${COMMAND}`;
+      yield* start('session-a');
+      yield* run('session-a', 0, verification);
+      const result = yield* remember({outcome: {...OUTCOME, verification}});
+      expect(result.structuredContent).toMatchObject({
+        outcome: {status: 'reported', reason: expect.stringContaining('run and claim the plain test command')},
+      });
+      expect(JSON.stringify(result)).not.toContain('session.test.ts');
+      expect(JSON.stringify(result)).not.toContain(FAKE);
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('remember_context does not verify with a record that has no inexact field', () =>
+    Effect.gen(function* () {
+      const {fs, home, path, run, start, statusAs} = yield* fixture;
+      yield* start('session-a');
+      yield* run('session-a', 0);
+      expect(yield* statusAs({})).toBe('verified');
+      const store = path.join(home, 'test-runs');
+      const worktree = path.join(store, yield* onlyPartition(store));
+      const session = path.join(worktree, yield* onlyPartition(worktree));
+      const record = Option.getOrThrow(
+        EffectArray.findFirst(yield* fs.readDirectory(session), EffectString.endsWith('.run.json')),
+      );
+      const file = path.join(session, record);
+      const content = yield* fs.readFileString(file);
+      expect(content).toContain('"inexact":false,');
+      yield* fs.writeFileString(file, EffectString.replace('"inexact":false,', '')(content));
+      expect(yield* statusAs({})).toBe('reported');
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 

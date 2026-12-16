@@ -66,7 +66,7 @@ export function memoryOutcomeInputError(input: MemoryOutcomeInput): string | und
  * - Candidate: another run of the runner that may have run some of the same tests. It proves nothing, but a newer one
  *   that contradicts the claim decides against it. One that does not contradict the claim is passed over.
  */
-export function decideOutcomeRun(
+function decideOutcomeRun(
   runs: readonly TestRunRecord[],
   command: RecognizedTestRun,
   result: MemoryOutcomeResult,
@@ -82,17 +82,17 @@ export function decideOutcomeRun(
   return newest === undefined ? undefined : {run: newest, verified: false, contradicts: false};
 }
 
-const isSameCommand = (run: RecognizedTestRun, command: RecognizedTestRun) =>
-  run.inexact !== true &&
+const isSameCommand = (run: TestRunRecord, command: RecognizedTestRun) =>
+  !run.inexact &&
   command.inexact !== true &&
   run.wholeSuite === command.wholeSuite &&
   run.targets.length === command.targets.length &&
   EffectArray.every(run.targets, target => EffectArray.contains(command.targets, target));
 
 /** It errs towards true: an inexact run can hide a target, and the text of one target can select another. */
-const mayOverlap = (run: RecognizedTestRun, command: RecognizedTestRun) =>
+const mayOverlap = (run: TestRunRecord, command: RecognizedTestRun) =>
   run.runner === command.runner &&
-  (run.inexact === true ||
+  (run.inexact ||
     run.targets.length === 0 ||
     command.targets.length === 0 ||
     EffectArray.some(run.targets, left =>
@@ -148,9 +148,11 @@ export const resolveMemoryOutcome = Effect.fn('testRuns.resolveOutcome')(functio
         ...(verified
           ? {}
           : {
-              reason: !contradicts
-                ? 'the newest related run does not prove exactly this command: claim the same test command that you ran'
-                : `the newest related run ended with exit status ${exitStatus}`,
+              reason: contradicts
+                ? `the newest related run ended with exit status ${exitStatus}`
+                : command.run.inexact === true
+                  ? 'this command has a part that a captured run cannot show, such as an option or an assignment: run and claim the plain test command, for example `npx vitest run <file>`'
+                  : 'the newest related run does not prove exactly this command: claim the same test command that you ran',
             }),
       } satisfies ResolvedMemoryOutcome;
   }

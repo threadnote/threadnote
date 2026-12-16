@@ -43,6 +43,7 @@ const capture = (record: Partial<TestRunRecord>, session: TestRunCapture['sessio
     runner: 'vitest',
     targets: [],
     wholeSuite: false,
+    inexact: false,
     exitStatus: 0,
     observedAt: '2026-12-14T10:00:00.000Z',
     ...record,

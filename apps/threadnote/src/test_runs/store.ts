@@ -5,7 +5,7 @@ import * as EffectString from 'effect/String';
 import {hmacSha256Hex} from '@threadnote/platform/hmac';
 import {runtimeNativeDescriptorOperations} from '@threadnote/platform/system';
 import {parseJsonConfigObject} from '../utils.js';
-import {isTestRunner, type TestRunner} from './recognizer.js';
+import {isTestRunner, type RecognizedTestRun, type TestRunner} from './recognizer.js';
 
 /**
  * Local, disposable store of recognized test runs. Records live under `<home>/test-runs/<worktree>/<session>/`, where
@@ -25,7 +25,7 @@ export interface TestRunRecord {
   readonly targets: readonly string[];
   readonly wholeSuite: boolean;
   /** See `RecognizedTestRun`: the record does not show the whole command, so it is never proof. */
-  readonly inexact?: true;
+  readonly inexact: boolean;
   readonly exitStatus: TestRunExitStatus;
   readonly observedAt: string;
 }
@@ -86,7 +86,7 @@ export const recordTestRun = Effect.fn('testRuns.record')(function* (
   home: string,
   worktreeRoot: string,
   hostSessionId: string | undefined,
-  run: Omit<TestRunRecord, 'observedAt'>,
+  run: RecognizedTestRun & Pick<TestRunRecord, 'exitStatus'>,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -103,7 +103,7 @@ export const recordTestRun = Effect.fn('testRuns.record')(function* (
     runner: run.runner,
     targets: [...run.targets],
     wholeSuite: run.wholeSuite,
-    ...(run.inexact === true ? {inexact: true} : {}),
+    inexact: run.inexact === true,
     exitStatus: run.exitStatus,
     observedAt: isoTime(now),
   };
@@ -415,7 +415,8 @@ function parseRecord(raw: string): TestRunRecord | undefined {
     runner: value.runner,
     targets: value.targets,
     wholeSuite: value.wholeSuite,
-    ...(value.inexact === undefined ? {} : {inexact: true}),
+    // A record of a version without the field shows less than it seems to.
+    inexact: value.inexact !== false,
     exitStatus,
     observedAt: value.observedAt,
   };

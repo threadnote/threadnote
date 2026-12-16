@@ -63,13 +63,15 @@ describe('test-run recognizer', () => {
   });
 
   it.each([
-    'bunx vitest run test/a.test.ts 2>&1',
-    'npx vitest --run --reporter verbose --no-color --hideSkippedTests test/a.test.ts',
+    'bunx vitest run test/a.test.ts > /dev/null 2>&1',
+    'npx vitest --run --reporter verbose --no-color test/a.test.ts',
+    'pnpm exec vitest run --reporter=dot test',
     'npm exec -- vitest run',
     'jest --verbose --silent --colors src/x.test.js',
-    'bun test --reporter=dots test/c.test.ts',
+    'bun test test/c.test.ts',
     'pytest -q -vv -ra --tb=short --no-header tests/test_a.py::test_one',
     'go test -v ./pkg/... ./cmd',
+    'go test ./pkg ./cmd -v',
     'cargo test --workspace --quiet --color never',
     'bazel test --test_output=errors --verbose_failures //a:b //c/...',
     'npm test',
@@ -99,6 +101,24 @@ describe('test-run recognizer', () => {
     ...['uv run pytest', 'python3 -m pytest', 'timeout 5 pytest', '/opt/venv/bin/pytest', 'yarn jest'],
     ...['pytest .', 'vitest run . a.test.ts', 'vitest run a.test.ts /elsewhere/b.test.ts', 'vitest run src/'],
     ...['vitest run src/*.test.ts', "vitest run 'src/**/*.test.ts'", 'pytest tests/a.py::test_a[x]'],
+    ...['npx vitest run -- a.test.ts', 'jest -- a.test.js', 'pytest -- tests/a.py', 'bazel test -- //a:t'],
+    ...['go test ./a -v ./b', 'go test --v ./a', 'go test -v=true ./a'],
+    ...['yarn exec vitest run a.test.ts', 'npm exec vitest run a.test.ts', 'npm x vitest run a.test.ts'],
+    ...["vitest run '2'>out", 'vitest run \\2>out', 'vitest run "a.test.ts"', 'vitest run < input', 'vitest run > out'],
+    ...['vitest run;', 'vitest run # all', 'vitest run ~/a.test.ts ./b.test.ts', 'vitest run a.test.ts -'],
+    ...['vitest --reporter verbose list a.test.ts', 'vitest --run doctor', 'jest --verbose false'],
+    ...[
+      'vitest run --reporter ./custom.ts',
+      'vitest run --reporter --coverage a.test.ts',
+      'vitest run a.ts --reporter',
+    ],
+    ...['pytest --tb=wrong', 'pytest --TB=short', 'pytest --noheader', 'jest --verbose=false'],
+    ...[
+      'bazel test --test_output=streamed //a:t',
+      'bazelisk test //a:t',
+      'bun test --reporter=dots',
+      'yarn run-script test',
+    ],
     ...['bazel test //... @other//x', 'bazel test //... //a:t', 'bazel test a'],
   ])('is inexact: %s', command => {
     expect(recognizeTestRun(command, ROOT, ROOT)).toHaveProperty('inexact', true);

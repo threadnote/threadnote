@@ -127,25 +127,26 @@ export function recognizeTestRun(command: string, cwd: string, worktreeRoot: str
   const run = finish(recognized, directory, root);
   if (run === undefined) return undefined;
   const exact =
-    nonEmpty.length === 1 &&
-    !EffectArray.some(segment, word => word.dynamic) &&
+    isPlainCommand(command) &&
     isNeutralLauncher(segment, invocation) &&
     isExactInvocation(recognized, run, directory, root);
   return exact ? run : {...run, inexact: true};
 }
 
-/** Launchers that run the project's own binary. Any other prefix can change the package, directory or environment. */
-const NEUTRAL_LAUNCHERS = new Set([
-  '',
-  'npx',
-  'bunx',
-  'bun x',
-  'npm exec',
-  'npm exec --',
-  'npm x',
-  'pnpm exec',
-  'yarn exec',
-]);
+/**
+ * Whether the shell splits the command at blanks and changes nothing else: no quote, escape, expansion, pattern, comment,
+ * second command or redirection. Output may go to `/dev/null` or to one stream, because that cannot fail.
+ */
+const isPlainCommand = (command: string) =>
+  /^[A-Za-z0-9_\-./:,+= \t]*$/u.test(
+    EffectString.replace(/[ \t](?:2>&1|[12]?>[ \t]?\/dev\/null)(?=[ \t]|$)/gu, '')(command),
+  );
+
+/**
+ * Launchers that run the project's own binary and pass every later word to it. Any other prefix can change the package,
+ * directory or environment, or read an option of the runner as its own.
+ */
+const NEUTRAL_LAUNCHERS = new Set(['', 'npx', 'bunx', 'bun x', 'npm exec --', 'pnpm exec']);
 
 function isNeutralLauncher(segment: readonly Word[], invocation: readonly Word[]): boolean {
   const launcher = segment.slice(0, segment.length - invocation.length);
@@ -173,8 +174,8 @@ function isExactInvocation(
   // A subdirectory can have its own configuration, module or workspace.
   if (cwd !== root) return false;
   return EffectArray.every(invocation.words, ({value}) => {
-    // The shell or the runner expands a pattern, and the record does not say which.
-    if (/[*?[{]/u.test(value)) return false;
+    // An option parser can read these words as the value of a switch or as standard input.
+    if (/^(?:true|false|-)$/u.test(value)) return false;
     const target = normalizeTarget(invocation.targetKind, value, cwd, root);
     if (invocation.targetKind === 'go-package')
       return target === WHOLE_WORKTREE ? run.wholeSuite : target !== undefined;
@@ -191,7 +192,7 @@ interface RecognizedInvocation {
    * run, so no target-free run is the whole suite.
    */
   readonly narrowed: boolean;
-  /** Every option is in the `neutral` list of its runner. */
+  /** The runner reads every word as this module does, and every option is in the `neutral` list of its runner. */
   readonly neutral: boolean;
   readonly targetKind: 'bazel-label' | 'go-package' | 'path';
 }
@@ -454,7 +455,10 @@ interface FlagGrammar extends WrapperOptions {
   readonly filters: readonly string[];
   /** Flags that change the root, configuration, project or package. */
   readonly scopes: readonly string[];
-  /** Options that change neither which tests run nor whether they pass. Leave an option out when in doubt. */
+  /**
+   * Options that change neither which tests run nor whether they pass, in their exact spelling and, for a valued option,
+   * as `--name=value` with each safe value. Leave an option out when in doubt.
+   */
   readonly neutral: readonly string[];
 }
 
@@ -503,7 +507,7 @@ const VITEST_FLAGS: FlagGrammar = {
   ],
   filters: ['-t', '--testNamePattern', '--shard', '--changed', '--related', '--exclude'],
   scopes: ['-c', '--config', '-r', '--root', '--dir', '--project', '--workspace', '--mode'],
-  neutral: ['--run', '--reporter', '--no-color', '--hideSkippedTests'],
+  neutral: ['--run', '--no-color', '--reporter=default', '--reporter=verbose', '--reporter=dot', '--reporter=json'],
 };
 const JEST_FLAGS: FlagGrammar = {
   valued: [
@@ -576,7 +580,7 @@ const BUN_TEST_FLAGS: FlagGrammar = {
   booleans: ['--coverage', '--bail', '--todo', '--update-snapshots', '-u', '--silent', '--concurrent'],
   filters: ['-t', '--test-name-pattern', '--only'],
   scopes: ['--cwd', '--config', '-c'],
-  neutral: ['--reporter'],
+  neutral: [],
 };
 const PYTEST_FLAGS: FlagGrammar = {
   valued: [
@@ -634,7 +638,22 @@ const PYTEST_FLAGS: FlagGrammar = {
     '--collect-only',
   ],
   scopes: ['-c', '-o', '--override-ini', '--rootdir', '--confcutdir', '--pyargs'],
-  neutral: ['-q', '-qq', '-v', '-vv', '-vvv', '-ra', '-rA', '--tb', '--no-header'],
+  neutral: [
+    '-q',
+    '-qq',
+    '-v',
+    '-vv',
+    '-vvv',
+    '-ra',
+    '-rA',
+    '--no-header',
+    '--tb=auto',
+    '--tb=long',
+    '--tb=short',
+    '--tb=line',
+    '--tb=native',
+    '--tb=no',
+  ],
 };
 const GO_TEST_FLAGS: FlagGrammar = {
   valued: [
@@ -696,7 +715,17 @@ const CARGO_TEST_FLAGS: FlagGrammar = {
   ],
   filters: ['--test', '--bin', '--example', '--bench', '--lib', '--doc', '--bins', '--tests', '--exclude'],
   scopes: ['-p', '--package', '--manifest-path'],
-  neutral: ['--workspace', '--all', '-q', '--quiet', '-v', '--verbose', '--color'],
+  neutral: [
+    '--workspace',
+    '--all',
+    '-q',
+    '--quiet',
+    '-v',
+    '--verbose',
+    '--color=auto',
+    '--color=always',
+    '--color=never',
+  ],
 };
 const BAZEL_TEST_FLAGS: FlagGrammar = {
   valued: [
@@ -730,7 +759,7 @@ const BAZEL_TEST_FLAGS: FlagGrammar = {
   ],
   filters: ['--test_filter', '--test_tag_filters', '--test_size_filters', '--test_lang_filters', '--test_arg'],
   scopes: ['--config', '--define', '--platforms', '--bazelrc'],
-  neutral: ['--test_output', '--verbose_failures'],
+  neutral: ['--verbose_failures', '--test_output=summary', '--test_output=errors', '--test_output=all'],
 };
 
 const VITEST_OTHER_COMMANDS = new Set(['bench', 'dev', 'init', 'list', 'related', 'typecheck', 'watch']);
@@ -745,7 +774,9 @@ function recognizeInvocation(words: readonly Word[]): RecognizedInvocation | und
       if (subcommand === 'run') return positional('vitest', rest.slice(1), VITEST_FLAGS, 'path');
       // watch, dev, bench, list, related, typecheck and init are not one completed test run.
       if (subcommand !== undefined && VITEST_OTHER_COMMANDS.has(subcommand)) return undefined;
-      return positional('vitest', rest, VITEST_FLAGS, 'path');
+      const run = positional('vitest', rest, VITEST_FLAGS, 'path');
+      // After an option, a plain first word can still be a subcommand such as `list`.
+      return run !== undefined && /^[a-z]+$/u.test(run.words[0]?.value ?? '') ? {...run, neutral: false} : run;
     }
     case 'jest':
       return positional('jest', words.slice(1), JEST_FLAGS, 'path');
@@ -757,8 +788,12 @@ function recognizeInvocation(words: readonly Word[]): RecognizedInvocation | und
     case 'cargo':
       return second === 'test' ? cargoTest(words.slice(2)) : undefined;
     case 'bazel':
-    case 'bazelisk':
       return bazelTest(words.slice(1));
+    case 'bazelisk': {
+      const run = bazelTest(words.slice(1));
+      // Bazelisk can select another Bazel version.
+      return run === undefined ? undefined : {...run, neutral: false};
+    }
     case 'bun':
       if (second === 'test') return positional('bun-test', words.slice(2), BUN_TEST_FLAGS, 'path');
       if (second === 'run' && words[2]?.value === 'bazel') {
@@ -789,12 +824,15 @@ function positional(
   let neutral = true;
   let index = 0;
   let optionsEnded = false;
+  let optionAfterTarget = false;
   while (index < words.length) {
     const word = words[index];
     const value = word.value;
     index += 1;
     if (!optionsEnded && value === '--') {
       optionsEnded = true;
+      // Vitest ignores the files after it and runs the whole suite.
+      neutral = false;
       continue;
     }
     if (runner === 'go-test' && value === '-args') return undefined;
@@ -802,13 +840,17 @@ function positional(
     if (targetKind === 'bazel-label' && (startsWith(value, '-/') || startsWith(value, '-:'))) return undefined;
     if (optionsEnded || !startsWith(value, '-') || value === '-') {
       targets.push(word);
+      // Go ends the package list at the first option after a package.
+      if (runner === 'go-test' && optionAfterTarget) neutral = false;
       continue;
     }
+    optionAfterTarget = targets.length > 0;
     const equals = indexOfText(value, '=');
     const name = flagKey(runner, equals >= 0 ? sliceText(value, 0, equals) : value);
     if (flags.filters.has(name)) return undefined;
     if (flags.scopes.has(name)) narrowed = true;
-    if (!flags.neutral.has(name)) neutral = false;
+    const spelled = flags.valued.has(name) && equals < 0 ? `${value}=${words[index]?.value ?? ''}` : value;
+    if (!EffectArray.contains(grammar.neutral, spelled)) neutral = false;
     if (flags.booleans.has(name)) continue;
     if (flags.valued.has(name)) {
       if (equals < 0) index += 1;
@@ -847,7 +889,6 @@ interface FlagSets {
   readonly booleans: ReadonlySet<string>;
   readonly filters: ReadonlySet<string>;
   readonly scopes: ReadonlySet<string>;
-  readonly neutral: ReadonlySet<string>;
 }
 
 const FLAG_SETS = new Map<FlagGrammar, FlagSets>();
@@ -861,7 +902,6 @@ function flagSets(runner: TestRunner, grammar: FlagGrammar): FlagSets {
     booleans: normalize(grammar.booleans),
     filters: normalize(grammar.filters),
     scopes: normalize(grammar.scopes),
-    neutral: normalize(grammar.neutral),
   };
   FLAG_SETS.set(grammar, sets);
   return sets;
@@ -932,7 +972,8 @@ function packageScript(
     runner: `${manager}-test-script`,
     words: [],
     narrowed: scoped || extra.length > 0,
-    neutral: true,
+    // Only npm and pnpm know `run-script`.
+    neutral: command !== 'run-script' || manager === 'npm' || manager === 'pnpm',
     targetKind: 'path',
   };
 }

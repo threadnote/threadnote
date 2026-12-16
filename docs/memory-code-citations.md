@@ -287,21 +287,27 @@ after `vitest run src/a.test.ts` passes, a passing suite leaves that claim `veri
 A command with one of these parts never verifies, because the record does not show the part:
 
 - An environment assignment or an `export`, such as `CI=1 npm test`.
-- An option that is not in the short list of options that only change the output. The list for each runner is:
-  - `vitest`: `--run`, `--reporter`, `--no-color`, `--hideSkippedTests`
+- An option that is not in the short list of options that only change the output. The spelling must be exactly the one
+  below; `--name value` and `--name=value` are equal. The list for each runner is:
+  - `vitest`: `--run`, `--no-color`, and `--reporter` with `default`, `verbose`, `dot` or `json`
   - `jest`: `--verbose`, `--silent`, `--colors`
-  - `bun test`: `--reporter`
-  - `pytest`: `-q`, `-qq`, `-v`, `-vv`, `-vvv`, `-ra`, `-rA`, `--tb`, `--no-header`
+  - `bun test`: none
+  - `pytest`: `-q`, `-qq`, `-v`, `-vv`, `-vvv`, `-ra`, `-rA`, `--no-header`, and `--tb` with a built-in style
   - `go test`: `-v`
-  - `cargo test`: `-q`, `--quiet`, `-v`, `--verbose`, `--color`, and `--workspace` or `--all`
-  - `bazel test`: `--test_output`, `--verbose_failures`
-- A launcher other than `npx`, `bunx`, `bun x`, `npm exec`, `npm x`, `pnpm exec` and `yarn exec` without options. So
-  `uv run pytest`, `python -m pytest`, `timeout 60 pytest`, `yarn jest`, `bun run bazel` and a binary with a path do
-  not verify.
+  - `cargo test`: `-q`, `--quiet`, `-v`, `--verbose`, `--color` with `auto`, `always` or `never`, and `--workspace` or
+    `--all`
+  - `bazel test`: `--verbose_failures`, and `--test_output` with `summary`, `errors` or `all`
+- A `--` among the arguments of the runner. For example, `vitest run -- a.test.ts` runs the whole suite.
+- In `go test`, a package after an option that follows a package. `go test ./a -v ./b` runs only `./a`.
+- A launcher other than `npx`, `bunx`, `bun x`, `pnpm exec` and `npm exec --` without options. So `yarn exec`,
+  `npm exec` without `--`, `uv run pytest`, `python -m pytest`, `timeout 60 pytest`, `yarn jest`, `bazelisk`,
+  `bun run bazel` and a binary with a path do not verify.
+- A quote, a backslash, a comment, a second command, or a redirection other than `2>&1` and `> /dev/null`. A leading
+  `cd <absolute path> &&` to the worktree root is allowed.
 - `cargo test` without `--workspace`, and extra arguments for a package script.
 - A subdirectory as the working directory, except for a package script such as `npm test`.
 - A glob or a `[parameter]`, a path that is not in its short form from the worktree root (`.`, `./src`, `src/`), a Bazel
-  label without `//`, and a target outside the worktree.
+  label without `//`, and a target outside the worktree. Go packages keep their usual form, such as `./src` and `./...`.
 
 Otherwise the outcome is `reported`, and the receipt gives the reason. If a related run exists, the header keeps the
 exit status of the run that decided. A failure to read the captures never fails the write. The team memory server does

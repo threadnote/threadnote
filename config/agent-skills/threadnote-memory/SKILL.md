@@ -32,7 +32,8 @@ Close out in order:
 Use `kind: durable` for reusable decisions/contracts, `kind: handoff` for status/checks/blockers/next steps. Author
 `relations` only from read memories or review evidence; a replacement supplies the complete
 set, so carry forward every still-valid relation.
-For a durable attempt, run its test, then add `outcome: {attempted, result, verification: <same command>}`.
+For a durable attempt, run the plain test command (`npx vitest run <file>`), then claim it in
+`outcome: {attempted, result, verification}`.
 
 For code work, put 1-4 key changed paths or graph handles in `codeRefs`; without citations compact exact-current
 resume cannot activate. Current writes use `citationPolicy: "require-current"`; private pending anchors use
