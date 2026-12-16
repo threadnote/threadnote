@@ -537,7 +537,10 @@ const RUN_THE_TESTS =
 
 const CAPTURE_TEXT: Readonly<Record<PrefinishCaptureState, string>> = {
   active: 'Run status: test-run capture is active for this session; "not run" means no captured run.',
-  inactive: `Run status: unknown. This session has no test-run capture. ${RUN_THE_TESTS} Install capture with \`threadnote install-hooks <claude|cursor> --apply\`.`,
+  inactive:
+    'Run status: unknown. This session has no captured run or session marker. Either capture is not installed ' +
+    '(`threadnote install-hooks <claude|cursor> --apply`), or the host gave no working directory for the call. ' +
+    `In Cursor, run the tests as \`cd <worktree root> && <test command>\`. ${RUN_THE_TESTS}`,
   'no-session':
     'Run status: unknown. The host gave no session id (Codex captures nothing). ' +
     `${RUN_THE_TESTS} In a Cursor or Grok Build agent shell, the CLI reads \`CURSOR_CONVERSATION_ID\`.`,

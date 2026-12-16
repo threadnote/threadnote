@@ -95,6 +95,13 @@ export const runCursorHooksInstall = Effect.fn('hooks.installCursor')(function* 
       ? 'Cursor hosted Cloud: managed project preCompact command hook and Shell test-run capture (postToolUse, postToolUseFailure). sessionStart, sessionEnd, and workspaceOpen are unavailable; hooks begin only in a writable environment.'
       : 'Cursor desktop: managed sessionStart and preCompact command hooks and Shell test-run capture (postToolUse, postToolUseFailure). workspaceOpen is supported by Cursor but is not used by Threadnote.',
   );
+  if (!remove && target === 'desktop') {
+    yield* Console.log(
+      options.project
+        ? 'The project file now has the same entries as a user install. If both files hold them, a run is stored twice; this does not change the prefinish result.'
+        : "Cursor runs these user hooks beside the hooks in a project's .cursor/hooks.json, so that file needs no change on desktop.",
+    );
+  }
   yield* Console.log(
     'Local user hooks do not carry into Cloud VMs. For hosted Cloud use --target cloud --project <repository>; commit .cursor/hooks.json and provision threadnote on the VM PATH. Cloud session recall remains instruction-driven.',
   );

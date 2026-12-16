@@ -78,8 +78,9 @@ count; the output gives their number.
 Codex captures nothing, so its run status is `unknown`. Cursor and Grok Build agents store runs under the
 conversation id, but their MCP server process does not receive that id, so their run status through MCP is `unknown`.
 Their agent shells export the same id as `CURSOR_CONVERSATION_ID`, so `threadnote context prefinish` in that shell
-uses those runs; `--session <id>` names the id directly. Install capture with
-`threadnote install-hooks <claude|cursor> --apply`.
+uses those runs; `--session <id>` names the id directly. Without a captured run or marker, the run status is unknown.
+Either install capture with `threadnote install-hooks <claude|cursor> --apply`, or, if capture is installed, run the
+tests in Cursor as `cd <worktree root> && <test command>`, because a plain call has no working directory.
 
 A target matches a test file as follows:
 

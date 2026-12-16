@@ -141,6 +141,7 @@ describe('Cursor hook config', () => {
         runCursorHooksInstall({target: 'cloud', project, apply: true}).pipe(Effect.provideService(SystemInfo, system)),
       );
       expect(installed.output).toContain('sessionStart, sessionEnd, and workspaceOpen are unavailable');
+      expect(installed.output).not.toContain('beside the hooks in a project');
       expect(yield* fs.exists(configPath)).toBe(false);
       const saved = JSON.parse(yield* fs.readFileString(`${project}/.cursor/hooks.json`));
       expect(EffectRecord.keys(saved.hooks)).toEqual(['preCompact', 'postToolUse', 'postToolUseFailure']);

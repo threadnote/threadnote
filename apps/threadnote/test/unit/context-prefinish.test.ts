@@ -229,6 +229,12 @@ describe('pre-finish run status', () => {
     }
   });
 
+  it('names both causes of a missing capture', () => {
+    const text = renderPrefinishReport({...emptyReport(), capture: {state: 'inactive', unmatchedRuns: 0}});
+    expect(text).toContain('install-hooks');
+    expect(text).toContain('cd <worktree root> &&');
+  });
+
   it('never verifies a run from an unknown session or a run before the last change', () => {
     const unknownSession = prefinishTestFiles(
       testEvidence(['test/a.test.ts']),
