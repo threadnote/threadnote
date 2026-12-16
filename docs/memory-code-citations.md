@@ -278,7 +278,8 @@ only when all of these are true:
   from the list below.
 - That run supports the claim: exit 0 for `succeeded`, a nonzero exit for `failed`, any exit for `partial`.
 - No newer related run contradicts the claim. A related run is another run of the same runner that may have run some of
-  the same tests.
+  the same tests. A [piped run](test-run-capture.md#compound-commands) whose output shows a failure counts as related,
+  whatever it names.
 
 A related run never proves the command. For example, a whole-suite pass does not verify `vitest run src/a.test.ts`. But
 after `vitest run src/a.test.ts` passes, a passing suite leaves that claim `verified` and a failing suite makes it

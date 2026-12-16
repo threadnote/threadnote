@@ -108,6 +108,7 @@ import {
   observeCodeGraphIndexScope,
   worktreeBuildRequestObservation,
 } from '../inventory.js';
+import {inventoryIndexScope} from '../inventory/scope.js';
 import {CodeGraphLanguagePackRegistry} from '../languages/registry.js';
 import {codeGraphLayout} from '../layout.js';
 import {releaseAndDrainCodeGraphAfterBuild, runCodeGraphIndexCompletionOpportunity} from '../lifecycle/opportunity.js';
@@ -358,12 +359,10 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
             const scopedObservation =
               request.project?.graph === undefined
                 ? undefined
-                : yield* inventoryRepository(initialIdentity, {
-                    project: request.project,
-                    includeOverlay: request.includeOverlay,
+                : yield* inventoryIndexScope(initialIdentity, request.project, {
+                    ...request,
                     includeOpaqueCorpusAssets: ensureVectors,
                     languagePacks,
-                    scopeObservationOnly: true,
                   });
             const scope = scopedObservation?.scope;
             const expectedScopeId = system.environment()[CODE_GRAPH_EXPECTED_SCOPE_ID_ENV];

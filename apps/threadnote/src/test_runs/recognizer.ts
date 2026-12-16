@@ -18,6 +18,7 @@
  * - Every stored target must consist of conservative path, pattern, pytest node or Bazel label characters, or the run
  *   yields no recognition.
  * - A run is whole-suite only from the worktree root, without targets or scope-changing flags.
+ * - `compound_command.ts` reads the commands that this grammar refuses. Such a run never has a known exit status.
  * - A run is `inexact` unless every word of the command is known to leave the executed tests and their result alone, so a
  *   new option, launcher or wrapper is inexact until a `neutral` list names it.
  */
@@ -56,15 +57,25 @@ export interface RecognizedTestRun {
   readonly inexact?: true;
 }
 
-interface Word {
+export interface Word {
   readonly value: string;
   /** The word contains an unquoted or double-quoted parameter expansion and cannot be resolved statically. */
   readonly dynamic: boolean;
+  /** The word has an unquoted character, such as a glob or a brace, that can be an error in zsh. */
+  readonly expands: boolean;
+  /** A quote or an escape comes before an unquoted `NAME=`, so the shell reads the word as a command or an argument. */
+  readonly quoted: boolean;
 }
 
-type Piece = {readonly kind: 'word'; readonly word: Word} | {readonly kind: 'separator'};
+export type Operator = ';' | '\n' | '&&' | '||' | '|';
 
-const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
+type Piece =
+  | {readonly kind: 'word'; readonly word: Word}
+  | {readonly kind: 'separator'; readonly operator: Operator}
+  /** The redirection without blanks, such as `2>&1` or `>file`, or `HEREDOC_TEXT`. */
+  | {readonly kind: 'redirection'; readonly text: string};
+
+export const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 const MAXIMUM_COMMAND_LENGTH = 16_384;
 /** Path and glob characters only: no `=`, `:`, `@`, whitespace, quotes, URL schemes or shell syntax. */
 const PATH_TARGET = /^[A-Za-z0-9._\-+/*?[\]{},]+$/;
@@ -97,13 +108,15 @@ export function splitLeadingDirectory(
 
 /** Recognize a test run; `cwd` and `worktreeRoot` are absolute, canonical POSIX paths. */
 export function recognizeTestRun(command: string, cwd: string, worktreeRoot: string): RecognizedTestRun | undefined {
-  if (command.length > MAXIMUM_COMMAND_LENGTH) return undefined;
   const pieces = tokenize(command);
   if (pieces === undefined) return undefined;
   const segments: Word[][] = [[]];
   for (const piece of pieces) {
-    if (piece.kind === 'separator') segments.push([]);
-    else segments[segments.length - 1].push(piece.word);
+    if (piece.kind === 'word') segments[segments.length - 1].push(piece.word);
+    else if (piece.kind === 'separator') {
+      if (piece.operator === '|' || piece.operator === '||') return undefined;
+      segments.push([]);
+    } else if (piece.text === HEREDOC_TEXT) return undefined;
   }
   const nonEmpty = EffectArray.filter(segments, segment => segment.length > 0);
   if (nonEmpty.length === 0) return undefined;
@@ -122,8 +135,10 @@ export function recognizeTestRun(command: string, cwd: string, worktreeRoot: str
   }
   const segment = nonEmpty[nonEmpty.length - 1];
   const invocation = stripPrefix(segment);
-  const recognized = recognizeInvocation(invocation);
-  if (recognized === undefined || EffectArray.some(recognized.words, word => word.dynamic)) return undefined;
+  const recognized = recognizeLiteralInvocation(invocation);
+  if (recognized === undefined) return undefined;
+  // These runners read the configuration in their working directory, which the record does not keep.
+  if (directory !== root && JAVASCRIPT_RUNNERS.has(recognized.runner)) return undefined;
   const run = finish(recognized, directory, root);
   if (run === undefined) return undefined;
   const exact =
@@ -131,6 +146,27 @@ export function recognizeTestRun(command: string, cwd: string, worktreeRoot: str
     isNeutralLauncher(segment, invocation) &&
     isExactInvocation(recognized, run, directory, root);
   return exact ? run : {...run, inexact: true};
+}
+
+/** Whether the words of one pipeline stage are a test run that this module can name. */
+export const isTestInvocation = (words: readonly Word[]): boolean =>
+  recognizeLiteralInvocation(stripPrefix(words)) !== undefined;
+
+/** The run of one stage of a compound command. Unlike `recognizeTestRun`, it accepts every directory of the worktree. */
+export function recognizeCompoundRun(
+  words: readonly Word[],
+  cwd: string,
+  worktreeRoot: string,
+): RecognizedTestRun | undefined {
+  const recognized = recognizeLiteralInvocation(stripPrefix(words));
+  const run = recognized === undefined ? undefined : finish(recognized, cwd, worktreeRoot);
+  return run === undefined ? undefined : {...run, inexact: true};
+}
+
+/** The invocation, unless the shell decides one of its targets. */
+function recognizeLiteralInvocation(words: readonly Word[]): RecognizedInvocation | undefined {
+  const recognized = recognizeInvocation(words);
+  return recognized === undefined || EffectArray.some(recognized.words, word => word.dynamic) ? undefined : recognized;
 }
 
 /**
@@ -220,8 +256,6 @@ function isStorableTarget(kind: RecognizedInvocation['targetKind'], target: stri
 function shapeRun(invocation: RecognizedInvocation, cwd: string, root: string): RecognizedTestRun | undefined {
   const directory = repoRelative(cwd, root);
   if (directory === undefined) return undefined;
-  // These runners read the configuration in their working directory, which the record does not keep.
-  if (directory !== '' && JAVASCRIPT_RUNNERS.has(invocation.runner)) return undefined;
   const targets: string[] = [];
   let whole = false;
   for (const word of invocation.words) {
@@ -302,7 +336,7 @@ function resolvePath(base: string, target: string): string {
   return normalizeAbsolute(startsWith(target, '/') ? target : `${base}/${target}`) ?? base;
 }
 
-function normalizeAbsolute(path: string): string | undefined {
+export function normalizeAbsolute(path: string): string | undefined {
   if (!startsWith(path, '/')) return undefined;
   const parts: string[] = [];
   for (const part of EffectString.split('/')(path)) {
@@ -314,7 +348,7 @@ function normalizeAbsolute(path: string): string | undefined {
 }
 
 /** Remove leading environment assignments and wrapper commands; never retained. */
-function stripPrefix(segment: readonly Word[]): readonly Word[] {
+export function stripPrefix(segment: readonly Word[]): readonly Word[] {
   let words = segment;
   for (let guard = 0; guard < 16; guard += 1) {
     while (words.length > 0 && ASSIGNMENT.test(words[0].value)) words = words.slice(1);
@@ -380,6 +414,17 @@ const PROJECT_RUN_OPTIONS: WrapperOptions = {
 
 const RUNNER_BINARIES = new Set(['bazel', 'bazelisk', 'jest', 'py.test', 'pytest', 'vitest']);
 
+/** The one place that names the interpreter: check-self-contained.ts allows these labels only here. */
+export function isPythonCommand(name: string): boolean {
+  switch (name) {
+    case 'python':
+    case 'python3':
+      return true;
+    default:
+      return false;
+  }
+}
+
 function stripWrapper(words: readonly Word[]): readonly Word[] {
   const head = words[0]?.value;
   if (head === undefined) return words;
@@ -405,9 +450,6 @@ function stripWrapper(words: readonly Word[]): readonly Word[] {
     case 'poetry':
     case 'pipenv':
       return words[1]?.value === 'run' ? skipOptions(words.slice(2), PROJECT_RUN_OPTIONS) : words;
-    case 'python':
-    case 'python3':
-      return words[1]?.value === '-m' && words[2]?.value === 'pytest' ? words.slice(2) : words;
     case 'bun':
       if (words[1]?.value === 'x') return skipOptions(words.slice(2), PACKAGE_OPTIONS);
       return words[1]?.value === '--bun' && words[2] !== undefined && RUNNER_BINARIES.has(words[2].value)
@@ -422,9 +464,11 @@ function stripWrapper(words: readonly Word[]): readonly Word[] {
       if (words[1]?.value === 'exec' || words[1]?.value === 'dlx') return skipOptions(words.slice(2), PACKAGE_OPTIONS);
       return words[1] !== undefined && RUNNER_BINARIES.has(words[1].value) ? words.slice(1) : words;
     default: {
+      if (isPythonCommand(head))
+        return words[1]?.value === '-m' && words[2]?.value === 'pytest' ? words.slice(2) : words;
       const slash = lastIndexOfText(head, '/');
       if (slash >= 0 && RUNNER_BINARIES.has(sliceText(head, slash + 1))) {
-        return [{value: sliceText(head, slash + 1), dynamic: words[0].dynamic}, ...words.slice(1)];
+        return [{...words[0], value: sliceText(head, slash + 1)}, ...words.slice(1)];
       }
       return words;
     }
@@ -986,17 +1030,26 @@ const PLAIN_PARAMETER = /^[A-Za-z0-9_]$/;
 /** The complete word after `>&` or `<&`; any other word is a file name. */
 const DUPLICATED_DESCRIPTOR = /^(?:\d+|-)(?=[ \t\n;&|]|$)/;
 
+const HEREDOC_TEXT = '<<';
+const HEREDOC = /^<<[ \t]*(?:([A-Za-z0-9_]+)|'([A-Za-z0-9_]+)'|"([A-Za-z0-9_]+)")(?=[ \t\n;&|<>]|$)/;
+
 /** A minimal POSIX shell word splitter that refuses every construct it cannot resolve statically. */
-function tokenize(command: string): readonly Piece[] | undefined {
+export function tokenize(command: string): readonly Piece[] | undefined {
+  if (command.length > MAXIMUM_COMMAND_LENGTH) return undefined;
   const pieces: Piece[] = [];
   let value = '';
   let dynamic = false;
+  let expands = false;
+  let quoted = false;
   let started = false;
   let index = 0;
+  let heredoc: {readonly delimiter: string; readonly literal: boolean; readonly lineEnd: number} | undefined;
   const flush = () => {
-    if (started) pieces.push({kind: 'word', word: {value, dynamic}});
+    if (started) pieces.push({kind: 'word', word: {value, dynamic, expands, quoted}});
     value = '';
     dynamic = false;
+    expands = false;
+    quoted = false;
     started = false;
   };
   while (index < command.length) {
@@ -1010,44 +1063,76 @@ function tokenize(command: string): readonly Piece[] | undefined {
     if (character === '\n' || character === ';') {
       if (character === ';' && next === ';') return undefined;
       flush();
-      pieces.push({kind: 'separator'});
+      pieces.push({kind: 'separator', operator: character});
       index += 1;
+      if (character === '\n' && heredoc !== undefined) {
+        // A quoted or escaped newline moves the start of the body.
+        if (index !== heredoc.lineEnd + 1) return undefined;
+        const end = skipHeredocBody(command, index, heredoc.delimiter, heredoc.literal);
+        if (end === undefined) return undefined;
+        index = end;
+        heredoc = undefined;
+      }
       continue;
     }
     if (character === '&') {
       if (next === '&') {
         flush();
-        pieces.push({kind: 'separator'});
+        pieces.push({kind: 'separator', operator: '&&'});
         index += 2;
         continue;
       }
       if (next === '>') {
         flush();
-        const consumed = skipRedirectionTarget(command, index + (command[index + 2] === '>' ? 3 : 2));
+        const begin = index + (command[index + 2] === '>' ? 3 : 2);
+        const consumed = skipRedirectionTarget(command, begin);
         if (consumed === undefined) return undefined;
+        pieces.push(redirection(command, index, consumed));
         index = consumed;
         continue;
       }
       // A background job's status is not the command's status.
       return undefined;
     }
+    if (character === '|' && next !== '&') {
+      flush();
+      pieces.push({kind: 'separator', operator: next === '|' ? '||' : '|'});
+      index += next === '|' ? 2 : 1;
+      continue;
+    }
     if (character === '|' || character === '(' || character === ')' || character === '`') return undefined;
     if (character === '>' || character === '<') {
-      if (character === '<' && next === '<') return undefined;
       if (started && !/^\d+$/.test(value)) flush();
+      const begin = index - value.length;
       value = '';
       dynamic = false;
+      expands = false;
+      quoted = false;
       started = false;
+      if (character === '<' && next === '<') {
+        const opening = heredoc === undefined ? HEREDOC.exec(sliceText(command, index)) : null;
+        if (opening === null) return undefined;
+        heredoc = {
+          delimiter: opening[1] ?? opening[2] ?? opening[3],
+          literal: opening[1] === undefined,
+          lineEnd: indexOfFrom(command, '\n', index),
+        };
+        pieces.push({kind: 'redirection', text: HEREDOC_TEXT});
+        index += opening[0].length;
+        continue;
+      }
       let cursor = index + 1;
       if (command[cursor] === '>' || command[cursor] === '|') cursor += 1;
       if (command[cursor] === '&') {
         const descriptor = DUPLICATED_DESCRIPTOR.exec(sliceText(command, cursor + 1));
         if (descriptor === null) return undefined;
         index = cursor + 1 + descriptor[0].length;
+        pieces.push(redirection(command, begin, index));
         continue;
       }
       const consumed = skipRedirectionTarget(command, cursor);
       if (consumed === undefined) return undefined;
+      pieces.push(redirection(command, begin, consumed));
       index = consumed;
       continue;
     }
@@ -1061,6 +1146,7 @@ function tokenize(command: string): readonly Piece[] | undefined {
         continue;
       }
       if (next === undefined) return undefined;
+      quoted ||= !ASSIGNMENT.test(value);
       value += next;
       started = true;
       index += 2;
@@ -1069,12 +1155,14 @@ function tokenize(command: string): readonly Piece[] | undefined {
     if (character === "'") {
       const end = indexOfFrom(command, "'", index + 1);
       if (end < 0) return undefined;
+      quoted ||= !ASSIGNMENT.test(value);
       value += sliceText(command, index + 1, end);
       started = true;
       index = end + 1;
       continue;
     }
     if (character === '"') {
+      quoted ||= !ASSIGNMENT.test(value);
       let cursor = index + 1;
       let closed = false;
       while (cursor < command.length) {
@@ -1085,8 +1173,9 @@ function tokenize(command: string): readonly Piece[] | undefined {
         }
         if (inner === '`') return undefined;
         if (inner === '$') {
-          if (!PLAIN_PARAMETER.test(command[cursor + 1] ?? '')) return undefined;
-          dynamic = true;
+          const literal = command[cursor + 1] === '"';
+          if (!literal && !PLAIN_PARAMETER.test(command[cursor + 1] ?? '')) return undefined;
+          dynamic ||= !literal;
         }
         if (inner === '\\' && cursor + 1 < command.length && includesText('"\\$`\n', command[cursor + 1])) {
           if (command[cursor + 1] !== '\n') value += command[cursor + 1];
@@ -1107,12 +1196,33 @@ function tokenize(command: string): readonly Piece[] | undefined {
     }
     if ((character === '{' || character === '}') && !started && (next === undefined || next === ' ')) return undefined;
     if (character === '!' && !started && (next === undefined || next === ' ')) return undefined;
+    if (includesText('*?[~^#{}', character) || (character === '=' && !started)) expands = true;
     value += character;
     started = true;
     index += 1;
   }
+  if (heredoc !== undefined) return undefined;
   flush();
   return pieces;
+}
+
+const redirection = (command: string, start: number, end: number): Piece => ({
+  kind: 'redirection',
+  text: EffectString.replace(/[ \t]+/gu, '')(sliceText(command, start, end)),
+});
+
+/** The index after the line that closes a heredoc. The shell expands the body of a heredoc with a bare delimiter. */
+function skipHeredocBody(command: string, start: number, delimiter: string, literal: boolean): number | undefined {
+  let cursor = start;
+  while (cursor < command.length) {
+    const newline = indexOfFrom(command, '\n', cursor);
+    const end = newline < 0 ? command.length : newline;
+    const line = sliceText(command, cursor, end);
+    if (line === delimiter) return newline < 0 ? end : end + 1;
+    if (!literal && /[\\`]|\$[^A-Za-z0-9_ ]/u.test(line)) return undefined;
+    cursor = end + 1;
+  }
+  return undefined;
 }
 
 /** Skip whitespace and one redirection target word; refuse a dynamic, quoted, escaped or missing target. */
