@@ -1052,8 +1052,6 @@ export function inferMemoryMetadata(memory: string): Partial<MemoryMetadata> {
     memoryCodeCitationHeaderValues(lines),
     canonicalCodeCitationSchemaVersion(lines, schemaVersion),
   );
-  const kind =
-    parseMemoryKind(memoryHeaderValueFromLines(lines, 'kind')) ?? (firstLine === 'HANDOFF' ? 'handoff' : undefined);
   return {
     archivedFrom: canonicalOptionalResourceInput(memoryHeaderValueFromLines(lines, 'archived_from')),
     authority: parseMemoryAuthority(memoryHeaderValueFromLines(lines, 'authority')),
@@ -1070,10 +1068,10 @@ export function inferMemoryMetadata(memory: string): Partial<MemoryMetadata> {
     sourceEvidenceError: parsedRecord?.metadata.sourceEvidenceError,
     corpusProvenance: parsedRecord?.metadata.corpusProvenance,
     corpusProvenanceError: parsedRecord?.metadata.corpusProvenanceError,
-    outcome: kind === undefined ? undefined : parseMemoryOutcomeLines(lines, kind),
     topicMaintenance: parsedRecord?.metadata.topicMaintenance,
     topicMaintenanceError: parsedRecord?.metadata.topicMaintenanceError,
-    kind,
+    kind:
+      parseMemoryKind(memoryHeaderValueFromLines(lines, 'kind')) ?? (firstLine === 'HANDOFF' ? 'handoff' : undefined),
     keywords: memoryHeaderValues(lines, 'keywords'),
     lastReviewed: memoryHeaderValueFromLines(lines, 'last_reviewed'),
     memoryId: memoryHeaderValueFromLines(lines, 'memory_id'),

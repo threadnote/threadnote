@@ -977,7 +977,6 @@ describe('memory document contract', () => {
       const parsed = parseMemoryDocument(uri, content);
 
       expect(parsed?.metadata.outcome).toEqual(tabless);
-      expect(inferMemoryMetadata(content).outcome).toEqual(tabless);
       expect(formatMemoryDocument('MEMORY', parsed!.metadata, parsed!.body)).toBe(content);
       expect(EffectString.split('\n')(content)).toHaveLength(EffectString.split('\n')(plain).length + 1);
       expect({...parsed!.metadata, outcome: undefined}).toEqual(parseMemoryDocument(uri, plain)!.metadata);
