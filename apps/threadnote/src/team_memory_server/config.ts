@@ -781,6 +781,7 @@ export const onboardTeamMemoryShare = Effect.fnUntraced(function* (
       yield* markShareOnboarding(runtime.agentContextHome, share.id);
       const options = {
         cloneConfig: SERVER_CLONE_CONFIG,
+        ignoreAttributes: true,
         push: false,
         ...(writer.refuseIngest === undefined ? {} : {refuseIngest: writer.refuseIngest(share.id)}),
         registryLock,

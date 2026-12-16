@@ -4,6 +4,7 @@ import {
   type Context,
   Effect,
   FileSystem,
+  Option,
   Path,
   type Queue,
   type Semaphore,
@@ -16,7 +17,12 @@ import {sha256HexSync} from '@threadnote/platform/sha256';
 import {SystemInfo} from '@threadnote/platform/system';
 import type {ResourceStore} from '@threadnote/store/resource-store';
 import type {ShareWriteLock} from '../effect/share/lock.js';
-import {publishShareGitChange, SHARE_GIT_FSYNC_CONFIG, type writeSharedWorktreeFile} from '../share/git.js';
+import {
+  publishShareGitChange,
+  SHARE_GIT_FSYNC_CONFIG,
+  SHARE_GIT_NO_ATTRIBUTES,
+  type writeSharedWorktreeFile,
+} from '../share/git.js';
 import type {applySharedWorktreeFilesToCanonicalStore} from '../share/sync.js';
 import type {ShareRuntime} from '../types.js';
 import {runCommand} from '../utils.js';
@@ -55,27 +61,151 @@ export interface ShareGitRunner {
 /**
  * The environment of server Git: the process environment with the C locale, so the Git messages that the writer
  * parses, such as a missing path in `git show`, are English on every pod, and with literal pathspecs: a memory path can
- * hold `[` or `*`, and no server Git call names more than the path that it gets.
+ * hold `[` or `*`, and no server Git call names more than the path that it gets. Git never goes into a submodule, so no
+ * fetch, checkout, reset or rebase reads the `.gitmodules` file of the share, which anyone who pushes to it can damage.
  */
 export const shareGitEnvironment = Effect.gen(function* () {
   const system = yield* SystemInfo;
-  return {...system.environment(), GIT_LITERAL_PATHSPECS: '1', LANG: 'C', LC_ALL: 'C'} satisfies NodeJS.ProcessEnv;
+  const environment = system.environment();
+  const first = Number(environment.GIT_CONFIG_COUNT ?? 0) || 0;
+  return {
+    ...environment,
+    GIT_CONFIG_COUNT: String(first + 2),
+    [`GIT_CONFIG_KEY_${first}`]: 'fetch.recurseSubmodules',
+    [`GIT_CONFIG_VALUE_${first}`]: 'false',
+    [`GIT_CONFIG_KEY_${first + 1}`]: 'submodule.recurse',
+    [`GIT_CONFIG_VALUE_${first + 1}`]: 'false',
+    GIT_LITERAL_PATHSPECS: '1',
+    LANG: 'C',
+    LC_ALL: 'C',
+  } satisfies NodeJS.ProcessEnv;
 });
+
+/** The Git commands that compare trees. For a submodule entry they read `.gitmodules`, unless an option decides. */
+const COMPARING_COMMANDS = new Set(['diff', 'diff-tree', 'fast-export', 'log', 'status']);
+
+/** The arguments of a server Git call: a comparing command shows a submodule entry as it is, without `.gitmodules`. */
+const serverGitArguments = (worktree: string, args: readonly string[]) => {
+  let command = 0;
+  while (args[command] === '-c') command += 2;
+  return [
+    ...SHARE_GIT_FSYNC_CONFIG,
+    '-C',
+    worktree,
+    ...args.slice(0, command + 1),
+    ...(COMPARING_COMMANDS.has(args[command] ?? '') ? ['--ignore-submodules=none'] : []),
+    ...args.slice(command + 1),
+  ];
+};
+
+const BLOBS_PER_CALL = 256;
+
+/**
+ * Parses `git cat-file --batch` output, as bytes, for the requested objects in order: the content of each blob, or
+ * `undefined` for a missing object. Returns `undefined` when the output does not have the expected form.
+ */
+export function parseCatFileBatch(bytes: Uint8Array, specs: readonly string[]) {
+  const decoder = new TextDecoder();
+  const result = new Map<string, Uint8Array | undefined>();
+  let offset = 0;
+  for (const spec of specs) {
+    const end = bytes.indexOf(0x0a, offset);
+    if (end < 0) return undefined;
+    const header = decoder.decode(bytes.subarray(offset, end));
+    if (EffectString.endsWith(' missing')(header)) {
+      result.set(spec, undefined);
+      offset = end + 1;
+      continue;
+    }
+    const match = /^[0-9a-f]{40,64} (?<type>[a-z]+) (?<size>\d+)$/u.exec(header);
+    if (match?.groups === undefined) return undefined;
+    const size = Number(match.groups.size);
+    if (end + 1 + size >= bytes.length || bytes[end + 1 + size] !== 0x0a) return undefined;
+    result.set(spec, match.groups.type === 'blob' ? bytes.subarray(end + 1, end + 1 + size) : undefined);
+    offset = end + 1 + size + 1;
+  }
+  return result;
+}
+
+/** The content of many blobs, with few Git processes. It fails when Git cannot read one of them. */
+export const readGitBlobs = (
+  git: Pick<ShareGitRunner, 'runBytes'>,
+  worktree: string,
+  blobs: readonly string[],
+  maxOutputBytes?: number,
+) =>
+  Effect.gen(function* () {
+    const contents = new Map<string, Uint8Array>();
+    if (git.runBytes === undefined) return yield* Effect.fail('git-blob-unreadable' as const);
+    for (const chunk of EffectArray.chunksOf(blobs, BLOBS_PER_CALL)) {
+      const batch = yield* git.runBytes(
+        worktree,
+        ['cat-file', '--batch'],
+        `${EffectArray.join(chunk, '\n')}\n`,
+        maxOutputBytes === undefined ? {} : {maxOutputBytes},
+      );
+      const parsed = parseCatFileBatch(batch.stdout, chunk);
+      for (const blob of chunk) {
+        const content = parsed?.get(blob);
+        if (content === undefined) return yield* Effect.fail('git-blob-unreadable' as const);
+        contents.set(blob, content);
+      }
+    }
+    return contents;
+  });
 
 /**
  * Makes Git ignore every `.gitattributes` file in a share clone of the writer, because anyone who pushes to the share
  * can write one: a filter, an encoding or a line ending rule would change the files that Git reads and writes. The
- * attributes file of the clone has precedence over the ones in the repository.
+ * attributes file of the clone has precedence over the ones in the repository. A clone that the server makes has the
+ * file before its first checkout. In an older clone whose repository has attributes, each file without a local change
+ * first gets the exact bytes of Git, so no file looks changed.
  */
-export const ignoreShareAttributes = Effect.fnUntraced(function* (git: Pick<ShareGitRunner, 'run'>, worktree: string) {
+export const ignoreShareAttributes = Effect.fnUntraced(function* (
+  git: Pick<ShareGitRunner, 'run' | 'runBytes'>,
+  worktree: string,
+) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   if (!(yield* fs.exists(path.join(worktree, '.git')))) return;
   const found = yield* git.run(worktree, ['rev-parse', '--git-path', 'info/attributes']);
   if (found.exitCode !== 0) return yield* Effect.fail('git-directory-unknown' as const);
   const file = path.resolve(worktree, EffectString.trim(found.stdout));
+  const current = yield* fs.readFileString(file).pipe(Effect.option);
+  if (Option.isSome(current) && current.value === SHARE_GIT_NO_ATTRIBUTES) return;
   yield* fs.makeDirectory(path.dirname(file), {recursive: true});
-  yield* fs.writeFileString(file, '* -text !eol !filter !ident !working-tree-encoding !diff !merge\n');
+  const listed = yield* git.run(worktree, ['ls-files', '--stage', '-z']);
+  if (listed.exitCode !== 0) return yield* Effect.fail('git-index-unreadable' as const);
+  const tracked = [...EffectString.matchAll(/(100\d+) ([0-9a-f]+) 0\t([^\0]+)\0/gu)(listed.stdout)];
+  const hasAttributes = EffectArray.some(tracked, entry => /(?:^|\/)\.gitattributes$/u.test(entry[3] ?? ''));
+  if (hasAttributes) {
+    const changed = yield* git.run(worktree, ['diff', '--no-renames', '--name-only', '-z', 'HEAD']);
+    if (changed.exitCode !== 0) return yield* Effect.fail('git-status-failed' as const);
+    const local = new Set(EffectString.split('\0')(changed.stdout));
+    const clean = EffectArray.filter(tracked, entry => !local.has(entry[3] ?? ''));
+    const blobs = yield* readGitBlobs(
+      git,
+      worktree,
+      EffectArray.dedupe(EffectArray.map(clean, entry => entry[2] ?? '')),
+    );
+    for (const [, mode, blob = '', name = ''] of clean) {
+      const content = blobs.get(blob);
+      const target = path.join(worktree, name);
+      const present = yield* fs.readFile(target).pipe(Effect.option);
+      if (content === undefined || Option.isNone(present) || Buffer.from(present.value).equals(content)) continue;
+      // Through a rename, so a crash leaves the old or the new content.
+      yield* fs.writeFile(`${file}.tmp`, content);
+      if (mode === '100755') yield* fs.chmod(`${file}.tmp`, 0o755);
+      yield* fs.rename(`${file}.tmp`, target);
+    }
+    // Git compares the size that the index has before it reads a file, so each entry is written again without it. This is
+    // before the attributes file, so a crash in between leaves no file that looks changed.
+    const entries = EffectArray.map(tracked, ([, mode, blob, name]) => `${mode} ${blob}\t${name}\0`);
+    const reset = yield* git.run(worktree, ['update-index', '-z', '--index-info'], EffectArray.join(entries, ''));
+    if (reset.exitCode !== 0) return yield* Effect.fail('git-index-unwritable' as const);
+  }
+  yield* fs.writeFileString(file, SHARE_GIT_NO_ATTRIBUTES);
+  if (hasAttributes) yield* git.run(worktree, ['update-index', '-q', '--refresh']);
 });
 
 export const makeDefaultShareGitRunner = Effect.fnUntraced(function* () {
@@ -92,7 +222,7 @@ export const makeDefaultShareGitRunner = Effect.fnUntraced(function* () {
       withEnvironment(env => publishShareGitChange(worktree, relativePath, message, {env, fsync: true, push: false})),
     run: (worktree, args, input) =>
       withEnvironment(env =>
-        runCommand('git', [...SHARE_GIT_FSYNC_CONFIG, '-C', worktree, ...args], {
+        runCommand('git', serverGitArguments(worktree, args), {
           allowFailure: true,
           env,
           ...(input === undefined ? {} : {input: new TextEncoder().encode(input)}),
@@ -101,7 +231,7 @@ export const makeDefaultShareGitRunner = Effect.fnUntraced(function* () {
     // A non-zero exit fails here; the callers fall back to `run`.
     runBytes: (worktree, args, input, options) =>
       withEnvironment(env =>
-        runBinaryCommandEffect('git', [...SHARE_GIT_FSYNC_CONFIG, '-C', worktree, ...args], {
+        runBinaryCommandEffect('git', serverGitArguments(worktree, args), {
           env,
           ...(input === undefined ? {} : {input: typeof input === 'string' ? new TextEncoder().encode(input) : input}),
           ...(options?.maxOutputBytes === undefined ? {} : {maxOutputBytes: options.maxOutputBytes}),

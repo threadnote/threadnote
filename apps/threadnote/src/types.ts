@@ -351,6 +351,8 @@ export interface ShareInitOptions {
   /** Server mode: Git config of the clone, such as transfer speed limits; each entry is `key=value`. */
   readonly cloneConfig?: readonly string[];
   readonly dryRun?: boolean;
+  /** Server mode: the clone ignores the Git attributes of the repository from its first checkout on. */
+  readonly ignoreAttributes?: boolean;
   readonly push?: boolean;
   readonly readOnly?: boolean;
   /**

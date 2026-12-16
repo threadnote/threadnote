@@ -391,6 +391,7 @@
     "./team_memory_server/handoffs": "./src/team_memory_server/handoffs.ts",
     "./team_memory_server/http": "./src/team_memory_server/http.ts",
     "./team_memory_server/index_compaction": "./src/team_memory_server/index_compaction.ts",
+    "./team_memory_server/lane": "./src/team_memory_server/lane.ts",
     "./team_memory_server/metrics": "./src/team_memory_server/metrics.ts",
     "./team_memory_server/object_store": "./src/team_memory_server/object_store.ts",
     "./team_memory_server/purge": "./src/team_memory_server/purge.ts",

@@ -135,6 +135,9 @@ const hasWorktreeOrTrackedPath = Effect.fn('share.hasWorktreeOrTrackedPath')(fun
  */
 export const SHARE_GIT_FSYNC_CONFIG = ['-c', 'core.fsync=all', '-c', 'core.fsyncMethod=fsync'] as const;
 
+/** The `info/attributes` file of a server-mode share clone: no attribute of the repository changes a file. */
+export const SHARE_GIT_NO_ATTRIBUTES = '* -text !eol !filter !ident !working-tree-encoding !diff !merge\n';
+
 export const publishShareGitChange = Effect.fn('share.publishShareGitChange')(function* (
   worktree: string,
   relativePath: string | readonly string[],

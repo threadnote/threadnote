@@ -73,7 +73,7 @@ import {
   writeTeamsFile,
 } from './core.js';
 
-import {gitOutput, publishShareGitChange} from './git.js';
+import {gitOutput, publishShareGitChange, SHARE_GIT_NO_ATTRIBUTES} from './git.js';
 import {ingestSharedWorktree} from './sync.js';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
@@ -108,16 +108,31 @@ export const runShareInit = Effect.fn('share.runShareInit')(function* (
   yield* ensureDirectory(yield* pathDirname(gitdir), dryRun);
 
   const git = yield* requiredExecutable('git');
-  yield* maybeRun(dryRun, git, [
-    'clone',
-    '-c',
-    'core.symlinks=false',
-    ...EffectArray.flatMap(options.cloneConfig ?? [], entry => ['-c', entry]),
-    `--separate-git-dir=${gitdir}`,
-    '--',
-    remoteUrl,
-    worktree,
-  ]);
+  const clone = (template: readonly string[]) =>
+    maybeRun(dryRun, git, [
+      'clone',
+      '-c',
+      'core.symlinks=false',
+      ...EffectArray.flatMap(options.cloneConfig ?? [], entry => ['-c', entry]),
+      ...template,
+      `--separate-git-dir=${gitdir}`,
+      '--',
+      remoteUrl,
+      worktree,
+    ]);
+  if (options.ignoreAttributes !== true) yield* clone([]);
+  else
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        // Git copies a template into the new clone before the first checkout.
+        const template = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-share-template-'});
+        yield* fs.makeDirectory(path.join(template, 'info'));
+        yield* fs.writeFileString(path.join(template, 'info', 'attributes'), SHARE_GIT_NO_ATTRIBUTES);
+        yield* clone([`--template=${template}`]);
+      }),
+    );
 
   const newConfig: ShareTeamConfig = {
     ...(options.readOnly === true ? {access: 'read-only' as const} : {}),
