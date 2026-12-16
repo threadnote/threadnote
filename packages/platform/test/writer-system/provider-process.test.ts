@@ -1835,6 +1835,14 @@ it.skipIf(!supported)('retains the native unreaped group anchor while independen
   }
 });
 
+/** Whether a child has exited, read without reaping it. BusyBox `ps` on Alpine cannot select one process. */
+function isZombie(pid: number): boolean {
+  if (process.platform !== 'linux')
+    return /^Z/u.test(Bun.spawnSync(['ps', '-o', 'stat=', '-p', String(pid)]).stdout.toString());
+  // The command name is in parentheses and can contain any character, so the state follows the last one.
+  return /\) Z [^)]*$/u.test(hostFiles.readFileSync(`/proc/${pid}/stat`, 'utf8'));
+}
+
 it.skipIf(process.platform === 'win32' || !supported)(
   'keeps ownership known when the leader exits before the kill signal',
   async () => {
@@ -1844,10 +1852,10 @@ it.skipIf(process.platform === 'win32' || !supported)(
     try {
       await output;
       await errors;
-      // `ps` sees the exit without reaping the child; an observation through the owner would reap it.
+      // An observation through the owner would reap the child.
       await until(
-        () => Bun.spawnSync(['ps', '-o', 'stat=', '-p', String(provider.pid)]).stdout.toString(),
-        state => EffectString.startsWith('Z')(state),
+        () => isZombie(provider.pid),
+        zombie => zombie,
       );
       runtimeTerminateOwnedProviderTree(provider.handle, 'kill');
       const final = await until(
