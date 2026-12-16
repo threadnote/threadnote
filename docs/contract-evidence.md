@@ -84,6 +84,10 @@ the file again and takes the smallest call or `new` expression that encloses the
 `assert_eq!`, the text is the whole macro invocation, which contains the call.
 
 - A changed or missing file is marked `stale`. Old text is never shown as current text.
+- In a TypeScript or JavaScript file that changed after indexing, the value-use scan takes the import from the indexed
+  content at the snapshot commit, finds the same module and name in the current file, and shows current lines. One
+  request does this for at most 8 files of 512 KiB each and 1 MiB in total. Without that content, for example when
+  the index was made from uncommitted text, the file stays unscanned and is counted in the warning.
 - A file past the 16 MiB read limit is marked `unread`.
 - A file larger than 2 MiB is not parsed, in every qualified language. One request parses at most 4 MiB in total.
   A site in a file that is not parsed shows the span text. The value-use scan skips that file and counts it in its
