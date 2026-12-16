@@ -7,6 +7,7 @@ import {codeGraphLayout} from '@threadnote/graph/layout';
 import {
   closeOutCodeGraphIndexStorage,
   codeGraphIndexCloseoutCompactionFailure,
+  describeCodeGraphIndexCloseoutCompaction,
   CODE_GRAPH_INDEX_CLOSEOUT_DEFERRAL_WAIT_MILLISECONDS,
   CODE_GRAPH_INDEX_CLOSEOUT_MAINTENANCE_BUDGET_MILLISECONDS,
 } from '@threadnote/graph/maintenance/index_closeout';
@@ -215,6 +216,7 @@ describe('index closeout stop reasons', () => {
       CodeGraphCompactionSpaceError.make({
         availableBytes,
         databaseVolumeBytes: 10,
+        directory: '/data/graph',
         message: 'insufficient',
         requiredBytes: 20,
         temporaryVolumeBytes: 10,
@@ -223,11 +225,32 @@ describe('index closeout stop reasons', () => {
     expect(codeGraphIndexCloseoutCompactionFailure(space('shared', 15))).toMatchObject({
       compactionNext: 'rerun-graph-compact-with-temp-dir-on-another-volume',
       compactionReason: 'insufficient-disk-space',
+      compactionSpace: {
+        availableBytes: 15,
+        databaseVolumeBytes: 10,
+        directory: '/data/graph',
+        requiredBytes: 20,
+        temporaryVolumeBytes: 10,
+        volume: 'shared',
+      },
     });
     expect(codeGraphIndexCloseoutCompactionFailure(space('database', 5))).toMatchObject({
       compactionNext: 'free-disk-space',
       compactionReason: 'insufficient-disk-space',
     });
+    const failure = codeGraphIndexCloseoutCompactionFailure(space('shared', 15));
+    const tempDirLine = describeCodeGraphIndexCloseoutCompaction(failure);
+    expect(tempDirLine).toContain('/data/graph');
+    expect(tempDirLine).toContain('20 bytes');
+    expect(tempDirLine).toContain('15 bytes');
+    expect(tempDirLine).toContain('10 bytes free on that volume');
+    expect(
+      describeCodeGraphIndexCloseoutCompaction({
+        compaction: 'failed',
+        compactionNext: 'rerun-graph-compact',
+        compactionReason: 'unknown',
+      }),
+    ).toBe('Storage compaction failed (unknown); next: run `threadnote graph compact` again.');
     expect(
       codeGraphIndexCloseoutCompactionFailure(CodeGraphStoreBusyError.make({message: 'busy', operation: 'compact'})),
     ).toMatchObject({compaction: 'failed', compactionNext: 'retry-when-idle', compactionReason: 'busy'});
