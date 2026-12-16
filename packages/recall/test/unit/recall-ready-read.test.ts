@@ -470,6 +470,30 @@ describe('ready lexical readers', () => {
         expect(demand?.reconcile).not.toBe(true);
       }).pipe(provideTestClock),
     );
+  effectIt.effect('serves the live outcome of a row that an older version indexed without one, and refreshes it', () =>
+    Effect.gen(function* () {
+      const {fs, path, config, uri, filename} = yield* fixture;
+      const outcome = 'outcome: {"attempted":"Retry","result":"succeeded"}';
+      yield* fs.writeFileString(filename, EffectString.replace('\n\n', `\n${outcome}\n\n`)(body()));
+      yield* loadRecallIndexData(config, {includeInactive: false, forceRefresh: true});
+      const database = path.join(config.agentContextHome, 'indexes', 'lexical', recallIndexDatabaseFilename(false));
+      yield* editDatabase(database, db =>
+        db.exec(`UPDATE documents SET candidate_json = json_remove(candidate_json, '$.outcome');
+          UPDATE metadata SET value = (SELECT value FROM metadata WHERE key = 'mutation_sequence')
+          WHERE key = 'integrity_sequence'`),
+      );
+
+      const data = yield* readRecallIndexData(config, {includeInactive: false, query: 'alpha'});
+      expect(data.candidates).toEqual([expect.objectContaining({uri, outcome: 'reported'})]);
+      expect(data.readState).toMatchObject({freshness: 'stale'});
+      expect((yield* readRecallLexicalDemand({...config, includeInactive: false}))?.staleUris).toEqual([uri]);
+
+      yield* expireRecallIndexValidation(config.agentContextHome, false, [uri]);
+      const [refreshed] = (yield* loadRecallIndexData(config, {includeInactive: false})).candidates;
+      expect(refreshed?.outcome).toBe('reported');
+    }).pipe(provide),
+  );
+
   effectIt.effect('enqueues once, naming the drifted document, when a stale marker and source drift coexist', () =>
     Effect.gen(function* () {
       const {fs, config, filename, uri} = yield* fixture;

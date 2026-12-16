@@ -77,9 +77,13 @@ export const validateRecallReadyResult = Effect.fn('recall.validateReadyResult')
     return yield* RecallReadyReadIncomplete.make({
       message: 'Ready recall selection exceeds its bounded source window.',
     });
-  const validate = yield* makeRecallReadyValidator(config, projected, contentGeneration);
-  const byUri = new Map(EffectArray.map(projected, candidate => [candidate.uri, candidate] as const));
   const staleUris = new Set<string>();
+  const liveOutcomes = new Map<string, RecallCandidate['outcome']>();
+  const validate = yield* makeRecallReadyValidator(config, projected, contentGeneration, (uri, outcome) => {
+    liveOutcomes.set(uri, outcome);
+    staleUris.add(uri);
+  });
+  const byUri = new Map(EffectArray.map(projected, candidate => [candidate.uri, candidate] as const));
   let unverified = false;
   const check = (candidate: RecallCandidate, selection: Parameters<typeof validate>[1]) => {
     const indexed = byUri.get(candidate.uri);
@@ -127,7 +131,8 @@ export const validateRecallReadyResult = Effect.fn('recall.validateReadyResult')
                 return deduplicateLogicalRecallCandidates(
                   EffectArray.flatMap([candidate.uri, ...(equivalentUris ?? [])], uri => {
                     const indexed = selectedByUri.get(uri);
-                    return indexed ? [indexed] : [];
+                    const outcome = liveOutcomes.get(uri);
+                    return indexed ? [outcome === undefined ? indexed : {...indexed, outcome}] : [];
                   }),
                 )[0];
               }),

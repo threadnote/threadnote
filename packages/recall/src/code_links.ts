@@ -4,7 +4,7 @@ import * as SqlClient from 'effect/sql/SqlClient';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import type {MemoryCodeCitationV1} from '@threadnote/memory/code/citation';
 import {parseMemoryDocument} from '@threadnote/memory/document';
-import {memoryOutcomeRank, memoryOutcomeStatus} from '@threadnote/memory/outcome';
+import {memoryOutcomeRank} from '@threadnote/memory/outcome';
 import {recallCandidateIsEligible, type RecallEligibilityPolicy} from './eligibility.js';
 import {recallEligibilityPredicate} from './index/eligibility.js';
 import {
@@ -186,7 +186,8 @@ export const selectRecallCodeLinks = Effect.fn('recall.selectCodeLinks')(functio
     const rawRows =
       remaining <= 0 ? [] : yield* selectBoundedRawCodeLinkRows(sql, selector, options.allowedUriScopes, scanLimit + 1);
     const rawSearchHasMore = rawRows.length > scanLimit;
-    // A hot file can have more citing memories than the window. Its outcomes are read first, so they are never cut.
+    // A hot file can have more citing memories than the window. The window then takes the outcomes first, from the
+    // first RECALL_CODE_LINK_OUTCOME_SCAN_LIMIT links of the selector. An outcome after that limit can be cut.
     const outcomeRows =
       remaining <= 0 || rawSearchHasMore
         ? yield* selectOutcomeRawCodeLinkRows(sql, selector, options.allowedUriScopes, scanLimit)
@@ -300,29 +301,23 @@ export const selectRecallCodeLinks = Effect.fn('recall.selectCodeLinks')(functio
               selector => selector.selectorKind === row.match_kind && selector.selectorDigest === row.selector_digest,
             );
           return citationStillMatches
-            ? {
-                match: {
-                  anchorOrdinal: row.anchor_ordinal,
-                  citationId: citation.id,
-                  citationOrdinal: row.citation_ordinal,
-                  matchKind: row.match_kind,
-                  uri: row.uri,
-                } satisfies RecallCodeLinkMatch,
-                outcomeRank: memoryOutcomeRank(memoryOutcomeStatus(record.metadata.outcome)),
-              }
+            ? ({
+                anchorOrdinal: row.anchor_ordinal,
+                citationId: citation.id,
+                citationOrdinal: row.citation_ordinal,
+                matchKind: row.match_kind,
+                uri: row.uri,
+              } satisfies RecallCodeLinkMatch)
             : undefined;
         }),
         Effect.orElseSucceed(() => undefined),
       ),
     {concurrency: 4},
   );
-  // Outcomes come first, so the limit cannot cut them. Memories without an outcome keep their order.
-  const selected = EffectArray.filter(matches, match => match !== undefined).sort(
-    (left, right) => left.outcomeRank - right.outcomeRank,
-  );
+  const selected = EffectArray.filter(matches, match => match !== undefined);
   const canonicalMismatchCount = matches.length - selected.length;
   if (canonicalMismatchCount > 0) options.onCanonicalMismatch?.(canonicalMismatchCount);
-  return EffectArray.map(selected.slice(0, limit), ({match}) => match);
+  return selected.slice(0, limit);
 });
 
 /** SQL form of `memoryOutcomeRank` for the indexed candidate. */
