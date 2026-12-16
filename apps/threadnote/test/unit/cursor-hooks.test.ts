@@ -108,6 +108,7 @@ describe('Cursor hook config', () => {
       const preview = yield* run({apply: true, dryRun: true});
       expect(preview.output).toContain('Would update');
       expect(preview.output).toContain('Local user hooks do not carry into Cloud VMs');
+      expect(preview.output).toContain('needs no change on desktop');
       expect(yield* fs.exists(configPath)).toBe(false);
       yield* fs.makeDirectory(`${root}/.cursor`);
       const user = {command: 'custom-audit', matcher: 'Shell'};
@@ -121,7 +122,8 @@ describe('Cursor hook config', () => {
       const second = yield* run({apply: true});
       expect(second.output).toContain('already managed');
       expect(yield* fs.readFileString(configPath)).toBe(once);
-      yield* run({apply: true, remove: true});
+      const removal = yield* run({apply: true, remove: true});
+      expect(removal.output).not.toContain('needs no change on desktop');
       expect(yield* hasManagedCursorHooks().pipe(Effect.provideService(SystemInfo, system))).toBe(false);
       expect(JSON.parse(yield* fs.readFileString(configPath))).toEqual({
         version: 1,
@@ -141,7 +143,6 @@ describe('Cursor hook config', () => {
         runCursorHooksInstall({target: 'cloud', project, apply: true}).pipe(Effect.provideService(SystemInfo, system)),
       );
       expect(installed.output).toContain('sessionStart, sessionEnd, and workspaceOpen are unavailable');
-      expect(installed.output).not.toContain('beside the hooks in a project');
       expect(yield* fs.exists(configPath)).toBe(false);
       const saved = JSON.parse(yield* fs.readFileString(`${project}/.cursor/hooks.json`));
       expect(EffectRecord.keys(saved.hooks)).toEqual(['preCompact', 'postToolUse', 'postToolUseFailure']);

@@ -98,7 +98,7 @@ export const runCursorHooksInstall = Effect.fn('hooks.installCursor')(function* 
   if (!remove && target === 'desktop') {
     yield* Console.log(
       options.project
-        ? 'The project file now has the same entries as a user install. If both files hold them, a run is stored twice; this does not change the prefinish result.'
+        ? 'If the user hook file also has these entries, Cursor runs both, and each test run is stored twice.'
         : "Cursor runs these user hooks beside the hooks in a project's .cursor/hooks.json, so that file needs no change on desktop.",
     );
   }

@@ -88,11 +88,14 @@ Cursor runs all matching hooks from every source: the user file `~/.cursor/hooks
 for the desktop.
 
 - A project hook runs only when the workspace is trusted. A user hook does not need this.
-- User hooks do not run in cloud agents. A cloud agent needs the committed project file (`--target cloud --project`).
-- If the same managed entries are in both files, each test run is stored twice. The two records are identical apart from their time, so the prefinish result does not
-  change. `install-hooks cursor --apply --project <repository>` without `--target cloud` has the same effect.
-- A plain Shell call has no working directory, so the hook stores no run. To record it, start the command with
-  `cd <worktree root> && `. Without any record, `context prefinish` reports the run status as unknown.
+- User hooks do not run in Cursor-hosted cloud agents. Such an agent needs the committed project file
+  (`--target cloud --project`). A self-hosted worker runs the user hooks of the worker.
+- If the same managed entries are in both files, all managed hooks run twice, and each test run is stored twice. The
+  latest matching run decides the result, so sequential duplicates do not change it. Keep the entries in one file.
+  `install-hooks cursor --apply --project <repository>` without `--target cloud` writes the project file.
+- A plain Shell call has no working directory, so the hook stores no run. This holds also when other runs of the
+  session were recorded. To record it, start the command with `cd <worktree root> && `. Without any record,
+  `context prefinish` reports the run status as unknown or, in an active session, as not run.
 
 ### Desktop payloads (measured)
 
