@@ -144,16 +144,28 @@ const CONTEXT_BRIEF_USE_SITES = 2;
 
 /**
  * Places in product source where a text match holds an identifier or joined name of the task, as `path#Lline` refs.
- * The callable around such a line reads or implements what the task names, and often no symbol carries that name.
+ * The callable around such a line reads or implements what the task names. A file where a card already is the symbol
+ * of that name needs none.
  */
-export function contextBriefUseSiteRefs(hits: readonly ContextBriefLexicalHitV1[]): readonly string[] {
+export function contextBriefUseSiteRefs(
+  graph: ContextBriefGraphEvidenceV1,
+  hits: readonly ContextBriefLexicalHitV1[],
+): readonly string[] {
+  const namesSymbol = (hit: ContextBriefLexicalHitV1) => {
+    const terms = new Set(EffectArray.map(hit.terms, EffectString.toLowerCase));
+    return EffectArray.some(
+      graph.cards,
+      card => card.symbol.path === hit.path && terms.has(EffectString.toLowerCase(card.symbol.name)),
+    );
+  };
   return EffectArray.map(
     EffectArray.filter(
       hits,
       hit =>
         hit.anchored === true &&
         codeGraphSymbolPathClass(hit.path) === 'implementation' &&
-        !CONTEXT_BRIEF_LEXICAL_CONFIG_FILE.test(hit.path),
+        !CONTEXT_BRIEF_LEXICAL_CONFIG_FILE.test(hit.path) &&
+        !namesSymbol(hit),
     ).slice(0, CONTEXT_BRIEF_USE_SITES),
     hit => `${hit.path}#L${hit.line}`,
   );

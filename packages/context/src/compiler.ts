@@ -449,7 +449,7 @@ export const compileContextBriefWith = Effect.fn('contextBrief.compileWith')(fun
       contextBriefLexicalTaskWords(plan.task).words,
     );
     // The callables around the uses of a named identifier are the likely change sites, with the files that call them.
-    const useSites = contextBriefUseSiteRefs(lexical.hits);
+    const useSites = contextBriefUseSiteRefs(graph, lexical.hits);
     // Without such a use, a card that encloses a text match owns the literal; its direct callers are the sites.
     const owner = useSites.length > 0 ? undefined : contextBriefLiteralOwnerCard(graph, lexical.hits);
     const impactRefs = owner === undefined ? useSites : [owner.ref];

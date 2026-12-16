@@ -253,14 +253,17 @@ describe('Context Brief lexical fusion', () => {
       hit('src/chance.ts', 2),
       {...hit('src/build.ts', 3), anchored: true},
     ];
-    const refs = contextBriefUseSiteRefs(hits);
-    expect(refs).toEqual(['src/build.ts#L3']);
     const graph = evidence([
       card('lead', 'src/lead.ts'),
       type,
       card('next', 'src/next.ts'),
       card('last', 'src/last.ts'),
     ]);
+    const refs = contextBriefUseSiteRefs(graph, hits);
+    expect(refs).toEqual(['src/build.ts#L3']);
+    // A file whose card is the named symbol itself already leads to it.
+    const named = {...type, symbol: {...type.symbol, name: 'editorGroup'}};
+    expect(contextBriefUseSiteRefs(evidence([named]), hits)).toEqual([]);
     const impact = {
       ...evidence([user, asset, second, css]),
       contracts: [calls('1', asset), calls('2', second), calls('3', css)],
