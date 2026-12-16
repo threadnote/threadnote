@@ -1,7 +1,19 @@
 import {describe, expect, test} from 'bun:test';
-import {armTotals, clusteredBootstrap, effects, generator, quantile, ratio, type RunRow} from '../lib/stats.ts';
+import {
+  armTotals,
+  clusteredBootstrap,
+  COMPARISONS,
+  effects,
+  generator,
+  quantile,
+  ratio,
+  type RunRow,
+} from '../lib/stats.ts';
+import type {Arm} from '../lib/common.ts';
 
-const row = (taskId: string, arm: 'bare' | 'threadnote', tokens: number, verified: boolean, wallMs = 1000): RunRow => ({
+const [primary, , vectors] = COMPARISONS;
+
+const row = (taskId: string, arm: Arm, tokens: number, verified: boolean, wallMs = 1000): RunRow => ({
   taskId,
   arm,
   tokens,
@@ -22,7 +34,7 @@ describe('metrics (protocol 6.1 and 8)', () => {
 
   test('failed runs count in the numerator of tokens per completion', () => {
     expect(armTotals(rows, 'bare')).toMatchObject({runs: 3, completions: 2, tokens: 600});
-    const e = effects(rows);
+    const e = effects(rows, primary);
     // Threadnote: 250 tokens / 2 completions = 125; bare: 600 / 2 = 300.
     expect(e.tokensRatio).toBeCloseTo(125 / 300);
     expect(e.rateDifference).toBeCloseTo(2 / 3 - 2 / 3);
@@ -31,7 +43,19 @@ describe('metrics (protocol 6.1 and 8)', () => {
   test('task weights repeat all runs of a drawn task', () => {
     const weights = new Map([['b', 2]]);
     expect(armTotals(rows, 'bare', weights)).toMatchObject({runs: 2, completions: 2, tokens: 400});
-    expect(effects(rows, weights).tokensRatio).toBe(Number.POSITIVE_INFINITY);
+    expect(effects(rows, primary, weights).tokensRatio).toBe(Number.POSITIVE_INFINITY);
+  });
+
+  test('a comparison reads only its own two arms', () => {
+    const three = [
+      ...rows,
+      row('a', 'threadnote-structural', 400, true),
+      row('b', 'threadnote-structural', 100, false),
+    ];
+    expect(effects(three, primary)).toEqual(effects(rows, primary));
+    // Vectors: 250 / 2 completions against 500 / 1 completion.
+    expect(effects(three, vectors).tokensRatio).toBeCloseTo(125 / 500);
+    expect(effects(three, vectors).rateDifference).toBeCloseTo(2 / 3 - 1 / 2);
   });
 
   test('a ratio is undefined when neither arm completes', () => {
@@ -47,10 +71,10 @@ describe('metrics (protocol 6.1 and 8)', () => {
 
   test('the bootstrap is reproducible from its seed and collapses when tasks are identical', () => {
     const same = ['a', 'b', 'c'].flatMap(t => [row(t, 'bare', 200, true), row(t, 'threadnote', 100, true)]);
-    const i = clusteredBootstrap(same, w => effects(same, w).tokensRatio, {resamples: 500, seed: 's'});
+    const i = clusteredBootstrap(same, w => effects(same, primary, w).tokensRatio, {resamples: 500, seed: 's'});
     expect(i).toEqual({estimate: 0.5, lower: 0.5, upper: 0.5, undefinedResamples: 0});
     const varied = [...rows, row('c', 'bare', 400, true), row('c', 'threadnote', 100, true)];
-    const statistic = (w?: ReadonlyMap<string, number>) => effects(varied, w).tokensRatio;
+    const statistic = (w?: ReadonlyMap<string, number>) => effects(varied, primary, w).tokensRatio;
     const first = clusteredBootstrap(varied, statistic, {resamples: 1000, seed: 'x'});
     expect(clusteredBootstrap(varied, statistic, {resamples: 1000, seed: 'x'})).toEqual(first);
     expect(first.lower).toBeLessThanOrEqual(first.estimate);

@@ -2,7 +2,7 @@
 // End-to-end smoke of sample, prepare, run, verify, fixed-cost and report on a tiny fixture repository, with the
 // fake Claude Code CLI. It makes no model call and no network call. build-pool is not covered (it needs GitHub); the
 // smoke writes the pool itself.
-//   bun tools/test/smoke.ts [--no-threadnote] [--keep]
+//   bun tools/test/smoke.ts [--no-threadnote] [--threadnote PATH] [--keep]
 import {chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
@@ -13,6 +13,9 @@ const toolsDir = resolve(import.meta.dir, '..');
 const realStudyDir = resolve(toolsDir, '..');
 const withThreadnote = !process.argv.includes('--no-threadnote');
 const keep = process.argv.includes('--keep');
+const threadnotePath = process.argv.includes('--threadnote')
+  ? process.argv[process.argv.indexOf('--threadnote') + 1]
+  : 'threadnote';
 const root = mkdtempSync(join(tmpdir(), 'agent-efficiency-smoke-'));
 const upstream = join(root, 'upstream');
 const studyDir = join(root, 'study');
@@ -103,6 +106,7 @@ const study = {
       excludedFiles: ['**/*.md', '**/package.json'],
       sourceRoots: [],
       verifier: {setup: [], build: [], test: 'bun test {units}', unitArgument: './{unit}', environment: {}},
+      testInstructions: 'SMOKE-TEST-INSTRUCTIONS',
       agentEnvironment: {},
     },
   ],
@@ -146,7 +150,13 @@ writeJson(join(studyDir, 'tasks', 'pool.json'), {
 check(tool('sample', ['--seed', 'smoke']).code === 0, 'sample');
 const needs = tool('sample', ['--seed', 'smoke', '--finalize']);
 check(needs.code === 3 && needs.out.includes('fixture#1'), 'finalize lists the task to prepare');
-const prepareArgs = ['--task', 'fixture#1', '--workspace', workspace, ...(withThreadnote ? [] : ['--skip-threadnote'])];
+const prepareArgs = [
+  '--task',
+  'fixture#1',
+  '--workspace',
+  workspace,
+  ...(withThreadnote ? ['--threadnote', threadnotePath] : ['--skip-threadnote']),
+];
 check(tool('prepare', prepareArgs).code === 0, 'prepare');
 const qualification = readJson<{status: string; failToPass: string[]; passToPass: string[]}>(
   join(studyDir, 'tasks', 'qualification', 'fixture-1.json'),
@@ -154,15 +164,23 @@ const qualification = readJson<{status: string; failToPass: string[]; passToPass
 check(qualification.status === 'qualified', 'the task qualifies');
 check(qualification.failToPass.join() === 'src/test/math.test.ts', 'fail-to-pass unit');
 check(qualification.passToPass.join() === 'src/test/twice.test.ts', 'pass-to-pass unit');
+const unreviewed = tool('sample', ['--seed', 'smoke', '--finalize']);
+check(unreviewed.code === 3 && unreviewed.out.includes('issue-match'), 'finalize asks for the issue review');
+writeJson(join(studyDir, 'tasks', 'issue-match', 'fixture-1.json'), {
+  taskId: 'fixture#1',
+  decision: 'accepted',
+  reason: 'The issue gives the wrong sum that the test checks.',
+});
 check(tool('sample', ['--seed', 'smoke', '--finalize']).code === 0, 'finalize');
 const schedule = readJson<{runs: {taskId: string; arm: string; repetition: number}[]}>(
   join(studyDir, 'tasks', 'schedule.json'),
 );
-check(schedule.runs.length === 4, 'four scheduled runs');
+check(schedule.runs.length === 6, 'six scheduled runs');
 
-// 4. Runs with the fake agent: repetition 1 fixes the bug in both arms; in repetition 2 the bare arm changes
-// nothing and the Threadnote arm has two infrastructure failures.
-const arms = withThreadnote ? ['bare', 'threadnote'] : ['bare'];
+// 4. Runs with the fake agent: repetition 1 fixes the bug in every arm; in repetition 2 the bare arm changes
+// nothing and the Threadnote arms have two infrastructure failures.
+const threadnoteArms = ['threadnote-structural', 'threadnote'];
+const arms = withThreadnote ? ['bare', ...threadnoteArms] : ['bare'];
 for (const entry of schedule.runs.filter(r => arms.includes(r.arm))) {
   const mode = entry.repetition === 1 ? 'fix' : entry.arm === 'bare' ? 'noop' : 'crash';
   const args = [
@@ -192,8 +210,18 @@ check(
   bareCall !== undefined && !bareCall.userInstructions,
   'bare arm: empty MCP config and no Threadnote instructions',
 );
+check(bareCall!.args[1].includes('SMOKE-TEST-INSTRUCTIONS'), 'the prompt names the test command');
 check(bareCall!.args.includes('--strict-mcp-config') && bareCall.args.includes('WebFetch'), 'bare arm flags');
 if (withThreadnote) {
+  const records = readJson<{threadnote: Record<string, {embeddingModel: string | null; vectorState: string | null}>}>(
+    join(workspace, 'tasks', 'fixture-1', 'prepare.json'),
+  ).threadnote;
+  check(records.threadnote.vectorState === 'ready', 'Threadnote arm: vectors are ready');
+  check(
+    records['threadnote-structural'].embeddingModel === null &&
+      records['threadnote-structural'].vectorState !== 'ready',
+    'structural arm: no model and no vectors',
+  );
   const tnCall = prompts.find(c => c.mode === 'fix' && c.mcpConfig.mcpServers.threadnote !== undefined);
   check(tnCall !== undefined && tnCall.userInstructions, 'Threadnote arm: Threadnote MCP server and instructions');
   check(tnCall!.cwd === bareCall!.cwd, 'both arms run in the same slot path');
@@ -210,13 +238,15 @@ const verified = (path: string) => readJson<{verified: boolean; reason: string}>
 check(verified('fixture-1/bare/rep-1/attempt-1').verified, 'bare rep 1 is verified');
 check(verified('fixture-1/bare/rep-2/attempt-1').reason === 'empty diff', 'bare rep 2 has an empty diff');
 if (withThreadnote) {
-  check(verified('fixture-1/threadnote/rep-1/attempt-1').verified, 'Threadnote rep 1 is verified');
-  const first = readJson<{termination: string}>(join(runsDir, 'fixture-1/threadnote/rep-1/attempt-1/run.json'));
-  check(first.termination === 'completed', 'Threadnote rep 1 starts with a connected Threadnote server');
-  const second = readJson<{infrastructureFailure: boolean; termination: string}>(
-    join(runsDir, 'fixture-1/threadnote/rep-2/attempt-2/run.json'),
-  );
-  check(second.infrastructureFailure && second.termination === 'infrastructure', 'a crash runs again one time');
+  for (const arm of threadnoteArms) {
+    check(verified(`fixture-1/${arm}/rep-1/attempt-1`).verified, `${arm} rep 1 is verified`);
+    const first = readJson<{termination: string}>(join(runsDir, `fixture-1/${arm}/rep-1/attempt-1/run.json`));
+    check(first.termination === 'completed', `${arm} rep 1 starts with a connected Threadnote server`);
+    const second = readJson<{infrastructureFailure: boolean; termination: string}>(
+      join(runsDir, `fixture-1/${arm}/rep-2/attempt-2/run.json`),
+    );
+    check(second.infrastructureFailure && second.termination === 'infrastructure', 'a crash runs again one time');
+  }
 }
 
 // 6. Fixed cost and report.
@@ -245,7 +275,7 @@ const report = readJson<{runs: {counted: boolean}[]; analyses: {subset: string}[
   join(studyDir, 'results', 'report.json'),
 );
 check(report.runs.filter(r => r.counted).length === arms.length * 2, 'counted runs');
-check(report.runs.length === arms.length * 2 + (withThreadnote ? 1 : 0), 'every attempt is listed');
+check(report.runs.length === arms.length * 2 + (withThreadnote ? threadnoteArms.length : 0), 'every attempt is listed');
 
 console.log(`\nsmoke passed (${withThreadnote ? 'with' : 'without'} Threadnote)`);
 if (keep) console.log(`files kept in ${root}`);

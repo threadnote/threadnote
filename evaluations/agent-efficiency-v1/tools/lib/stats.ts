@@ -39,11 +39,11 @@ export function perCompletion(total: number, completions: number): number {
   return completions === 0 ? Number.POSITIVE_INFINITY : total / completions;
 }
 
-/** Threadnote over bare. Undefined (NaN) when both arms have no verified completion. */
-export function ratio(threadnote: number, bare: number): number {
-  if (!Number.isFinite(threadnote) && !Number.isFinite(bare)) return Number.NaN;
-  if (bare === 0) return threadnote === 0 ? 1 : Number.POSITIVE_INFINITY;
-  return threadnote / bare;
+/** Treatment over control. Undefined (NaN) when both arms have no verified completion. */
+export function ratio(treatment: number, control: number): number {
+  if (!Number.isFinite(treatment) && !Number.isFinite(control)) return Number.NaN;
+  if (control === 0) return treatment === 0 ? 1 : Number.POSITIVE_INFINITY;
+  return treatment / control;
 }
 
 export interface Effects {
@@ -53,9 +53,26 @@ export interface Effects {
   readonly rateDifference: number;
 }
 
-export function effects(rows: readonly RunRow[], weights?: ReadonlyMap<string, number>): Effects {
-  const t = armTotals(rows, 'threadnote', weights);
-  const b = armTotals(rows, 'bare', weights);
+/** One planned comparison of protocol section 8: the effect is the treatment arm relative to the control arm. */
+export interface Comparison {
+  readonly id: string;
+  readonly treatment: Arm;
+  readonly control: Arm;
+}
+
+export const COMPARISONS: readonly Comparison[] = [
+  {id: 'threadnote-vs-bare', treatment: 'threadnote', control: 'bare'},
+  {id: 'structural-vs-bare', treatment: 'threadnote-structural', control: 'bare'},
+  {id: 'vectors', treatment: 'threadnote', control: 'threadnote-structural'},
+];
+
+export function effects(
+  rows: readonly RunRow[],
+  comparison: Comparison,
+  weights?: ReadonlyMap<string, number>,
+): Effects {
+  const t = armTotals(rows, comparison.treatment, weights);
+  const b = armTotals(rows, comparison.control, weights);
   const rate = (a: ArmTotals) => (a.runs === 0 ? Number.NaN : a.completions / a.runs);
   return {
     tokensRatio: ratio(perCompletion(t.tokens, t.completions), perCompletion(b.tokens, b.completions)),
@@ -108,7 +125,7 @@ export interface Interval {
 
 /**
  * Percentile bootstrap clustered by task (section 8): each resample draws tasks with replacement and keeps all runs
- * of both arms of a drawn task.
+ * of every arm of a drawn task.
  */
 export function clusteredBootstrap(
   rows: readonly RunRow[],

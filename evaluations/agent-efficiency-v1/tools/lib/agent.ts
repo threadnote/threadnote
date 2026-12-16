@@ -14,8 +14,19 @@ import {
 } from 'node:fs';
 import {homedir, userInfo} from 'node:os';
 import {dirname, join, relative} from 'node:path';
-import {cloneTree, fail, fill, run, sha256Hex, type Arm, type RepositoryConfig, type Study} from './common.ts';
+import {
+  cloneTree,
+  fail,
+  fill,
+  isThreadnoteArm,
+  run,
+  sha256Hex,
+  type Arm,
+  type RepositoryConfig,
+  type Study,
+} from './common.ts';
 import {StreamParser, type StreamSummary} from './stream.ts';
+import type {TaskPaths} from './workspace.ts';
 
 /**
  * A slot is the fixed place where runs happen: `<workspace>/slot/repo` and `<workspace>/slot/home`. Both arms and
@@ -113,10 +124,10 @@ export function credentialKind(credentials: Record<string, string>): string {
   return 'none';
 }
 
-/** Writes the per-run MCP configuration: empty for `bare`, the Threadnote entry that mcp-install wrote for `threadnote`. */
+/** Writes the per-run MCP configuration: empty for `bare`, else the Threadnote entry that mcp-install wrote. */
 export function writeMcpConfig(arm: Arm, slot: Slot): void {
   let servers: Record<string, unknown> = {};
-  if (arm === 'threadnote') {
+  if (isThreadnoteArm(arm)) {
     const userConfig = join(slot.home, '.claude.json');
     if (!existsSync(userConfig)) fail(`no ${userConfig}; the Threadnote home was not prepared with mcp-install`);
     const entry = (JSON.parse(readFileSync(userConfig, 'utf8')) as {mcpServers?: Record<string, unknown>}).mcpServers
@@ -128,12 +139,17 @@ export function writeMcpConfig(arm: Arm, slot: Slot): void {
 }
 
 /** Fills the slot from the prepared templates: a fresh checkout, and a fresh home (empty, or the Threadnote template). */
-export async function fillSlot(slot: Slot, arm: Arm, templates: {base: string; threadnoteHome: string}): Promise<void> {
+export async function fillSlot(
+  slot: Slot,
+  arm: Arm,
+  templates: Pick<TaskPaths, 'base' | 'threadnoteHomes'>,
+): Promise<void> {
   clearSlot(slot);
   await cloneTree(templates.base, slot.repo);
-  if (arm === 'threadnote') {
-    if (!existsSync(templates.threadnoteHome)) fail(`no Threadnote home template at ${templates.threadnoteHome}`);
-    await cloneTree(templates.threadnoteHome, slot.home);
+  if (isThreadnoteArm(arm)) {
+    const home = templates.threadnoteHomes[arm];
+    if (!existsSync(home)) fail(`no Threadnote home template at ${home}`);
+    await cloneTree(home, slot.home);
   } else {
     mkdirSync(slot.home, {recursive: true});
     writeBareStubs(slot.home);
@@ -326,7 +342,10 @@ export function redactDirectory(dir: string, slot: Slot, credentials: Record<str
   }
 }
 
-/** Copies the Claude Code session transcript (it has timestamps) and the Threadnote logs of the slot home. */
+/**
+ * Copies the Claude Code session transcript (it has timestamps), the Threadnote logs, and the records and session
+ * markers of test-run capture from the slot home.
+ */
 export function captureSlotRecords(slot: Slot, outDir: string): void {
   const projects = join(slot.home, '.claude', 'projects');
   if (existsSync(projects)) {
@@ -334,6 +353,17 @@ export function captureSlotRecords(slot: Slot, outDir: string): void {
       if (entry.isFile() && entry.name.endsWith('.jsonl')) {
         mkdirSync(join(outDir, 'transcript'), {recursive: true});
         copyFileSync(join(entry.parentPath, entry.name), join(outDir, 'transcript', entry.name));
+      }
+    }
+  }
+  const captures = join(slot.home, '.threadnote', 'test-runs');
+  if (existsSync(captures)) {
+    for (const entry of readdirSync(captures, {recursive: true, withFileTypes: true})) {
+      // The store also holds a private salt; only its JSON records are copied.
+      if (entry.isFile() && entry.name.endsWith('.json')) {
+        const target = join(outDir, 'test-runs', relative(captures, join(entry.parentPath, entry.name)));
+        mkdirSync(dirname(target), {recursive: true});
+        copyFileSync(join(entry.parentPath, entry.name), target);
       }
     }
   }
@@ -350,8 +380,8 @@ export function captureSlotRecords(slot: Slot, outDir: string): void {
 }
 
 /** The task prompt of protocol section 4.5. */
-export function taskPrompt(study: Study, title: string, body: string): string {
-  return fill(study.agent.promptTemplate, {title, body});
+export function taskPrompt(study: Study, repo: RepositoryConfig, title: string, body: string): string {
+  return fill(study.agent.promptTemplate, {title, body, testInstructions: repo.testInstructions ?? ''});
 }
 
 /**

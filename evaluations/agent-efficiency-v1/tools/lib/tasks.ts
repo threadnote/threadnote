@@ -96,19 +96,23 @@ export interface ScheduleEntry {
 }
 
 /**
- * Protocol section 5: a random permutation of (task, repetition) blocks from the seed. The two arms of a block run
- * next to each other, in an order that also comes from the seed.
+ * Protocol section 5: a random permutation of (task, repetition) blocks from the seed. The arms of a block run next to
+ * each other, in an order that also comes from the seed.
  */
-export function runSchedule(seed: string, taskIds: readonly string[], repetitions: number): ScheduleEntry[] {
+export function runSchedule(
+  seed: string,
+  taskIds: readonly string[],
+  repetitions: number,
+  arms: readonly Arm[],
+): ScheduleEntry[] {
   const blocks = taskIds.flatMap(taskId => Array.from({length: repetitions}, (_, i) => ({taskId, repetition: i + 1})));
   const ordered = blocks
     .map(block => ({...block, key: sha256Hex(`${seed}\nblock\n${block.taskId}\n${block.repetition}`)}))
     .sort((a, b) => (a.key < b.key ? -1 : 1));
   const entries: ScheduleEntry[] = [];
   for (const block of ordered) {
-    const bareFirst = Number.parseInt(sha256Hex(`${seed}\narms\n${block.taskId}\n${block.repetition}`)[0], 16) < 8;
-    const arms: Arm[] = bareFirst ? ['bare', 'threadnote'] : ['threadnote', 'bare'];
-    for (const arm of arms) {
+    const key = (arm: Arm) => sha256Hex(`${seed}\narm\n${block.taskId}\n${block.repetition}\n${arm}`);
+    for (const arm of [...arms].sort((a, b) => (key(a) < key(b) ? -1 : 1))) {
       entries.push({index: entries.length + 1, taskId: block.taskId, repetition: block.repetition, arm});
     }
   }

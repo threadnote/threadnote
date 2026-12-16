@@ -33,9 +33,9 @@ import {
 import {totalTokens} from './lib/stream.ts';
 import {taskPaths} from './lib/workspace.ts';
 
-const USAGE = `Usage: bun tools/fixed-cost.ts --task ID [--arm bare|threadnote] [--repeat N] [options]
+const USAGE = `Usage: bun tools/fixed-cost.ts --task ID [--arm ARM] [--repeat N] [options]
   --task ID          A prepared task; its checkout is the working directory
-  --arm ARM          One arm (default: both)
+  --arm ARM          One arm (default: every arm of study.json)
   --repeat N         Measurements for each arm (default 3)
   --workspace DIR    Work directory of prepare (default: see workspaceDir in lib/common.ts)
   --out DIR          Output directory (default: results/fixed-cost in the study directory)
@@ -76,7 +76,7 @@ const summary: Record<string, unknown> = {};
 for (const arm of arms) {
   const measurements = [];
   for (let index = 1; index <= repeat; index += 1) {
-    await fillSlot(slot, arm, {base: paths.base, threadnoteHome: paths.threadnoteHome});
+    await fillSlot(slot, arm, paths);
     const outDir = join(outRoot, slug, arm, `measurement-${index}`);
     const invocation = await invokeAgent({
       claude: values.claude,

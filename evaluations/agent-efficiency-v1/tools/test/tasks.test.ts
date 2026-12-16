@@ -1,4 +1,5 @@
 import {describe, expect, test} from 'bun:test';
+import {ARMS} from '../lib/common.ts';
 import {
   categorize,
   classifyFile,
@@ -58,15 +59,18 @@ describe('sampling (protocol 4.4 and 5)', () => {
     expect(quotas({crossFileTasks: 12, localTasks: 6, tasksPerRepository: 9})).toEqual({'cross-file': 6, local: 3});
   });
 
-  test('the schedule keeps the two arms of a block next to each other', () => {
-    const schedule = runSchedule(seed, ids.slice(0, 18), 3);
-    expect(schedule).toHaveLength(108);
-    expect(runSchedule(seed, ids.slice(0, 18), 3)).toEqual(schedule);
-    for (let i = 0; i < schedule.length; i += 2) {
-      expect(schedule[i].taskId).toBe(schedule[i + 1].taskId);
-      expect(schedule[i].repetition).toBe(schedule[i + 1].repetition);
-      expect(new Set([schedule[i].arm, schedule[i + 1].arm])).toEqual(new Set(['bare', 'threadnote']));
+  test('the schedule keeps the arms of a block next to each other, in a varied order', () => {
+    const schedule = runSchedule(seed, ids.slice(0, 18), 3, ARMS);
+    expect(schedule).toHaveLength(18 * 3 * ARMS.length);
+    expect(runSchedule(seed, ids.slice(0, 18), 3, [...ARMS].reverse())).toEqual(schedule);
+    const firstArms = new Set<string>();
+    for (let i = 0; i < schedule.length; i += ARMS.length) {
+      const block = schedule.slice(i, i + ARMS.length);
+      expect(new Set(block.map(e => `${e.taskId} ${e.repetition}`)).size).toBe(1);
+      expect(block.map(e => e.arm).sort()).toEqual([...ARMS].sort());
+      firstArms.add(block[0].arm);
     }
+    expect(firstArms.size).toBe(ARMS.length);
   });
 });
 

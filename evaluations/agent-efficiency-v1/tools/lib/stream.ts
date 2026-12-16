@@ -209,3 +209,19 @@ export function firstReferenceTurn(toolUses: readonly ToolUse[], files: readonly
   }
   return null;
 }
+
+/** How a run used the 6.0 evidence features (protocol section 6.2): calls through MCP or the CLI. */
+export function evidenceCalls(toolUses: readonly ToolUse[]): {contract: number; prefinish: number} {
+  const calls = {contract: 0, prefinish: 0};
+  for (const use of toolUses) {
+    const input = (use.input ?? {}) as Json;
+    if (use.name === 'mcp__threadnote__inspect_code_graph') {
+      if (input.operation === 'contract') calls.contract += 1;
+      if (input.operation === 'check') calls.prefinish += 1;
+    } else if (use.name === 'Bash' && typeof input.command === 'string') {
+      if (/\bthreadnote\s+graph\s+contract\b/.test(input.command)) calls.contract += 1;
+      if (/\bthreadnote\s+context\s+prefinish\b/.test(input.command)) calls.prefinish += 1;
+    }
+  }
+  return calls;
+}

@@ -4,7 +4,15 @@ import {cpus, homedir, release, totalmem} from 'node:os';
 import {basename, dirname, join, resolve} from 'node:path';
 import {parseArgs, type ParseArgsConfig} from 'node:util';
 
-export type Arm = 'bare' | 'threadnote';
+/** Protocol section 3. `threadnote-structural` is Threadnote without symbol vectors or an embedding model. */
+export const ARMS = ['bare', 'threadnote-structural', 'threadnote'] as const;
+export type Arm = (typeof ARMS)[number];
+export type ThreadnoteArm = Exclude<Arm, 'bare'>;
+
+export function isThreadnoteArm(arm: Arm): arm is ThreadnoteArm {
+  return arm !== 'bare';
+}
+
 export type Category = 'cross-file' | 'local';
 
 export interface VerifierConfig {
@@ -25,6 +33,8 @@ export interface RepositoryConfig {
   readonly excludedFiles: readonly string[];
   readonly sourceRoots: readonly string[];
   readonly verifier: VerifierConfig;
+  /** How to run one test file, as the prompt states it in every arm (`{testInstructions}` in the prompt template). */
+  readonly testInstructions?: string;
   readonly agentEnvironment: Readonly<Record<string, string>>;
 }
 

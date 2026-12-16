@@ -30,7 +30,7 @@ const workspace = workspaceDir(undefined, studyDir);
 const paths = taskPaths(workspace, taskSlug(taskId));
 const slot = slotPaths(workspace);
 
-await fillSlot(slot, 'threadnote', {base: paths.base, threadnoteHome: paths.threadnoteHome});
+await fillSlot(slot, 'threadnote', paths);
 const env = {...agentEnvironment(study, repo, slot, workspace), THREADNOTE_CALLER_CWD: slot.repo};
 // `--threadnote` runs another build against a copy of the prepared home; the copy is discarded.
 const threadnote = values.threadnote ?? join(slot.home, '.local', 'bin', 'threadnote');

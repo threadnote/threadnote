@@ -1,7 +1,17 @@
 // Git mirrors, task snapshots, held-out tests and the offline verifier (protocol sections 4.5 and 6.4).
 import {appendFileSync, copyFileSync, existsSync, mkdirSync, rmSync, writeFileSync} from 'node:fs';
 import {dirname, join, posix} from 'node:path';
-import {fail, fill, matchesAny, must, run, type CommandResult, type PoolTask, type RepositoryConfig} from './common.ts';
+import {
+  fail,
+  fill,
+  matchesAny,
+  must,
+  run,
+  type CommandResult,
+  type PoolTask,
+  type RepositoryConfig,
+  type ThreadnoteArm,
+} from './common.ts';
 
 export type Isolation = 'sandbox-exec' | 'unshare' | 'none';
 
@@ -18,7 +28,8 @@ const SNAPSHOT_ENV = {
 export interface TaskPaths {
   readonly root: string;
   readonly base: string;
-  readonly threadnoteHome: string;
+  /** The prepared home template of each Threadnote arm. */
+  readonly threadnoteHomes: Readonly<Record<ThreadnoteArm, string>>;
   readonly prepareRecord: string;
   /** The merge-commit content of the reference test files, so the verifier needs no git or network. */
   readonly referenceTests: string;
@@ -29,7 +40,10 @@ export function taskPaths(workspace: string, slug: string): TaskPaths {
   return {
     root,
     base: join(root, 'base'),
-    threadnoteHome: join(root, 'threadnote-home'),
+    threadnoteHomes: {
+      threadnote: join(root, 'threadnote-home'),
+      'threadnote-structural': join(root, 'threadnote-structural-home'),
+    },
     prepareRecord: join(root, 'prepare.json'),
     referenceTests: join(root, 'reference-tests'),
   };

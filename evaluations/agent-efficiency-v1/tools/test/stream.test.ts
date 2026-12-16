@@ -1,7 +1,7 @@
 import {describe, expect, test} from 'bun:test';
 import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
-import {firstReferenceTurn, parseStream, StreamParser, totalTokens} from '../lib/stream.ts';
+import {evidenceCalls, firstReferenceTurn, parseStream, StreamParser, totalTokens} from '../lib/stream.ts';
 
 const sample = readFileSync(join(import.meta.dir, 'fixtures', 'stream-sample.jsonl'), 'utf8');
 
@@ -42,4 +42,17 @@ describe('stream parser', () => {
     expect(firstReferenceTurn(toolUses, ['src/math.ts'])).toBe(3);
     expect(firstReferenceTurn(toolUses, ['src/other.ts'])).toBeNull();
   });
+});
+
+test('evidence calls count the contract and pre-finish operations of MCP and the CLI (protocol 6.2)', () => {
+  const use = (name: string, input: unknown) => ({turn: 1, name, input, subagent: false});
+  expect(
+    evidenceCalls([
+      use('mcp__threadnote__inspect_code_graph', {operation: 'contract', symbol: 'a'}),
+      use('mcp__threadnote__inspect_code_graph', {operation: 'check'}),
+      use('mcp__threadnote__inspect_code_graph', {operation: 'search', query: 'contract'}),
+      use('Bash', {command: 'cd x && threadnote context prefinish --json'}),
+      use('Bash', {command: 'npx vitest run a.spec.ts'}),
+    ]),
+  ).toEqual({contract: 1, prefinish: 2});
 });

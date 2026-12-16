@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 // Prepares one task: the agent checkout (protocol section 4.5), the qualification run of pool rules 4.2.2 and 4.2.3,
-// and for the Threadnote arm a home with a ready code graph and semantic setup, with its index cost (section 6.3).
+// and for each Threadnote arm a home with a ready code graph and semantic setup, with its index cost (section 6.3).
 import {createHash} from 'node:crypto';
 import {loadavg} from 'node:os';
 import {chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync} from 'node:fs';
@@ -11,6 +11,7 @@ import {
   workspaceDir,
   cloneTree,
   fail,
+  isThreadnoteArm,
   killProcessesMentioning,
   loadPool,
   loadStudy,
@@ -25,6 +26,7 @@ import {
   toolIdentity,
   writeJson,
   type CommandResult,
+  type ThreadnoteArm,
 } from './lib/common.ts';
 import {categorize, classifyFile} from './lib/tasks.ts';
 import {
@@ -50,7 +52,7 @@ const USAGE = `Usage: bun tools/prepare.ts --task ID [options]
   --workspace DIR      Work directory for clones and checkouts (default: see workspaceDir in lib/common.ts)
   --skip-setup         Do not run the repository setup commands in the checkout
   --skip-qualify       Do not run the qualification tests
-  --skip-threadnote    Do not prepare the Threadnote home
+  --skip-threadnote    Do not prepare the Threadnote homes
   --seed-home TASK     Start the Threadnote home from the prepared home of TASK; the index reuses its unchanged files.
                        The index cost is then not a full build and is recorded as seeded.
   --isolation MODE     Network isolation of build and test steps: auto, sandbox-exec, unshare, none (default auto)
@@ -82,7 +84,6 @@ const paths = taskPaths(workspace, slug);
 const isolation = resolveIsolation(values.isolation);
 const threadnote = values.threadnote;
 const qualificationPath = join(studyDir, 'tasks', 'qualification', `${slug}.json`);
-const indexCostPath = join(studyDir, 'results', 'index-cost', `${slug}.json`);
 
 if (values['dry-run']) {
   console.log(
@@ -92,7 +93,7 @@ if (values['dry-run']) {
       `checkout: tree of the parent commit as a one-commit repository in ${paths.base}`,
       `setup (network): ${values['skip-setup'] ? 'skipped' : repo.verifier.setup.join(' && ') || 'none'}`,
       `qualify (${isolation}): ${values['skip-qualify'] ? 'skipped' : `build and test at merge and at parent, write ${qualificationPath}`}`,
-      `threadnote home: ${values['skip-threadnote'] ? 'skipped' : `models, mcp-install claude, graph index, semantic setup; write ${indexCostPath}`}`,
+      `threadnote homes: ${values['skip-threadnote'] ? 'skipped' : `${study.arms.filter(isThreadnoteArm).join(', ')}; write their index cost`}`,
     ].join('\n'),
   );
   process.exit(0);
@@ -215,16 +216,20 @@ if (!values['skip-qualify']) {
   console.log(`${task.id}: ${record.status}${rejection ? ` (${rejection.rule}: ${rejection.reason})` : ''}`);
 }
 
-// 3. The Threadnote home template, prepared at the slot path where the runs happen.
-let threadnoteRecord: Record<string, unknown> | null = null;
-if (!values['skip-threadnote'] && qualified) {
+/**
+ * Makes the home template of one Threadnote arm at the slot path where the runs happen. The structural arm gets no
+ * embedding model, so neither the index command nor a background refresh in a run can build symbol vectors.
+ */
+async function prepareHome(arm: ThreadnoteArm): Promise<Record<string, unknown>> {
+  const vectors = arm === 'threadnote';
+  const home = paths.threadnoteHomes[arm];
   const slot = slotPaths(workspace);
   clearSlot(slot);
   await cloneTree(paths.base, slot.repo);
   const seedTask = values['seed-home'];
   if (seedTask !== undefined) {
-    const seedHome = taskPaths(workspace, taskSlug(seedTask)).threadnoteHome;
-    if (!existsSync(seedHome)) fail(`no prepared Threadnote home for ${seedTask}`);
+    const seedHome = taskPaths(workspace, taskSlug(seedTask)).threadnoteHomes[arm];
+    if (!existsSync(seedHome)) fail(`no prepared ${arm} home for ${seedTask}`);
     // Only the Threadnote data that the index needs; mcp-install writes the agent configuration and skills again.
     for (const part of ['indexes', 'models', 'semantic']) {
       const source = join(seedHome, '.threadnote', part);
@@ -258,9 +263,15 @@ if (!values['skip-threadnote'] && qualified) {
   const version = (await step('version', ['--version'])).stdout.trim();
   await step('install', ['install', '--no-start', '--no-model-setup']);
   const model = study.threadnote.embeddingModel;
-  await step('model-install', ['models', 'install', model]);
-  await step('model-select', ['models', 'select', model, 'embedding']);
+  if (vectors) {
+    await step('model-install', ['models', 'install', model]);
+    await step('model-select', ['models', 'select', model, 'embedding']);
+  }
   await step('mcp-install', ['mcp-install', 'claude', '--apply']);
+  // The hooks capture test runs, which the pre-finish check reads.
+  await step('install-hooks', ['install-hooks', 'claude', '--apply']);
+  const settings = readJson<{hooks?: Record<string, unknown>}>(join(slot.home, '.claude', 'settings.json'));
+  if (settings.hooks?.PostToolUse === undefined) fail(`Threadnote ${version} does not capture test runs`);
   const mcpTools = await probeMcpServer(slot.home, {...env, THREADNOTE_CALLER_CWD: slot.repo});
   console.error(`threadnote MCP server: ${mcpTools.length} tools`);
   // The MCP command that the agent will start must exist in the home (it is not checked by mcp-install).
@@ -268,10 +279,17 @@ if (!values['skip-threadnote'] && qualified) {
   const mcpCommand = claudeConfig.mcpServers?.threadnote?.command;
   if (mcpCommand === undefined || !existsSync(mcpCommand))
     fail(`mcp-install wrote a missing MCP command: ${mcpCommand}`);
-  // `--wait-vectors` keeps the full cost (structure plus embedding) in the step, comparable with earlier records.
+  // `--wait-vectors` keeps the full cost (structure plus embedding) in the step of the arm with vectors.
   const indexStarted = Date.now();
   const loadAtIndexStart = loadavg();
-  const index = await step('graph-index', ['graph', 'index', '--json', '--wait-vectors', '--cwd', slot.repo]);
+  const index = await step('graph-index', [
+    'graph',
+    'index',
+    '--json',
+    vectors ? '--wait-vectors' : '--no-vectors',
+    '--cwd',
+    slot.repo,
+  ]);
   // Time until queries work: the progress event of the structural-ready activation subphase.
   const structureReadyMs = (() => {
     for (const line of index.stderr.split('\n')) {
@@ -296,7 +314,9 @@ if (!values['skip-threadnote'] && qualified) {
       env: {...env, THREADNOTE_CALLER_CWD: slot.repo},
     });
     status = JSON.parse(result.stdout || '{}') as typeof status;
-    if (status.stale === false && status.readySnapshot?.state === 'ready' && status.semantic?.state === 'ready') break;
+    const vectorsReady = status.semantic?.state === 'ready';
+    if (!vectors && vectorsReady) fail('the structural arm has symbol vectors');
+    if (status.stale === false && status.readySnapshot?.state === 'ready' && vectorsReady === vectors) break;
     if (Date.now() > deadline) fail(`the graph is not ready: ${result.stdout.slice(0, 2000)}`);
     await Bun.sleep(5_000);
   }
@@ -305,11 +325,12 @@ if (!values['skip-threadnote'] && qualified) {
   const du = await run(['du', '-sk', join(slot.home, '.threadnote')]);
   const diskBytes = Number(du.stdout.split(/\s+/)[0]) * 1024;
   const indexStep = steps.find(s => s.name === 'graph-index')!;
-  threadnoteRecord = {
+  const record = {
     version,
     executableSha256: entrySha256,
     mcpTools,
-    embeddingModel: model,
+    embeddingModel: vectors ? model : null,
+    vectorState: status.semantic?.state ?? null,
     semanticSetup: 'configured',
     graphIndexSummary: (() => {
       try {
@@ -330,8 +351,9 @@ if (!values['skip-threadnote'] && qualified) {
     readyWaitMs,
     strayProcessesEnded: stray,
   };
-  writeJson(indexCostPath, {
+  writeJson(join(studyDir, 'results', 'index-cost', arm, `${slug}.json`), {
     schema: 1,
+    arm,
     taskId: task.id,
     repository: repo.id,
     baseCommit: task.parentCommit,
@@ -342,17 +364,24 @@ if (!values['skip-threadnote'] && qualified) {
     structureReadyMs,
     indexCpuMs: indexStep.cpuMs,
     cpuNote:
-      'CPU time of the graph index command, which waits for the embedding vectors (--wait-vectors). structureReadyMs ' +
-      'is the time from the command start until the structure is ready for queries.',
+      'CPU time of the graph index command. In the arm with vectors it waits for them (--wait-vectors). ' +
+      'structureReadyMs is the time from the command start until the structure is ready for queries.',
     diskBytes,
     steps,
     machine: machine(),
     toolCommit: identity.commit,
   });
-  rmSync(paths.threadnoteHome, {recursive: true, force: true});
-  mkdirSync(dirname(paths.threadnoteHome), {recursive: true});
-  renameSync(slot.home, paths.threadnoteHome);
+  rmSync(home, {recursive: true, force: true});
+  mkdirSync(dirname(home), {recursive: true});
+  renameSync(slot.home, home);
   clearSlot(slot);
+  return record;
+}
+
+// 3. The home template of each Threadnote arm.
+const threadnoteRecords: Partial<Record<ThreadnoteArm, Record<string, unknown>>> = {};
+if (!values['skip-threadnote'] && qualified) {
+  for (const arm of study.arms.filter(isThreadnoteArm)) threadnoteRecords[arm] = await prepareHome(arm);
 }
 
 writeJson(paths.prepareRecord, {
@@ -363,11 +392,9 @@ writeJson(paths.prepareRecord, {
   snapshotCommit,
   setup: setupSteps,
   qualified,
-  threadnote: threadnoteRecord,
+  threadnote: threadnoteRecords,
   preparedAt: new Date().toISOString(),
   toolCommit: identity.commit,
   toolTreeDirty: identity.dirty,
 });
-if (!existsSync(paths.threadnoteHome) && !values['skip-threadnote'] && qualified)
-  fail('no Threadnote home was written');
 console.log(`prepared ${task.id} in ${paths.root}`);

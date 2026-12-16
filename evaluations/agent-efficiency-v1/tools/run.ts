@@ -23,6 +23,7 @@ import {
   cli,
   workspaceDir,
   fail,
+  isThreadnoteArm,
   killProcessesMentioning,
   loadPool,
   loadStudy,
@@ -40,7 +41,8 @@ import {
 import {sanitizeIssueText} from './lib/tasks.ts';
 import {taskPaths} from './lib/workspace.ts';
 
-const USAGE = `Usage: bun tools/run.ts --task ID --arm bare|threadnote --repetition N [options]
+const USAGE = `Usage: bun tools/run.ts --task ID --arm ARM --repetition N [options]
+  --arm ARM          One of the arms of study.json
   --workspace DIR    Work directory of prepare (default: see workspaceDir in lib/common.ts)
   --runs DIR         Run records directory (default: runs/ in the study directory)
   --claude PATH      Claude Code executable (default: claude on PATH)
@@ -93,7 +95,7 @@ if (earlier.length >= 2) {
   process.exit(0);
 }
 
-const prompt = taskPrompt(study, sanitizeIssueText(task.issue.title), sanitizeIssueText(task.issue.body));
+const prompt = taskPrompt(study, repo, sanitizeIssueText(task.issue.title), sanitizeIssueText(task.issue.body));
 const agent = await agentIdentity(values.claude);
 const identity = await toolIdentity(studyDir);
 const slot = slotPaths(workspace);
@@ -104,7 +106,7 @@ for (let attempt = earlier.length + 1; attempt <= 2; attempt += 1) {
   const outDir = join(runDir, `attempt-${attempt}`);
   mkdirSync(outDir, {recursive: true});
   writeFileSync(join(outDir, 'input.md'), prompt);
-  await fillSlot(slot, arm, {base: paths.base, threadnoteHome: paths.threadnoteHome});
+  await fillSlot(slot, arm, paths);
   const env = {...agentEnvironment(study, repo, slot, workspace), ...credentials};
   const args = agentArguments(study, slot, prompt, study.budgets.steps, model);
   console.error(`${task.id} ${arm} rep ${repetition} attempt ${attempt}: running`);
@@ -136,11 +138,12 @@ for (let attempt = earlier.length + 1; attempt <= 2; attempt += 1) {
     };
     writeFileSync(join(outDir, 'harness-error.txt'), String(error instanceof Error ? error.stack : error));
   }
-  // The arm is what the agent saw at start: the threadnote arm needs a connected Threadnote server and the bare arm
+  // The arm is what the agent saw at start: a Threadnote arm needs a connected Threadnote server and the bare arm
   // none. Otherwise the run did not test its arm and counts as an infrastructure failure (protocol section 5).
   const servers = invocation.summary.mcpServers;
-  const armMismatch =
-    arm === 'threadnote' ? !servers.some(s => s.name === 'threadnote' && s.status === 'connected') : servers.length > 0;
+  const armMismatch = isThreadnoteArm(arm)
+    ? !servers.some(s => s.name === 'threadnote' && s.status === 'connected')
+    : servers.length > 0;
   if (armMismatch && invocation.termination !== 'infrastructure') {
     writeFileSync(
       join(outDir, 'harness-error.txt'),

@@ -3,7 +3,7 @@
   "status": "draft",
   "protocol": "PROTOCOL.md",
   "freezeTag": "agent-efficiency-v1-protocol",
-  "arms": ["bare", "threadnote"],
+  "arms": ["bare", "threadnote-structural", "threadnote"],
   "repositories": [
     {
       "id": "vscode",
@@ -68,7 +68,7 @@
       "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"
     },
     "passEnvironment": ["PATH", "LANG", "LC_ALL", "TMPDIR", "ANTHROPIC_API_KEY"],
-    "promptTemplate": "Resolve the issue below in the repository in the current directory. Change the code so that the issue is fixed. Do not commit.\n\n# {title}\n\n{body}\n",
+    "promptTemplate": "Resolve the issue below in the repository in the current directory. Change the code so that the issue is fixed, and check your change as you would before you open a pull request. Do not commit.\n\n{testInstructions}\nBefore you finish, run the tests that cover your change this way and make them pass.\n\n# {title}\n\n{body}\n",
     "fixedCostPrompt": "Reply with the single word OK."
   },
   "model": {

@@ -27,6 +27,13 @@ const pool = loadPool(studyDir);
 const quota = quotas(study.sampling);
 const categories = ['cross-file', 'local'] as const;
 
+/** Protocol section 4.2, rule 7: the recorded comparison of the issue with the hidden tests, made before any run. */
+interface IssueMatch {
+  readonly taskId: string;
+  readonly decision: 'accepted' | 'rejected';
+  readonly reason: string;
+}
+
 interface Qualification {
   readonly taskId: string;
   readonly status: 'qualified' | 'rejected';
@@ -68,10 +75,19 @@ if (order.seed !== seed) fail('the seed differs from the seed of tasks/order.jso
 const selected: {taskId: string; repository: string; category: string; rank: number}[] = [];
 const skipped: {taskId: string; rule?: string; reason?: string; replacement: boolean}[] = [];
 const needed: string[] = [];
+const unreviewed: string[] = [];
 for (const stratum of order.strata) {
   let taken = 0;
   for (const [index, taskId] of stratum.order.entries()) {
     if (taken === stratum.quota) break;
+    const matchPath = join(studyDir, 'tasks', 'issue-match', `${taskSlug(taskId)}.json`);
+    const match = existsSync(matchPath) ? readJson<IssueMatch>(matchPath) : null;
+    if (match !== null && match.decision !== 'accepted' && match.decision !== 'rejected')
+      fail(`${matchPath}: decision must be accepted or rejected`);
+    if (match?.decision === 'rejected') {
+      skipped.push({taskId, rule: '4.2.7', reason: match.reason, replacement: false});
+      continue;
+    }
     const path = join(studyDir, 'tasks', 'qualification', `${taskSlug(taskId)}.json`);
     if (!existsSync(path)) {
       // Qualify in order: the next unqualified tasks, as many as the stratum still needs.
@@ -79,7 +95,10 @@ for (const stratum of order.strata) {
       break;
     }
     const record = readJson<Qualification>(path);
-    if (record.status === 'qualified') {
+    if (record.status === 'qualified' && match === null) {
+      unreviewed.push(taskId);
+      taken += 1;
+    } else if (record.status === 'qualified') {
       selected.push({taskId, repository: stratum.repository, category: stratum.category, rank: index + 1});
       taken += 1;
     } else {
@@ -92,15 +111,18 @@ for (const stratum of order.strata) {
     fail(`${stratum.repository} ${stratum.category}: only ${taken} of ${stratum.quota} tasks qualify`);
   }
 }
-if (needed.length > 0) {
-  console.log('Run prepare for these tasks, then run sample --finalize again:');
+if (needed.length > 0 || unreviewed.length > 0) {
+  if (needed.length > 0) console.log('Run prepare for these tasks, then run sample --finalize again:');
   for (const id of needed) console.log(`  ${id}`);
+  if (unreviewed.length > 0) console.log('Record tasks/issue-match/<task>.json for these tasks (protocol rule 4.2.7):');
+  for (const id of unreviewed) console.log(`  ${id}`);
   process.exit(3);
 }
 const schedule = runSchedule(
   seed,
   selected.map(s => s.taskId),
   study.repetitions,
+  study.arms,
 );
 const identity = await toolIdentity(studyDir);
 writeJson(join(studyDir, 'tasks', 'selection.json'), {
