@@ -7,6 +7,7 @@ import {cryptoLayer} from '@threadnote/platform/crypto';
 import {TestCommandExecutorLayer, TestSystemInfoLayer} from '../helpers/system-layer.js';
 import {
   Array as EffectArray,
+  Clock,
   Context,
   Layer,
   Logger,
@@ -271,28 +272,30 @@ const citationFailureEvidence = (
 };
 
 /**
- * One native context read takes 2.5-3.2 s on the macOS Intel runner, so the 5 s brief budget can end before the
- * memory read. Only there, and only when a native read timed out, may a brief omit memory: it must then declare a
- * budget gap. Every other host must return the memory. Safety assertions apply on every host.
+ * Each test indexes the repository up to three times and compiles real briefs: 12-17 s on a slow runner, and more when
+ * other test files run beside it. Every read keeps its own limit; this only bounds the sum.
  */
-const SLOW_NATIVE_READ_HOST = process.platform === 'darwin' && process.arch === 'x64';
-const SLOW_HOST_TEST_MILLISECONDS = SLOW_NATIVE_READ_HOST ? 60_000 : 20_000;
-function memoryBudgetDeclared(
-  brief: {readonly coverage?: {readonly gaps?: readonly string[]}} | null | undefined,
-  nativeReads: readonly (NativeReadDiagnostic | string)[],
-): boolean {
-  if (
-    !SLOW_NATIVE_READ_HOST ||
-    !EffectArray.some(nativeReads, read => typeof read === 'object' && read.outcome === 'timeout')
-  )
-    return false;
-  const gaps = brief?.coverage?.gaps ?? [];
-  expect(
-    EffectArray.some(gaps, gap => EffectString.endsWith('-budget-exhausted')(gap)),
-    JSON.stringify({gaps, nativeReads}),
-  ).toBe(true);
-  return true;
-}
+const CITATION_MEMORY_TEST_MILLISECONDS = 60_000;
+
+/**
+ * The graph read and the memory read of one brief share 5 s, and they take about 1.5 s and 2.5 s of processor time. On
+ * a slow runner the brief then correctly omits memory and declares the gap; the context-brief-deadline tests own that
+ * behavior. These tests need the memory, so every reading of the budget clock is 5 s before the last one. A constant
+ * offset also moves the deadlines and adds nothing, and a frozen clock leaves the memory read 3.9 s, which was too short
+ * on a loaded host. The workers keep their real clocks and the product's 15 s maximum.
+ */
+const withExtendedReadBudget = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* () {
+    const live = yield* Clock.Clock;
+    let now = yield* live.monotonicTimeNanos;
+    const monotonicTimeNanosUnsafe = () => (now -= 5_000_000_000n);
+    // The live clock keeps its methods on its prototype, so a spread would lose them.
+    const extended = Object.assign(Object.create(live), {
+      monotonicTimeNanos: Effect.sync(monotonicTimeNanosUnsafe),
+      monotonicTimeNanosUnsafe,
+    });
+    return yield* effect.pipe(Effect.provideService(Clock.Clock, extended));
+  });
 
 // Compilation has its own setup allowance inside the existing 30-second hook.
 // Leave ten seconds for launch, phase handling and original owned cleanup; read budgets are separate.
@@ -660,6 +663,7 @@ const memoryContextFixture = Effect.gen(function* () {
     SemanticAgentQueryHost<Effect.Services<ReturnType<typeof compileSemanticContextKnowledge>>>['context']
   > = (currentConfig, input, evidence, target) =>
     compileSemanticContextKnowledge(currentConfig, input, evidence, target).pipe(
+      withExtendedReadBudget,
       Effect.provideService(SystemInfo, contextSystem),
       Effect.provideService(CommandExecutor, observedCommand),
       Effect.tap(knowledge =>
@@ -747,7 +751,8 @@ const memoryContextFixture = Effect.gen(function* () {
     budgetTokens: 1500,
     maxBytes: 8192,
     maxItems: 20,
-    milliseconds: 30000,
+    // The protocol maximum: the two extended reads can take 15 s each.
+    milliseconds: 45000,
   };
   const ask = Effect.gen(function* () {
     const result = yield* runSemanticAgentQueryWith(host, config, request);
@@ -831,7 +836,10 @@ const memoryContextFixture = Effect.gen(function* () {
     mode: 'explain',
     budgetTokens: 1500,
     responseFormat: 'agent',
-  }).pipe(Effect.map(projected => projectContextBriefAgentView(projected.structuredContent, true)));
+  }).pipe(
+    withExtendedReadBudget,
+    Effect.map(projected => projectContextBriefAgentView(projected.structuredContent, true)),
+  );
   const diagnostics = Effect.gen(function* () {
     let attached: Observation | undefined;
     let diagnosticCalls = 0;
@@ -982,8 +990,7 @@ native(effectIt.layer(contextWorkerLayer))('semantic context with canonical cita
         yield* f.prepareMemory;
         const before = yield* f.ask;
         const beforeImage = structuredClone(before.result);
-        if (!memoryBudgetDeclared(before.knowledge.brief, f.nativeReadDiagnostics()))
-          expect(JSON.stringify(before.publicKnowledge)).toContain('ORIGINAL_RUN_CONSTRAINT');
+        expect(JSON.stringify(before.publicKnowledge)).toContain('ORIGINAL_RUN_CONSTRAINT');
         const diagnostics = yield* f.diagnostics;
         const first = yield* diagnostics.read();
         expect(first.status).toBe('ok');
@@ -1036,12 +1043,6 @@ native(effectIt.layer(contextWorkerLayer))('semantic context with canonical cita
         // The document projection exposes the old citation; new-symbol context safely excludes that constraint.
         const document = yield* f.document;
         const unresolved = memoryByUri(document.durableDecisions ?? [], 'threadnote://memory/tn_before-rename');
-        // An unresolved citation is never shown as fresh.
-        if (unresolved !== undefined) expect(unresolved).not.toMatchObject({freshness: 'fresh'});
-        if (memoryBudgetDeclared(document, f.nativeReadDiagnostics()) && unresolved === undefined) {
-          yield* f.unchanged;
-          return;
-        }
         expect(unresolved, JSON.stringify(unresolved)).toMatchObject({
           freshness: 'unknown',
           freshnessBasis: 'code-citations',
@@ -1059,7 +1060,7 @@ native(effectIt.layer(contextWorkerLayer))('semantic context with canonical cita
         ).toBe(true);
         yield* f.unchanged;
       }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
-    {timeout: SLOW_HOST_TEST_MILLISECONDS},
+    {timeout: CITATION_MEMORY_TEST_MILLISECONDS},
   );
 
   layerIt.effect(
@@ -1088,13 +1089,7 @@ native(effectIt.layer(contextWorkerLayer))('semantic context with canonical cita
         expect(JSON.stringify(publicKnowledge)).not.toContain('NEVER_FOREIGN_PROJECT');
         expect(JSON.stringify(knowledge.brief)).not.toContain('NEVER_FOR_RUN');
         expect(knowledge.gaps).toContain('semantic-symbol-memory-coverage-incomplete');
-        const staleCard = memoryByUri(cards, 'threadnote://memory/tn_stale');
-        if (staleCard !== undefined) expect(staleCard).not.toMatchObject({freshness: 'fresh'});
         expect(current).not.toBe(stale);
-        if (memoryBudgetDeclared(knowledge.brief, f.nativeReadDiagnostics())) {
-          yield* f.unchanged;
-          return;
-        }
         expect(
           memoryByUri(cards, 'threadnote://memory/tn_current'),
           citationFailureEvidence(
@@ -1129,7 +1124,7 @@ native(effectIt.layer(contextWorkerLayer))('semantic context with canonical cita
         provideTestLayer(ApplicationLayer),
         TestClock.withLive,
       ),
-    {timeout: SLOW_HOST_TEST_MILLISECONDS},
+    {timeout: CITATION_MEMORY_TEST_MILLISECONDS},
   );
 
   layerIt.effect(
@@ -1147,12 +1142,6 @@ native(effectIt.layer(contextWorkerLayer))('semantic context with canonical cita
         const {knowledge, publicKnowledge} = yield* f.ask;
         const proposal = memoryByUri(knowledge.brief?.durableDecisions ?? [], 'threadnote://memory/tn_inferred');
         expect(f.nativeReadDiagnostics().length).toBeGreaterThan(0);
-        // Inferred guidance is never promoted, whatever the budget left.
-        if (proposal !== undefined) expect(proposal).not.toMatchObject({memoryTrust: 'approved'});
-        if (memoryBudgetDeclared(knowledge.brief, f.nativeReadDiagnostics()) && proposal === undefined) {
-          yield* f.unchanged;
-          return;
-        }
         expect(proposal, citationFailureEvidence(proposal, knowledge.gaps, f.nativeReadDiagnostics())).toMatchObject({
           authority: 'agent_generated',
           memoryTrust: 'inferred',
@@ -1171,7 +1160,7 @@ native(effectIt.layer(contextWorkerLayer))('semantic context with canonical cita
         provideTestLayer(ApplicationLayer),
         TestClock.withLive,
       ),
-    {timeout: SLOW_HOST_TEST_MILLISECONDS},
+    {timeout: CITATION_MEMORY_TEST_MILLISECONDS},
   );
 });
 
