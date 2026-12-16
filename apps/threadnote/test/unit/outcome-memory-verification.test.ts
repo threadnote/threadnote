@@ -20,6 +20,7 @@ import {readRecallCodeRefMemories} from '../../src/recall/code_refs.js';
 import {stripPersonalProvenanceForSharedPublication} from '../../src/share/core.js';
 import {recognizeTestRun, splitLeadingDirectory} from '../../src/test_runs/recognizer.js';
 import {recordTestRun, writeTestRunSessionBoundary, type TestRunExitStatus} from '../../src/test_runs/store.js';
+import type {TestRunOutput} from '../../src/test_runs/runner_summary.js';
 import {resolveMemoryOutcome} from '../../src/test_runs/outcome_match.js';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 
@@ -90,10 +91,15 @@ const fixture = Effect.gen(function* () {
   const tick = TestClock.adjust('1 minute');
   const start = (session: string) => Effect.andThen(writeTestRunSessionBoundary(home, repo, session), tick);
   /** Capture a command as the hook does, with its leading `cd`. */
-  const run = (session: string, exitStatus: TestRunExitStatus, command = COMMAND) => {
+  const run = (
+    session: string,
+    exitStatus: TestRunExitStatus,
+    command = COMMAND,
+    compound?: {readonly inexact: true; readonly output?: TestRunOutput},
+  ) => {
     const leading = splitLeadingDirectory(command);
     const recognized = recognizeTestRun(leading?.command ?? command, leading?.directory ?? repo, repo)!;
-    return Effect.andThen(recordTestRun(home, repo, session, {...recognized, exitStatus}), tick);
+    return Effect.andThen(recordTestRun(home, repo, session, {...recognized, exitStatus, ...compound}), tick);
   };
   const resolve = (result: MemoryOutcome['result'], verification: string | undefined = COMMAND) =>
     resolveMemoryOutcome(home, {attempted: 'Retry the session lease', result, verification}, repo, 'session-a');
@@ -180,6 +186,23 @@ describe('outcome memory verification', () => {
       const resolved = yield* resolve('succeeded');
       expect(resolved.outcome.verification).toMatchObject({status: 'reported', run: {exitStatus: 'nonzero'}});
       expect(resolved.reason).toContain('nonzero');
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('lets a run with an unknown exit status contradict a claim, but never prove one', () =>
+    Effect.gen(function* () {
+      const {resolve, run, start} = yield* fixture;
+      yield* start('session-a');
+      yield* run('session-a', 'unknown', COMMAND, {inexact: true, output: 'passed'});
+      expect((yield* resolve('succeeded')).reason).toContain('no related test run');
+      yield* run('session-a', 0);
+      yield* run('session-a', 'unknown', COMMAND, {inexact: true, output: 'passed'});
+      yield* run('session-a', 'unknown', COMMAND, {inexact: true});
+      expect(statusOf(yield* resolve('succeeded'))).toBe('verified');
+
+      yield* run('session-a', 'unknown', COMMAND, {inexact: true, output: 'failed'});
+      const contradicted = yield* resolve('succeeded');
+      expect(contradicted.outcome.verification).toMatchObject({status: 'reported', run: {exitStatus: 'nonzero'}});
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
