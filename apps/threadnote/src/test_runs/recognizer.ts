@@ -18,6 +18,7 @@
  * - Every stored target must consist of conservative path, pattern, pytest node or Bazel label characters, or the run
  *   yields no recognition.
  * - A run is whole-suite only from the worktree root, without targets or scope-changing flags.
+ * - `compound_command.ts` reads the commands that this grammar refuses. Such a run never has a known exit status.
  * - A run is `inexact` unless every word of the command is known to leave the executed tests and their result alone, so a
  *   new option, launcher or wrapper is inexact until a `neutral` list names it.
  */
@@ -56,16 +57,24 @@ export interface RecognizedTestRun {
   readonly inexact?: true;
 }
 
-interface Word {
+export interface Word {
   readonly value: string;
   /** The word contains an unquoted or double-quoted parameter expansion and cannot be resolved statically. */
   readonly dynamic: boolean;
+  /** The word has an unquoted character that zsh can expand, and an expansion without a match is an error. */
+  readonly expands: boolean;
 }
 
-type Piece = {readonly kind: 'word'; readonly word: Word} | {readonly kind: 'separator'};
+export type Operator = ';' | '\n' | '&&' | '||' | '|';
 
-const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
-const MAXIMUM_COMMAND_LENGTH = 16_384;
+type Piece =
+  | {readonly kind: 'word'; readonly word: Word}
+  | {readonly kind: 'separator'; readonly operator: Operator}
+  /** The redirection without blanks, such as `2>&1` or `>file`; a heredoc is `<<`. */
+  | {readonly kind: 'redirection'; readonly text: string};
+
+export const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
+export const MAXIMUM_COMMAND_LENGTH = 16_384;
 /** Path and glob characters only: no `=`, `:`, `@`, whitespace, quotes, URL schemes or shell syntax. */
 const PATH_TARGET = /^[A-Za-z0-9._\-+/*?[\]{},]+$/;
 const PYTEST_NODE = /^(?:::[A-Za-z0-9_\-.[\]]+)+$/;
@@ -103,7 +112,7 @@ export function recognizeTestRun(command: string, cwd: string, worktreeRoot: str
   const segments: Word[][] = [[]];
   for (const piece of pieces) {
     if (piece.kind === 'separator') segments.push([]);
-    else segments[segments.length - 1].push(piece.word);
+    else if (piece.kind === 'word') segments[segments.length - 1].push(piece.word);
   }
   const nonEmpty = EffectArray.filter(segments, segment => segment.length > 0);
   if (nonEmpty.length === 0) return undefined;
@@ -131,6 +140,22 @@ export function recognizeTestRun(command: string, cwd: string, worktreeRoot: str
     isNeutralLauncher(segment, invocation) &&
     isExactInvocation(recognized, run, directory, root);
   return exact ? run : {...run, inexact: true};
+}
+
+/** Whether the words of one pipeline stage are a test run that this module can name. */
+export const isTestInvocation = (words: readonly Word[]): boolean =>
+  recognizeInvocation(stripPrefix(words)) !== undefined;
+
+/** The run of one stage of a compound command. Unlike `recognizeTestRun`, it accepts every directory of the worktree. */
+export function recognizeCompoundRun(
+  words: readonly Word[],
+  cwd: string,
+  worktreeRoot: string,
+): RecognizedTestRun | undefined {
+  const recognized = recognizeInvocation(stripPrefix(words));
+  if (recognized === undefined || EffectArray.some(recognized.words, word => word.dynamic)) return undefined;
+  const run = finish(recognized, cwd, worktreeRoot, true);
+  return run === undefined ? undefined : {...run, inexact: true};
 }
 
 /**
@@ -197,8 +222,13 @@ interface RecognizedInvocation {
   readonly targetKind: 'bazel-label' | 'go-package' | 'path';
 }
 
-function finish(invocation: RecognizedInvocation, cwd: string, root: string): RecognizedTestRun | undefined {
-  const shaped = shapeRun(invocation, cwd, root);
+function finish(
+  invocation: RecognizedInvocation,
+  cwd: string,
+  root: string,
+  anyDirectory = false,
+): RecognizedTestRun | undefined {
+  const shaped = shapeRun(invocation, cwd, root, anyDirectory);
   if (shaped === undefined) return undefined;
   return EffectArray.every(shaped.targets, target => isStorableTarget(invocation.targetKind, target))
     ? shaped
@@ -217,11 +247,16 @@ function isStorableTarget(kind: RecognizedInvocation['targetKind'], target: stri
   );
 }
 
-function shapeRun(invocation: RecognizedInvocation, cwd: string, root: string): RecognizedTestRun | undefined {
+function shapeRun(
+  invocation: RecognizedInvocation,
+  cwd: string,
+  root: string,
+  anyDirectory: boolean,
+): RecognizedTestRun | undefined {
   const directory = repoRelative(cwd, root);
   if (directory === undefined) return undefined;
   // These runners read the configuration in their working directory, which the record does not keep.
-  if (directory !== '' && JAVASCRIPT_RUNNERS.has(invocation.runner)) return undefined;
+  if (!anyDirectory && directory !== '' && JAVASCRIPT_RUNNERS.has(invocation.runner)) return undefined;
   const targets: string[] = [];
   let whole = false;
   for (const word of invocation.words) {
@@ -302,7 +337,7 @@ function resolvePath(base: string, target: string): string {
   return normalizeAbsolute(startsWith(target, '/') ? target : `${base}/${target}`) ?? base;
 }
 
-function normalizeAbsolute(path: string): string | undefined {
+export function normalizeAbsolute(path: string): string | undefined {
   if (!startsWith(path, '/')) return undefined;
   const parts: string[] = [];
   for (const part of EffectString.split('/')(path)) {
@@ -314,7 +349,7 @@ function normalizeAbsolute(path: string): string | undefined {
 }
 
 /** Remove leading environment assignments and wrapper commands; never retained. */
-function stripPrefix(segment: readonly Word[]): readonly Word[] {
+export function stripPrefix(segment: readonly Word[]): readonly Word[] {
   let words = segment;
   for (let guard = 0; guard < 16; guard += 1) {
     while (words.length > 0 && ASSIGNMENT.test(words[0].value)) words = words.slice(1);
@@ -424,7 +459,7 @@ function stripWrapper(words: readonly Word[]): readonly Word[] {
     default: {
       const slash = lastIndexOfText(head, '/');
       if (slash >= 0 && RUNNER_BINARIES.has(sliceText(head, slash + 1))) {
-        return [{value: sliceText(head, slash + 1), dynamic: words[0].dynamic}, ...words.slice(1)];
+        return [{...words[0], value: sliceText(head, slash + 1)}, ...words.slice(1)];
       }
       return words;
     }
@@ -986,17 +1021,25 @@ const PLAIN_PARAMETER = /^[A-Za-z0-9_]$/;
 /** The complete word after `>&` or `<&`; any other word is a file name. */
 const DUPLICATED_DESCRIPTOR = /^(?:\d+|-)(?=[ \t\n;&|]|$)/;
 
-/** A minimal POSIX shell word splitter that refuses every construct it cannot resolve statically. */
-function tokenize(command: string): readonly Piece[] | undefined {
+const HEREDOC = /^<<[ \t]*(?:([A-Za-z0-9_]+)|'([A-Za-z0-9_]+)'|"([A-Za-z0-9_]+)")(?=[ \t\n;&|<>]|$)/;
+
+/**
+ * A minimal POSIX shell word splitter that refuses every construct it cannot resolve statically. Only `compound` accepts
+ * pipes, `||`, plain heredocs and a `$` before a closing double quote; it refuses more that only zsh reads as an error.
+ */
+export function tokenize(command: string, compound = false): readonly Piece[] | undefined {
   const pieces: Piece[] = [];
   let value = '';
   let dynamic = false;
+  let expands = false;
   let started = false;
   let index = 0;
+  let heredoc: {readonly delimiter: string; readonly literal: boolean} | undefined;
   const flush = () => {
-    if (started) pieces.push({kind: 'word', word: {value, dynamic}});
+    if (started) pieces.push({kind: 'word', word: {value, dynamic, expands}});
     value = '';
     dynamic = false;
+    expands = false;
     started = false;
   };
   while (index < command.length) {
@@ -1010,53 +1053,80 @@ function tokenize(command: string): readonly Piece[] | undefined {
     if (character === '\n' || character === ';') {
       if (character === ';' && next === ';') return undefined;
       flush();
-      pieces.push({kind: 'separator'});
+      pieces.push({kind: 'separator', operator: character});
       index += 1;
+      if (character === '\n' && heredoc !== undefined) {
+        const end = skipHeredocBody(command, index, heredoc.delimiter, heredoc.literal);
+        if (end === undefined) return undefined;
+        index = end;
+        heredoc = undefined;
+      }
       continue;
     }
     if (character === '&') {
       if (next === '&') {
         flush();
-        pieces.push({kind: 'separator'});
+        pieces.push({kind: 'separator', operator: '&&'});
         index += 2;
         continue;
       }
       if (next === '>') {
         flush();
-        const consumed = skipRedirectionTarget(command, index + (command[index + 2] === '>' ? 3 : 2));
+        const begin = index + (command[index + 2] === '>' ? 3 : 2);
+        const consumed = skipRedirectionTarget(command, begin, compound);
         if (consumed === undefined) return undefined;
+        pieces.push(redirection(command, index, consumed));
         index = consumed;
         continue;
       }
       // A background job's status is not the command's status.
       return undefined;
     }
+    if (character === '|' && compound && next !== '&') {
+      flush();
+      pieces.push({kind: 'separator', operator: next === '|' ? '||' : '|'});
+      index += next === '|' ? 2 : 1;
+      continue;
+    }
     if (character === '|' || character === '(' || character === ')' || character === '`') return undefined;
     if (character === '>' || character === '<') {
-      if (character === '<' && next === '<') return undefined;
       if (started && !/^\d+$/.test(value)) flush();
+      const begin = index - value.length;
       value = '';
       dynamic = false;
+      expands = false;
       started = false;
+      if (character === '<' && next === '<') {
+        const opening = compound && heredoc === undefined ? HEREDOC.exec(sliceText(command, index)) : null;
+        if (opening === null) return undefined;
+        heredoc = {delimiter: opening[1] ?? opening[2] ?? opening[3], literal: opening[1] === undefined};
+        pieces.push({kind: 'redirection', text: '<<'});
+        index += opening[0].length;
+        continue;
+      }
       let cursor = index + 1;
       if (command[cursor] === '>' || command[cursor] === '|') cursor += 1;
       if (command[cursor] === '&') {
         const descriptor = DUPLICATED_DESCRIPTOR.exec(sliceText(command, cursor + 1));
         if (descriptor === null) return undefined;
         index = cursor + 1 + descriptor[0].length;
+        pieces.push(redirection(command, begin, index));
         continue;
       }
-      const consumed = skipRedirectionTarget(command, cursor);
+      const consumed = skipRedirectionTarget(command, cursor, compound);
       if (consumed === undefined) return undefined;
+      pieces.push(redirection(command, begin, consumed));
       index = consumed;
       continue;
     }
     if (character === '#' && !started) {
+      if (heredoc !== undefined) return undefined;
       while (index < command.length && command[index] !== '\n') index += 1;
       continue;
     }
     if (character === '\\') {
       if (next === '\n') {
+        if (heredoc !== undefined) return undefined;
         index += 2;
         continue;
       }
@@ -1069,6 +1139,7 @@ function tokenize(command: string): readonly Piece[] | undefined {
     if (character === "'") {
       const end = indexOfFrom(command, "'", index + 1);
       if (end < 0) return undefined;
+      if (heredoc !== undefined && includesText(sliceText(command, index, end), '\n')) return undefined;
       value += sliceText(command, index + 1, end);
       started = true;
       index = end + 1;
@@ -1085,8 +1156,9 @@ function tokenize(command: string): readonly Piece[] | undefined {
         }
         if (inner === '`') return undefined;
         if (inner === '$') {
-          if (!PLAIN_PARAMETER.test(command[cursor + 1] ?? '')) return undefined;
-          dynamic = true;
+          const literal = compound && command[cursor + 1] === '"';
+          if (!literal && !PLAIN_PARAMETER.test(command[cursor + 1] ?? '')) return undefined;
+          dynamic ||= !literal;
         }
         if (inner === '\\' && cursor + 1 < command.length && includesText('"\\$`\n', command[cursor + 1])) {
           if (command[cursor + 1] !== '\n') value += command[cursor + 1];
@@ -1097,6 +1169,7 @@ function tokenize(command: string): readonly Piece[] | undefined {
         cursor += 1;
       }
       if (!closed) return undefined;
+      if (heredoc !== undefined && includesText(sliceText(command, index, cursor), '\n')) return undefined;
       started = true;
       index = cursor + 1;
       continue;
@@ -1107,16 +1180,39 @@ function tokenize(command: string): readonly Piece[] | undefined {
     }
     if ((character === '{' || character === '}') && !started && (next === undefined || next === ' ')) return undefined;
     if (character === '!' && !started && (next === undefined || next === ' ')) return undefined;
+    // zsh refuses the whole command for a closing brace without an opening one.
+    if (compound && character === '}' && !includesText(value, '{')) return undefined;
+    if (includesText('*?[~^#', character) || (character === '=' && !started)) expands = true;
     value += character;
     started = true;
     index += 1;
   }
+  if (heredoc !== undefined) return undefined;
   flush();
   return pieces;
 }
 
+const redirection = (command: string, start: number, end: number): Piece => ({
+  kind: 'redirection',
+  text: EffectString.replace(/[ \t]+/gu, '')(sliceText(command, start, end)),
+});
+
+/** The index after the line that closes a heredoc. The shell expands the body of a heredoc with a bare delimiter. */
+function skipHeredocBody(command: string, start: number, delimiter: string, literal: boolean): number | undefined {
+  let cursor = start;
+  while (cursor < command.length) {
+    const newline = indexOfFrom(command, '\n', cursor);
+    const end = newline < 0 ? command.length : newline;
+    const line = sliceText(command, cursor, end);
+    if (line === delimiter) return newline < 0 ? end : end + 1;
+    if (!literal && /[\\`]|\$[^A-Za-z0-9_ ]/u.test(line)) return undefined;
+    cursor = end + 1;
+  }
+  return undefined;
+}
+
 /** Skip whitespace and one redirection target word; refuse a dynamic, quoted, escaped or missing target. */
-function skipRedirectionTarget(command: string, start: number): number | undefined {
+function skipRedirectionTarget(command: string, start: number, compound: boolean): number | undefined {
   let cursor = start;
   while (command[cursor] === ' ' || command[cursor] === '\t') cursor += 1;
   // zsh reads `>!` as an overwrite of the next word.
@@ -1128,6 +1224,7 @@ function skipRedirectionTarget(command: string, start: number): number | undefin
     }
     cursor += 1;
   }
+  if (compound && /^=|[*?[~^#{}]/u.test(sliceText(command, begin, cursor))) return undefined;
   return cursor > begin ? cursor : undefined;
 }
 

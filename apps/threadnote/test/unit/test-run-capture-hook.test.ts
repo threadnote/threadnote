@@ -106,7 +106,7 @@ effectIt.layer(layer)(it => {
 
       const captures = yield* listTestRuns(home, repo);
       expect(captures).toHaveLength(1);
-      expect(EffectArray.sort(EffectRecord.keys(captures[0].record), Order.String)).toEqual([
+      expect(EffectArray.sort(EffectRecord.keys<string, unknown>({...captures[0].record}), Order.String)).toEqual([
         'exitStatus',
         'inexact',
         'observedAt',

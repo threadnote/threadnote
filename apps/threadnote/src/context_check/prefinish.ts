@@ -18,8 +18,15 @@ import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {openCodeGraphContractSnapshot} from '../code_graph/commands/contract.js';
 import {readActiveProjectMemoryRecords} from '../memory/maintenance/records.js';
 import {resolveWorktreeRoot} from '../semantic/worktree_root.js';
-import {listTestRuns, testRunCaptureVerifies, testRunSessionActive, type TestRunCapture} from '../test_runs/store.js';
+import {
+  listTestRuns,
+  testRunCaptureVerifies,
+  testRunSessionActive,
+  type TestRunCapture,
+  type TestRunExitStatus,
+} from '../test_runs/store.js';
 import type {TestRunner} from '../test_runs/recognizer.js';
+import type {TestRunOutput} from '../test_runs/runner_summary.js';
 import {
   globMatches,
   readRunnerPatterns,
@@ -78,7 +85,9 @@ export interface PrefinishTestFile {
   readonly changed?: true;
   readonly status: PrefinishTestStatus;
   readonly runner?: TestRunner;
-  readonly exitStatus?: number | 'nonzero';
+  readonly exitStatus?: TestRunExitStatus;
+  /** What the runner's own summary says when its exit status is unknown. It never makes a test passed. */
+  readonly output?: TestRunOutput;
   readonly observedAt?: string;
   /** The run finished before the last change to a changed file, so it does not cover the current worktree. */
   readonly beforeLastChange?: true;
@@ -389,6 +398,7 @@ export function prefinishTestStatus(
       status: record.wholeSuite ? 'run-in-suite' : 'run',
       runner: record.runner,
       exitStatus: record.exitStatus,
+      ...(record.output === undefined ? {} : {output: record.output}),
       observedAt: record.observedAt,
       ...(beforeLastChange ? {beforeLastChange: true as const} : {}),
       ...(unproven === undefined ? {} : {unproven}),
@@ -515,6 +525,7 @@ const testLine = (test: PrefinishTestFile) => {
       : test.status === 'not-run'
         ? 'not run'
         : `${test.status === 'run' ? 'run' : 'run in a whole-suite run'} (${test.runner}), exit ${test.exitStatus}` +
+          (test.output === undefined ? '' : `, output says ${test.output}`) +
           (test.beforeLastChange === true ? ', before the last change' : '') +
           unprovenText(test) +
           (test.passed ? ', passed' : '');
