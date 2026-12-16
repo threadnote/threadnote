@@ -30,6 +30,7 @@ import {inventoryFilesForPaths} from './shared.js';
 import type {CommittedBaseResult, IncrementalOverlayAssessment, IncrementalOverlayPreassessment} from './types.js';
 import type {CodeGraphInventory} from '../inventory.js';
 import {codeGraphInventorySha256Hex} from '../inventory/identity.js';
+import {withAttributionContent} from '../inventory/reuse.js';
 import {assessCodeGraphLanguagePackDelta} from '../languages/provenance.js';
 import type {CodeGraphLanguagePackRegistryShape} from '../languages/registry.js';
 import type {CodeGraphWorkspace} from '../languages/types.js';
@@ -395,6 +396,12 @@ export const assessReusableCleanBaseCompatibility = Effect.fn('codeGraph.assessR
     modifiedFiles: readonly CodeGraphInventoryFile[],
   ) {
     const limits = yield* CurrentCodeGraphIncrementalLimits;
+    // Receipt bodies are compact resolver inputs; retain original source sizes
+    // and source hashes instead of mistaking compact bytes for the Git blob.
+    const candidateFiles = withAttributionContent(
+      input.candidate.files,
+      input.candidate.receipt.inventory?.attributionFiles ?? [],
+    );
     const currentExtractorSet = extractorSetIdentity(input.inventory.files, input.languagePacks);
     const extractorTransition = input.candidate.snapshot.extractorSet !== currentExtractorSet;
     const packDelta = extractorTransition
@@ -450,20 +457,15 @@ export const assessReusableCleanBaseCompatibility = Effect.fn('codeGraph.assessR
         })
       )
         return workspaceCompatibility;
-      // Receipt bodies are compact resolver inputs; retain original source sizes
-      // and source hashes instead of mistaking compact bytes for the Git blob.
-      const baseFiles = EffectArray.map(input.candidate.files, file =>
-        contextByPath.has(file.path) ? {...file, content: contextByPath.get(file.path)!.content} : file,
-      );
       if (
         EffectArray.some(
-          baseFiles,
+          candidateFiles,
           file => isRepositoryFactAttributionContextPath(file.path) && file.content === undefined,
         )
       )
         return workspaceCompatibility;
       return yield* assessWorkspaceTransitionIncrementalClosure({
-        baseFiles,
+        baseFiles: candidateFiles,
         baseFileSetFingerprint: reusableBaseFileSetFingerprint(input.candidate.files),
         committedWorkspace,
         currentChangedFiles: modifiedFiles,
@@ -488,7 +490,7 @@ export const assessReusableCleanBaseCompatibility = Effect.fn('codeGraph.assessR
         return {mode: 'fallback', reason: 'extractor-context-changed'} satisfies IncrementalOverlayPreassessment;
       }
       return yield* assessProjectFileSetIncrementalClosureCompatibility({
-        baseFiles: input.candidate.files,
+        baseFiles: candidateFiles,
         baseFileSetFingerprint: reusableBaseFileSetFingerprint(input.candidate.files),
         baseSnapshotId: input.candidate.snapshot.id,
         baseWorkspace: committedWorkspace,
@@ -554,7 +556,7 @@ export const assessReusableCleanBaseCompatibility = Effect.fn('codeGraph.assessR
     const currentRawFacts = EffectArray.map(modifiedFiles, file =>
       input.languagePacks.postprocessFile(file, currentCache.facts.get(file.path)!),
     );
-    const baseFacts = attributeInventoryFacts(input.candidate.files, committedWorkspace, baseRawFacts);
+    const baseFacts = attributeInventoryFacts(candidateFiles, committedWorkspace, baseRawFacts);
     const currentFacts = attributeInventoryFacts(input.inventory.files, workspace, currentRawFacts);
     const baseFactsByPath = new Map(EffectArray.map(baseFacts, file => [file.path, file]));
     const resolutionSurfaceChanged = EffectArray.some(currentFacts, file => {
@@ -571,7 +573,7 @@ export const assessReusableCleanBaseCompatibility = Effect.fn('codeGraph.assessR
     );
     if (reexportResolutionSurfaceChanged || resolutionSurfaceChanged || workspaceSeedProjectIds.length > 0) {
       const closure = yield* assessProjectIncrementalClosureCompatibility({
-        baseFiles: input.candidate.files,
+        baseFiles: candidateFiles,
         resolutionEvidenceOwner: {extractorSet: currentExtractorSet, snapshotId: input.candidate.snapshot.id},
         baseFileSetFingerprint: reusableBaseFileSetFingerprint(input.candidate.files),
         baseWorkspace: committedWorkspace,

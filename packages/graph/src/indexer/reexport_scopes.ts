@@ -18,7 +18,7 @@ export function createReexportTerminalScope(
 ) {
   const lookup = createWorkspaceProjectLookup(workspace.projects);
   const owner = (path: string) => Option.getOrUndefined(lookup(path, 'typescript'));
-  const crossesProjectEdge = (target: CodeGraphReusableReexportSeed) => {
+  const crossesUnownedBoundary = (target: CodeGraphReusableReexportSeed) => {
     const pending = [target];
     const visited = new Set<string>();
     for (let seed = pending.pop(); seed !== undefined; seed = pending.pop()) {
@@ -41,9 +41,9 @@ export function createReexportTerminalScope(
     if (terminalPath === target.path) return target.lookupPrefix;
     const terminal = owner(terminalPath);
     const scope = terminal === undefined ? 'typescript:' : `typescript:${terminal.id}:`;
-    if (scope === target.lookupPrefix || canAccess(owner(reference.evidencePath), terminal)) return scope;
+    if (canAccess(owner(reference.evidencePath), terminal)) return scope;
     if (!importsRelatively(file, reference)) return target.lookupPrefix;
-    return crossesProjectEdge(target) ? undefined : scope;
+    return crossesUnownedBoundary(target) ? undefined : scope;
   };
 }
 

@@ -56,11 +56,5 @@ function collectReexportTargets(
     );
   });
   if (targets.length === 0) return [{bareHops: [], name, path}];
-  const byKey = new Map<string, TypeScriptReexportTarget>();
-  for (const target of targets) {
-    const key = `${target.path}\0${target.name}`;
-    const known = byKey.get(key);
-    if (known === undefined || target.bareHops.length < known.bareHops.length) byKey.set(key, target);
-  }
-  return [...byKey.values()];
+  return [...new Map(EffectArray.map(targets, target => [`${target.path}\0${target.name}`, target])).values()];
 }

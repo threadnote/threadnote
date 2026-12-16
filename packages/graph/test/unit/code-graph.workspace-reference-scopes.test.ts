@@ -185,7 +185,7 @@ describe('workspace reference scopes', () => {
       specifier: string,
       barrelDependencies: readonly string[],
       dependencies: readonly string[] = [],
-      targetPath = 'lib/build.ts',
+      targetPaths: readonly string[] = ['lib/build.ts'],
     ) => {
       const projects = [
         project('app', 'app', dependencies),
@@ -206,7 +206,12 @@ describe('workspace reference scopes', () => {
         targetName: `import:${encodeURIComponent(specifier)}:value:value`,
       };
       const facts = {path: 'app/main.ts', symbols: [], edges: [edge], references: [reference], diagnostics: []};
-      const reexports = [{importedName: 'value', localName: 'value', sourcePath: 'barrel/index.ts', targetPath}];
+      const reexports = EffectArray.map(targetPaths, (targetPath, index) => ({
+        importedName: 'value',
+        localName: 'value',
+        sourcePath: targetPaths[index - 1] ?? 'barrel/index.ts',
+        targetPath,
+      }));
       return enrichPersistedTypeScriptReexports([facts], reexports, {
         projects,
         diagnostics: [],
@@ -220,7 +225,8 @@ describe('workspace reference scopes', () => {
     expect(enrich('barrel', ['lib'], ['barrel'])).toEqual([[key('barrel', 'lib/build.ts')]]);
     expect(enrich('../barrel', ['lib'])).toEqual([[key('lib', 'lib/build.ts')]]);
     // A path alias gives no access to a file without a project, and the stored reexport can be one: rebuild.
-    expect(enrich('../barrel', [], [], 'shared/util.ts')).toBeUndefined();
+    expect(enrich('../barrel', [], [], ['shared/util.ts'])).toBeUndefined();
+    expect(enrich('../barrel', [], [], ['shared/util.ts', 'barrel/build.ts'])).toBeUndefined();
   });
 
   it('preserves ordered resolution outcomes while pruning impossible scopes without mutating inputs', () => {

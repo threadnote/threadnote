@@ -13,6 +13,12 @@ import * as FC from 'fast-check';
 import {Effect, Path} from 'effect';
 import {CodeGraphIndexer, graphContentIdentity} from '@threadnote/graph/indexer';
 import {degradedParserCacheIdentity} from '@threadnote/graph/indexer/materialization_batch';
+import {assessReusableCleanBaseCompatibility} from '@threadnote/graph/indexer/incremental';
+import {
+  CODE_GRAPH_INCREMENTAL_BASE_LIMITS,
+  CurrentCodeGraphIncrementalLimits,
+} from '@threadnote/graph/incremental/limits';
+import {BUILTIN_LANGUAGE_PACK_REGISTRY} from '@threadnote/graph/languages/registry';
 import {serializeBoundedCodeGraphFact} from '@threadnote/graph/fact/budget';
 import {decodeStoredCodeGraphFact, encodeStoredCodeGraphFact} from '@threadnote/graph/fact/storage';
 import {inventoryRepository} from '@threadnote/graph/inventory';
@@ -208,6 +214,56 @@ describe('project-closure incremental indexing', () => {
               currentDerivation,
             )).facts.get(currentBarrel.path),
           ).toBeUndefined();
+        }),
+      root => Effect.sync(() => rmSync(root, {force: true, recursive: true})),
+    ).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
+  );
+
+  native(it.effect)('selects importers by package name when the closure is above the limit', () =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => {
+        const root = createProjectClosureRepository();
+        write(root, 'packages/core/package.json', {main: 'index.ts', name: '@fixture/core'});
+        writeFile(
+          root,
+          'packages/app/index.ts',
+          'import {real} from "@fixture/core";\nexport function consume() { return real(); }\n',
+        );
+        git(root, ['commit', '-qam', 'import by package name']);
+        return root;
+      }),
+      root =>
+        Effect.gen(function* () {
+          const indexer = yield* CodeGraphIndexer;
+          const store = yield* CodeGraphStore;
+          const path = yield* Path.Path;
+          const home = join(root, '.threadnote-incremental');
+          const base = yield* indexer.index({cwd: root, threadnoteHome: home});
+          writeFile(root, 'packages/core/index.ts', 'export function renamed() { return "real"; }\n');
+          git(root, ['commit', '-qam', 'rename export']);
+          // The full run caches the facts of the renamed export and keeps the first snapshot as the base.
+          yield* indexer.index({cwd: root, incrementalOverlay: false, threadnoteHome: home});
+          const identity = yield* resolveRepositoryIdentity(root);
+          const layout = codeGraphLayout(path, home, identity.checkoutId, identity.worktreeId);
+          const candidate = yield* store.reusableCleanBaseForCommit(
+            layout.databasePath,
+            identity.repositoryId,
+            base.snapshot.commit,
+          );
+          const inventory = yield* inventoryRepository(identity);
+          const assessment = yield* assessReusableCleanBaseCompatibility(
+            {candidate: candidate!, inventory, languagePacks: BUILTIN_LANGUAGE_PACK_REGISTRY, layout, store},
+            yield* BUILTIN_LANGUAGE_PACK_REGISTRY.discoverWorkspace(inventory.files),
+            EffectArray.filter(inventory.files, file => file.path === 'packages/core/index.ts'),
+          ).pipe(
+            Effect.provideService(CurrentCodeGraphIncrementalLimits, {
+              ...CODE_GRAPH_INCREMENTAL_BASE_LIMITS,
+              closureFiles: 3,
+            }),
+          );
+          expect(
+            assessment.mode === 'compatible' ? EffectArray.map(assessment.files, file => file.path) : assessment,
+          ).toEqual(['packages/app/index.ts', 'packages/barrel/index.ts', 'packages/core/index.ts']);
         }),
       root => Effect.sync(() => rmSync(root, {force: true, recursive: true})),
     ).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),

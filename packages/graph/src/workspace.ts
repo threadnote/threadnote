@@ -876,7 +876,10 @@ function attributeReference(
   findProject: ReturnType<typeof createWorkspaceProjectLookup>,
 ): CodeGraphReference {
   const {resolutionDomain} = reference;
-  if (project !== undefined && !projectSupportsResolutionDomain(project, resolutionDomain)) return reference;
+  if (
+    project === undefined ? relativeTargets.length === 0 : !projectSupportsResolutionDomain(project, resolutionDomain)
+  )
+    return reference;
   const ownerOf = (path: string) => Option.getOrUndefined(findProject(path, 'typescript'));
   const relativePaths = new Set(
     EffectArray.flatMap(relativeTargets, ({bareHops, path}) =>
