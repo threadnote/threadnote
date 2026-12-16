@@ -31,8 +31,11 @@ Fixed cost: 846 prompt tokens per turn in both Threadnote arms (1,280 in the las
    `grep`. Capture does not accept a pipe.
 6. **The brief ranks example projects above the source.** For `renderBuiltUrl`, the first two cards are configuration files
    in `playground/`. `plugins/asset.ts` is not in the brief.
-7. **The MCP server downloads a text model of 4.6 GB at its first start**, also after `install --no-model-setup`. The study
-   turns this off (`THREADNOTE_MODEL_SETUP=off`).
+
+## Not a gap
+
+The MCP server downloads a text model of 4.6 GB in the background at its first start. The user decided on 2026-12-16 to
+keep this. The study turns it off (`THREADNOTE_MODEL_SETUP=off`), so that no download runs during a measurement.
 
 ## Harness
 

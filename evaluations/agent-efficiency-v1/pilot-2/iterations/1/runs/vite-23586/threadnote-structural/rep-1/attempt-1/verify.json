@@ -19,9 +19,7 @@
       "timedOut": false
     }
   ],
-  "failToPass": [
-    "packages/vite/src/node/__tests__/build.spec.ts"
-  ],
+  "failToPass": ["packages/vite/src/node/__tests__/build.spec.ts"],
   "passToPass": [
     "packages/vite/src/node/__tests__/assetSource.spec.ts",
     "packages/vite/src/node/__tests__/config.spec.ts",
