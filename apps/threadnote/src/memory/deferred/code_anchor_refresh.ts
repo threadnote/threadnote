@@ -17,6 +17,7 @@ import {
   type DeferredCodeAnchorCallerCheckoutObservation,
 } from './code_anchor_checkout.js';
 import {
+  deferredCodeAnchorGraphProject,
   DeferredCodeAnchorRefreshScheduler,
   scheduleDeferredCodeAnchorWorkspaceRefresh,
 } from './code_anchor_scheduler.js';
@@ -203,7 +204,13 @@ export const refreshPendingDeferredCodeAnchorWorkspaces = Effect.fn('memoryCodeA
         uris: missingUris,
       }).pipe(Effect.ignoreCause);
     }
-    const targets = selectDeferredCodeAnchorWorkspaceRefreshTargets(intents, observationByCwd);
+    const routed = yield* Effect.forEach(intents, intent =>
+      deferredCodeAnchorGraphProject(config, intent).pipe(
+        Effect.map(project => (project === undefined ? intent : {...intent, project})),
+        Effect.orElseSucceed(() => intent),
+      ),
+    );
+    const targets = selectDeferredCodeAnchorWorkspaceRefreshTargets(routed, observationByCwd);
     if (targets.length === 0) return;
     const fingerprint = yield* sha256Hex(
       JSON.stringify([

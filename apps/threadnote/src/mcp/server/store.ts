@@ -7,7 +7,12 @@ import {Cause, DateTime, Effect, Predicate, Schema} from 'effect';
 import {EffectMcpServerRegistry, EffectMcpServerAdapter, McpInput} from '../../effect/ai/mcp.js';
 import {enrichMemoryMetadataWithConfiguredLocalAi} from '../../effect/ai/enrichment.js';
 import {isInSharedNamespace, sharedTeamNameForUri} from '../../share/index.js';
-import {MemoryCodeCitationCaptureError} from '@threadnote/context/citation/capture';
+import {
+  MemoryCodeCitationCaptureError,
+  type MemoryCodeCitationOrigin,
+  memoryLabelNote,
+  renderMemoryCodeCitationOrigin,
+} from '@threadnote/context/citation/capture';
 import {MAX_MEMORY_CODE_CITATIONS, MEMORY_SCHEMA_VERSION} from '@threadnote/memory/code/citation';
 import {
   memoryCodeCitationSharingBlocker,
@@ -413,6 +418,7 @@ export function registerStoreTool(
                 callerCwd: callerCwd!,
                 codeRefs: requestedCodeRefs,
                 ...(project === undefined ? {} : {project}),
+                ...(captured.failure.label === undefined ? {} : {label: captured.failure.label}),
                 recovery: captured.failure.recovery,
               }
             : undefined;
@@ -583,10 +589,13 @@ export function registerStoreTool(
         const citationReceiptResult = deferredCodeAnchor
           ? withDeferredCodeAnchorWriteReceipt(keywordReceiptResult, deferredCodeAnchor)
           : withUncitedCodePathReceipt(
-              withClearedCodeCitationReceipt(
-                keywordReceiptResult,
-                replaceTarget?.metadata.codeCitations?.length,
-                codeCitations.length,
+              withCitationOriginReceipt(
+                withClearedCodeCitationReceipt(
+                  keywordReceiptResult,
+                  replaceTarget?.metadata.codeCitations?.length,
+                  codeCitations.length,
+                ),
+                captured.ok ? captured : undefined,
               ),
               citesPresentSubset ? uncitedCodePathCount(requestedCodeRefs, codeCitations) : 0,
             );
@@ -638,7 +647,10 @@ export function registerFinalizeCodeRefsTool(server: EffectMcpServerAdapter, con
                 (item.code ? ` [${item.code}]` : '') +
                 (item.reason ? ` (${item.reason})` : '') +
                 (item.recoveryAction ? ` · next: ${item.recoveryAction}` : '') +
-                (item.citationCount === undefined ? '' : ` · ${item.citationCount} citation(s)`),
+                (item.citationCount === undefined ? '' : ` · ${item.citationCount} citation(s)`) +
+                (item.graphProjects === undefined
+                  ? ''
+                  : ` · graph project ${EffectArray.join(item.graphProjects, ', ')}`),
             ),
           ],
           '\n',
@@ -695,6 +707,19 @@ function withClearedCodeCitationReceipt(
       ...(result.structuredContent ?? {}),
       clearedCodeCitations: previousCount,
     },
+  };
+}
+
+function withCitationOriginReceipt(
+  result: CallToolResult,
+  origin: MemoryCodeCitationOrigin | undefined,
+): CallToolResult {
+  const text = origin === undefined ? undefined : renderMemoryCodeCitationOrigin(origin);
+  if (result.isError === true || origin === undefined || text === undefined) return result;
+  return {
+    ...result,
+    content: [...result.content, {type: 'text', text}],
+    structuredContent: {...(result.structuredContent ?? {}), citationGraphProjects: origin.projects},
   };
 }
 
@@ -792,6 +817,7 @@ function withDeferredCodeAnchorWriteReceipt(
 ): CallToolResult {
   if (result.isError === true) return result;
   const memoryUri = (result.structuredContent as {readonly memoryUri?: unknown} | undefined)?.memoryUri;
+  const labelNote = request.label === undefined ? '' : ` (${memoryLabelNote(request.label)})`;
   if (request.recovery.recovery === 'retry-capture') {
     const recovery = {
       action: 'retry-capture',
@@ -807,7 +833,7 @@ function withDeferredCodeAnchorWriteReceipt(
         ...result.content,
         {
           type: 'text',
-          text: `Memory stored with ${request.codeRefs.length} pending code reference(s). Retry finalization after the graph writer is available, or run threadnote finalize-code-refs.`,
+          text: `Memory stored with ${request.codeRefs.length} pending code reference(s)${labelNote}. Retry finalization after the graph writer is available, or run threadnote finalize-code-refs.`,
         },
       ],
       structuredContent: {
@@ -842,7 +868,7 @@ function withDeferredCodeAnchorWriteReceipt(
   const note = EffectArray.join(
     [
       'Memory stored now without finalized code citations.',
-      `${request.codeRefs.length} code reference(s) are pending in a private local outbox.`,
+      `${request.codeRefs.length} code reference(s) are pending in a private local outbox${labelNote}.`,
       preparation.target === 'callerCwd'
         ? 'After the graph is prepared, Threadnote retries automatically during graph indexing and the next code-linked Context Brief.'
         : 'After the Workset is prepared, Threadnote retries automatically.',

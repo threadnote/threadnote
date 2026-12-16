@@ -143,6 +143,10 @@ threadnote graph status
 threadnote graph index --no-vectors
 ```
 
+In a repository with several graph projects, run the command that the output shows. It names the project, for example
+`threadnote graph index --no-vectors --project payments-api`. The memory project does not have to be a graph project;
+see [how Threadnote selects the graph for a citation](code-graph-scopes.md#select-for-a-memory-citation).
+
 Private active writes with `codeRefs` default to store-now/anchor-later. Exact capture is still attempted first. Only
 a retryable missing, stale, deferred, or racing graph-admission failure stores the active memory without citations and
 stages the requested locators in the private outbox. This matches the common agent closeout path: memory storage does

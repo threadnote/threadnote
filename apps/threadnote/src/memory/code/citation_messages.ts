@@ -1,4 +1,9 @@
-import {Array as EffectArray} from 'effect';
+import {Array as EffectArray, Console, Effect} from 'effect';
+import {
+  type MemoryCodeCitationOrigin,
+  memoryLabelNote,
+  renderMemoryCodeCitationOrigin,
+} from '@threadnote/context/citation/capture';
 import type {DeferredCodeAnchorWriteRequest} from '../deferred/code_anchor.js';
 
 export function deferredCodeAnchorStoredMessage(memoryUri: string, request: DeferredCodeAnchorWriteRequest): string {
@@ -6,7 +11,7 @@ export function deferredCodeAnchorStoredMessage(memoryUri: string, request: Defe
     return EffectArray.join(
       [
         `Stored memory without finalized code citations: ${memoryUri}`,
-        `${request.codeRefs.length} code reference(s) are pending in the private local outbox.`,
+        pendingCodeRefs(request),
         'Retry citation finalization after the graph writer is available; Threadnote does not schedule indexing for writer contention.',
         'If the intent remains pending, run `threadnote finalize-code-refs` as a repair fallback.',
       ],
@@ -21,7 +26,7 @@ export function deferredCodeAnchorStoredMessage(memoryUri: string, request: Defe
   return EffectArray.join(
     [
       `Stored memory without finalized code citations: ${memoryUri}`,
-      `${request.codeRefs.length} code reference(s) are pending in the private local outbox.`,
+      pendingCodeRefs(request),
       prepare,
       preparation.target === 'callerCwd'
         ? 'Threadnote retries automatically after graph indexing and on the next code-linked Context Brief.'
@@ -31,3 +36,12 @@ export function deferredCodeAnchorStoredMessage(memoryUri: string, request: Defe
     ' ',
   );
 }
+
+/** Also says that the project name of the write is no graph project. */
+const pendingCodeRefs = ({codeRefs, label}: DeferredCodeAnchorWriteRequest) =>
+  `${codeRefs.length} code reference(s) are pending in the private local outbox${label === undefined ? '' : ` (${memoryLabelNote(label)})`}.`;
+
+export const logCitationOrigin = (origin: MemoryCodeCitationOrigin) => {
+  const line = renderMemoryCodeCitationOrigin(origin);
+  return line === undefined ? Effect.void : Console.log(line);
+};

@@ -8,6 +8,7 @@ import type {
   MemoryCodeCitationProjectScopeExpectationV1,
 } from '@threadnote/context/citation/capture';
 import {
+  isMemoryCodeCitationGraphPreparationCommand,
   memoryCodeCitationProjectScopeMatches,
   MemoryCodeCitationCaptureError,
 } from '@threadnote/context/citation/capture';
@@ -204,7 +205,7 @@ export function isMemoryCodeCitationRecovery(value: unknown): value is MemoryCod
     return (
       hasExactKeys(value.preparation, ['action', 'arguments', 'command', 'target']) &&
       value.preparation.action === 'index-current-graph' &&
-      value.preparation.command === 'threadnote graph index --no-vectors' &&
+      isMemoryCodeCitationGraphPreparationCommand(value.preparation.command) &&
       EffectArray.isArray(value.preparation.arguments) &&
       value.preparation.arguments.length === 0
     );

@@ -1,5 +1,5 @@
 import {Array as EffectArray} from 'effect';
-import {Effect, FileSystem, Option, Path, Schema} from 'effect';
+import {Effect, FileSystem, Option, Path, Result, Schema} from 'effect';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import {parseSeedManifest} from '@threadnote/workspace/manifest';
 import type {ProjectManifest} from '@threadnote/workspace/config';
@@ -306,21 +306,77 @@ export const callerRepositoryProjects = Effect.fn('codeGraph.callerRepositoryPro
 });
 
 /**
- * True only when no configured project, with or without a graph block, belongs to the caller's repository.
- * Such a repository routes by cwd alone, so a memory project name there is only a label. Errors give false.
+ * The graphs that a citation in the caller's repository can come from: each scope, then each full-repository project.
+ * Empty without a configured scope, because the full repository is then the only graph.
  */
-export const callerRepositoryIsUnconfigured = Effect.fn('codeGraph.callerRepositoryIsUnconfigured')(function* (
+export const callerRepositoryGraphs = Effect.fn('codeGraph.callerRepositoryGraphs')(function* (
   manifestPath: string,
   cwd: string,
 ) {
   return yield* Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
-    if (!(yield* fs.exists(manifestPath))) return true;
+    const path = yield* Path.Path;
+    if (!(yield* fs.exists(manifestPath))) return [];
     const raw = yield* fs.readFileString(manifestPath);
     const manifest = yield* Effect.try(() => parseSeedManifest(raw, manifestPath));
-    const path = yield* Path.Path;
-    return (yield* projectsInCallerRepository(manifest.projects, path.resolve(cwd))).length === 0;
-  }).pipe(Effect.orElseSucceed(() => false));
+    if (!EffectArray.some(manifest.projects, project => project.graph !== undefined)) return [];
+    const names = new Set(yield* callerRepositoryProjects(manifestPath, yield* resolveGitWorktreeRoot(cwd)));
+    const local = EffectArray.filter(manifest.projects, project => names.has(project.name));
+    const scopes = EffectArray.filter(local, project => project.graph !== undefined);
+    if (scopes.length === 0) return [];
+    // A project in a folder of the repository has no scope either, but only a project at a root means the repository.
+    const full = yield* Effect.filter(local, project =>
+      project.graph === undefined
+        ? expandPath(project.path).pipe(Effect.flatMap(root => fs.exists(path.join(root, '.git'))))
+        : Effect.succeed(false),
+    );
+    return EffectArray.map([...scopes, ...full], project => ({name: project.name, roots: project.graph?.roots ?? []}));
+  }).pipe(Effect.orElseSucceed(() => []));
+});
+
+/**
+ * The graph project of a memory project name. A name that routes selects its project. Every other name is only a label
+ * for memories, so the directory decides, as without a name. `choices` are the projects of the repository when the
+ * directory selects none of them. General routing sends every folder to a single scope, but a full-repository project
+ * beside that scope is a choice here: a file outside the scope is only in the full graph.
+ */
+export const resolveMemoryGraphProject = Effect.fn('codeGraph.resolveMemoryGraphProject')(function* (
+  manifestPath: string,
+  cwd: string,
+  name?: string,
+): Effect.fn.Return<
+  {
+    readonly project?: string;
+    readonly choices?: readonly {readonly name: string; readonly roots: readonly string[]}[];
+  },
+  never,
+  Effect.Services<ReturnType<typeof resolveCodeGraphScopeRoute>>
+> {
+  if (name !== undefined) {
+    const route = yield* resolveCodeGraphScopeRoute(manifestPath, cwd, name).pipe(Effect.result);
+    if (Result.isFailure(route)) {
+      // Only a refused name can be a label. Another failure belongs to the read that follows with this name.
+      if (!Schema.is(CodeGraphScopeRoutingError)(route.failure)) return {project: name};
+    } else if (route.success.state === 'selected') return {project: route.success.project.name};
+  }
+  const graphs = yield* callerRepositoryGraphs(manifestPath, cwd);
+  const {ambiguous} = yield* inferCodeGraphScopeRoute(manifestPath, cwd);
+  if (ambiguous !== undefined) return {choices: graphs.length > 1 ? graphs : (ambiguous.projects ?? [])};
+  const scopes = EffectArray.filter(graphs, graph => graph.roots.length > 0);
+  const [scope] = scopes;
+  if (scope === undefined || scopes.length > 1 || graphs.length === 1) return {};
+  return (yield* folderIsInRoots(cwd, scope.roots)) ? {} : {choices: graphs};
+});
+
+/** Whether a directory is inside one of the repository-relative roots. */
+const folderIsInRoots = Effect.fn('codeGraph.folderIsInRoots')(function* (cwd: string, roots: readonly string[]) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  return yield* Effect.gen(function* () {
+    const folder = yield* fs.realPath(cwd);
+    const worktree = yield* resolveGitWorktreeRoot(cwd);
+    return EffectArray.some(roots, root => pathContains(path, path.resolve(worktree, root), folder));
+  }).pipe(Effect.orElseSucceed(() => true));
 });
 
 export interface CodeGraphResolvedRefreshRoute {

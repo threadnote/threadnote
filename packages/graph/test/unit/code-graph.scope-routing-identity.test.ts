@@ -4,8 +4,13 @@ import {TestClock} from 'effect/testing';
 import {describe, expect, it} from 'vitest';
 import {symlinkSync} from 'node:fs';
 import {CommandExecutor, runCommandEffect} from '@threadnote/platform/command';
-import {callerRepositoryProjects, resolveCodeGraphScopeRoute} from '@threadnote/graph/scope/routing';
 import {
+  callerRepositoryProjects,
+  resolveCodeGraphScopeRoute,
+  resolveMemoryGraphProject,
+} from '@threadnote/graph/scope/routing';
+import {
+  assignCodeGraphScopeProjects,
   codeGraphScopeOwners,
   resolveCodeGraphScopeRepository,
   selectCodeGraphScopeProject,
@@ -239,7 +244,66 @@ describe('fresh scope routing identity observations', () => {
           selection: {project: 'alpha'},
         });
         expect(yield* select({'code-ref': {paths: ['tools/x.ts']}})).toMatchObject({selection: {project: 'whole'}});
+
+        // A memory project name that is no graph project is a label: the folder decides, or nothing does.
+        const beta = f.path.join(f.root, 'services/beta');
+        expect(yield* resolveMemoryGraphProject(f.manifest, f.root, 'ALPHA')).toEqual({project: 'alpha'});
+        expect(yield* resolveMemoryGraphProject(f.manifest, beta, 'repo-label')).toEqual({});
+        expect(yield* resolveMemoryGraphProject(f.manifest, f.root, 'repo-label')).toMatchObject({
+          choices: [{name: 'alpha'}, {name: 'beta'}, {name: 'whole'}],
+        });
+
+        // General routing sends each folder to the only scope, but a file outside it is only in the full graph.
+        yield* configure(['alpha', 'whole']);
+        expect(yield* resolveMemoryGraphProject(f.manifest, f.root, 'repo-label')).toMatchObject({
+          choices: [{name: 'alpha'}, {name: 'whole', roots: []}],
+        });
+        expect(yield* resolveMemoryGraphProject(f.manifest, f.root, 'whole')).toEqual({project: 'whole'});
+        expect(yield* resolveMemoryGraphProject(f.manifest, f.path.join(f.root, 'services/alpha'))).toEqual({});
+        expect(yield* resolveCodeGraphScopeRoute(f.manifest, f.root)).toMatchObject({project: {name: 'alpha'}});
+        for (const only of ['alpha', 'whole']) {
+          yield* configure([only]);
+          expect(yield* resolveMemoryGraphProject(f.manifest, f.root, 'repo-label')).toEqual({});
+        }
       }).pipe(TestClock.withLive),
+    );
+
+    test.effect('assigns one project to each path, or names the paths without one', () =>
+      Effect.gen(function* () {
+        const projects = [
+          {name: 'alpha', roots: ['services/alpha']},
+          {name: 'inner', roots: ['services/alpha/inner']},
+        ];
+        const whole = {name: 'whole', roots: []};
+        const alpha = {path: 'services/alpha/a.ts'};
+        const tools = {path: 'tools/x.ts'};
+        expect(
+          yield* assignCodeGraphScopeProjects(
+            [...projects, whole],
+            [tools, {path: 'services/alpha/inner/i.ts'}, alpha],
+            'code-ref',
+          ),
+        ).toEqual(['whole', 'inner', 'alpha']);
+        // A graph that has the file as a dependency counts only when no root contains the file.
+        expect(
+          yield* assignCodeGraphScopeProjects(
+            projects,
+            [
+              {...tools, holders: ['inner']},
+              {...alpha, holders: ['inner']},
+            ],
+            'code-ref',
+          ),
+        ).toEqual(['inner', 'alpha']);
+        const outside = yield* assignCodeGraphScopeProjects(projects, [alpha, tools], 'code-ref').pipe(Effect.flip);
+        expect(outside.message).toContain('No project root contains the code refs: tools/x.ts.');
+        const several = yield* assignCodeGraphScopeProjects(
+          projects,
+          [{...tools, holders: ['alpha', 'inner']}],
+          'code-ref',
+        ).pipe(Effect.flip);
+        expect(several).toMatchObject({candidates: ['alpha', 'inner'], reason: 'ambiguous'});
+      }),
     );
 
     test.effect('lists the projects of one repository with one Git call, whatever else the manifest holds', () =>

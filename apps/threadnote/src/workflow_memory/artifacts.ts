@@ -453,7 +453,7 @@ export function withWorkflowProjectionCitations<A, E, R>(
               )
                 return yield* ordinary(state, request);
               return yield* prepareWorkflowOperationWithCapture(config, state, request, () =>
-                Effect.succeed({ok: true as const, citations}),
+                Effect.succeed({ok: true as const, citations, projects: []}),
               );
             }),
           );

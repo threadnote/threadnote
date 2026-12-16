@@ -19,6 +19,7 @@ import {
   resolvePublishedRepositoryReadFence,
   resolveRepositoryIdentity,
 } from '@threadnote/graph/repository';
+import {resolveMemoryGraphProject} from '@threadnote/graph/scope/routing';
 import type {RepositoryIdentity} from '@threadnote/graph/types';
 import {
   readContextHealthCitationEvidence,
@@ -249,6 +250,12 @@ const prepareEnrollment = Effect.fn('topicMaintenance.prepareEnrollment')(functi
     return conflict('repository-mismatch', 'The declared evidence belongs to a different repository.');
   if (!(yield* observeCleanRepositoryWorktree(callerCwd)))
     return conflict('dirty-source', 'Enrollment requires a coherent committed worktree.');
+  // Enrollment takes its graph only from the request or the folder, never from the cited files.
+  if ((yield* resolveMemoryGraphProject(config.manifestPath, callerCwd, options.project)).choices !== undefined)
+    return conflict(
+      'evidence-not-current',
+      'This repository has several graph projects. Select one with project (CLI: --project).',
+    );
   const scope = {
     kind: 'repository' as const,
     callerCwd: callerCwd,

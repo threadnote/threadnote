@@ -1,7 +1,7 @@
 import * as EffectArray from 'effect/Array';
 import * as EffectOption from 'effect/Option';
 import * as EffectString from 'effect/String';
-import {Clock, Effect, Exit, FileSystem, Option, Path, Schema} from 'effect';
+import {Clock, Effect, Exit, FileSystem, Option, Path, Result, Schema} from 'effect';
 import {
   CODE_GRAPH_SOURCE_SPAN_CANONICALIZATION_V1,
   createCodeGraphSourceSpanCanonicalizer,
@@ -14,7 +14,8 @@ import {codeGraphInventoryExclusionReason, isCodeGraphHiddenDirectory} from '@th
 import {CodeGraphQueryService, observationFromCodeGraphStatus} from '@threadnote/graph/query';
 import {codeGraphScopeAdmitsPath} from '@threadnote/graph/scope/applicability';
 import {BUILTIN_LANGUAGE_PACK_REGISTRY} from '@threadnote/graph/languages/registry';
-import {callerRepositoryIsUnconfigured, resolveCodeGraphScopeRoute} from '@threadnote/graph/scope/routing';
+import {resolveMemoryGraphProject} from '@threadnote/graph/scope/routing';
+import {assignCodeGraphScopeProjects} from '@threadnote/graph/scope/selection';
 import {CodeGraphStore} from '@threadnote/graph/store';
 import {
   CodeGraphStoreBusyError,
@@ -27,6 +28,7 @@ import {
   resolveCodeGraphQualifiedRefTargets,
   type ResolvedCodeGraphQualifiedRefTargetV1,
 } from '@threadnote/graph/workset/query_v2';
+import {shellQuote} from '@threadnote/platform/command';
 import {sha256Hex} from '@threadnote/platform/digest';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import {SystemInfo} from '@threadnote/platform/system';
@@ -38,9 +40,25 @@ import {
   type MemoryCodeCitationV1,
 } from '@threadnote/memory/code/citation';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {findCodeGraphSymbolPaths} from './graph_scope.js';
 const LOCAL_SYMBOL_REF = /^cgs_(?:[0-9a-f]{32}|[0-9a-f]{40}|[0-9a-f]{64})$/u;
 const QUALIFIED_SYMBOL_REF = /^cgr_[0-9a-f]{40}$/u;
 export const MEMORY_CODE_CITATION_GRAPH_PREPARATION_COMMAND = 'threadnote graph index --no-vectors' as const;
+/** The command that indexes one project, or the project that the directory selects. */
+export function graphIndexCommand(project?: string): string {
+  return project === undefined
+    ? MEMORY_CODE_CITATION_GRAPH_PREPARATION_COMMAND
+    : `${MEMORY_CODE_CITATION_GRAPH_PREPARATION_COMMAND} --project ${shellQuote(project)}`;
+}
+/** An index command of this module, with or without a project, so records without a project stay valid. */
+export function isMemoryCodeCitationGraphPreparationCommand(value: unknown): value is string {
+  // The two forms of `shellQuote`.
+  const word = String.raw`(?:[\w./:@=-]+|'[^']*'(?:"'"'[^']*')*)`;
+  return (
+    typeof value === 'string' &&
+    new RegExp(`^${MEMORY_CODE_CITATION_GRAPH_PREPARATION_COMMAND}(?: --project ${word})?$`, 'u').test(value)
+  );
+}
 export const MEMORY_CODE_CITATION_WORKSET_PREPARATION_COMMAND = 'threadnote workset prepare' as const;
 export type MemoryCodeCitationCaptureRecoveryCode = 'exact-current-evidence-unavailable' | 'ready-graph-unavailable';
 export type MemoryCodeCitationCaptureFailureCode = 'code-reference-unresolved' | 'outside-project-graph';
@@ -66,7 +84,8 @@ export type MemoryCodeCitationGraphPreparationV1 =
   | {
       readonly action: 'index-current-graph';
       readonly arguments: readonly [];
-      readonly command: typeof MEMORY_CODE_CITATION_GRAPH_PREPARATION_COMMAND;
+      /** See `graphIndexCommand`. */
+      readonly command: string;
       readonly target: 'callerCwd';
     }
   | {
@@ -150,17 +169,6 @@ export function memoryCodeCitationProjectScopeMatches(
         actual.definitionDigest === expected.definitionDigest &&
         actual.closureDigest === expected.closureDigest;
 }
-const resolveCodeGraphProjectForCaller = Effect.fn('memoryCodeCitation.resolveGraphProject')(function* (
-  config: RuntimeConfig,
-  callerCwd: string,
-  requestedProject?: string,
-) {
-  if (requestedProject === undefined || config.manifestSource === 'bundled-example') return requestedProject;
-  const route = yield* resolveCodeGraphScopeRoute(config.manifestPath, callerCwd, requestedProject).pipe(Effect.option);
-  if (Option.isSome(route) && route.value.state === 'selected') return route.value.project.name;
-  // In a repository with no configured project, the memory project name is only a label: route by callerCwd.
-  return (yield* callerRepositoryIsUnconfigured(config.manifestPath, callerCwd)) ? undefined : requestedProject;
-});
 export class MemoryCodeCitationCaptureError extends Schema.TaggedError<
   MemoryCodeCitationCaptureError,
   {
@@ -168,6 +176,8 @@ export class MemoryCodeCitationCaptureError extends Schema.TaggedError<
   }
 >()('MemoryCodeCitationCaptureError', {
   failureCode: Schema.optionalKey(Schema.Literals(['code-reference-unresolved', 'outside-project-graph'])),
+  /** The requested project name, if it is no graph project. */
+  label: Schema.optionalKey(Schema.String),
   message: Schema.String,
   recovery: Schema.optionalKey(Schema.Any),
   retryable: Schema.Boolean,
@@ -185,6 +195,99 @@ export class MemoryCodeCitationCaptureError extends Schema.TaggedError<
       ...(recovery === undefined ? {} : {recovery}),
     });
   }
+}
+/** The graph project that gave citations, with the cited paths. */
+export interface MemoryCodeCitationGraphProject {
+  readonly project: string;
+  readonly paths: readonly string[];
+}
+/** The graphs that gave citations, and the requested project name if it is no graph project. */
+export interface MemoryCodeCitationOrigin {
+  readonly label?: string;
+  readonly projects: readonly MemoryCodeCitationGraphProject[];
+}
+export interface CapturedMemoryCodeCitations extends MemoryCodeCitationOrigin {
+  readonly citations: readonly MemoryCodeCitationV1[];
+}
+/** One line that names the graph of the citations. Undefined for a graph without a project that no name asked for. */
+export function renderMemoryCodeCitationOrigin({label, projects}: MemoryCodeCitationOrigin): string | undefined {
+  if (projects.length === 0 && label === undefined) return undefined;
+  const graph =
+    projects.length === 0
+      ? 'full-repository graph'
+      : `graph project ${EffectArray.join(
+          EffectArray.map(projects, ({paths, project}) =>
+            projects.length === 1 ? project : `${project} (${EffectArray.join(paths, ', ')})`,
+          ),
+          ', ',
+        )}`;
+  return `Code citations: ${graph}${label === undefined ? '' : ` (${memoryLabelNote(label)})`}.`;
+}
+/** Makes a misspelled graph project visible. */
+export const memoryLabelNote = (label: string) => `${JSON.stringify(label)} is only a memory label`;
+export interface MemoryCodeRefRoute {
+  /** The requested project name, if it is no graph project. */
+  readonly label?: string;
+  /** The graph project that the request names. Absent when the directory decides, or when each ref has its own. */
+  readonly project?: string;
+  /** The project of each local ref, when neither the request nor the directory selects one. */
+  readonly byRef: ReadonlyMap<string, string>;
+}
+/**
+ * The graph project of each code ref. A project name that is no graph project is only a label for memories. Then the
+ * directory decides; if it selects none of several projects, each ref uses the project that contains its file.
+ * A ref without one project fails, so no ref is dropped and no project is read for a file that it does not contain.
+ */
+export const routeMemoryCodeRefs = Effect.fn('memoryCodeCitation.routeRefs')(function* (
+  config: RuntimeConfig,
+  input: {readonly callerCwd: string; readonly project?: string; readonly refs: readonly string[]},
+) {
+  // The bundled example manifest is instructional fallback metadata, not a configured graph catalog.
+  const {choices: projects, project} =
+    config.manifestSource === 'bundled-example'
+      ? {}
+      : yield* resolveMemoryGraphProject(config.manifestPath, input.callerCwd, input.project);
+  const unrouted: MemoryCodeRefRoute = {
+    ...(project !== undefined ? {project} : input.project !== undefined ? {label: input.project} : {}),
+    byRef: new Map(),
+  };
+  if (projects === undefined) return unrouted;
+  const refs = EffectArray.filter(input.refs, ref => !QUALIFIED_SYMBOL_REF.test(ref));
+  const symbolIds = EffectArray.filter(refs, ref => LOCAL_SYMBOL_REF.test(ref));
+  const symbols = yield* findCodeGraphSymbolPaths(config, input.callerCwd, projects, symbolIds).pipe(
+    Effect.mapError(error => captureError('symbol references', error)),
+  );
+  const unknown = EffectArray.filter(symbolIds, id => !symbols.has(id));
+  if (unknown.length > 0)
+    return yield* MemoryCodeCitationCaptureError.of(
+      `No ready project graph of this repository has ${EffectArray.join(unknown, ', ')}, so its project is not known. Cite the file path, or set project to one of: ${EffectArray.join(
+        EffectArray.map(projects, ({name}) => name),
+        ', ',
+      )}.`,
+      undefined,
+      'code-reference-unresolved',
+    );
+  const names = yield* assignCodeGraphScopeProjects(
+    projects,
+    EffectArray.map(refs, ref => symbols.get(ref) ?? {path: ref}),
+    'code-ref',
+  ).pipe(
+    Effect.mapError(error =>
+      MemoryCodeCitationCaptureError.of(
+        `${error.message}\nOr keep the memory project name and use callerCwd (CLI: run the command) in a folder of one project.`,
+        undefined,
+        'outside-project-graph',
+      ),
+    ),
+  );
+  const routed: MemoryCodeRefRoute = {...unrouted, byRef: new Map(EffectArray.zip(refs, names))};
+  return routed;
+});
+interface CapturedCitation {
+  readonly citation: MemoryCodeCitationV1;
+  readonly index: number;
+  /** The graph project that gave the citation. */
+  readonly project?: string;
 }
 interface CaptureTarget {
   readonly project?: string;
@@ -206,7 +309,12 @@ interface CaptureTarget {
  * Capture immutable code evidence only from an already-published, exact-current
  * graph. This path never attaches, indexes, refreshes, or requests maintenance.
  */
-export const captureMemoryCodeCitations = Effect.fn('memoryCodeCitation.capture')(function* (
+export const captureMemoryCodeCitations = (
+  config: RuntimeConfig,
+  input: Parameters<typeof captureMemoryCodeCitationsWithProjects>[1],
+) => captureMemoryCodeCitationsWithProjects(config, input).pipe(Effect.map(captured => captured.citations));
+/** As `captureMemoryCodeCitations`, with the graph projects that gave the citations. */
+export const captureMemoryCodeCitationsWithProjects = Effect.fn('memoryCodeCitation.capture')(function* (
   config: RuntimeConfig,
   input: {
     readonly callerCwd: string;
@@ -242,14 +350,8 @@ export const captureMemoryCodeCitations = Effect.fn('memoryCodeCitation.capture'
     try: () => normalizeMemoryCodeRefs(input.refs ?? []),
     catch: cause => captureError('code references', cause),
   });
-  if (refs.length === 0) return [] as readonly MemoryCodeCitationV1[];
-  // The bundled example manifest is instructional fallback metadata, not a
-  // configured graph catalog. Preserve the historical full-repository route
-  // when callers supply the memory project name against that fallback.
-  const project =
-    config.manifestSource === 'bundled-example'
-      ? undefined
-      : yield* resolveCodeGraphProjectForCaller(config, input.callerCwd, input.project);
+  const empty: CapturedMemoryCodeCitations = {citations: [], projects: []};
+  if (refs.length === 0) return empty;
   const path = yield* Path.Path;
   if (!path.isAbsolute(input.callerCwd)) {
     return yield* MemoryCodeCitationCaptureError.of('Code citation callerCwd must be absolute.');
@@ -260,6 +362,9 @@ export const captureMemoryCodeCitations = Effect.fn('memoryCodeCitation.capture'
   if (invalidQualifiedRef !== undefined) {
     return yield* MemoryCodeCitationCaptureError.of(`Invalid qualified code graph reference: ${invalidQualifiedRef}.`);
   }
+  const route = yield* routeCaptureRefs(config, input, refs);
+  // Every project of the caller has the same repository identity.
+  const project = route.project ?? [...route.byRef.values()][0];
   const qualifiedRefs = EffectArray.filter(refs, ref => QUALIFIED_SYMBOL_REF.test(ref));
   // Local groups already fence the caller before and after capture. Qualified
   // references can target another checkout, so they need a separate caller fence.
@@ -283,11 +388,11 @@ export const captureMemoryCodeCitations = Effect.fn('memoryCodeCitation.capture'
     config,
     qualifiedRefs,
     input.callerCwd,
-    project,
+    route.project,
   ).pipe(Effect.mapError(error => captureError('qualified code references', error)));
   const qualifiedByRef = new Map(EffectArray.map(qualifiedTargets, target => [target.ref, target]));
   const targets = yield* Effect.forEach(refs, (ref, index) =>
-    resolveCaptureTarget(input.callerCwd, ref, index, qualifiedByRef, project),
+    resolveCaptureTarget(input.callerCwd, ref, index, qualifiedByRef, route.byRef.get(ref) ?? route.project),
   );
   const groups = new Map<string, CaptureTarget[]>();
   for (const target of targets) {
@@ -296,7 +401,7 @@ export const captureMemoryCodeCitations = Effect.fn('memoryCodeCitation.capture'
     group.push(target);
     groups.set(key, group);
   }
-  const capturedGroups = yield* Effect.forEach(
+  const groupResults = yield* Effect.forEach(
     [...groups.entries()],
     ([, group]) =>
       captureRepositoryGroup(
@@ -313,8 +418,20 @@ export const captureMemoryCodeCitations = Effect.fn('memoryCodeCitation.capture'
         input.allowStaleGraph === true,
         group[0].cwd === input.callerCwd ? input.deliveredCommit : undefined,
         group[0].cwd === input.callerCwd ? input.deliveredMergeCommit : undefined,
-      ),
+      ).pipe(Effect.result),
     {concurrency: 4},
+  );
+  const failures = EffectArray.flatMap(groupResults, result => (Result.isFailure(result) ? [result.failure] : []));
+  if (EffectArray.isReadonlyArrayNonEmpty(failures))
+    return yield* new Set(route.byRef.values()).size > 1
+      ? severalProjectsFailure(failures)
+      : MemoryCodeCitationCaptureError.make({
+          ...failures[0],
+          message: failures[0].message,
+          ...(route.label === undefined ? {} : {label: route.label}),
+        });
+  const capturedGroups = EffectArray.flatMap(groupResults, result =>
+    Result.isSuccess(result) ? [result.success] : [],
   );
   if (fenceCallerSeparately) {
     const callerAfter = yield* query
@@ -328,14 +445,61 @@ export const captureMemoryCodeCitations = Effect.fn('memoryCodeCitation.capture'
     if (input.expectedCallerIdentity) yield* requireExpectedCallerIdentity(callerAfter, input.expectedCallerIdentity);
     if (input.expectedProjectScope) yield* requireExpectedProjectScope(callerAfter, input.expectedProjectScope);
   }
-  return orderedCitations(capturedGroups.flat());
+  const captured = capturedGroups.flat();
+  const result: CapturedMemoryCodeCitations = {
+    citations: orderedCitations(captured),
+    ...(captured.length === 0 || route.label === undefined ? {} : {label: route.label}),
+    projects: citedGraphProjects(captured),
+  };
+  return result;
 });
-function orderedCitations(
-  captured: readonly {
-    readonly index: number;
-    readonly citation: MemoryCodeCitationV1;
-  }[],
-) {
+/** An expected scope already selects one graph, so a fenced capture never selects a project from the refs. */
+const routeCaptureRefs = (
+  config: RuntimeConfig,
+  input: {
+    readonly callerCwd: string;
+    readonly expectedProjectScope?: MemoryCodeCitationCaptureScopeExpectationV1;
+    readonly project?: string;
+  },
+  refs: readonly string[],
+) =>
+  input.expectedProjectScope === undefined || config.manifestSource === 'bundled-example'
+    ? routeMemoryCodeRefs(config, {...input, refs})
+    : resolveMemoryGraphProject(config.manifestPath, input.callerCwd, input.project).pipe(
+        Effect.map(({project}): MemoryCodeRefRoute => ({
+          ...(project === undefined ? {} : {project}),
+          byRef: new Map(),
+        })),
+      );
+function citedGraphProjects(captured: readonly CapturedCitation[]): readonly MemoryCodeCitationGraphProject[] {
+  const paths = new Map<string, Set<string>>();
+  for (const {citation, project} of captured)
+    if (project !== undefined) paths.set(project, (paths.get(project) ?? new Set()).add(citation.path));
+  return EffectArray.map([...paths].sort(), ([project, cited]) => ({paths: [...cited].sort(), project}));
+}
+/**
+ * One deferred save has one project, so a failure of refs in several projects has no recovery to store. It names the
+ * index command of each project that is not ready; any other failure comes first.
+ */
+function severalProjectsFailure(
+  failures: EffectArray.NonEmptyReadonlyArray<MemoryCodeCitationCaptureError>,
+): MemoryCodeCitationCaptureError {
+  const commands = EffectArray.flatMap(failures, (failure): readonly string[] => {
+    const recovery: MemoryCodeCitationCaptureRecoveryV1 | undefined = failure.recovery;
+    if (recovery?.recovery !== 'prepare-current-graph') return [];
+    return [EffectArray.join([recovery.preparation.command, ...recovery.preparation.arguments], ' ')];
+  });
+  if (commands.length === failures.length)
+    return MemoryCodeCitationCaptureError.of(
+      `The code refs are in several graph projects, and a save for later can have only one. Run these commands from callerCwd, then retry:\n${EffectArray.join([...new Set(commands)].sort(), '\n')}`,
+    );
+  const other = EffectOption.getOrElse(
+    EffectArray.findFirst(failures, ({recovery}) => recovery?.recovery !== 'prepare-current-graph'),
+    () => failures[0],
+  );
+  return MemoryCodeCitationCaptureError.of(other.message, undefined, other.failureCode, other.retryable);
+}
+function orderedCitations(captured: readonly CapturedCitation[]) {
   const ordered = [...captured].sort((left, right) => left.index - right.index);
   const seen = new Set<string>();
   return EffectArray.flatMap(ordered, item => {
@@ -368,10 +532,15 @@ export function withLocalMemoryCodeCitations<A, E, R>(
     const path = yield* Path.Path;
     if (!path.isAbsolute(input.callerCwd))
       return yield* MemoryCodeCitationCaptureError.of('Code citation callerCwd must be absolute.');
-    const project =
-      config.manifestSource === 'bundled-example'
-        ? undefined
-        : yield* resolveCodeGraphProjectForCaller(config, input.callerCwd, input.project);
+    const route = yield* routeCaptureRefs(config, input, refs);
+    const projects = [...new Set(route.byRef.values())].sort();
+    if (projects.length > 1)
+      return yield* MemoryCodeCitationCaptureError.of(
+        `Projection capture requires code references of one graph project, but they are in ${EffectArray.join(projects, ', ')}.`,
+        undefined,
+        'outside-project-graph',
+      );
+    const project = route.project ?? projects[0];
     const targets = yield* Effect.forEach(refs, (ref, index) =>
       resolveCaptureTarget(input.callerCwd, ref, index, new Map(), project),
     );
@@ -478,12 +647,7 @@ function withCapturedRepositoryGroup<A, E, R>(
   config: RuntimeConfig,
   cwd: string,
   targets: readonly CaptureTarget[],
-  use: (
-    captured: readonly {
-      readonly index: number;
-      readonly citation: MemoryCodeCitationV1;
-    }[],
-  ) => Effect.Effect<A, E, R>,
+  use: (captured: readonly CapturedCitation[]) => Effect.Effect<A, E, R>,
   expectedCallerIdentity?: ExpectedMemoryCodeCitationCallerIdentity,
   expectedProjectScope?: MemoryCodeCitationCaptureScopeExpectationV1,
   omitUnresolved = false,
@@ -509,13 +673,21 @@ function withCapturedRepositoryGroup<A, E, R>(
         Effect.gen(function* () {
           if (expectedCallerIdentity) yield* requireExpectedCallerIdentity(before, expectedCallerIdentity);
           if (expectedProjectScope) yield* requireExpectedProjectScope(before, expectedProjectScope);
+          const graphProject = observationFromCodeGraphStatus(before)?.projectScope?.project.name;
+          const preparation = captureGroupPreparation(targets, graphProject);
           const snapshot =
             deliveredCommit === undefined
               ? yield* Effect.try({
-                  try: () => requireExactCurrentSnapshot(before, captureGroupPreparation(targets), allowStaleGraph),
+                  try: () => requireExactCurrentSnapshot(before, preparation, allowStaleGraph),
                   catch: cause => captureError(cwd, cause),
                 })
-              : yield* selectDeliveredCommitSnapshot(before, targets, deliveredCommit, deliveredMergeCommit);
+              : yield* selectDeliveredCommitSnapshot(
+                  before,
+                  targets,
+                  preparation,
+                  deliveredCommit,
+                  deliveredMergeCommit,
+                );
           // Request adapters bound uninterruptible scoped lease admission/release;
           // internal maintenance retains its existing writer-wait contract. A
           // denied release leaves only the existing bounded, expiring lease.
@@ -577,7 +749,7 @@ function withCapturedRepositoryGroup<A, E, R>(
             if (evidence === undefined)
               return yield* MemoryCodeCitationCaptureError.of(
                 'The ready graph changed before citation evidence could be copied. Retry with exact current evidence.',
-                captureRecovery(before, 'exact-current-evidence-unavailable', captureGroupPreparation(targets)),
+                captureRecovery(before, 'exact-current-evidence-unavailable', preparation),
               );
             const files = evidence.filesByPaths;
             const symbols = evidence.symbolsByIds;
@@ -628,7 +800,6 @@ function withCapturedRepositoryGroup<A, E, R>(
                   cached?.bytes ?? sourceBytes.get(codeGraphCitationSourceKey({expectedContentHash, repositoryPath}));
                 if (bytes === undefined) {
                   if (staleElsewhere) {
-                    const preparation = captureGroupPreparation(targets);
                     return yield* MemoryCodeCitationCaptureError.of(
                       `The cited file ${repositoryPath} changed since the graph was indexed; ${captureRecoveryMessage(preparation)} No indexing was started.`,
                       captureRecovery(before, 'exact-current-evidence-unavailable', preparation),
@@ -688,7 +859,7 @@ function withCapturedRepositoryGroup<A, E, R>(
                         )
                       ) {
                         return yield* MemoryCodeCitationCaptureError.of(
-                          `Code citation path is outside the selected project graph: ${target.target.path}. Select a project that includes this path or a full-repository graph.`,
+                          `Code citation path is outside the selected project graph${graphProject === undefined ? '' : ` ${graphProject}`}: ${target.target.path}. Select a project that includes this path or a full-repository graph.`,
                           undefined,
                           'outside-project-graph',
                         );
@@ -726,7 +897,7 @@ function withCapturedRepositoryGroup<A, E, R>(
             );
             // Complete preservation before releasing the snapshot lease or returning
             // anchors: dirty source has no clean-Git recovery after worktree removal.
-            const retainedTargets: typeof capturedTargets = [];
+            const retainedTargets: CapturedCitation[] = [];
             for (const captured of capturedTargets) {
               const {citation} = captured;
               const bytes = sourceBytes.get(
@@ -757,6 +928,7 @@ function withCapturedRepositoryGroup<A, E, R>(
                   })));
               retainedTargets.push({
                 ...captured,
+                ...(graphProject === undefined ? {} : {project: graphProject}),
                 citation: assertMemoryCodeCitation({
                   ...citation,
                   evidenceRetention: retained ? 'capsule-retained' : 'unavailable',
@@ -949,6 +1121,7 @@ const MAXIMUM_DELIVERED_COMMIT_CANDIDATES = 16;
 const selectDeliveredCommitSnapshot = Effect.fn('memoryCodeCitation.selectDeliveredCommitSnapshot')(function* (
   before: CodeGraphStatus,
   targets: readonly CaptureTarget[],
+  preparation: MemoryCodeCitationGraphPreparationV1,
   deliveredCommit: string,
   mergeCommit?: string,
 ) {
@@ -956,7 +1129,6 @@ const selectDeliveredCommitSnapshot = Effect.fn('memoryCodeCitation.selectDelive
   const fs = yield* FileSystem.FileSystem;
   const {databasePath, identity} = before;
   const scopeKey = observationFromCodeGraphStatus(before)?.projectScope?.scope?.scopeKey;
-  const preparation = captureGroupPreparation(targets);
   const repositoryRoot = yield* fs
     .realPath(identity.repoRoot)
     .pipe(Effect.mapError(error => captureError(identity.repoRoot, error)));
@@ -1062,11 +1234,13 @@ function writerBusyRecovery(status: CodeGraphStatus): MemoryCodeCitationCaptureR
     version: 1,
   };
 }
-function callerGraphPreparation(): MemoryCodeCitationGraphPreparationV1 {
+function callerGraphPreparation(
+  project?: string,
+): Extract<MemoryCodeCitationGraphPreparationV1, {readonly target: 'callerCwd'}> {
   return {
     action: 'index-current-graph',
     arguments: [],
-    command: MEMORY_CODE_CITATION_GRAPH_PREPARATION_COMMAND,
+    command: graphIndexCommand(project),
     target: 'callerCwd',
   };
 }
@@ -1078,11 +1252,14 @@ function worksetGraphPreparation(worksetName: string): MemoryCodeCitationGraphPr
     target: 'workset',
   };
 }
-function captureGroupPreparation(targets: readonly CaptureTarget[]): MemoryCodeCitationGraphPreparationV1 {
-  return (
-    EffectOption.getOrUndefined(EffectArray.findFirst(targets, target => target.preparation.target === 'callerCwd'))
-      ?.preparation ?? targets[0].preparation
-  );
+/** The project comes from the graph that was read, so the command prepares that same graph. */
+function captureGroupPreparation(
+  targets: readonly CaptureTarget[],
+  project: string | undefined,
+): MemoryCodeCitationGraphPreparationV1 {
+  return EffectArray.some(targets, target => target.preparation.target === 'callerCwd')
+    ? callerGraphPreparation(project)
+    : targets[0].preparation;
 }
 function captureRecoveryMessage(preparation: MemoryCodeCitationGraphPreparationV1): string {
   return preparation.target === 'callerCwd'

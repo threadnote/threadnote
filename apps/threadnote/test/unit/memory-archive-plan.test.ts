@@ -12,6 +12,7 @@ import {sha256HexSync} from '@threadnote/platform/sha256';
 import {SystemInfo} from '@threadnote/platform/system';
 import {CommandExecutor} from '@threadnote/platform/command';
 import {CodeGraphQueryService} from '@threadnote/graph/query';
+import {CodeGraphStore} from '@threadnote/graph/store';
 import {LocalModelCatalog} from '@threadnote/inference/models/catalog';
 import {LocalModelRuntime} from '@threadnote/inference/engine/local-model-runtime';
 import {LocalModelStore} from '@threadnote/inference/models/store';
@@ -45,6 +46,7 @@ const testLayer = Layer.mergeAll(
   dependencies,
   ResourceStore.layer.pipe(Layer.provide(dependencies)),
   Layer.mock(CodeGraphQueryService, {}),
+  Layer.mock(CodeGraphStore, {}),
   Layer.mock(CommandExecutor, {}),
   Layer.mock(LocalModelCatalog, {}),
   Layer.mock(LocalModelRuntime, {}),
