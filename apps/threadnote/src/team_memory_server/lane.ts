@@ -102,7 +102,9 @@ const serverGitArguments = (worktree: string, args: readonly string[]) => {
 /** The contents that one Git process reads together. */
 export const BLOB_GROUP_BYTES = 8 * 1024 * 1024;
 /** The largest blob that the server reads. A common Git host refuses a file over 100 MB. */
-const MAX_BLOB_BYTES = 128 * 1024 * 1024;
+export const MAX_BLOB_BYTES = 128 * 1024 * 1024;
+/** Why a purge by ID cannot remove a version, for the operator hints. */
+export const PURGE_TOO_LARGE_REASON = `a version over ${MAX_BLOB_BYTES / 1024 / 1024} MiB, the size limit of the server, which a retry by purge ID cannot remove`;
 /** More than the header line of one object in `cat-file` output. */
 const BLOB_HEADER_BYTES = 128;
 /** The output limit of a list of every file of a share. */

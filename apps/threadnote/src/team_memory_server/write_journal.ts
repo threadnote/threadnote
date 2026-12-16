@@ -122,6 +122,11 @@ const PurgeFields = {
    * purge; or in another file of the share with the same bytes.
    */
   remains: Schema.optionalKey(Schema.Literals(['pending-rewrite', 'other-refs', 'returned', 'copies'])),
+  /**
+   * The share branch had a purged version that is too large for the server to read. Only its Git blob is known, so only a
+   * purge of the path removes it, and a retry by ID does not.
+   */
+  tooLarge: Schema.optionalKey(Schema.Boolean),
   /** With `pending-rewrite`, the code of the failure when the history could not be rewritten. */
   rewriteFailure: Schema.optionalKey(Schema.String),
   /**

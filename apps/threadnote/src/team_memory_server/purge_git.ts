@@ -69,6 +69,8 @@ interface PurgeCommit {
 
 /** The purged versions that the history or another fetched ref held: their blobs, and the versions by target path. */
 export interface PurgeHeldVersions {
+  /** The history of the share branch has one that is too large to read. */
+  readonly tooLarge: boolean;
   readonly blobs: readonly string[];
   readonly versions: ReadonlyMap<string, readonly SharePurgedVersion[]>;
 }
@@ -510,6 +512,7 @@ export const makePurgeGit = Effect.fnUntraced(function* (git: ShareGitRunner) {
   const heldVersions = (worktree: string, base: string, targets: readonly PurgeGitTarget[]) =>
     Effect.gen(function* () {
       const blobs: string[] = [];
+      let tooLarge = false;
       const versions = new Map<string, readonly SharePurgedVersion[]>();
       for (const target of targets) {
         const history = yield* withOwnAlone(withFetchedRefs(base), revisions =>
@@ -517,12 +520,16 @@ export const makePurgeGit = Effect.fnUntraced(function* (git: ShareGitRunner) {
         );
         const held = purgedOf(target, history.blobs);
         for (const [blob] of held) blobs.push(blob);
+        const unread = new Set(EffectArray.flatMap(held, ([blob, version]) => (version === undefined ? [blob] : [])));
+        if (unread.size > 0)
+          for (const {blob} of yield* changes(worktree, [base], [target.path]))
+            tooLarge ||= blob !== undefined && unread.has(blob);
         versions.set(
           target.path,
           EffectArray.flatMap(held, ([, version]) => (version === undefined ? [] : [version])),
         );
       }
-      return {blobs, versions} satisfies PurgeHeldVersions;
+      return {blobs, tooLarge, versions} satisfies PurgeHeldVersions;
     });
 
   /** The new commit of each old one, from the mark files of the export and the import. */

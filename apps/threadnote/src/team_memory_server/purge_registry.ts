@@ -86,7 +86,8 @@ export const makeTeamMemoryPurgeRegistry = Effect.gen(function* () {
 
   /**
    * The purged paths whose old versions are still in the remote history, with the purge that deleted each one and the
-   * head that its deletion was committed on. A later purge of the share whose forced push succeeded rewrote them too.
+   * head that its deletion was committed on. A later purge of the share whose forced push succeeded rewrote them too,
+   * except a path with a version that is too large to read: only a purge of that path, or a retry with success, did.
    */
   const pendingRewrites = (share: string) => {
     const pending = new Map<string, {readonly onto: string; readonly record: TeamMemoryPurgeRecord}>();
@@ -96,7 +97,15 @@ export const makeTeamMemoryPurgeRegistry = Effect.gen(function* () {
     )) {
       if (record.remains === 'pending-rewrite' && record.onto !== undefined)
         for (const entry of record.entries) pending.set(entry.pathHash, {onto: record.onto, record});
-      else if (record.done.includes('pushed')) pending.clear();
+      else if (record.done.includes('pushed')) {
+        const complete = new Set(
+          record.trigger === 'operator' || record.outcome === 'success'
+            ? EffectArray.map(record.entries, entry => entry.pathHash)
+            : [],
+        );
+        for (const [pathHash, waiting] of pending)
+          if (waiting.record.tooLarge !== true || complete.has(pathHash)) pending.delete(pathHash);
+      }
     }
     return pending;
   };
@@ -199,9 +208,14 @@ export const makeTeamMemoryPurgeRegistry = Effect.gen(function* () {
       else waits.set(id, {reason, ...(lastFailure === undefined ? {} : {lastFailure})});
     },
     waitingFor: (id: string) => waits.get(id),
-    /** True when a purge of the share is pending because the history could not be rewritten, not because of a rule. */
-    rewriteFailed: (share: string) =>
-      EffectArray.some([...pendingRewrites(share).values()], ({record}) => record.rewriteFailure !== undefined),
+    /** Why old versions stay in the history of the share; a version that is too large to read comes first. */
+    pendingRewriteCause: (share: string) => {
+      const pending = EffectArray.map([...pendingRewrites(share).values()], ({record}) => record);
+      if (EffectArray.some(pending, record => record.tooLarge === true)) return 'too-large' as const;
+      return EffectArray.some(pending, record => record.rewriteFailure !== undefined)
+        ? ('rewrite-failed' as const)
+        : ('rejected' as const);
+    },
     shareStatus: (share: string): TeamMemorySharePurgeStatus => {
       const open = unfinished(share);
       const wait = open === undefined ? undefined : waits.get(open.id);

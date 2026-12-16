@@ -48,6 +48,7 @@ import {
   MAX_UNRESOLVED_FILES,
   OWNED_MEMORY_DIRECTORY,
   OWNED_MEMORY_PATH,
+  PURGE_TOO_LARGE_REASON,
   type ShareGitRunner,
   parseGitSha,
   teamMemoryContentDigest,
@@ -939,9 +940,15 @@ export const makeTeamMemoryWriter = Effect.fnUntraced(function* (options: TeamMe
       case 'unresolved-remote-files':
         return `Fix or remove the listed files in Git, which the server cannot load, then run: threadnote serve admin retry-share ${lane.share}`;
       case 'purge-rewrite-pending':
-        return purges.rewriteFailed(lane.share)
-          ? 'The server could not read or rewrite the Git history of the share for a purge, so the history still holds a purged memory. The purge status names the cause in lastFailure: threadnote serve admin purge-status <purge-id>. Correct it, then run the purge again with its purge ID: threadnote serve admin purge <purge-id> --reason <text>'
-          : 'The remote rejected the forced push of a purge, so its Git history still holds a purged memory. Allow the server to force-push the share branch, then run the purge again with its purge ID: threadnote serve admin purge <purge-id> --reason <text>';
+        switch (purges.pendingRewriteCause(lane.share)) {
+          case 'too-large':
+            return `The Git history of the share still holds a purged memory with ${PURGE_TOO_LARGE_REASON}. If the remote rejects forced pushes, allow the server to force-push the share branch. Then start a new purge by path: threadnote serve admin purge <share>/<path> --reason <text>`;
+          case 'rewrite-failed':
+            return 'The server could not read or rewrite the Git history of the share for a purge, so the history still holds a purged memory. The purge status names the cause in lastFailure: threadnote serve admin purge-status <purge-id>. Correct it, then run the purge again with its purge ID: threadnote serve admin purge <purge-id> --reason <text>';
+          case 'rejected':
+            return 'The remote rejected the forced push of a purge, so its Git history still holds a purged memory. Allow the server to force-push the share branch, then run the purge again with its purge ID: threadnote serve admin purge <purge-id> --reason <text>';
+        }
+        break;
       default:
         return undefined;
     }

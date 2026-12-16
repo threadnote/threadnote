@@ -248,16 +248,20 @@ export function makeTeamMemoryAdminHandler(target: TeamMemoryAdminTarget, tokenD
           {error: started.failure.code, message: started.failure.message},
           {status: PURGE_REFUSAL_STATUS[started.failure.code] ?? 409},
         );
+      const warnings = [
+        ...(started.success.otherPaths === undefined
+          ? []
+          : ['The share history holds the same memory at other paths, from a move. Purge each of them too.']),
+        ...(started.success.otherRefsUnread === true
+          ? ['The other refs of the share could not be read, so they were not searched for other paths of the memory.']
+          : []),
+      ];
       return HttpServerResponse.jsonUnsafe(
         {
           hint: `The purge runs in the background. See its steps: threadnote serve admin purge-status ${started.success.id}`,
           id: started.success.id,
-          ...(started.success.otherPaths === undefined
-            ? {}
-            : {
-                otherPaths: started.success.otherPaths,
-                warning: 'The share history holds the same memory at other paths, from a move. Purge each of them too.',
-              }),
+          ...(started.success.otherPaths === undefined ? {} : {otherPaths: started.success.otherPaths}),
+          ...(warnings.length === 0 ? {} : {warning: EffectArray.join(warnings, ' ')}),
         },
         {status: 200},
       );

@@ -28,6 +28,7 @@ import {prepareSharedInboundContentEffect, sharedMemoryIdentityConflict} from '.
 import {applySharedWorktreeFilesToCanonicalStore} from '../share/sync.js';
 import {makePurgeGit} from './purge_git.js';
 import {
+  MAX_BLOB_BYTES,
   catchLogged,
   classifyPushFailure,
   clearStalePushFailure,
@@ -125,6 +126,8 @@ const UnresolvedRemoteFile = Schema.Array(
 );
 const decodeUnresolvedRemoteFile = Schema.decodeUnknownOption(Schema.fromJsonString(UnresolvedRemoteFile));
 
+/** The exit code that `run` gives for a command over its output or time limit. */
+const COMMAND_LIMIT_EXIT_CODE = 124;
 /** The Git messages of `git show <revision>:<path>` for a path that the commit does not have. */
 const MISSING_AT_REVISION = /^fatal: path '.*' (?:does not exist in|exists on disk, but not in) '/mu;
 
@@ -198,9 +201,17 @@ export const makeLaneReconciler = Effect.fnUntraced(function* (dependencies: Lan
    */
   const showAt = (lane: Lane, revision: string, relativePath: string) =>
     Effect.gen(function* () {
-      const shown = yield* git.run(lane.worktree, ['show', `${revision}:${relativePath}`]);
+      const args = ['show', `${revision}:${relativePath}`];
+      const shown = yield* git.run(lane.worktree, args);
       if (shown.exitCode === 0) return shown.stdout;
       if (MISSING_AT_REVISION.test(shown.stderr)) return undefined;
+      // A file over the default output limit of a command is still a memory that the share must follow.
+      if (shown.exitCode === COMMAND_LIMIT_EXIT_CODE && git.runBytes !== undefined) {
+        const large = yield* git
+          .runBytes(lane.worktree, args, undefined, {maxOutputBytes: MAX_BLOB_BYTES})
+          .pipe(Effect.mapError(() => 'git-show-failed' as const));
+        return decoder.decode(large.stdout);
+      }
       return yield* Effect.fail('git-show-failed' as const);
     });
 
