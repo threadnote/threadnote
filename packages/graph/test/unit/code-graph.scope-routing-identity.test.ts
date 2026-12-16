@@ -304,6 +304,39 @@ describe('fresh scope routing identity observations', () => {
       }).pipe(TestClock.withLive),
     );
 
+    test.effect('spends no Git call on each graph project of other repositories', () =>
+      Effect.gen(function* () {
+        const f = yield* fixture;
+        const other = f.path.join(f.home, 'other');
+        yield* f.repository(other);
+        const names = ['a', 'b', 'c', 'd'];
+        yield* f.fs.writeFileString(
+          f.manifest,
+          JSON.stringify({
+            version: 1,
+            projects: EffectArray.map(names, name => ({
+              graph: {closure: 'dependencies', roots: [name]},
+              name,
+              path: other,
+              seed: [],
+              uri: `threadnote://resources/repos/${name}`,
+            })),
+          }),
+        );
+        // One call finds the worktree of the caller and one lists its worktrees.
+        expect(yield* observeGit(resolveMemoryGraphProject(f.manifest, f.root))).toMatchObject({
+          commands: 2,
+          result: {success: {}},
+        });
+        // A repository inside the folder of several projects has no graph of its own, but routing is ambiguous there.
+        const nested = f.path.join(other, 'nested');
+        yield* f.repository(nested);
+        expect(yield* resolveMemoryGraphProject(f.manifest, nested)).toMatchObject({
+          choices: EffectArray.map(names, name => ({name})),
+        });
+      }).pipe(TestClock.withLive),
+    );
+
     test.effect('assigns one project to each path, or names the paths without one', () =>
       Effect.gen(function* () {
         const projects = [

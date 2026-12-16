@@ -106,6 +106,9 @@ export const citationGraphScopes = Effect.fn('contextHealth.citationGraphScopes'
   };
 });
 
+/** Give it to reads of the same citations, so that they route once. */
+export type CitationGraphScopeOf = Effect.Success<ReturnType<typeof citationGraphScopes>>;
+
 /** The configured project of each snapshot that this checkout still has. */
 const projectsOfSnapshots = Effect.fn('contextHealth.projectsOfSnapshots')(function* (
   config: RuntimeConfig,

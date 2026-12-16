@@ -28,7 +28,7 @@ import {decodeUtf8} from '@threadnote/graph/inventory/content';
 import {CodeGraphLanguagePackRegistry} from '@threadnote/graph/languages/registry';
 import {codeGraphLayout} from '@threadnote/graph/layout';
 import {CodeGraphQueryService} from '@threadnote/graph/query';
-import {citationGraphScopes} from './citation/graph_scope.js';
+import {type CitationGraphScopeOf, citationGraphScopes} from './citation/graph_scope.js';
 import type {CodeGraphStatusOptions} from '@threadnote/graph/query/contract';
 import {codeGraphSnapshotRuntimeCurrent} from '@threadnote/graph/query/snapshot_runtime';
 import {
@@ -571,9 +571,10 @@ export const readContextHealthCitationEvidence = Effect.fn('contextHealth.readCi
     readonly startLine?: number;
     readonly symbolSpanOnly?: boolean;
     readonly purpose?: 'both' | 'historical' | 'current'; // Defaults to both.
+    readonly scopeOf?: CitationGraphScopeOf | undefined; // Omitted, this read routes on its own.
   } = {},
 ) {
-  const scope = (yield* citationGraphScopes(config, requestedScope, [citation]))(citation);
+  const scope = (options.scopeOf ?? (yield* citationGraphScopes(config, requestedScope, [citation])))(citation);
   const attemptedSteps: string[] = ['verified-repository-routes'];
   const resolution = yield* resolveCodeGraphCitationRepositoryRoutes({
     ...(scope.kind === 'repository' ? {callerCwd: scope.callerCwd} : {}),

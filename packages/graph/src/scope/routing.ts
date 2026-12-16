@@ -362,6 +362,9 @@ export const resolveMemoryGraphProject = Effect.fn('codeGraph.resolveMemoryGraph
     } else if (route.success.state === 'selected') return {project: route.success.project.name};
   }
   const graphs = yield* callerRepositoryGraphs(manifestPath, cwd);
+  // Routing runs Git for each project of the manifest. With fewer than two graphs here, it is ambiguous only for a
+  // folder that is below several projects by its path, as a repository inside another one.
+  if (graphs.length < 2 && !(yield* folderIsBelowSeveralGraphs(manifestPath, cwd))) return {};
   const {ambiguous} = yield* inferCodeGraphScopeRoute(manifestPath, cwd);
   if (ambiguous !== undefined) return {choices: graphs.length > 1 ? graphs : (ambiguous.projects ?? [])};
   const scopes = EffectArray.filter(graphs, graph => graph.roots.length > 0);
@@ -396,6 +399,26 @@ export const memoryProjectLabelNote = Effect.fn('codeGraph.memoryProjectLabelNot
       ? `${JSON.stringify(name)} is only a memory label`
       : `${JSON.stringify(name)} is a graph project of another repository`;
   }).pipe(Effect.orElseSucceed(() => undefined));
+});
+
+/** Whether two or more configured graphs have a project folder above this directory. Reads no Git data. */
+const folderIsBelowSeveralGraphs = Effect.fn('codeGraph.folderIsBelowSeveralGraphs')(function* (
+  manifestPath: string,
+  cwd: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  return yield* Effect.gen(function* () {
+    if (!(yield* fs.exists(manifestPath))) return false;
+    const raw = yield* fs.readFileString(manifestPath);
+    const {projects} = yield* Effect.try(() => parseSeedManifest(raw, manifestPath));
+    const above = yield* Effect.filter(projects, project =>
+      project.graph === undefined
+        ? Effect.succeed(false)
+        : expandPath(project.path).pipe(Effect.map(root => pathContains(path, root, path.resolve(cwd)))),
+    );
+    return above.length > 1;
+  }).pipe(Effect.orElseSucceed(() => false));
 });
 
 /** Whether a directory is inside one of the repository-relative roots. */

@@ -290,6 +290,7 @@ const prepareEnrollment = Effect.fn('topicMaintenance.prepareEnrollment')(functi
     const evidence = yield* readContextHealthCitationEvidence(config, scope, citation, {
       maximumBytes: 1024,
       maximumLines: 8,
+      scopeOf: () => scope,
     });
     if (
       !EffectArray.some(
