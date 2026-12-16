@@ -17,6 +17,8 @@ const PYTHON_METADATA_SOURCES = new Set([
   'packages/graph/src/query/navigation_facts.ts',
   // Contract evidence parses Python call sites with the bundled grammar; the label names a language, not a command.
   'packages/graph/src/query/contract_evidence.ts',
+  'packages/graph/src/query/contract_literals.ts',
+  'packages/graph/src/query/value_uses.ts',
   'packages/graph/src/types.ts',
   'packages/graph/src/languages/tree_sitter_assets.ts',
   'packages/manager/src/memory_editor_languages.ts',
