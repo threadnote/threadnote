@@ -1,6 +1,7 @@
 import {pipe as EffectArrayPipe} from 'effect';
 import {Array as EffectArray} from 'effect';
 import type {CodeGraphEdge, CodeGraphQueryNode, CodeGraphQueryResult} from '@threadnote/graph/types';
+import {parseCodeGraphSeedPath} from '@threadnote/graph/query/selector';
 import type {ContextBriefPlanV1} from '../types.js';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
@@ -118,9 +119,14 @@ export function contextBriefResolvedPathTraceSeed(
  */
 export function mergeContextBriefAnchoredRepositoryGraphResults(
   plan: ContextBriefPlanV1['graph'],
-  results: readonly CodeGraphQueryResult[],
+  reads: readonly CodeGraphQueryResult[],
   warningCount = 0,
 ): CodeGraphQueryResult {
+  // A ref with lines asks who calls the callable around them. Each read gets an equal part of the nodes, because
+  // importers, or the callers of one callable, would take the place of the other callable in the cut.
+  const results = EffectArray.some(plan.codeRefs, ref => parseCodeGraphSeedPath(ref).lines.length > 0)
+    ? EffectArray.map(reads, read => callsOnly(read, Math.floor(plan.nodeLimit / reads.length)))
+    : reads;
   const first = results[0];
   if (first === undefined) throw new Error('No anchored Context Brief graph read completed.');
   const nodes = rankAnchoredNodes(plan, results);
@@ -147,6 +153,18 @@ export function mergeContextBriefAnchoredRepositoryGraphResults(
     version: first.version,
     warnings,
   };
+}
+
+/** The called nodes of an impact read, then their callers, up to the limit. */
+function callsOnly(result: CodeGraphQueryResult, nodeLimit: number): CodeGraphQueryResult {
+  const edges = EffectArray.filter(result.edges, edge => edge.relation === 'calls');
+  const targets = new Set(EffectArray.map(edges, edge => edge.targetId));
+  const sources = new Set(EffectArray.map(edges, edge => edge.sourceId));
+  const nodes = [
+    ...EffectArray.filter(result.nodes, node => targets.has(node.id)),
+    ...EffectArray.filter(result.nodes, node => sources.has(node.id) && !targets.has(node.id)),
+  ];
+  return {...result, edges, nodes: nodes.slice(0, nodeLimit)};
 }
 
 /** Fail closed when a path trace fell through to an unrelated semantic match. */

@@ -1,6 +1,6 @@
 import {it as effectIt} from '@effect/vitest';
 import * as BunServices from '@effect/platform-bun/BunServices';
-import {Array as EffectArray, Effect, Fiber, FileSystem, Layer} from 'effect';
+import {Array as EffectArray, Effect, Fiber, Layer} from 'effect';
 import {TestClock} from 'effect/testing';
 import * as EffectString from 'effect/String';
 import {describe, expect, it} from 'vitest';
@@ -19,7 +19,6 @@ import {
   contextBriefLexicalPatterns,
   contextBriefLexicalRevParseFailure,
   contextBriefLexicalTaskWords,
-  contextBriefLexicalUseLine,
   parseContextBriefLexicalGrepOutput,
   rankContextBriefLexicalHits,
   readContextBriefLexicalEvidence,
@@ -71,6 +70,13 @@ describe('Context Brief lexical identity words', () => {
   });
 });
 
+const taskWords = (words: readonly string[], explicit: readonly string[] = []) => ({
+  explicit,
+  named: [],
+  terms: [],
+  words,
+});
+
 describe('Context Brief lexical hits', () => {
   it('parses git grep records, keeping a path with a line feed and dropping malformed records', () => {
     const output = EffectArray.join(
@@ -109,7 +115,7 @@ describe('Context Brief lexical hits', () => {
         '\n',
       ),
     );
-    const hits = rankContextBriefLexicalHits(matches, words);
+    const hits = rankContextBriefLexicalHits(matches, taskWords(words));
     expect(EffectArray.map(hits, hit => hit.path)).toEqual([
       'src/contribution.ts',
       'src/observer.ts',
@@ -133,10 +139,9 @@ describe('Context Brief lexical hits', () => {
         '\n',
       ),
     );
-    expect(EffectArray.map(rankContextBriefLexicalHits(matches, ['before', 'starting']), hit => hit.path)).toEqual([
-      'src/agentService.ts',
-      'extensions/objective-c/syntaxes/objective-c.tmLanguage.json',
-    ]);
+    expect(
+      EffectArray.map(rankContextBriefLexicalHits(matches, taskWords(['before', 'starting'])), hit => hit.path),
+    ).toEqual(['src/agentService.ts', 'extensions/objective-c/syntaxes/objective-c.tmLanguage.json']);
   });
 
   it('anchors a hit on an explicit identifier or three joined task words, never on two or in a data file', () => {
@@ -153,8 +158,8 @@ describe('Context Brief lexical hits', () => {
         '\n',
       ),
     );
-    const words = ['extension-data', 'sandbox', 'box', 'block', 'writer'];
-    const hits = rankContextBriefLexicalHits(matches, words, {explicit: ['extension-data']});
+    const words = taskWords(['sandbox', 'box', 'block', 'writer'], ['extension-data']);
+    const hits = rankContextBriefLexicalHits(matches, words);
     expect(EffectArray.map(hits, hit => [hit.path, hit.anchored === true] as const).sort()).toEqual([
       ['src/explicit.ts', true],
       ['src/nested.ts', false],
@@ -164,17 +169,31 @@ describe('Context Brief lexical hits', () => {
     ]);
   });
 
-  const rankTask = (task: string, matches: readonly (readonly [string, number, string])[]) => {
-    const words = contextBriefLexicalTaskWords(task);
-    return EffectArray.map(
-      rankContextBriefLexicalHits(
-        EffectArray.map(matches, ([path, line, text]) => ({line, path, text})),
-        [...words.explicit, ...words.words],
-        words,
-      ),
-      hit => `${hit.path}:${hit.line}`,
+  const hitsOfTask = (task: string, matches: readonly (readonly [string, number, string])[]) =>
+    rankContextBriefLexicalHits(
+      EffectArray.map(matches, ([path, line, text]) => ({line, path, text})),
+      contextBriefLexicalTaskWords(task),
     );
-  };
+  const rankTask = (task: string, matches: readonly (readonly [string, number, string])[]) =>
+    EffectArray.map(hitsOfTask(task, matches), hit => `${hit.path}:${hit.line}`);
+
+  it('keeps every line of a named identifier for the use site, apart from the shown line and texts', () => {
+    const [hit] = hitsOfTask('renderBuiltUrl gets a filename without the include query', [
+      ['src/build.ts', 1, 'renderBuiltUrl'],
+      ['src/build.ts', 3, 'filenameInclude'],
+      ['src/build.ts', 4, 'includeQuery'],
+      ['src/build.ts', 5, 'filename.include'],
+      ['src/build.ts', 6, 'filenameQuery'],
+      ['src/build.ts', 8, 'renderBuiltUrl'],
+      // Other files with the identifier make the four joined texts the rarer ones.
+      ...EffectArray.makeBy(4, index => [`src/other${index}.ts`, 1, 'renderBuiltUrl'] as const),
+    ]);
+    expect(hit).toMatchObject({path: 'src/build.ts', useLines: [1, 8]});
+    expect(hit?.terms).not.toContain('renderBuiltUrl');
+    expect(hitsOfTask('filename include query', [['src/a.ts', 3, 'filenameInclude']])[0]).not.toHaveProperty(
+      'useLines',
+    );
+  });
 
   it('ranks an example project between product source and tests unless the task names the example', () => {
     const matches = [
@@ -187,6 +206,9 @@ describe('Context Brief lexical hits', () => {
     ] as const;
     const ranked = ['src/node/build.ts:69', 'playground/assets/config.js:45', 'test/build.ts:5'];
     expect(rankTask('renderBuiltUrl filename should include queries', matches)).toEqual(ranked);
+    // "For example" introduces a detail. It asks for no example project.
+    for (const phrase of ['for example', 'e.g.'])
+      expect(rankTask(`renderBuiltUrl filename should include queries, ${phrase} a hash`, matches)).toEqual(ranked);
     // A word, a quoted word and a path each name the example. All files match the same terms, so only that separates them.
     for (const task of [
       'renderBuiltUrl filename should include queries in the playground',
@@ -224,9 +246,10 @@ describe('Context Brief lexical hits', () => {
   it('counts only code-shaped identifiers as named', () => {
     expect(
       contextBriefLexicalTaskWords(
-        'TypeScript GitHub `true` "name" package.json popupMenu.ts v5.1.0 renderBuiltUrl max_size OwnerController',
+        '`true` "name" package.json popupMenu.ts v5.1.0 renderBuiltUrl max_size OwnerController',
       ).named,
     ).toEqual(['renderbuilturl', 'max_size', 'ownercontroller']);
+    expect(contextBriefLexicalTaskWords('`renderBuiltUrl()` is ignored').named).toEqual(['renderbuilturl']);
   });
 
   it('weighs a named identifier above words that only join by chance, never above much better coverage', () => {
@@ -264,7 +287,7 @@ describe('Context Brief lexical hits', () => {
         '\n',
       ),
     );
-    expect(EffectArray.map(rankContextBriefLexicalHits(matches, ['extension']), hit => hit.path)).toEqual([
+    expect(EffectArray.map(rankContextBriefLexicalHits(matches, taskWords(['extension'])), hit => hit.path)).toEqual([
       'src/sandbox.ts',
       'src/test/sandbox.test.ts',
       'docs/sandbox.md',
@@ -366,7 +389,6 @@ const fakeGit = (outcomes: {
   readonly index?: FakeOutcome;
   readonly config: FakeOutcome;
   readonly code: FakeOutcome;
-  readonly codeOutput?: string;
   readonly revParseOutput?: string;
 }) => {
   const calls: string[] = [];
@@ -415,7 +437,7 @@ const fakeGit = (outcomes: {
       calls.push(config ? 'config' : 'code');
       return config
         ? answer(outcomes.config, args, 'res/actions.xml\x003\x00EditorPopupMenu\n')
-        : answer(outcomes.code, args, outcomes.codeOutput ?? 'src/menu.ts\x009\x00editorPopupMenu\n');
+        : answer(outcomes.code, args, 'src/menu.ts\x009\x00editorPopupMenu\n');
     },
     executeStreaming: () => Effect.die('not used'),
   });
@@ -423,28 +445,6 @@ const fakeGit = (outcomes: {
 };
 
 describe('Context Brief lexical scan outcomes', () => {
-  it('shows a use inside code in place of an import or a type declaration', () => {
-    const source = EffectArray.join(
-      [
-        "import {renderAssetUrl} from './options.js';",
-        'import {',
-        '  renderAssetUrl,',
-        "} from './other.js';",
-        'interface Options {',
-        '  renderAssetUrl?: () => string;',
-        '}',
-        '// renderAssetUrl adds the prefix',
-        'export function toOutput() {',
-        '  return renderAssetUrl();',
-        '}',
-      ],
-      '\n',
-    );
-    expect(contextBriefLexicalUseLine(source, [1, 3, 6, 8, 10])).toBe(10);
-    // Without a use the first match stays.
-    expect(contextBriefLexicalUseLine(source, [3, 6])).toBe(3);
-  });
-
   const read = (git: ReturnType<typeof fakeGit>, task = 'Add an action to the Editor popup menu') =>
     makeReadDeadline(5_000).pipe(
       Effect.flatMap(deadline => readContextBriefLexicalEvidence('/workspace/editor', task, deadline)),
@@ -464,25 +464,6 @@ describe('Context Brief lexical scan outcomes', () => {
         );
         expect(patterns.length).toBeGreaterThan(0);
         expect(EffectArray.some(patterns, pattern => EffectString.includes('intellij')(pattern))).toBe(false);
-      }),
-    );
-    effectIt.effect('reads the matched file to show the use of the identifier, not its import', () =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const root = yield* fs.makeTempDirectoryScoped();
-        yield* fs.makeDirectory(`${root}/src`);
-        yield* fs.writeFileString(
-          `${root}/src/build.ts`,
-          "import {renderAssetUrl} from './options.js';\nexport const toOutput = () => renderAssetUrl();\n",
-        );
-        const git = fakeGit({
-          config: 'none',
-          code: 'matches',
-          codeOutput: 'src/build.ts\x001\x00renderAssetUrl\nsrc/build.ts\x002\x00renderAssetUrl\n',
-          revParseOutput: `/missing/lexical/index\n/x/editor/.git\n${root}\n`,
-        });
-        const {hits} = yield* read(git, 'renderAssetUrl ignores the file prefix');
-        expect(EffectArray.map(hits, hit => [hit.path, hit.line])).toEqual([['src/build.ts', 2]]);
       }),
     );
     effectIt.effect('maps a timed-out or oversized code scan to its gap and keeps the configuration hits', () =>

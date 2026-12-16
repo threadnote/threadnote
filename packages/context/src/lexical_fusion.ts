@@ -143,7 +143,7 @@ export function contextBriefLiteralOwnerCard(
 const CONTEXT_BRIEF_USE_SITES = 2;
 
 /**
- * Places in product source where a text match holds a `named` identifier of the task, as `path#Lline` refs. The
+ * Places in product source where a text match holds a `named` identifier of the task, as `path#Lline,line` refs. The
  * callable around such a line reads or implements what the task names. A file where a card already is the symbol of
  * that name needs none.
  */
@@ -152,22 +152,18 @@ export function contextBriefUseSiteRefs(
   hits: readonly ContextBriefLexicalHitV1[],
   named: readonly string[],
 ): readonly string[] {
-  return EffectArray.map(
-    EffectArray.filter(hits, hit => {
-      const terms = EffectArray.map(hit.terms, EffectString.toLowerCase);
-      return (
-        hit.anchored === true &&
-        EffectArray.some(terms, term => EffectArray.some(named, name => EffectString.includes(name)(term))) &&
-        codeGraphSymbolPathClass(hit.path) === 'implementation' &&
-        !CONTEXT_BRIEF_LEXICAL_CONFIG_FILE.test(hit.path) &&
-        !EffectArray.some(
-          graph.cards,
-          card => card.symbol.path === hit.path && terms.includes(EffectString.toLowerCase(card.symbol.name)),
-        )
-      );
-    }).slice(0, CONTEXT_BRIEF_USE_SITES),
-    hit => `${hit.path}#L${hit.line}`,
-  );
+  return EffectArray.flatMap(hits, hit =>
+    hit.useLines !== undefined &&
+    hit.anchored === true &&
+    codeGraphSymbolPathClass(hit.path) === 'implementation' &&
+    !CONTEXT_BRIEF_LEXICAL_CONFIG_FILE.test(hit.path) &&
+    !EffectArray.some(
+      graph.cards,
+      ({symbol}) => symbol.path === hit.path && named.includes(EffectString.toLowerCase(symbol.name)),
+    )
+      ? [`${hit.path}#L${EffectArray.join(EffectArray.map(hit.useLines, String), ',')}`]
+      : [],
+  ).slice(0, CONTEXT_BRIEF_USE_SITES);
 }
 
 /** Leading cards that keep their place before the callers of a use site. */

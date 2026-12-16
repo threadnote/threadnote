@@ -79,7 +79,7 @@ describe('Context Brief lexical fusion', () => {
     expect(fuseContextBriefLexicalGraphCards(graph, undefined, [])).toBe(graph);
   });
 
-  it('keeps an example project below product source unless the task names the example', () => {
+  it('counts an example project less than product source, never less than a test or a document', () => {
     const graph = evidence([card('demo', 'playground/a.ts'), card('b', 'src/b.ts'), card('c', 'src/c.ts')]);
     const hits = [hit('playground/a.ts', 0), hit('src/c.ts', 1)];
     expect(paths(fuseContextBriefLexicalGraphCards(graph, undefined, hits, ['limit']))).toEqual([
@@ -156,6 +156,7 @@ describe('Context Brief lexical fusion', () => {
   const anchoredHit = (path: string, rank: number) => ({
     ...hit(path, rank, ['renderBuiltUrl']),
     anchored: true as const,
+    useLines: [3],
   });
 
   it.effect('reads the callers of the literal owner when no use site resolves a called callable', () =>
@@ -300,14 +301,15 @@ describe('Context Brief lexical fusion', () => {
   );
 
   it('takes use sites only from product source that holds a named identifier', () => {
-    const graph = evidence([card('type', 'src/build.ts', 'type')]);
+    // The card shares the matched word `filename` with the file, but it is not the named symbol.
+    const graph = evidence([card('filename', 'src/build.ts', 'type')]);
     const hits = [
       anchoredHit('docs/build.md', 0),
       anchoredHit('playground/config.ts', 1),
       {...hit('src/joined.ts', 2, ['filenameIncludeQuery']), anchored: true},
-      anchoredHit('src/build.ts', 3),
+      {...anchoredHit('src/build.ts', 3), terms: ['filename', 'filenameInclude'], useLines: [1, 8]},
     ];
-    expect(contextBriefUseSiteRefs(graph, hits, ['renderbuilturl'])).toEqual(['src/build.ts#L3']);
+    expect(contextBriefUseSiteRefs(graph, hits, ['renderbuilturl'])).toEqual(['src/build.ts#L1,8']);
     // A file whose card is the named symbol itself already leads to it.
     expect(
       contextBriefUseSiteRefs(evidence([card('renderBuiltUrl', 'src/build.ts')]), hits, ['renderbuilturl']),

@@ -753,6 +753,45 @@ describe('Context Brief exact-anchor graph evidence', () => {
     );
   });
 
+  it('keeps callers of each located callable when both have many importers', () => {
+    const plan = planContextBrief({
+      budgetTokens: 1_500,
+      codeRefs: ['src/a.ts#L5,70', 'src/b.ts#L9'],
+      mode: 'impact',
+      scope: {callerCwd: '/workspace/effect', kind: 'repository'},
+      task: 'Assess exact downstream impact.',
+    });
+    const owners = [stableId(1), stableId(2)];
+    const results = EffectArray.map(owners, (owner, read) => {
+      const at = (index: number) => stableId(100 * (read + 1) + index);
+      const importers = EffectArray.makeBy(14, index =>
+        sourceNode(at(index), 'module', `src/${read}/${index}.ts`, 'module'),
+      );
+      const callers = EffectArray.makeBy(14, index =>
+        sourceNode(at(index + 50), 'caller', `src/${read}/${index}.ts`, 'function'),
+      );
+      const into = (relation: 'calls' | 'imports', nodes: readonly CodeGraphQueryNode[]) =>
+        EffectArray.map(nodes, node => relationshipEdge(`${relation}-${node.id}`, relation, node.path, node.id, owner));
+      return queryResult({
+        edges: [...into('imports', importers), ...into('calls', callers)],
+        // The impact query puts its start after the nodes that depend on it.
+        nodes: [...callers, ...importers, sourceNode(owner, 'owner', `src/${read}.ts`, 'function')],
+        operation: 'impact',
+      });
+    });
+    const merged = mergeContextBriefAnchoredRepositoryGraphResults(plan.graph, results);
+    const shown = new Set(EffectArray.map(merged.nodes, node => node.id));
+    for (const owner of owners) {
+      expect(shown.has(owner)).toBe(true);
+      expect(
+        EffectArray.filter(
+          merged.edges,
+          edge => edge.relation === 'calls' && edge.targetId === owner && shown.has(edge.sourceId ?? ''),
+        ).length,
+      ).toBeGreaterThanOrEqual(3);
+    }
+  });
+
   it('routes every canonical impact path through exact path seeds while cgs stays a stable selector', () => {
     fc.assert(
       fc.property(

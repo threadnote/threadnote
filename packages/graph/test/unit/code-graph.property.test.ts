@@ -426,7 +426,7 @@ describe('native code graph traversal properties', () => {
     {fastCheck: {numRuns: 80}},
   );
 
-  it.effect('starts the impact of a path with a line at the smallest callable around that line', () =>
+  it.effect('starts the impact of a path with a line at the smallest callable around the first line inside one', () =>
     Effect.gen(function* () {
       const at = (index: number, kind: string, line: number, endLine: number) => {
         const node = graphNode(index);
@@ -481,9 +481,11 @@ describe('native code graph traversal properties', () => {
       yield* impact(['src/build.ts#L25']);
       yield* impact(['src/build.ts#L40']);
       yield* impact(['src/build.ts#L65']);
+      // Line 1 is an import, so the next line decides, also when a later line is in another function.
+      yield* impact(['src/build.ts#L1,25,65']);
       expect(requested[0]).toEqual(['src/build.ts']);
       // A one-line function holds the use; a one-line variable does not.
-      expect(seeds).toEqual([[inner.id], [outer.id], ['node-5']]);
+      expect(seeds).toEqual([[inner.id], [outer.id], ['node-5'], [inner.id]]);
       // No callable contains the line, so the impact starts nowhere.
       expect((yield* impact(['src/build.ts#L70'])).nodes).toEqual([]);
     }),

@@ -86,10 +86,12 @@ export function parseCodeGraphEndpointSelector(value: string): CodeGraphEndpoint
   };
 }
 
-/** A changed path may name one line as `path#L12`: the change is then inside the callable that contains the line. */
-export function parseCodeGraphSeedPath(value: string): {readonly line?: number; readonly path: string} {
-  const match = /^(.+)#L([1-9]\d{0,8})$/u.exec(value);
-  return match === null ? {path: value} : {line: Number(match[2]), path: match[1]};
+/** A changed path may name lines as `path#L5,70`: the change is then inside the callable around one of them. */
+export function parseCodeGraphSeedPath(value: string): {readonly lines: readonly number[]; readonly path: string} {
+  const match = /^(.+)#L([1-9]\d{0,8}(?:,[1-9]\d{0,8})*)$/u.exec(value);
+  return match === null
+    ? {lines: [], path: value}
+    : {lines: EffectArray.map(EffectString.split(',')(match[2]), Number), path: match[1]};
 }
 
 /** The store returns at most this many symbols of one path. */
@@ -97,8 +99,9 @@ const LOCATED_SEED_SYMBOL_LIMIT = 500;
 const CALLABLE_SEED_KINDS = new Set(['constructor', 'function', 'method', 'variable']);
 
 /**
- * Symbols of each changed path. A path with a line gives only the smallest callable that contains the line; a
- * one-line variable there only reads a value, so it has no callers.
+ * Symbols of each changed path. A path with lines gives only the smallest callable around the first line that is inside
+ * one, so an import, a type member or a comment is passed over. A one-line variable only reads a value, so it has no
+ * callers and does not count.
  */
 export const searchCodeGraphSeedPaths = Effect.fn('codeGraph.searchSeedPaths')(function* (
   store: Pick<CodeGraphStoreShape, 'searchSymbolsByPaths'>,
@@ -112,21 +115,18 @@ export const searchCodeGraphSeedPaths = Effect.fn('codeGraph.searchSeedPaths')(f
     databasePath,
     snapshotId,
     EffectArray.map(seeds, seed => seed.path),
-    EffectArray.some(seeds, seed => seed.line !== undefined) ? LOCATED_SEED_SYMBOL_LIMIT : limitPerPath,
+    EffectArray.some(seeds, seed => seed.lines.length > 0) ? LOCATED_SEED_SYMBOL_LIMIT : limitPerPath,
   );
   return EffectArray.map(groups, (group, index) => {
-    const line = seeds[index]?.line;
-    if (line === undefined) return group;
-    return EffectArray.filter(
+    const lines = seeds[index]?.lines ?? [];
+    if (lines.length === 0) return group;
+    const callables = EffectArray.filter(
       group,
-      ({kind, span}) =>
-        CALLABLE_SEED_KINDS.has(kind) &&
-        span.line <= line &&
-        span.endLine >= line &&
-        (kind !== 'variable' || span.endLine > span.line),
-    )
-      .sort((left, right) => left.span.endLine - left.span.line - (right.span.endLine - right.span.line))
-      .slice(0, 1);
+      ({kind, span}) => CALLABLE_SEED_KINDS.has(kind) && (kind !== 'variable' || span.endLine > span.line),
+    ).sort((left, right) => left.span.endLine - left.span.line - (right.span.endLine - right.span.line));
+    return EffectArray.flatMap(lines, line =>
+      EffectArray.filter(callables, ({span}) => span.line <= line && span.endLine >= line).slice(0, 1),
+    ).slice(0, 1);
   });
 });
 

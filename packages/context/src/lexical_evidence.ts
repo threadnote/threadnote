@@ -1,6 +1,6 @@
-import {Array as EffectArray, Effect, FileSystem, Option, Schema} from 'effect';
+import {Array as EffectArray, Effect, FileSystem, Schema} from 'effect';
 import * as EffectString from 'effect/String';
-import {repositoryIdentityWords, taskSearchQuery} from '@threadnote/graph/query/task_discovery';
+import {repositoryIdentityWords, taskSearchQuery, withoutExamplePhrase} from '@threadnote/graph/query/task_discovery';
 import {codeGraphSymbolPathClass, codeGraphSymbolPathScoreMultiplier} from '@threadnote/graph/store/query/core';
 import {
   CommandExecutor,
@@ -20,6 +20,7 @@ import type {ContextBriefLexicalEvidenceV1, ContextBriefLexicalHitV1} from './ty
 export const CONTEXT_BRIEF_LEXICAL_MAXIMUM_PATTERNS = 12;
 export const CONTEXT_BRIEF_LEXICAL_MAXIMUM_HITS = 5;
 export const CONTEXT_BRIEF_LEXICAL_MAXIMUM_TERMS = 4;
+const CONTEXT_BRIEF_LEXICAL_MAXIMUM_USE_LINES = 16;
 /** The scan of all tracked files stops at this time, so the scan never makes a brief much slower. */
 export const CONTEXT_BRIEF_LEXICAL_CODE_SCAN_MILLISECONDS = 2_500;
 export const CONTEXT_BRIEF_LEXICAL_CONFIG_SCAN_MILLISECONDS = 2_500;
@@ -85,17 +86,6 @@ const GENERIC_WORDS: ReadonlySet<string> = new Set([
   'value',
 ]);
 
-/** Product and directory names that only look like an identifier of the repository. */
-const PRODUCT_NAMES: ReadonlySet<string> = new Set([
-  'github',
-  'gitlab',
-  'iphone',
-  'javascript',
-  'macos',
-  'node_modules',
-  'typescript',
-]);
-
 /**
  * A named identifier counts as this many words of the same rarity. It beats words that join by chance, but a common
  * identifier never beats a file that covers the rare words of the task.
@@ -159,7 +149,10 @@ export function contextBriefLexicalPatterns(
 
 export interface ContextBriefLexicalTaskWords {
   readonly explicit: readonly string[];
-  /** The explicit identifiers in camel or snake case: not file names, versions, product names or quoted words. */
+  /**
+   * The explicit identifiers in camel or snake case: not file names, versions or quoted words. A dotted
+   * key counts only when one of its parts has that form, and an option of one lower-case word never counts.
+   */
   readonly named: readonly string[];
   /** Every path and word of the task, also the words inside a path. They say which files the task asks for. */
   readonly terms: readonly string[];
@@ -178,7 +171,7 @@ export function contextBriefLexicalTaskWords(
   const named: string[] = [];
   const words: string[] = [];
   for (const raw of EffectString.split(/\s+/u)(taskSearchQuery(EffectString.slice(0, 4_096)(task), identityWords))) {
-    const token = EffectString.replace(/^[`'"([{<]+|[`'")\]}>.,;:!?]+$/gu, '')(raw);
+    const token = EffectString.replace(/^[`'"([{<]+|[`'"()\]}>.,;:!?]+$/gu, '')(raw);
     // A quoted or backticked word names a literal or identifier as written, so it is a pattern of its own.
     const quoted = /^[`'"]/u.test(raw) && /[`'"][.,;:!?)]*$/u.test(raw);
     if (/^\p{L}+(?:'s|’s)?$/u.test(token) && !/\p{Ll}\p{Lu}/u.test(token) && !(quoted && token.length >= 4)) {
@@ -197,15 +190,11 @@ export function contextBriefLexicalTaskWords(
       const identifier = EffectString.toLowerCase(token);
       if (explicit.includes(identifier)) continue;
       explicit.push(identifier);
-      if (
-        /\p{Ll}\p{Lu}|[\p{L}\p{N}]_[\p{L}\p{N}]/u.test(token) &&
-        !/\.[a-z]{1,5}$/u.test(token) &&
-        !PRODUCT_NAMES.has(identifier)
-      )
+      if (/\p{Ll}\p{Lu}|[\p{L}\p{N}]_[\p{L}\p{N}]/u.test(token) && !/\.[a-z]{1,5}$/u.test(token))
         named.push(identifier);
     }
   }
-  const lowerTask = EffectString.toLowerCase(EffectString.slice(0, 4_096)(task));
+  const lowerTask = EffectString.toLowerCase(withoutExamplePhrase(EffectString.slice(0, 4_096)(task)));
   const paths = EffectArray.filter(EffectString.split(/[\s`'"()<>,;:]+/u)(lowerTask), EffectString.includes('/'));
   return {explicit, named, terms: [...paths, ...EffectString.split(/[^\p{L}\p{N}]+/u)(lowerTask)], words};
 }
@@ -246,18 +235,17 @@ export function parseContextBriefLexicalGrepOutput(stdout: string): readonly Con
  * a file with many matches of common words only. Ties prefer the file whose one matched text joins the most task
  * words (`trimTrailingWhitespace` over separate `trailingWhitespace` and `trimWhitespace`), then more and rarer
  * matched texts, then registration and configuration files, then the path. Each hit names the line that covers
- * the most task words. `words` are the explicit identifiers and content words of the task, in lower case, and
- * `explicit` and `named` are the identifiers among them. A named identifier weighs more than words that only join on
- * a line. An example, a test and a document count less than product source, unless the `terms` of the task ask for
- * that class. A hit outside a data file anchors the task when one matched text holds an explicit identifier or joins
- * three or more task words; two joined words (`SandboxBlock`) can be chance.
+ * the most task words. A named identifier weighs more than words that only join on a line. An example, a test and a
+ * document count less than product source, unless the `terms` of the task ask for that class. A hit outside a data file
+ * anchors the task when one matched text holds an explicit identifier or joins three or more task words; two joined
+ * words (`SandboxBlock`) can be chance.
  */
 export function rankContextBriefLexicalHits(
   matches: readonly ContextBriefLexicalMatch[],
-  words: readonly string[],
-  {explicit = [], named = [], terms: taskTerms = []}: Partial<ContextBriefLexicalTaskWords> = {},
+  {explicit, named, terms: taskTerms, words: contentWords}: ContextBriefLexicalTaskWords,
   maximumHits: number = CONTEXT_BRIEF_LEXICAL_MAXIMUM_HITS,
 ): readonly ContextBriefLexicalHitV1[] {
+  const words = [...explicit, ...contentWords];
   const covered = new Map<string, readonly string[]>();
   const wordsOf = (key: string) => {
     let found = covered.get(key);
@@ -339,6 +327,13 @@ export function rankContextBriefLexicalHits(
       path,
       score: EffectArray.reduce(terms, 0, (sum, [key]) => sum + rarity(key)),
       terms: EffectArray.map(terms, ([, text]) => text),
+      useLines: EffectArray.flatMap([...file.lines], ([line, keys]) =>
+        EffectArray.some([...keys], key => EffectArray.some(named, name => EffectString.includes(name)(key)))
+          ? [line]
+          : [],
+      )
+        .sort((left, right) => left - right)
+        .slice(0, CONTEXT_BRIEF_LEXICAL_MAXIMUM_USE_LINES),
     };
   }).sort(
     (left, right) =>
@@ -360,20 +355,8 @@ export function rankContextBriefLexicalHits(
     rank,
     terms: hit.terms.slice(0, CONTEXT_BRIEF_LEXICAL_MAXIMUM_TERMS),
     ...(hit.anchored ? {anchored: true} : {}),
+    ...(hit.useLines.length === 0 ? {} : {useLines: hit.useLines}),
   }));
-}
-
-/** A line that imports, declares a type or comments, or only lists a name (a member of a multi-line import). */
-const DECLARATION_LINE =
-  /^\s*(?:(?:import|from|using|use|interface|type)\s|#\s*include|export\s+(?:type|interface|[{*])|\/[/*]|\*|(?:type\s+)?[\w$]+(?:\s+as\s+[\w$]+)?,?\s*$|(?:readonly\s+)?[\w$]+\?:)/u;
-
-/** The first matched line that uses the name inside code, else the first matched line. */
-export function contextBriefLexicalUseLine(source: string, lines: readonly number[]): number {
-  const text = EffectString.split(/\r?\n/u)(source);
-  return Option.getOrElse(
-    EffectArray.findFirst(lines, line => !DECLARATION_LINE.test(text[line - 1] ?? '')),
-    () => lines[0],
-  );
 }
 
 /**
@@ -438,15 +421,14 @@ export const readContextBriefLexicalEvidence = Effect.fn('contextBrief.lexicalEv
         '--git-path',
         'index',
         '--git-common-dir',
-        '--show-toplevel',
       ],
       // English messages, so the reason for a failure can be read from standard error.
       {env: {...environment, LC_ALL: 'C'}, maxOutputBytes: 8_192, timeoutMs: Math.min(remaining, 1_000)},
     )
     .pipe(
       Effect.flatMap(result => {
-        // Output lines: the index path, the common Git directory of the main checkout, then the root of this checkout.
-        const [indexPath = '', commonDirectory, root] = EffectArray.map(
+        // Output lines: the index path, then the common Git directory of the main checkout.
+        const [indexPath = '', commonDirectory] = EffectArray.map(
           EffectString.split(/\r?\n/u)(EffectString.trim(result.stdout)),
           EffectString.trim,
         );
@@ -459,7 +441,7 @@ export const readContextBriefLexicalEvidence = Effect.fn('contextBrief.lexicalEv
         return fs.stat(indexPath).pipe(
           Effect.map(info => Number(info.size)),
           Effect.orElseSucceed(() => 0),
-          Effect.map(bytes => ({bytes, identityWords, root}) as const),
+          Effect.map(bytes => ({bytes, identityWords}) as const),
         );
       }),
       Effect.catchIf(
@@ -476,7 +458,6 @@ export const readContextBriefLexicalEvidence = Effect.fn('contextBrief.lexicalEv
   if (typeof index === 'string') return {gaps: [index], hits: []} satisfies ContextBriefLexicalEvidenceV1;
   const patterns = contextBriefLexicalPatterns(task, index.identityWords);
   if (patterns.length === 0) return {gaps: [], hits: []} satisfies ContextBriefLexicalEvidenceV1;
-  const taskWords = contextBriefLexicalTaskWords(task, index.identityWords);
   const left = yield* readDeadlineRemaining(deadline, 100);
   const scan = (pathspecs: readonly string[], timeoutMs: number) =>
     timeoutMs <= 0
@@ -555,23 +536,8 @@ export const readContextBriefLexicalEvidence = Effect.fn('contextBrief.lexicalEv
     ...(config.kind === 'matches' ? config.matches : []),
     ...(code.kind === 'matches' ? code.matches : []),
   ];
-  const ranked = rankContextBriefLexicalHits(matches, [...taskWords.explicit, ...taskWords.words], taskWords);
-  const hits = yield* Effect.forEach(ranked, hit => {
-    const inFile = EffectArray.filter(matches, match => match.path === hit.path);
-    const shown = EffectArray.filter(inFile, match => match.line === hit.line);
-    // Later lines with a matched text of the shown line.
-    const later = EffectArray.filter(
-      inFile,
-      match => match.line > hit.line && EffectArray.some(shown, ({text}) => text === match.text),
-    );
-    if (later.length === 0 || index.root === undefined) return Effect.succeed(hit);
-    return fs.readFileString(`${index.root}/${hit.path}`).pipe(
-      Effect.map(source => {
-        const line = contextBriefLexicalUseLine(source, [hit.line, ...EffectArray.map(later, match => match.line)]);
-        return {...hit, id: `lexical:${hit.path}:${line}`, line};
-      }),
-      Effect.orElseSucceed(() => hit),
-    );
-  });
-  return {gaps, hits} satisfies ContextBriefLexicalEvidenceV1;
+  return {
+    gaps,
+    hits: rankContextBriefLexicalHits(matches, contextBriefLexicalTaskWords(task, index.identityWords)),
+  } satisfies ContextBriefLexicalEvidenceV1;
 });
