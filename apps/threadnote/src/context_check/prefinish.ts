@@ -522,11 +522,11 @@ const testLine = (test: PrefinishTestFile) => {
 };
 
 const RUN_THE_TESTS =
-  'Run the listed tests, or pass the host session id with `threadnote context prefinish --session <id>`.';
+  'Run the listed tests, or pass the id of the session that ran them with `threadnote context prefinish --session <id>`.';
 
 const CAPTURE_TEXT: Readonly<Record<PrefinishCaptureState, string>> = {
   active: 'Run status: test-run capture is active for this session; "not run" means no captured run.',
-  inactive: `Run status: unknown. This session has no test-run capture. ${RUN_THE_TESTS} Install capture with \`threadnote install-hooks <claude|cursor> --apply\`.`,
+  inactive: `Run status: unknown. The given session id has no capture marker in this worktree; another session can have run the tests. ${RUN_THE_TESTS} Install capture with \`threadnote install-hooks <claude|cursor> --apply\`.`,
   'no-session':
     'Run status: unknown. The host gave no session id (Codex captures nothing). ' +
     `${RUN_THE_TESTS} In a Cursor or Grok Build agent shell, the CLI reads \`CURSOR_CONVERSATION_ID\`.`,

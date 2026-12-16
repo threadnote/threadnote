@@ -52,7 +52,7 @@ grouped by path.
 | `run`          | A captured run in this session named the test file, a directory that holds it, or a matching glob. |
 | `run-in-suite` | A captured whole-suite run in this session used a runner whose test files include this file.       |
 | `not-run`      | Capture is active for this session and no captured run includes the file.                          |
-| `unknown`      | Capture is not active for this session, or the host gave no session id.                            |
+| `unknown`      | The session id has no capture marker in this worktree, or the host gave no session id.             |
 
 `run` and `run-in-suite` show the runner and the exit status. A test file is `passed` only when its latest matching
 run comes from this session, exited 0, finished after the last change to a changed file, and proves that it collected
@@ -70,7 +70,9 @@ seen:
 
 The session is the host session id. MCP reads `CLAUDE_CODE_SESSION_ID`, which Claude Code gives to the MCP server
 process. The CLI uses `--session`, else `CLAUDE_CODE_SESSION_ID`, else `CURSOR_CONVERSATION_ID`, and skips blank values.
-Capture is active for a session only when the capture store holds an unexpired boundary marker for that session and worktree. Runs stored without a session never
+Capture is active for a session only when the capture store holds an unexpired boundary marker for that session and worktree.
+A missing marker does not mean that no test ran: another session can have done the work. Pass the id of the session that
+ran the tests with `--session`. Runs stored without a session never
 count; the output gives their number.
 
 Codex captures nothing, so its run status is `unknown`. Cursor and Grok Build agents store runs under the
