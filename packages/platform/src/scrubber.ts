@@ -173,6 +173,7 @@ function redactCredentialAssignments(content: string): string {
     if (equals < search) equals = indexOrEnd(content, '=', search);
     const separator = Math.min(colon, equals);
     if (separator === content.length) break;
+    search = separator + 1;
     let keyEnd = separator;
     while (keyEnd > cursor && isAssignmentWhitespace(content[keyEnd - 1])) keyEnd -= 1;
     let nameEnd = keyEnd;
@@ -183,27 +184,33 @@ function redactCredentialAssignments(content: string): string {
     let keyStart = nameEnd;
     while (keyStart > cursor && isCredentialKeyCharacter(content[keyStart - 1])) keyStart -= 1;
     const key = Effect.pipe(content, EffectString.slice(keyStart, nameEnd), EffectString.toLowerCase);
-    let valueStart = separator + 1;
+    if (!sensitiveCredentialKey(key)) continue;
+    let valueStart = search;
     while (valueStart < content.length && isAssignmentWhitespace(content[valueStart])) valueStart += 1;
-    const sensitive = sensitiveCredentialKey(key);
-    const quotedKey = sensitive && nameEnd < keyEnd && !startsNestedKey(content, separator + 1, valueStart);
-    const opening = quotedKey ? openingQuoteEnd(content, valueStart) : undefined;
-    let delimiter = '';
     let valueEnd: number | undefined;
-    if (opening !== undefined) {
-      if (newline < valueStart) newline = indexOrEnd(content, '\n', valueStart);
-      valueEnd = quotedContentEnd(content, opening, opening - valueStart - 1, newline);
-      valueStart = opening;
-    } else if (sensitive && nameEnd === keyEnd) {
+    let delimiter = '';
+    if (nameEnd === keyEnd) {
       valueEnd = credentialValueEnd(content, valueStart);
-    } else if (quotedKey && separator === colon) {
-      valueEnd = bareValueEnd(content, valueStart);
-      delimiter = Effect.pipe(content, EffectString.slice(nameEnd, keyEnd));
+    } else {
+      JSON_NUMBER.lastIndex = valueStart;
+      if (JSON_NUMBER.test(content)) {
+        valueEnd = JSON_NUMBER.lastIndex;
+        delimiter = Effect.pipe(content, EffectString.slice(nameEnd, keyEnd));
+      } else {
+        let quote = valueStart;
+        while (content[quote] === '\\') quote += 1;
+        const escapes = quote - valueStart;
+        if (!isQuote(content[quote])) continue;
+        // The same quote at a different escape level closes the string that contains the key.
+        if (content[quote] === content[keyEnd - 1] && escapes !== keyEnd - 1 - nameEnd) continue;
+        if (newline < search) newline = indexOrEnd(content, '\n', search);
+        const onLaterLine = newline < valueStart;
+        if (onLaterLine) newline = indexOrEnd(content, '\n', valueStart);
+        valueStart = quote + 1;
+        valueEnd = quotedValueEnd(content, valueStart, escapes, newline, onLaterLine);
+      }
     }
-    if (valueEnd === undefined) {
-      search = separator + 1;
-      continue;
-    }
+    if (valueEnd === undefined) continue;
     output.push(Effect.pipe(content, EffectString.slice(cursor, valueStart)), delimiter, '[REDACTED]', delimiter);
     cursor = valueEnd;
     search = valueEnd;
@@ -216,23 +223,16 @@ function isQuote(value: string | undefined): boolean {
   return value === '"' || value === "'";
 }
 
-const NESTED_KEY = /(?:(?:- +)?(?:"[^"\n]*"|'[^'\n]*') *|[^\n:"'{[]+):(?=\s|$)/y;
+const JSON_NUMBER = /-?\d+(?:\.\d+)?(?:e[+-]?\d+)?(?=[\s,}\]\\"']|$)/iy;
+const KEY_SEPARATOR = / *:/y;
 
-/** In YAML the next line can hold a nested key. It is not the value; the scan continues and redacts its own value. */
-function startsNestedKey(content: string, start: number, valueStart: number): boolean {
-  if (!Effect.pipe(content, EffectString.slice(start, valueStart), EffectString.includes('\n'))) return false;
-  NESTED_KEY.lastIndex = valueStart;
-  return NESTED_KEY.test(content);
-}
-
-function openingQuoteEnd(content: string, start: number): number | undefined {
-  let quote = start;
-  while (content[quote] === '\\') quote += 1;
-  return isQuote(content[quote]) ? quote + 1 : undefined;
-}
-
-/** Returns the end of the text in a quoted value, or `lineEnd` when the value is cut off; undefined when empty. */
-function quotedContentEnd(content: string, start: number, escapes: number, lineEnd: number): number | undefined {
+function quotedValueEnd(
+  content: string,
+  start: number,
+  escapes: number,
+  lineEnd: number,
+  onLaterLine: boolean,
+): number | undefined {
   const quote = content[start - 1];
   let closing = indexOrEnd(content, quote, start);
   while (closing < lineEnd) {
@@ -242,17 +242,17 @@ function quotedContentEnd(content: string, start: number, escapes: number, lineE
     if (run % (2 * (escapes + 1)) === escapes) break;
     closing = indexOrEnd(content, quote, closing + 1);
   }
-  const end = closing < lineEnd ? closing - escapes : lineEnd;
+  let end = closing - escapes;
+  if (closing >= lineEnd) {
+    end = lineEnd;
+    // The credential is on the next line, where SCRUBBER_PATTERNS find it only after its scheme.
+    if (/^\s*(?:bearer|basic)\s*$/i.test(Effect.pipe(content, EffectString.slice(start, end)))) return undefined;
+  } else if (onLaterLine) {
+    // In YAML the string on the next line can be a nested key.
+    KEY_SEPARATOR.lastIndex = closing + 1;
+    if (KEY_SEPARATOR.test(content)) return undefined;
+  }
   return end > start ? end : undefined;
-}
-
-// The credential goes with its scheme: SCRUBBER_PATTERNS cannot find it after the scheme is redacted.
-// A backslash can end a literal: a line break in escaped JSON is a backslash and an n.
-const BARE_VALUE = /(?![{[]|(?:true|false|null)(?:[\s,}\]\\]|$))[^\s,}\]]+(?:(?<=bearer|basic)\s+[^\s,}\]]+)?/iy;
-
-function bareValueEnd(content: string, start: number): number | undefined {
-  BARE_VALUE.lastIndex = start;
-  return BARE_VALUE.test(content) ? BARE_VALUE.lastIndex : undefined;
 }
 
 function sensitiveCredentialKey(key: string): boolean {

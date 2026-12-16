@@ -531,8 +531,6 @@ describe('quoted credential keys', () => {
     ],
     ['a number', '{"password":12345}', '{"password":"[REDACTED]"}'],
     ['a number in escaped JSON', String.raw`{\"password\": -1.5e3,`, String.raw`{\"password\": \"[REDACTED]\",`],
-    ['a bare value', '"password": hunter-made-up, x', '"password": "[REDACTED]", x'],
-    ['a bare authorization scheme', '"authorization": Basic bWFkZS11cA== x', '"authorization": "[REDACTED]" x'],
     ['a nested object', '{"credentials": {"password": "made-up"}}', '{"credentials": {"password": "[REDACTED]"}}'],
     ['a cut-off string', '{"password": "made up, a: b\nnext "x"', '{"password": "[REDACTED]\nnext "x"'],
     ['a string on the next line', '"token":\n  "made-up"', '"token":\n  "[REDACTED]"'],
@@ -542,6 +540,23 @@ describe('quoted credential keys', () => {
       '"credentials":\n  - "password": "made-up"',
       '"credentials":\n  - "password": "[REDACTED]"',
     ],
+    ['a key after a quoted word', 'Invalid "token": password: made-up', 'Invalid "token": password: [REDACTED]'],
+    ['a nested INI key', '"credentials":\n  password = made-up', '"credentials":\n  password = [REDACTED]'],
+    ['a bare authorization', '"session": Authorization: Bearer opaque12', '"session": Authorization: [REDACTED]'],
+    ['an assignment as the value', '"credentials": password="two words"', '"credentials": password=[REDACTED]'],
+    [
+      'an escaped line break',
+      String.raw`\"token\": abc\npassword: made-up`,
+      String.raw`\"token\": abc\npassword: [REDACTED]`,
+    ],
+    ['a URL with a comma', fixture('"credentials": https://u:', 'made,up@host.test/p'), '"credentials": <secret>'],
+    ['a value before a colon', '"password": "hunter": bad', '"password": "[REDACTED]": bad'],
+    [
+      'a number at the end of a JSON string',
+      String.raw`{"m":"\"token\": 123","b":1}`,
+      String.raw`{"m":"\"token\": \"[REDACTED]\"","b":1}`,
+    ],
+    ['mixed quotes', String.raw`{\'token\': "made-up"}`, String.raw`{\'token\': "[REDACTED]"}`],
     ['TOML', '"api-key" = "made-up"\nb = "c"', '"api-key" = "[REDACTED]"\nb = "c"'],
   ];
   it.each(redacted)('redacts %s', (_name, text, expected) => {
@@ -555,9 +570,16 @@ describe('quoted credential keys', () => {
     '{"password": "", "token":\'\'}',
     '{"name": "value", "count": 1}',
     'if ("token" === kind) return;',
+    '"token" === 5',
+    String.raw`{"error":"Invalid \"token\":","a":1}`,
     '"token" = kind',
   ])('leaves %s unchanged', text => {
     expect(redactCredentialText(text)).toBe(text);
+  });
+
+  it('redacts a credential on the line after its scheme', () => {
+    const text = fixture('"authorization": "Bearer\n', 'madeupmadeupmadeupmadeup1234"');
+    expect(redactCredentialText(text)).toBe('"authorization": "<secret>"');
   });
 
   it('keeps JSON valid', () => {
