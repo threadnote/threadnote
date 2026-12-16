@@ -3,6 +3,7 @@ import {Array as EffectArray, Effect} from 'effect';
 import * as EffectString from 'effect/String';
 import {compileContextBriefWith} from '../../src/compiler.js';
 import {projectContextBriefAgentView} from '../../src/projection_view.js';
+import {parseContextBriefJsonText} from '../../src/projector.js';
 import {outsideProjectGraphEvidence} from '../../src/graph/evidence.js';
 import {contextBriefGraphWarningGaps} from '../../src/planner.js';
 import {
@@ -322,6 +323,11 @@ describe('Context Brief lexical fusion', () => {
   const owner = card('aa', 'src/build.ts', 'function');
   const caller = card('bb', 'src/caller.ts');
   const others = EffectArray.map(['c', 'd', 'e'], id => card(id, `src/${id}.ts`));
+  const usePlaces = EffectArray.map(['src/caller.ts', 'src/a.ts', 'src/b.ts', 'src/c.ts'], (path, index) => ({
+    line: index + 1,
+    path,
+    relation: 'calls' as const,
+  }));
   /** The task read finds `own`; the read of the callers of `owner` finds `followUp`. */
   const briefWithSources = (
     own: readonly ContextBriefSourceExcerptV1[],
@@ -329,13 +335,19 @@ describe('Context Brief lexical fusion', () => {
     budgetTokens = 1_250,
     responseFormat: 'agent' | 'dual' = 'agent',
     memories = 0,
+    places = usePlaces,
   ) =>
     compileContextBriefWith(
       {
         graphEvidence: plan =>
           Effect.succeed(
             plan.mode === 'impact'
-              ? {...evidence([owner, caller]), contracts: [call('1', caller, owner)], sourceExcerpts: followUp}
+              ? {
+                  ...evidence([owner, caller]),
+                  contracts: [call('1', caller, owner)],
+                  incomingUses: followUp.length === 0 ? [] : [{complete: true, places, ref: owner.ref}],
+                  sourceExcerpts: followUp,
+                }
               : {...evidence([demo, owner, ...others]), sourceExcerpts: own},
           ),
         lexicalEvidence: () => Effect.succeed({gaps: [], hits: [hit('src/build.ts', 0)]}),
@@ -386,7 +398,70 @@ describe('Context Brief lexical fusion', () => {
     }),
   );
 
-  it.effect('never drops other evidence for the source of a follow-up read', () =>
+  it.effect('shows with a card where other files use its symbol, and counts the uses that it does not name', () =>
+    Effect.gen(function* () {
+      const result = yield* briefWithSources([], [excerpt(owner, 2)]);
+      expect(result.text).toContain(
+        'src/build.ts:1 — owner/repo\n   used in: src/caller.ts:1,9; src/a.ts:2; src/b.ts:3; +1 more\n',
+      );
+      // Only the symbol with a known use has the line, and both output formats accept it.
+      expect(EffectArray.filter(result.structuredContent.graph.cards, value => value.uses !== undefined)).toHaveLength(
+        1,
+      );
+      const view = projectContextBriefAgentView(result.structuredContent);
+      expect(parseContextBriefJsonText(JSON.stringify(view)).graph?.cards).toEqual(view.graph?.cards);
+    }),
+  );
+
+  it.effect('shows the uses that only the task read found, without a text match too, as a lower bound', () =>
+    Effect.gen(function* () {
+      const text = (mode: 'brief' | 'impact' | 'locate') =>
+        compileContextBriefWith(
+          {
+            graphEvidence: () => Effect.succeed({...evidence([owner, caller]), contracts: [call('1', caller, owner)]}),
+            lexicalEvidence: () => Effect.succeed({gaps: [], hits: []}),
+            memoryEvidence: noMemory,
+          },
+          {
+            budgetTokens: 1_250,
+            mode,
+            responseFormat: 'agent',
+            scope: {callerCwd: '/workspace/repository', kind: 'repository'},
+            task: 'Change the helper function',
+          },
+        ).pipe(Effect.map(result => result.text));
+      expect(yield* text('brief')).toContain('\n   used in at least: src/caller.ts:9\n');
+      expect(yield* text('locate')).toContain('\n   used in at least: src/caller.ts:9\n');
+      expect(yield* text('impact')).not.toContain('used in');
+    }),
+  );
+
+  it.effect('shows no uses for a workset, where a relationship can come from another repository', () =>
+    Effect.gen(function* () {
+      const foreign = call('1', caller, owner);
+      const result = yield* compileContextBriefWith(
+        {
+          graphEvidence: () =>
+            Effect.succeed({
+              ...evidence([owner]),
+              contracts: [{...foreign, evidence: {...foreign.evidence, repositoryKey: 'owner/other'}}],
+            }),
+          memoryEvidence: noMemory,
+        },
+        {
+          budgetTokens: 1_250,
+          mode: 'brief',
+          responseFormat: 'agent',
+          scope: {kind: 'workset', name: 'team'},
+          task: 'Change the helper function',
+        },
+      );
+      expect(result.structuredContent.graph.cards).toHaveLength(1);
+      expect(result.text).not.toContain('used in');
+    }),
+  );
+
+  it.effect('never drops other evidence for the uses and the source of a follow-up read', () =>
     Effect.gen(function* () {
       for (const budget of [800, 1_250])
         for (const format of ['agent', 'dual'] as const)
@@ -397,13 +472,25 @@ describe('Context Brief lexical fusion', () => {
             const kept = ({structuredContent: brief}: typeof result) => ({
               ...brief,
               coverage: {...brief.coverage, omissions: {...brief.coverage.omissions, sourceExcerpts: 0}},
-              graph: {...brief.graph, sources: undefined},
+              graph: {
+                ...brief.graph,
+                cards: EffectArray.map(brief.graph.cards, ({uses: _uses, ...value}) => value),
+                sources: undefined,
+              },
               output: undefined,
             });
             expect(kept(result)).toEqual(kept(without));
             expect(spans(result.structuredContent)).toEqual(expect.arrayContaining(spans(without.structuredContent)));
             expect(result.measurement.totalBytes).toBeLessThanOrEqual(result.maximumBytes);
           }
+      // With room for a part of the uses only, the line names fewer files and counts the others.
+      const long = EffectArray.map(usePlaces, place => ({
+        ...place,
+        path: `src/${EffectString.repeat(400)('x')}/${place.path}`,
+      }));
+      const small = yield* briefWithSources([], [excerpt(owner, 24)], 800, 'agent', 0, long);
+      const uses = small.structuredContent.graph.cards[0]?.uses;
+      expect([uses?.files.length, uses?.omitted]).toEqual([2, 3]);
       // With room for a part only, the excerpt is cut.
       expect(
         spans((yield* briefWithSources([], [excerpt(owner, 24), excerpt(caller, 24)], 900)).structuredContent),
@@ -495,6 +582,7 @@ describe('Context Brief lexical fusion', () => {
           graphEvidence: () =>
             Effect.succeed({
               ...evidence([card('a', 'src/a.ts'), card('b', 'src/b.ts'), card('c', 'src/c.ts')]),
+              contracts: [call('1', card('b', 'src/b.ts'), card('a', 'src/a.ts'))],
               gaps: ['graph-weak-match'],
             }),
           lexicalEvidence: () => Effect.succeed({gaps: [], hits: []}),
@@ -518,6 +606,8 @@ describe('Context Brief lexical fusion', () => {
         /^No strong match; weak path leads: src\/a\.ts:1; src\/b\.ts:1\./,
       );
       expect(result.structuredContent.graph.cards).toHaveLength(2);
+      expect(result.text).toContain('\n   used in at least: src/b.ts:9\n');
+      expect(result.structuredContent.graph.contracts).toEqual([]);
     }),
   );
 

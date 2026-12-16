@@ -65,8 +65,8 @@ import {
   selectContextBriefProjectedSources,
   validateContextBriefSourceExcerpt,
   withAdjustedContextBriefSourceExcerpt,
-  withContextBriefCardSources,
 } from './source_projection.js';
+import {withContextBriefCardEvidence} from './card_uses.js';
 import {jsonStringPrefix} from './projection_text.js';
 import {
   contextBriefLexicalProjectionItems,
@@ -165,9 +165,9 @@ export function projectContextBrief(
 ): ProjectedContextBriefV1 {
   const projected = projectContextBriefEvidence(logical, maximumEstimatedTokens, responseFormat);
   const {maximumBytes, structuredContent} = projected;
-  const brief = withContextBriefCardSources(
+  const brief = withContextBriefCardEvidence(
     structuredContent,
-    logical.graph,
+    logical,
     candidate => measureContextBriefResponse(candidate, responseFormat).totalBytes <= maximumBytes,
   );
   return brief === structuredContent ? projected : projectedContextBrief(brief, maximumBytes, responseFormat);
@@ -795,7 +795,7 @@ function withoutLegacyScope(value: Record<string, unknown>): Record<string, unkn
 function validateAgentViewGraphCard(value: unknown, index: number): void {
   const label = `graph.cards[${index}]`;
   if (!Predicate.isObject(value)) throw invalid(`${label} must be an object`);
-  assertAgentViewKeys(value, ['kind', 'line', 'path', 'qualifiedName', 'ref', 'repositoryKey'], label);
+  assertAgentViewKeys(value, ['kind', 'line', 'path', 'qualifiedName', 'ref', 'repositoryKey', 'uses'], label);
   if (
     !EffectArray.every(
       ['kind', 'path', 'qualifiedName', 'ref', 'repositoryKey'],

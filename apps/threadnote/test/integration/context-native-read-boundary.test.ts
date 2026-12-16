@@ -80,7 +80,10 @@ const fixture = Effect.gen(function* () {
   yield* fs.makeDirectory(home, {recursive: true});
   yield* fs.writeFileString(path.join(home, 'layout.json'), JSON.stringify({createdBy: 'threadnote', version: 2}));
   const file = path.join(repo, 'src', 'module.ts');
-  yield* fs.writeFileString(file, 'export function boundedAnswer() { return 42; }\n');
+  yield* fs.writeFileString(
+    file,
+    'export function boundedAnswer() { return 42; }\nexport function twice() { return 2 * boundedAnswer(); }\n',
+  );
   const git = (args: readonly string[]) => runCommandEffect('git', args, {cwd: repo});
   yield* git(['init', '-q']);
   yield* git(['add', '.']);
@@ -265,6 +268,11 @@ describe('whole native Context Brief read boundary', () => {
         };
         const graph = yield* native.graphEvidence(plan.graph, budget);
         expect(graph.cards.length).toBeGreaterThan(0);
+        const impactBudget = {...budget, deadline: yield* makeReadDeadline(15_000)};
+        const impact = yield* native.graphEvidence({...plan.graph, mode: 'impact'}, impactBudget);
+        expect(EffectArray.flatMap(impact.incomingUses ?? [], uses => uses.places)).toEqual([
+          {line: 2, path: 'src/module.ts', relation: 'calls'},
+        ]);
         expect(budget.statusObserved).toBe(true);
         // The worker reports a ready status, so a later deadline expiry keeps the scope known.
         expect(budget.statusReady).toBe(true);

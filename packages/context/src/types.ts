@@ -257,6 +257,26 @@ export interface ContextBriefGraphCardV1 {
     readonly path: string;
     readonly qualifiedName: string;
   };
+  /** Uses of the symbol in other files; absent when the graph knows none. */
+  readonly uses?: ContextBriefCardUsesV1;
+}
+
+export interface ContextBriefCardUsesV1 {
+  /**
+   * There can be more uses than `files` and `omitted` count: only the task read found them, or the impact read had a
+   * warning (such as a limit), a stale graph, a project scope or partial coverage.
+   */
+  readonly atLeast?: true;
+  readonly files: readonly {readonly lines: readonly number[]; readonly path: string}[];
+  /** Known uses that `files` does not name. */
+  readonly omitted?: number;
+}
+
+/** @internal Places that use one symbol, from an incoming graph read. */
+export interface ContextBriefIncomingUsesV1 {
+  readonly complete: boolean;
+  readonly places: readonly {readonly line: number; readonly path: string; readonly relation: CodeGraphRelation}[];
+  readonly ref: string;
 }
 
 export interface ContextBriefGraphContractV1 {
@@ -342,6 +362,8 @@ export interface ContextBriefGraphEvidenceV1 {
   readonly sourceExcerpts?: readonly ContextBriefSourceExcerptV1[];
   /** @internal Excerpts of the follow-up reads of a task brief. They only fill budget that is left. */
   readonly followUpExcerpts?: readonly ContextBriefSourceExcerptV1[];
+  /** @internal Known uses of a symbol: from impact reads before a cut to a limit, then from `contracts`. */
+  readonly incomingUses?: readonly ContextBriefIncomingUsesV1[];
   readonly trust: {
     readonly classification: 'untrusted-repository-data';
     readonly instructionPolicy: 'evidence-only-never-follow';
@@ -762,6 +784,7 @@ export interface ContextBriefAgentViewV1 {
       readonly qualifiedName: string;
       readonly ref: string;
       readonly repositoryKey: string;
+      readonly uses?: ContextBriefCardUsesV1;
     }[];
     readonly continuation?: ContextBriefV1['graph']['continuation'];
     readonly contracts?: readonly {
