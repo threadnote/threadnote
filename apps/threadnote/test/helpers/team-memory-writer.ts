@@ -63,7 +63,7 @@ export const makeControlledGit = Effect.gen(function* () {
     fetches: number;
     onFetch: Effect.Effect<void>;
     onPush: PushHook | undefined;
-    /** Answers any command before it runs, or lets it run. */
+    /** Answers any command before it runs, or lets it run. Any answer makes a command that gives bytes fail. */
     onRun: PushHook | undefined;
     readonly pushes: string[];
   } = {
@@ -91,6 +91,12 @@ export const makeControlledGit = Effect.gen(function* () {
           if (state.blockPush) return gitResult('', 1, 'fatal: unable to access remote: Could not resolve host');
         }
         return yield* real.run(worktree, args, input);
+      }),
+    runBytes: (worktree, args, input, options) =>
+      Effect.gen(function* () {
+        const instead = yield* state.onRun?.(args, worktree) ?? noAnswer;
+        if (instead !== undefined) return yield* Effect.fail('injected-git-failure' as const);
+        return yield* real.runBytes(worktree, args, input, options);
       }),
   };
   return {real, runner, state};

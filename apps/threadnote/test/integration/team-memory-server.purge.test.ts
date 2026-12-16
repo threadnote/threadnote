@@ -72,6 +72,16 @@ const OTHER_SHARE = 'platform';
 
 const refusalOf = <A, R>(effect: Effect.Effect<A, TeamMemoryPurgeRefused, R>) => Effect.flip(effect);
 
+/** Commits the purged file that an old clone still has on top of the new history. */
+const bringBack = (laptop: string) =>
+  Effect.gen(function* () {
+    const old = yield* gitIn(laptop, 'rev-parse', 'HEAD');
+    yield* gitIn(laptop, 'fetch', '--quiet');
+    yield* gitIn(laptop, 'reset', '--quiet', '--hard', 'origin/main');
+    yield* gitIn(laptop, 'checkout', old, '--', LEAKED);
+    yield* gitIn(laptop, 'commit', '--quiet', '-m', 'the file again');
+  });
+
 describe('team memory purge', () => {
   effectIt.live(
     'a durable purge removes every version from the writer, Git, the feed, the snapshots and the writer volume',
@@ -946,6 +956,258 @@ describe('team memory purge', () => {
           {localContent: expect.stringContaining('The uncommitted version.')},
         ]);
         expect(yield* leaksIn(writer.worktree)).toEqual([]);
+      }).pipe(provideTestLayer(ApplicationLayer)),
+    240_000,
+  );
+
+  effectIt.live(
+    'the old history that a merge of an old clone brings back is purged again, and the share takes writes',
+    () =>
+      Effect.gen(function* () {
+        const {git, remote, root, start} = yield* setup();
+        const writer = yield* start();
+        yield* writeLeakedNote(writer);
+        const laptop = yield* laptopClone(root, remote);
+        expect(yield* purge(writer)).toMatchObject({state: 'success'});
+        // The rewrite of the old side gives the commits that the clean side has already.
+        yield* laptopWrites(laptop, file('laptop-note'), laptopNote('A note from the old clone.'));
+        yield* gitIn(laptop, 'pull', '--quiet', '--no-rebase', '--no-edit', 'origin', 'main');
+        yield* gitIn(laptop, 'push', '--quiet', 'origin', 'HEAD:main');
+        expect(yield* gitLeaks(remote, 'reachable')).not.toEqual([]);
+        yield* refreshed(writer, git);
+        yield* eventually('the share after the second purge', settled(writer));
+        expect(yield* gitLeaks(remote, 'reachable')).toEqual([]);
+        expect(yield* gitIn(remote, 'show', `main:${file('laptop-note')}`)).toContain('A note from the old clone.');
+        expect(yield* writer.remember('durable', 'next-note', 'A note after the purge.')).toHaveProperty('operationId');
+      }).pipe(provideTestLayer(ApplicationLayer)),
+    240_000,
+  );
+
+  effectIt.live(
+    'two commits that differ only in their signature become one',
+    () =>
+      Effect.gen(function* () {
+        const {git, remote, root, start} = yield* setup();
+        const writer = yield* start();
+        yield* writeLeakedNote(writer);
+        const laptop = yield* laptopClone(root, remote);
+        yield* laptopWrites(laptop, file('laptop-note'), laptopNote('A note of a laptop.'));
+        const plain = yield* gitIn(laptop, 'rev-parse', 'HEAD');
+        const body = yield* gitIn(laptop, 'cat-file', 'commit', plain);
+        const signature = 'gpgsig -----BEGIN PGP SIGNATURE-----\n fixture\n -----END PGP SIGNATURE-----';
+        yield* (yield* FileSystem.FileSystem).writeFileString(
+          `${root}/signed`,
+          `${EffectString.replace('\n\n', `\n${signature}\n\n`)(body)}\n`,
+        );
+        const signed = yield* gitIn(laptop, 'hash-object', '-t', 'commit', '-w', `${root}/signed`);
+        expect(signed).not.toBe(plain);
+        const both = yield* gitIn(laptop, 'commit-tree', `${plain}^{tree}`, '-p', plain, '-p', signed, '-m', 'both');
+        yield* gitIn(laptop, 'push', '--quiet', 'origin', `${both}:refs/heads/main`);
+        yield* refreshed(writer, git);
+        yield* eventually('the share to settle', settled(writer));
+        expect(yield* purge(writer)).toMatchObject({state: 'success'});
+        expect(yield* gitLeaks(remote, 'reachable')).toEqual([]);
+        expect(yield* gitIn(remote, 'show', `main:${file('laptop-note')}`)).toContain('A note of a laptop.');
+      }).pipe(provideTestLayer(ApplicationLayer)),
+    240_000,
+  );
+
+  for (const push of ['accepted', 'rejected'] as const)
+    effectIt.live(
+      `a damaged .gitmodules file stops no fetch and no purge whose forced push is ${push}`,
+      () =>
+        Effect.gen(function* () {
+          const {git, remote, root, start} = yield* setup();
+          const writer = yield* start();
+          yield* writeLeakedNote(writer);
+          const laptop = yield* laptopClone(root, remote);
+          const head = yield* gitIn(laptop, 'rev-parse', 'HEAD');
+          const fs = yield* FileSystem.FileSystem;
+          yield* fs.writeFileString(`${laptop}/.gitmodules`, '[submodule s]\n');
+          yield* gitIn(laptop, 'add', '--force', '.gitmodules');
+          yield* gitIn(laptop, 'update-index', '--add', '--cacheinfo', `160000,${head},module`);
+          yield* gitIn(laptop, 'update-index', '--cacheinfo', `160000,${head},${LEAKED}`);
+          yield* gitIn(laptop, 'commit', '--quiet', '-m', 'modules');
+          yield* gitIn(laptop, 'push', '--quiet', 'origin', 'HEAD:main');
+          yield* refreshed(writer, git);
+          yield* eventually(
+            'the damaged file in the clone',
+            fs.exists(`${writer.worktree}/.gitmodules`).pipe(Effect.orDie),
+          );
+          // The refresh still reads what comes after it, also the correction.
+          yield* gitIn(laptop, 'rm', '--quiet', '--cached', 'module');
+          yield* gitIn(laptop, 'commit', '--quiet', '-m', 'one module less');
+          yield* gitIn(laptop, 'push', '--quiet', 'origin', 'HEAD:main');
+          yield* eventually(
+            'the next commit in the clone',
+            Effect.gen(function* () {
+              yield* refreshed(writer, git);
+              return (
+                (yield* gitIn(writer.worktree, 'rev-parse', 'HEAD')) === (yield* gitIn(remote, 'rev-parse', 'main'))
+              );
+            }),
+          );
+          if (push === 'rejected') yield* rejectForcedPushes(remote);
+          expect(yield* purge(writer)).toMatchObject({state: push === 'accepted' ? 'success' : 'partial'});
+          expect(yield* remoteHas(remote, LEAKED)).toBe(false);
+          if (push === 'accepted') expect(yield* gitLeaks(remote, 'reachable')).toEqual([]);
+          expect(yield* writer.remember('durable', 'next-note', 'A note after the purge.')).toHaveProperty(
+            'operationId',
+          );
+          yield* eventually('the next note in Git', remoteHas(remote, file('next-note')));
+        }).pipe(provideTestLayer(ApplicationLayer)),
+      240_000,
+    );
+
+  for (const step of ['read', 'rewritten'] as const)
+    effectIt.live(
+      `a history that cannot be ${step} gives a partial purge with its cause, and a retry removes the rest`,
+      () =>
+        Effect.gen(function* () {
+          const {git, remote, root, start} = yield* setup();
+          const writer = yield* start();
+          yield* writeLeakedNote(writer);
+          const laptop = yield* laptopClone(root, remote);
+          const cannotRewrite = (args: readonly string[]) =>
+            Effect.succeed(
+              (
+                step === 'read'
+                  ? EffectArray.contains(args, '--glob=refs/threadnote/purge/*')
+                  : args[0] === 'update-ref' && args[1] === 'refs/threadnote/purge/source'
+              )
+                ? gitResult('', 128, 'fatal: no rewrite')
+                : undefined,
+            );
+          git.state.onRun = cannotRewrite;
+          const partial = yield* purge(writer);
+          expect(partial).toMatchObject({
+            hint: expect.stringContaining(`purge ${partial?.id ?? ''} --reason`),
+            lastFailure: step === 'read' ? 'git-history-unreadable' : 'git-rewrite-failed',
+            state: 'partial',
+            steps: {objects: 'done', push: 'failed'},
+          });
+          expect(forcedPushes(git)).toEqual([]);
+          expect(yield* remoteHas(remote, LEAKED)).toBe(false);
+          expect((yield* writer.role.writer.shareStatuses)[0]).toMatchObject({pendingRewrites: 1});
+          expect(yield* writer.remember('durable', 'next-note', 'A note after the purge.')).toHaveProperty(
+            'operationId',
+          );
+          yield* eventually('the next note in Git', remoteHas(remote, file('next-note')));
+
+          if (step === 'read') {
+            // Nobody can tell what the other refs hold when they cannot be read.
+            git.state.onRun = args =>
+              Effect.succeed(
+                EffectArray.contains(args, '--objects') ? gitResult('', 128, 'fatal: no read') : undefined,
+              );
+            expect(yield* purge(writer, partial?.id)).toMatchObject({
+              hint: expect.stringContaining('Other refs'),
+              state: 'partial',
+              steps: {push: 'done'},
+            });
+            expect(yield* gitLeaks(remote, 'reachable')).toEqual([]);
+            return;
+          }
+          git.state.onRun = undefined;
+          expect(yield* purge(writer, partial?.id)).toMatchObject({state: 'success', trigger: 'retry'});
+          expect(yield* gitLeaks(remote, 'reachable')).toEqual([]);
+
+          // A version that comes back is purged one time, and the old history starts no other purge.
+          git.state.onRun = cannotRewrite;
+          yield* bringBack(laptop);
+          yield* gitIn(laptop, 'push', '--quiet', 'origin', 'HEAD:main');
+          yield* refreshed(writer, git);
+          const {purges} = writer.role.writer;
+          const again = () => EffectArray.filter(purges.all(), record => record.trigger === 'tombstone');
+          yield* eventually(
+            'the end of the second purge',
+            Effect.sync(() => again()[0]?.outcome !== undefined),
+          );
+          expect(again()).toMatchObject([{outcome: 'partial', rewriteFailure: 'git-rewrite-failed'}]);
+          expect(yield* remoteHas(remote, LEAKED)).toBe(false);
+          yield* refreshed(writer, git);
+          expect(purges.returned()).toEqual([]);
+          expect(again()).toHaveLength(1);
+          expect(yield* writer.remember('durable', 'last-note', 'A last note.')).toHaveProperty('operationId');
+        }).pipe(provideTestLayer(ApplicationLayer)),
+      240_000,
+    );
+
+  effectIt.live(
+    'an old clone that forces the old history back, during or after a purge, is purged again',
+    () =>
+      Effect.gen(function* () {
+        const {git, remote, root, start} = yield* setup();
+        const writer = yield* start();
+        yield* writeLeakedNote(writer);
+        const laptop = yield* laptopClone(root, remote);
+        const services = yield* Effect.context<Effect.Services<ReturnType<typeof gitIn>>>();
+        const forceBack = gitIn(laptop, 'push', '--quiet', '--force', 'origin', 'HEAD:main').pipe(
+          Effect.provideContext(services),
+        );
+        let pushed = false;
+        git.state.onPush = (args, worktree) =>
+          Effect.gen(function* () {
+            if (pushed || !EffectArray.some(args, EffectString.startsWith('--force'))) return undefined;
+            pushed = true;
+            const result = yield* git.real.run(worktree, args, undefined);
+            yield* forceBack;
+            return result;
+          }).pipe(Effect.orDie);
+        expect(yield* purge(writer)).toMatchObject({
+          hint: expect.stringContaining('pushed the old history'),
+          state: 'partial',
+        });
+        const clean = Effect.map(gitLeaks(remote, 'reachable'), leaks => leaks.length === 0);
+        yield* refreshed(writer, git);
+        yield* eventually('the purge of the old history', clean);
+        yield* eventually('the share to settle', settled(writer));
+        expect(yield* writer.remember('durable', 'next-note', 'A note after the purge.')).toHaveProperty('operationId');
+      }).pipe(provideTestLayer(ApplicationLayer)),
+    240_000,
+  );
+
+  effectIt.live(
+    'a branch with the name HEAD is checked like any other ref',
+    () =>
+      Effect.gen(function* () {
+        const {remote, start} = yield* setup();
+        const writer = yield* start();
+        yield* writeLeakedNote(writer);
+        yield* gitIn(remote, 'update-ref', 'refs/heads/HEAD', 'main');
+        const partial = yield* purge(writer);
+        expect(partial).toMatchObject({hint: expect.stringContaining('Other refs'), state: 'partial'});
+        expect(yield* remoteHas(remote, LEAKED)).toBe(false);
+        yield* gitIn(remote, 'update-ref', '-d', 'refs/heads/HEAD');
+        expect(yield* purge(writer, partial?.id)).toMatchObject({state: 'success'});
+      }).pipe(provideTestLayer(ApplicationLayer)),
+    240_000,
+  );
+
+  effectIt.live(
+    'a new clone never serves a returned version that a line ending rule would change',
+    () =>
+      Effect.gen(function* () {
+        const {git, remote, root, start} = yield* setup();
+        const scope = yield* Scope.make();
+        const laptop = yield* Effect.gen(function* () {
+          const writer = yield* start();
+          yield* writeLeakedNote(writer);
+          const clone = yield* laptopClone(root, remote);
+          expect(yield* purge(writer)).toMatchObject({state: 'success'});
+          return clone;
+        }).pipe(Scope.provide(scope));
+        yield* Scope.close(scope, Exit.void);
+        yield* bringBack(laptop);
+        yield* laptopWrites(laptop, '.gitattributes', '*.md text eol=crlf\n');
+        yield* gitIn(laptop, 'push', '--quiet', 'origin', 'HEAD:main');
+        const writer = yield* start('second-writer');
+        expect(yield* writer.read(LEAKED_URI)).not.toContain('persimmon');
+        yield* refreshed(writer, git);
+        yield* eventually('the share to settle', settled(writer));
+        expect(yield* writer.read(LEAKED_URI)).not.toContain('persimmon');
+        expect(yield* remoteHas(remote, LEAKED)).toBe(false);
+        expect(yield* writer.read(`${ROOT}/${file('after-note')}`)).not.toContain('\r');
       }).pipe(provideTestLayer(ApplicationLayer)),
     240_000,
   );

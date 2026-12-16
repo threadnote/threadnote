@@ -1,10 +1,20 @@
 import {it as effectIt} from '@effect/vitest';
 import {Database} from 'bun:sqlite';
-import {Array as EffectArray, Deferred, Duration, Effect, FileSystem, Schema, String as EffectString} from 'effect';
+import {
+  Array as EffectArray,
+  Deferred,
+  Duration,
+  Effect,
+  FileSystem,
+  Option,
+  Schema,
+  String as EffectString,
+} from 'effect';
 import {ResourceStore} from '@threadnote/store/resource-store';
 import {CommandOutputLimitExceeded} from '@threadnote/platform/command';
 import {sharePurgedVersion, sharePurgePathHash} from '@threadnote/threadnote/share/purge_tombstone';
 import {compactTeamMemoryIndexes} from '@threadnote/threadnote/team_memory_server/index_compaction';
+import {ignoreShareAttributes, makeDefaultShareGitRunner} from '@threadnote/threadnote/team_memory_server/lane';
 import {makeLane} from '@threadnote/threadnote/team_memory_server/reconcile';
 import {describe, expect} from 'vitest';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
@@ -860,6 +870,81 @@ describe('purge fetch', () => {
       });
       const lane = yield* makeLane({id: SHARE, worktree: '/worktree'}, USER, effect => effect, 1);
       expect(yield* git.fetch(lane, 'main')).toEqual({head: sha, unproved: 1});
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+});
+
+describe('the proof of a rewrite', () => {
+  effectIt.live('finds a lost commit and a lost file of another person', () =>
+    Effect.gen(function* () {
+      const {remote, root} = yield* setup();
+      const clone = yield* laptopClone(root, remote);
+      yield* laptopWrites(clone, LEAKED, laptopNote(SECRET, 'leaked-note'));
+      yield* laptopWrites(clone, file('other-note'), laptopNote('A note of another person.'));
+      const lost = yield* gitIn(clone, 'rev-parse', 'HEAD');
+      yield* laptopWrites(clone, file('last-note'), laptopNote('The last note.'));
+      const real = yield* makeDefaultShareGitRunner();
+      const rewrite = (edit: (stream: string) => string) =>
+        Effect.gen(function* () {
+          const git = yield* makePurgeGit({
+            ...real,
+            runBytes: (worktree, args, input, options) =>
+              real.runBytes(
+                worktree,
+                args,
+                args[0] === 'fast-import' && input !== undefined && typeof input !== 'string'
+                  ? edit(new TextDecoder().decode(input))
+                  : input,
+                options,
+              ),
+          });
+          const base = yield* gitIn(clone, 'rev-parse', 'HEAD');
+          return yield* git.rewrite(clone, base, [{digests: new Set(), mode: 'path', path: LEAKED, uri: LEAKED_URI}]);
+        });
+      const withoutFile = (stream: string) =>
+        EffectString.replace(/M 100644 [0-9a-f]+ \S*other-note\.md\n/u, '')(stream);
+      const withoutCommit = (stream: string) => {
+        const blocks = EffectString.split(/(?=^commit )/mu)(stream);
+        const index = EffectArray.findFirstIndex(blocks, EffectString.includes(`original-oid ${lost}`));
+        const block = blocks[Option.getOrThrow(index)] ?? '';
+        const mark = /^mark (:\d+)$/mu.exec(block)?.[1] ?? '';
+        const parent = /^from (\S+)$/mu.exec(block)?.[1] ?? '';
+        return EffectString.replace(
+          `from ${mark}\n`,
+          `from ${parent}\n`,
+        )(
+          EffectArray.join(
+            EffectArray.filter(blocks, candidate => candidate !== block),
+            '',
+          ),
+        );
+      };
+      for (const edit of [withoutFile, withoutCommit])
+        expect(yield* Effect.flip(rewrite(edit))).toMatchObject({message: 'git-rewrite-unproved'});
+      const {tip} = yield* rewrite(stream => stream);
+      expect(yield* gitIn(clone, 'ls-tree', '-r', '--name-only', tip)).toContain('other-note');
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+});
+
+describe('the attributes of a share clone', () => {
+  effectIt.live('an existing clone with a line ending rule gets the bytes of Git and no new change', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const {remote, root} = yield* setup();
+      const laptop = yield* laptopClone(root, remote);
+      yield* laptopWrites(laptop, file('kept-note'), laptopNote('A note.'));
+      yield* laptopWrites(laptop, file('edited-note'), laptopNote('Another note.'));
+      yield* laptopWrites(laptop, '.gitattributes', '*.md text eol=crlf\n');
+      yield* gitIn(laptop, 'push', '--quiet', 'origin', 'HEAD:main');
+      const clone = yield* laptopClone(root, remote, 'clone');
+      expect(yield* fs.readFileString(`${clone}/${file('kept-note')}`)).toContain('\r\n');
+      yield* fs.writeFileString(`${clone}/${file('edited-note')}`, 'A local change.\n');
+      const git = yield* makeDefaultShareGitRunner();
+      yield* ignoreShareAttributes(git, clone);
+      expect(yield* fs.readFileString(`${clone}/${file('kept-note')}`)).toBe(laptopNote('A note.'));
+      expect(yield* fs.readFileString(`${clone}/${file('edited-note')}`)).toBe('A local change.\n');
+      expect(yield* gitIn(clone, 'status', '--porcelain')).toBe(`M ${file('edited-note')}`);
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 });
