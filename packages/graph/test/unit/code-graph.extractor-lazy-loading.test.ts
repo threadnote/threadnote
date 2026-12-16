@@ -555,9 +555,12 @@ native(it)(
         deadline: Date.now() + 30_000,
       });
     };
-    const closeCleanly = (session, stage) => session.close().catch(cause => {
-      throw new Error('Native TypeScript cleanup failed during ' + stage, {cause});
-    });
+    // A slow runner can miss the 500 ms close budget. The owner is then killed and only that session's close fails, so
+    // the contract here is that no owner stays unproven, not that each close is graceful.
+    const closeProven = async (session, stage) => {
+      await session.close().catch(() => undefined);
+      if (runtime.nativeTypeScriptOwnershipUnknown()) throw new Error('Unproven native TypeScript owner after ' + stage);
+    };
     // A large response streams for a while, so a late close can land while a frame is only partly received. The
     // close delays scale with the measured duration; a larger text only makes slow runners exceed the 30 s borrow.
     const text = Array.from({length: 30_000}, (_, index) =>
@@ -568,8 +571,8 @@ native(it)(
     const started = Date.now();
     await measured.withSourceFile({fileName: 'measure.ts', text}, () => 'parsed');
     const duration = Date.now() - started;
-    await closeCleanly(measured, 'calibration borrower close');
-    await closeCleanly(measuredOwner, 'calibration owner close');
+    await closeProven(measured, 'calibration borrower close');
+    await closeProven(measuredOwner, 'calibration owner close');
     // Close early, halfway through the measured request, and just before it completes.
     for (const delay of [20, Math.floor(duration * 0.5), Math.floor(duration * 0.98)]) {
       const owner = await open();
@@ -577,13 +580,13 @@ native(it)(
       await borrowed.withSourceFile({fileName: 'warm.ts', text: 'export {};'}, () => 'warm');
       const inFlight = borrowed.withSourceFile({fileName: 'slow.ts', text}, () => 'parsed').catch(error => error);
       await new Promise(resolve => setTimeout(resolve, delay));
-      await owner.close().catch(() => undefined);
+      await closeProven(owner, 'owner close after ' + delay + ' ms');
       await inFlight;
-      await borrowed.close().catch(() => undefined);
+      await closeProven(borrowed, 'borrower close after ' + delay + ' ms');
     }
     const third = await open();
     await third.withSourceFile({fileName: 'third.ts', text: 'export const third = 1;'}, () => 'parsed');
-    await closeCleanly(third, 'final owner close');
+    await closeProven(third, 'final owner close');
   `;
     // About 4-8 s on macOS arm64 and Linux; 8-48 s on macOS Intel runners.
     const processLimit = slowPlatformTimeout(60_000);

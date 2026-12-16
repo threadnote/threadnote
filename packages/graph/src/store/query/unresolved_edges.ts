@@ -53,8 +53,8 @@ export const selectUnresolvedEdgeToNames = Effect.fn('codeGraph.selectUnresolved
 });
 
 /**
- * Unresolved imports whose specifier ends with one of the simple names, such as `/css` for `../../plugins/css`; empty
- * without the index.
+ * Unresolved relative imports whose specifier ends with one of the simple names, such as `/css` for `../../plugins/css`;
+ * `index-pending` without the index.
  */
 export const selectUnresolvedImporters = Effect.fn('codeGraph.selectUnresolvedImporters')(function* (
   snapshotId: string,
@@ -62,7 +62,7 @@ export const selectUnresolvedImporters = Effect.fn('codeGraph.selectUnresolvedIm
   limit: number,
 ) {
   if (names.length === 0) return [];
-  return yield* withSimpleNameIndex(snapshotId, [], (sql, baseSnapshotId) => {
+  return yield* withSimpleNameIndex(snapshotId, 'index-pending' as const, (sql, baseSnapshotId) => {
     const statement = codeGraphUnresolvedImportersQueryStatement(
       snapshotId,
       baseSnapshotId,
