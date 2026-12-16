@@ -12,7 +12,7 @@ import {syncDirectoryBestEffort, syncWritableFile} from '@threadnote/platform/fi
 import {withExclusiveFileLock} from '@threadnote/platform/file/lock';
 import {codeGraphDatabaseWriteLockPath, codeGraphLayout} from '../layout.js';
 import {
-  countReleasableCodeGraphViews,
+  hasReleasableCodeGraphView,
   findVerifiedCodeGraphAnchorPath,
   readCodeGraphDatabaseViewAssociations,
 } from '../view_associations.js';
@@ -116,17 +116,15 @@ export const observeCodeGraphLifecycleOpportunityTargets = Effect.fn('codeGraph.
           const pressure = storage?.state === 'available' ? codeGraphStorageAccounting(storage).pressure : undefined;
           // Only a pending reconciliation uses the anchor, so only then pay for the Git-verified read.
           const anchorPath =
-            observed.missing === 0
+            observed.missingViews.length === 0
               ? undefined
-              : yield* findVerifiedCodeGraphAnchorPath(threadnoteHome, checkoutId, observed.views).pipe(
-                  Effect.orElseSucceed(() => undefined),
-                );
+              : yield* findVerifiedCodeGraphAnchorPath(threadnoteHome, checkoutId, observed.views);
           return {
             ...(anchorPath === undefined ? {} : {anchorPath}),
             checkoutId,
             databasePath,
             ...(pressure === 'critical' || pressure === 'elevated' ? {pressure} : {}),
-            reconciliationPending: observed.missing > 0,
+            reconciliationPending: observed.missingViews.length > 0,
           } satisfies CodeGraphLifecycleOpportunityTarget;
         }),
       {concurrency: 2},
@@ -580,6 +578,9 @@ export const drainCodeGraphAfterBuild = Effect.fn('codeGraph.drainAfterBuild')(f
   return pages;
 });
 
+/** Pages without progress allowed beyond one full turn of the reconciliation cursor. */
+const CODE_GRAPH_RELEASE_EXTRA_IDLE_PAGES = 2;
+
 /** One explicit command or build may spend this long releasing graph views of removed worktrees. */
 export const CODE_GRAPH_REMOVED_WORKTREE_RELEASE_MILLISECONDS = 15_000;
 
@@ -607,13 +608,12 @@ export const releaseRemovedWorktreeViews = Effect.fn('codeGraph.releaseRemovedWo
   const run = Effect.gen(function* () {
     const observe = readCodeGraphDatabaseViewAssociations(threadnoteHome, target.databasePath, target.checkoutId);
     let observed = yield* observe;
-    if (observed.missing === 0) return;
+    if (observed.missingViews.length === 0) return;
     const anchor =
       target.anchorIdentity ??
       (target.anchorPath === undefined ? undefined : yield* resolveRepositoryIdentity(target.anchorPath));
     if (anchor === undefined || anchor.checkoutId !== target.checkoutId) return;
-    let releasable = yield* countReleasableCodeGraphViews(threadnoteHome, anchor, observed.missingViews);
-    if (releasable === 0) return;
+    if (!(yield* hasReleasableCodeGraphView(threadnoteHome, anchor, observed.missingViews))) return;
     const tick = {
       allowIndexPreparation: true,
       anchorIdentity: anchor,
@@ -626,35 +626,32 @@ export const releaseRemovedWorktreeViews = Effect.fn('codeGraph.releaseRemovedWo
     } as const;
     let idlePages = 0;
     while (true) {
-      const remaining = deadline - (yield* Clock.currentTimeMillis);
-      if (remaining <= 0) return;
-      const page = yield* maintenance.kickReconciliation(tick).pipe(
-        Effect.timeoutOption(remaining),
-        Effect.orElseSucceed(() => Option.none()),
-      );
-      if (Option.isNone(page) || page.value.state === 'skipped') return;
-      if (page.value.state === 'deferred') {
+      const page = yield* maintenance.kickReconciliation(tick);
+      if (page.state === 'skipped') return;
+      if (page.state === 'deferred') {
         const busy =
-          page.value.reason === 'writer-busy' ||
-          page.value.reason === 'home-tick-active' ||
-          page.value.reason === 'external-maintenance';
+          page.reason === 'writer-busy' || page.reason === 'home-tick-active' || page.reason === 'external-maintenance';
         if (!busy) return;
-        yield* Effect.sleep(Math.min(CODE_GRAPH_INDEX_COMPLETION_DRAIN_GAP_MILLISECONDS, Math.max(0, remaining)));
+        yield* Effect.sleep(CODE_GRAPH_INDEX_COMPLETION_DRAIN_GAP_MILLISECONDS);
         continue;
       }
-      const prepared = page.value.cleanup === 'reconciliation-index' || page.value.cleanup === 'schema-migration';
+      const prepared = page.cleanup === 'reconciliation-index' || page.cleanup === 'schema-migration';
+      const viewsBefore = observed.views.length;
       observed = yield* observe;
-      if (observed.missing === 0) return;
-      const before = releasable;
-      releasable = yield* countReleasableCodeGraphViews(threadnoteHome, anchor, observed.missingViews);
-      if (releasable === 0) return;
-      // An idle release of another view does not lower the count, so it is not progress.
-      if (prepared || releasable < before) {
+      if (observed.missingViews.length === 0) return;
+      if (!(yield* hasReleasableCodeGraphView(threadnoteHome, anchor, observed.missingViews))) return;
+      // Every removal makes the set of active views smaller, so progress keeps the loop finite.
+      if (prepared || observed.views.length < viewsBefore) {
         idlePages = 0;
-      } else {
-        idlePages += 1;
-        if (idlePages >= Math.ceil(observed.viewCount / CODE_GRAPH_WORKTREE_RECONCILIATION_CANDIDATE_LIMIT)) return;
+        continue;
       }
+      // One transient page (for example a worker timeout) must not end the release.
+      idlePages += 1;
+      const pageLimit =
+        Math.ceil(observed.views.length / CODE_GRAPH_WORKTREE_RECONCILIATION_CANDIDATE_LIMIT) +
+        CODE_GRAPH_RELEASE_EXTRA_IDLE_PAGES;
+      if (idlePages >= pageLimit) return;
+      yield* Effect.sleep(CODE_GRAPH_INDEX_COMPLETION_DRAIN_GAP_MILLISECONDS);
     }
   });
   yield* run.pipe(Effect.timeoutOption(Math.max(0, deadline - (yield* Clock.currentTimeMillis))), Effect.ignore);

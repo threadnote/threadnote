@@ -4,9 +4,11 @@ import {execFileSync} from '@threadnote/testing/node-child-process';
 import {mkdirSync, rmSync, writeFileSync} from '@threadnote/testing/node-fs';
 import {join} from '@threadnote/testing/node-path';
 import {TestError} from '@threadnote/testing/test-error';
+import {CommandExecutor} from '@threadnote/platform/command';
+import {CODE_GRAPH_GIT_WORKTREE_REGISTRATION_WORKER_ARGUMENT} from '@threadnote/threadnote/worker_protocol';
 import * as BunServices from '@effect/platform-bun/BunServices';
 import {it as effectIt} from '@effect/vitest';
-import {Effect, Fiber, FileSystem, Layer, Path, Queue, Ref} from 'effect';
+import {Array as EffectArray, Clock, Duration, Effect, Fiber, FileSystem, Layer, Path, Queue, Ref} from 'effect';
 import {TestClock} from 'effect/testing';
 import {describe, expect} from 'vitest';
 import {
@@ -38,14 +40,20 @@ describe('code graph lifecycle opportunities', () => {
       Layer.provideMerge(BunServices.layer),
     ),
   )(layerIt => {
-    /** A repository with one linked worktree view. `removed` runs `git worktree remove`; `unmounted` deletes only the folder. */
-    const releaseFixture = (prefix: string, folder: 'present' | 'removed' | 'unmounted') =>
+    /**
+     * A repository with linked worktree views. `removed` runs `git worktree remove`; `unmounted` deletes only the
+     * folder; `scoped` adds a scoped view of the first worktree.
+     */
+    const releaseFixture = (
+      prefix: string,
+      folder: 'present' | 'removed' | 'unmounted',
+      options: {readonly count?: number; readonly scoped?: boolean} = {},
+    ) =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const root = yield* fs.makeTempDirectoryScoped({prefix});
         const home = join(root, 'home');
         const repository = join(root, 'repository');
-        const linked = join(root, 'linked');
         mkdirSync(home, {recursive: true});
         mkdirSync(repository, {recursive: true});
         const git = (...args: string[]) => execFileSync('git', ['-C', repository, ...args], {stdio: 'pipe'});
@@ -55,23 +63,71 @@ describe('code graph lifecycle opportunities', () => {
         writeFileSync(join(repository, 'file.txt'), 'source\n');
         git('add', 'file.txt');
         git('commit', '-qm', 'initial');
-        git('worktree', 'add', '-q', '-b', 'linked-branch', linked);
         const anchor = yield* resolveRepositoryIdentity(repository);
-        const identity = yield* resolveRepositoryIdentity(linked);
-        yield* recordVerifiedCodeGraphLocalAssociation(home, identity);
-        if (folder === 'removed') git('worktree', 'remove', '--force', linked);
-        if (folder === 'unmounted') rmSync(linked, {force: true, recursive: true});
+        const entries = [];
+        for (let index = 0; index < (options.count ?? 1); index += 1) {
+          const linked = join(root, `linked-${index}`);
+          git('worktree', 'add', '-q', '--detach', linked);
+          const identity = yield* resolveRepositoryIdentity(linked);
+          yield* recordVerifiedCodeGraphLocalAssociation(home, identity);
+          entries.push({identity, linked});
+        }
+        if (folder === 'removed') {
+          for (const entry of entries) rmSync(entry.linked, {force: true, recursive: true});
+          git('worktree', 'prune');
+        }
+        if (folder === 'unmounted') for (const entry of entries) rmSync(entry.linked, {force: true, recursive: true});
+        const identity = entries[0].identity;
         const views = yield* Ref.make([
-          {repositoryId: identity.repositoryId, snapshotId: 'cgsn_view', worktreeId: identity.worktreeId},
+          ...EffectArray.map(entries, entry => ({
+            repositoryId: entry.identity.repositoryId,
+            snapshotId: 'cgsn_view',
+            worktreeId: entry.identity.worktreeId,
+          })),
+          ...(options.scoped === true
+            ? [
+                {
+                  repositoryId: identity.repositoryId,
+                  scopeId: 'scope',
+                  snapshotId: 'cgsn_scoped',
+                  worktreeId: identity.worktreeId,
+                },
+              ]
+            : []),
         ]);
         const store = viewListingStore({loadActiveViewIdentities: () => Ref.get(views)});
         const calls = yield* Ref.make(0);
+        const workerCalls = yield* Ref.make(0);
+        const command = yield* CommandExecutor;
+        const countingCommand = CommandExecutor.of({
+          execute: command.execute,
+          executeBytes: (executable, args, commandOptions) =>
+            Ref.update(
+              workerCalls,
+              count => count + (args.includes(CODE_GRAPH_GIT_WORKTREE_REGISTRATION_WORKER_ARGUMENT) ? 1 : 0),
+            ).pipe(Effect.andThen(command.executeBytes!(executable, args, commandOptions))),
+          executeStreaming: command.executeStreaming,
+        });
+        // Signal when the effect starts a gap sleep, so the test steps the clock only after it is registered.
+        const gapSleeps = yield* Queue.unbounded<void>();
+        const clock = yield* Clock.Clock;
+        const signalingClock = Object.assign(Object.create(clock), {
+          sleep: (duration: Duration.Duration) =>
+            (Duration.toMillis(duration) === CODE_GRAPH_INDEX_COMPLETION_DRAIN_GAP_MILLISECONDS
+              ? Queue.offer(gapSleeps, undefined)
+              : Effect.void
+            ).pipe(Effect.andThen(clock.sleep(duration))),
+        });
         const release = (coordinator: CodeGraphMaintenanceCoordinatorShape) =>
           releaseRemovedWorktreeViews(
             coordinator,
             {anchorIdentity: anchor, checkoutId: identity.checkoutId, databasePath: join(home, 'graph.sqlite')},
             home,
-          ).pipe(Effect.provideService(CodeGraphStore, store));
+          ).pipe(
+            Effect.provideService(CodeGraphStore, store),
+            Effect.provideService(CommandExecutor, countingCommand),
+            Effect.provideService(Clock.Clock, signalingClock),
+          );
         const coordinator = (kick: (call: number) => Effect.Effect<CodeGraphRoutineMaintenanceResult>) =>
           ({
             kickOrdinary: () => Effect.die('unexpected lane'),
@@ -80,7 +136,7 @@ describe('code graph lifecycle opportunities', () => {
             request: () => Effect.die('unexpected lane'),
             tick: () => Effect.die('unexpected lane'),
           }) satisfies CodeGraphMaintenanceCoordinatorShape;
-        return {calls, coordinator, home, identity, release, repository, views};
+        return {calls, coordinator, gapSleeps, release, views, workerCalls};
       });
     const removedPage = {
       cleanup: 'removed-worktree-view',
@@ -90,6 +146,17 @@ describe('code graph lifecycle opportunities', () => {
       rowsDeleted: 0,
       state: 'completed',
     } as const;
+    /** Advance the clock by one gap each time the double signals, after the fiber has reached its sleep. */
+    const stepGaps = (signals: Queue.Queue<void>, count: number) =>
+      Effect.forEach(
+        EffectArray.range(1, count),
+        () =>
+          Queue.take(signals).pipe(
+            Effect.andThen(Effect.yieldNow),
+            Effect.andThen(TestClock.adjust(`${CODE_GRAPH_INDEX_COMPLETION_DRAIN_GAP_MILLISECONDS} millis`)),
+          ),
+        {discard: true},
+      );
 
     layerIt.effect('makes no maintenance call when no worktree folder is missing', () =>
       Effect.scoped(
@@ -115,29 +182,76 @@ describe('code graph lifecycle opportunities', () => {
       Effect.scoped(
         Effect.gen(function* () {
           const fixture = yield* releaseFixture('threadnote-release-busy-', 'removed');
-          const calledBusy = yield* Queue.unbounded<void>();
           const fiber = yield* fixture
             .release(
               fixture.coordinator(call =>
                 call < 3
-                  ? Queue.offer(calledBusy, undefined).pipe(
-                      Effect.as({reason: 'writer-busy', state: 'deferred'} as const),
-                    )
+                  ? Effect.succeed({reason: 'writer-busy', state: 'deferred'} as const)
                   : Ref.set(fixture.views, []).pipe(Effect.as(removedPage)),
               ),
             )
             .pipe(Effect.forkChild);
-          // Step the clock only after the fiber has reported a busy writer and reached its sleep.
-          for (let step = 0; step < 2; step += 1) {
-            yield* Queue.take(calledBusy);
-            yield* Effect.yieldNow;
-            yield* TestClock.adjust(`${CODE_GRAPH_INDEX_COMPLETION_DRAIN_GAP_MILLISECONDS} millis`);
-          }
+          yield* stepGaps(fixture.gapSleeps, 2);
           yield* Fiber.join(fiber);
           expect(yield* Ref.get(fixture.calls)).toBe(3);
           expect(yield* Ref.get(fixture.views)).toEqual([]);
         }),
       ),
+    );
+
+    layerIt.effect('releases a full and a scoped view of one worktree when each page removes one view', () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fixture = yield* releaseFixture('threadnote-release-scoped-', 'removed', {scoped: true});
+          yield* fixture.release(
+            fixture.coordinator(() => Ref.update(fixture.views, views => views.slice(1)).pipe(Effect.as(removedPage))),
+          );
+          expect(yield* Ref.get(fixture.calls)).toBe(2);
+          expect(yield* Ref.get(fixture.views)).toEqual([]);
+        }),
+      ),
+    );
+
+    layerIt.effect('keeps releasing after one completed page without progress', () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fixture = yield* releaseFixture('threadnote-release-transient-', 'removed');
+          const idlePage = {...removedPage, cleanup: 'none', retiredSnapshots: 0} as const;
+          const fiber = yield* fixture
+            .release(
+              fixture.coordinator(call =>
+                call === 1 ? Effect.succeed(idlePage) : Ref.set(fixture.views, []).pipe(Effect.as(removedPage)),
+              ),
+            )
+            .pipe(Effect.forkChild);
+          yield* stepGaps(fixture.gapSleeps, 1);
+          yield* Fiber.join(fiber);
+          expect(yield* Ref.get(fixture.calls)).toBe(2);
+          expect(yield* Ref.get(fixture.views)).toEqual([]);
+        }),
+      ),
+    );
+
+    layerIt.effect(
+      'starts one authority observation before the first page when the first group is releasable',
+      () =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const fixture = yield* releaseFixture('threadnote-release-many-', 'removed', {count: 33});
+            const workersAtFirstPage = yield* Ref.make(-1);
+            yield* fixture.release(
+              fixture.coordinator(() =>
+                Ref.get(fixture.workerCalls).pipe(
+                  Effect.flatMap(count => Ref.set(workersAtFirstPage, count)),
+                  Effect.andThen(Ref.set(fixture.views, [])),
+                  Effect.as(removedPage),
+                ),
+              ),
+            );
+            expect(yield* Ref.get(workersAtFirstPage)).toBe(1);
+          }),
+        ),
+      120_000,
     );
   });
 

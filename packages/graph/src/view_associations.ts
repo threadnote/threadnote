@@ -37,9 +37,7 @@ export const readCodeGraphDatabaseViewAssociations = Effect.fn('codeGraph.readDa
       views.length > 0 &&
       views.length < CODE_GRAPH_ACTIVE_VIEW_IDENTITY_LIMIT_MAXIMUM &&
       missingViews.length === views.length,
-    missing: missingViews.length,
     missingViews,
-    viewCount: views.length,
     views,
   };
 });
@@ -62,10 +60,11 @@ export const findVerifiedCodeGraphAnchorPath = Effect.fn('codeGraph.findVerified
 });
 
 /**
- * Count the missing views that a reconciliation unit could release: path missing and not registered in Git. A
- * failed or unknown observation counts the whole group as possible. This only filters; the tick proves each release.
+ * Whether a reconciliation unit could release a missing view: its path is missing and Git does not register it. It
+ * reads one group of at most one page at a time and answers at the first group with a releasable target or an
+ * unknown observation. This only filters; the tick proves each release.
  */
-export const countReleasableCodeGraphViews = Effect.fn('codeGraph.countReleasableViews')(function* (
+export const hasReleasableCodeGraphView = Effect.fn('codeGraph.hasReleasableView')(function* (
   threadnoteHome: string,
   anchor: RepositoryIdentity,
   missingViews: readonly {readonly repositoryId: string; readonly worktreeId: string}[],
@@ -77,39 +76,34 @@ export const countReleasableCodeGraphViews = Effect.fn('codeGraph.countReleasabl
     seen.add(view.worktreeId);
     return true;
   });
-  const evidence = yield* Effect.forEach(
-    wanted,
-    view =>
-      readCodeGraphWorktreeReconciliationEvidenceCandidate(threadnoteHome, {
-        checkoutId: anchor.checkoutId,
-        repositoryId: view.repositoryId,
-        worktreeId: view.worktreeId,
-      }).pipe(Effect.option),
-    {concurrency: 1},
-  );
-  const candidates = EffectArray.flatMap(evidence, entry =>
-    Option.isSome(entry) && entry.value.state === 'candidate' ? [entry.value] : [],
-  );
-  let releasable = 0;
-  for (const group of EffectArray.chunksOf(candidates, CODE_GRAPH_WORKTREE_RECONCILIATION_CANDIDATE_LIMIT)) {
+  for (const group of EffectArray.chunksOf(wanted, CODE_GRAPH_WORKTREE_RECONCILIATION_CANDIDATE_LIMIT)) {
+    const evidence = yield* Effect.forEach(
+      group,
+      view =>
+        readCodeGraphWorktreeReconciliationEvidenceCandidate(threadnoteHome, {
+          checkoutId: anchor.checkoutId,
+          repositoryId: view.repositoryId,
+          worktreeId: view.worktreeId,
+        }).pipe(Effect.option),
+      {concurrency: 1},
+    );
+    const candidates = EffectArray.flatMap(evidence, entry =>
+      Option.isSome(entry) && entry.value.state === 'candidate' ? [entry.value] : [],
+    );
+    if (candidates.length === 0) continue;
     const observed = yield* observeCodeGraphWorktreeReconciliationAuthority(
       anchor,
-      EffectArray.map(group, authorityTarget),
-    ).pipe(Effect.option);
+      EffectArray.map(candidates, authorityTarget),
+    );
+    if (observed.state === 'unknown') return true;
     if (
-      Option.isNone(observed) ||
-      observed.value.state !== 'complete' ||
-      observed.value.pathStates.length !== group.length ||
-      observed.value.registryStates.length !== group.length
+      EffectArray.some(
+        candidates,
+        (_entry, index) => observed.pathStates[index] === 'missing' && observed.registryStates[index] === 'absent',
+      )
     ) {
-      releasable += group.length;
-      continue;
+      return true;
     }
-    const complete = observed.value;
-    releasable += EffectArray.filter(
-      group,
-      (_entry, index) => complete.pathStates[index] === 'missing' && complete.registryStates[index] === 'absent',
-    ).length;
   }
-  return releasable;
+  return false;
 });

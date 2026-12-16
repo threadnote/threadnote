@@ -615,7 +615,7 @@ export function renderCodeGraphDiagnostics(
     }
     if (database.views.length > 0 && EffectArray.every(database.views, viewFolderMissing)) {
       lines.push(
-        `Clean-up: every worktree folder of this database is missing. If the folders are deleted and not on an unmounted disk, preview freeing ${database.storage.state === 'available' ? formatBytes(database.storage.totalBytes) : 'its storage'} with \`threadnote graph purge --checkout-id ${database.checkoutId} --dry-run\`. The same command without \`--dry-run\` deletes the graph immediately.`,
+        `Clean-up: every worktree folder of this database is missing. If the folders are deleted and not on an unmounted disk, free ${database.storage.state === 'available' ? formatBytes(database.storage.totalBytes) : 'its storage'}: first preview with \`threadnote graph purge --checkout-id ${database.checkoutId} --dry-run\`. The same command without \`--dry-run\` deletes the graph immediately.`,
       );
     }
     for (const issue of database.issues) lines.push(`Warning: ${issue.code}: ${issue.message}`);

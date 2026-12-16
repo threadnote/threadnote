@@ -263,10 +263,8 @@ export const codeGraphDoctorCheck = Effect.fn('codeGraph.doctorCheck')(function*
   for (const [index, database] of databases.entries()) {
     yield* onProgress?.({current: index + 1, phase: 'checking', total: databases.length}) ?? Effect.void;
     const repositoryId = path.basename(path.dirname(database));
-    const folders = yield* readCodeGraphDatabaseViewAssociations(threadnoteHome, database, repositoryId).pipe(
-      Effect.orElseSucceed(() => undefined),
-    );
-    if (folders?.allMissing === true) missingFolderCheckouts.push(repositoryId);
+    const folders = yield* readCodeGraphDatabaseViewAssociations(threadnoteHome, database, repositoryId);
+    if (folders.allMissing) missingFolderCheckouts.push(repositoryId);
     const maintenanceDeferred =
       (yield* codeGraphRepositoryLockActive(threadnoteHome, repositoryId)) ||
       (yield* codeGraphWorktreeBuildActive(threadnoteHome, repositoryId));

@@ -172,6 +172,18 @@ const absentBatch: CodeGraphWorktreeReconciliationAuthorityObservation = {
 
 const absentFinal = absentBatch;
 
+/** Authority double for a page where every target is missing and unregistered; a single target gets the final proof. */
+const allMissingAuthority: CodeGraphWorktreeReconciliationDependencies['observeAuthority'] = (_identity, targets) =>
+  Effect.succeed(
+    targets.length === 1
+      ? absentBatch
+      : {
+          ...absentBatch,
+          pathStates: EffectArray.map(targets, () => 'missing' as const),
+          registryStates: EffectArray.map(targets, () => 'absent' as const),
+        },
+  );
+
 describe('automatic missing-worktree reconciliation', () => {
   effectIt.effect('holds the target lock across the final proof and exact snapshot CAS', () =>
     Effect.gen(function* () {
@@ -689,16 +701,7 @@ describe('automatic missing-worktree reconciliation', () => {
       const attempted = yield* Ref.make<string[]>([]);
       const dependencies = successfulDependencies({
         listCandidates: () => Effect.succeed(pageCandidates),
-        observeAuthority: (_identity, targets) =>
-          Effect.succeed(
-            targets.length === 1
-              ? absentBatch
-              : {
-                  ...absentBatch,
-                  pathStates: EffectArray.map(targets, () => 'missing' as const),
-                  registryStates: EffectArray.map(targets, () => 'absent' as const),
-                },
-          ),
+        observeAuthority: allMissingAuthority,
         readEvidenceCandidate: (_home, target) => Effect.succeed({...linkedEvidence, worktreeId: target.worktreeId}),
         removeView: (_input, target) =>
           Ref.update(attempted, values => [...values, target.worktreeId]).pipe(
@@ -734,16 +737,7 @@ describe('automatic missing-worktree reconciliation', () => {
       const attempted = yield* Ref.make<string[]>([]);
       const dependencies = successfulDependencies({
         listCandidates: () => Effect.succeed(pageCandidates),
-        observeAuthority: (_identity, targets) =>
-          Effect.succeed(
-            targets.length === 1
-              ? absentBatch
-              : {
-                  ...absentBatch,
-                  pathStates: EffectArray.map(targets, () => 'missing' as const),
-                  registryStates: EffectArray.map(targets, () => 'absent' as const),
-                },
-          ),
+        observeAuthority: allMissingAuthority,
         readEvidenceCandidate: (_home, target) => Effect.succeed({...linkedEvidence, worktreeId: target.worktreeId}),
         removeView: (_input, target) =>
           Ref.update(attempted, values => [...values, target.worktreeId]).pipe(
@@ -1957,32 +1951,39 @@ describe('automatic missing-worktree reconciliation', () => {
     ),
   );
 
-  effectIt.effect('releases every removed worktree view in one tick and keeps a folder that Git still registers', () =>
-    TestClock.withLive(
-      Effect.gen(function* () {
-        const fixture = yield* createLiveReconciliationFixture('threadnote-reconciliation-live-many-');
-        const observed = yield* observedLiveReconciler;
-        const extra = yield* Effect.forEach(
-          Array.from({length: 9}, (_, index) => index),
-          index => addLiveLinkedView(fixture, index),
-          {concurrency: 1},
-        );
-        // Linked worktree 0 and extra 0 to 3 are removed. Extra 4 loses only its folder, so Git still lists it.
-        yield* Effect.sync(() => {
-          removeLiveLinkedWorktree(fixture);
-          for (const view of extra.slice(0, 4)) runGit(fixture.main, ['worktree', 'remove', '--force', view.folder]);
-          rmSync(extra[4].folder, {force: true, recursive: true});
-        });
+  effectIt.effect(
+    'releases every removed worktree view across bounded ticks and keeps a folder that Git still registers',
+    () =>
+      TestClock.withLive(
+        Effect.gen(function* () {
+          const fixture = yield* createLiveReconciliationFixture('threadnote-reconciliation-live-many-');
+          const observed = yield* observedLiveReconciler;
+          const extra = yield* Effect.forEach(
+            Array.from({length: 9}, (_, index) => index),
+            index => addLiveLinkedView(fixture, index),
+            {concurrency: 1},
+          );
+          // Linked worktree 0 and extra 0 to 3 are removed. Extra 4 loses only its folder, so Git still lists it.
+          yield* Effect.sync(() => {
+            removeLiveLinkedWorktree(fixture);
+            for (const view of extra.slice(0, 4)) runGit(fixture.main, ['worktree', 'remove', '--force', view.folder]);
+            rmSync(extra[4].folder, {force: true, recursive: true});
+          });
 
-        const result = yield* observed.reconciler.tick(liveTick(fixture));
+          // A slow machine can spend the 5 s page time, so repeat the tick until the five views are gone.
+          let retired = 0;
+          for (let attempt = 0; attempt < 5 && retired < 5; attempt += 1) {
+            const result = yield* observed.reconciler.tick(liveTick(fixture));
+            if (result.state === 'removed') retired += result.retiredSnapshots;
+          }
 
-        expect(result).toMatchObject({retiredSnapshots: 5, state: 'removed'});
-        const active = readActiveWorktreeIds(fixture);
-        expect(active).toHaveLength(5);
-        for (const view of extra.slice(4)) expect(active).toContain(view.worktreeId);
-        expect(active).not.toContain(fixture.linkedIdentity.worktreeId);
-      }).pipe(provideTestLayer(liveLayer)),
-    ),
+          expect(retired).toBe(5);
+          const active = readActiveWorktreeIds(fixture);
+          expect(active).toHaveLength(5);
+          for (const view of extra.slice(4)) expect(active).toContain(view.worktreeId);
+          expect(active).not.toContain(fixture.linkedIdentity.worktreeId);
+        }).pipe(provideTestLayer(liveLayer)),
+      ),
   );
 
   effectIt.effect(

@@ -258,10 +258,8 @@ export const makeCodeGraphWorktreeReconciler = Effect.fn('codeGraph.makeWorktree
         input: CodeGraphWorktreeReconciliationTick,
         target: MissingCandidate,
         nextCursor: string,
-        expectedAnchor: RepositoryIdentity,
         initialAnchor: RepositoryIdentity,
         initialAuthority: Extract<CodeGraphWorktreeReconciliationAuthorityObservation, {readonly state: 'complete'}>,
-        initialRegistryState: 'absent' | 'present' | 'unknown',
       ) =>
         dependencies
           .withTargetLock(
@@ -291,7 +289,7 @@ export const makeCodeGraphWorktreeReconciler = Effect.fn('codeGraph.makeWorktree
               ) {
                 return {nextCursor, reason: 'evidence-changed', state: 'preserved'} as const;
               }
-              const finalAnchor = yield* dependencies.resolveAnchor(expectedAnchor.repoRoot).pipe(Effect.option);
+              const finalAnchor = yield* dependencies.resolveAnchor(initialAnchor.repoRoot).pipe(Effect.option);
               if (
                 finalAnchor._tag === 'None' ||
                 !sameLiveAnchor(finalAnchor.value, initialAnchor, input.checkoutId) ||
@@ -325,7 +323,7 @@ export const makeCodeGraphWorktreeReconciler = Effect.fn('codeGraph.makeWorktree
                   anchorMatches: true,
                   evidenceStable: true,
                   finalRegistryState: finalAuthority.value.registryStates[0],
-                  initialRegistryState: initialRegistryState,
+                  initialRegistryState: 'absent',
                   maintenanceActive: false,
                   missingEvidence: true,
                   registrationKind: finalEvidence.value.registration.kind,
@@ -334,9 +332,7 @@ export const makeCodeGraphWorktreeReconciler = Effect.fn('codeGraph.makeWorktree
               ) {
                 return {nextCursor, reason: 'evidence-changed', state: 'preserved'} as const;
               }
-              const postAuthorityAnchor = yield* dependencies
-                .resolveAnchor(expectedAnchor.repoRoot)
-                .pipe(Effect.option);
+              const postAuthorityAnchor = yield* dependencies.resolveAnchor(initialAnchor.repoRoot).pipe(Effect.option);
               if (
                 postAuthorityAnchor._tag === 'None' ||
                 !sameLiveAnchor(postAuthorityAnchor.value, finalAnchor.value, input.checkoutId) ||
@@ -486,12 +482,12 @@ export const makeCodeGraphWorktreeReconciler = Effect.fn('codeGraph.makeWorktree
           if (missingIndexes.length > 0) {
             // Release every proven target of the page. Each one repeats its own final proof under its own lock.
             const startedAt = yield* Clock.currentTimeMillis;
-            let first: CodeGraphWorktreeReconciliationResult | undefined;
-            let stopped: CodeGraphWorktreeReconciliationResult | undefined;
+            // The stopping attempt replaces the first skipped one, so the result names why the page ended.
+            let skipped: CodeGraphWorktreeReconciliationResult | undefined;
             let released: Extract<CodeGraphWorktreeReconciliationResult, {readonly state: 'removed'}> | undefined;
             for (const index of missingIndexes) {
               // Always try the first target; later ones only while the page is young.
-              if (first !== undefined || released !== undefined) {
+              if (skipped !== undefined || released !== undefined) {
                 if ((yield* Clock.currentTimeMillis) - startedAt >= CODE_GRAPH_WORKTREE_RELEASE_PAGE_MILLISECONDS)
                   break;
               }
@@ -499,10 +495,8 @@ export const makeCodeGraphWorktreeReconciler = Effect.fn('codeGraph.makeWorktree
                 input,
                 evidenceCandidates[index],
                 nextCursor,
-                expectedAnchor,
                 initialAnchor.value,
                 completeInitialAuthority,
-                completeInitialAuthority.registryStates[index],
               );
               if (attempt.state === 'removed') {
                 released =
@@ -511,13 +505,13 @@ export const makeCodeGraphWorktreeReconciler = Effect.fn('codeGraph.makeWorktree
                     : {...released, retiredSnapshots: released.retiredSnapshots + attempt.retiredSnapshots};
                 continue;
               }
-              first ??= attempt;
               if (stopsReleasePage(attempt)) {
-                stopped = attempt;
+                skipped = attempt;
                 break;
               }
+              skipped ??= attempt;
             }
-            return released ?? stopped ?? first!;
+            return released ?? skipped!;
           }
           const cutoff = (yield* Clock.currentTimeMillis) - CODE_GRAPH_WORKTREE_IDLE_RELEASE_MILLISECONDS;
           const idleTargets = EffectArray.take(
