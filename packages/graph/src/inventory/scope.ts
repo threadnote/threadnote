@@ -13,8 +13,6 @@ import {worktreeStatusWithPrivateCache} from '../git/status_cache.js';
 import {codeGraphScopeAdmitsPath, type CodeGraphScopeApplicabilityEvidence} from '../scope/applicability.js';
 import type {RepositoryIdentity} from '../types.js';
 import {
-  codeGraphProjectScopeIdentity,
-  createLanguagePackLruCache,
   resolveCodeGraphIndexScope,
   resolveCodeGraphWorkspaceCatalog,
   type CodeGraphWorkspaceCatalog,
@@ -30,7 +28,14 @@ import {
 } from '../threadnote_ignore.js';
 import {CodeGraphInventoryError} from './error.js';
 import type {PolicyExclusionEntry} from './preview.js';
-import {codeGraphInventoryReuseContract, readCodeGraphInventoryReuseEnvironment} from './reuse.js';
+import {readCodeGraphInventoryReuseEnvironment} from './reuse.js';
+import {
+  committedScopedBasis,
+  keepCommittedScopedBasis,
+  readCommittedScopedBasis,
+  storedCommittedScopedBasis,
+  type CommittedScopedBasisLocation,
+} from './scope_basis_cache.js';
 import {runCommandEffect} from '@threadnote/platform/command';
 import {
   EMPTY_RAW_DIRTY_OVERLAY_PATHS,
@@ -221,128 +226,194 @@ export const observeCodeGraphIndexScope = Effect.fn('codeGraph.observeIndexScope
   return {catalog, scope};
 });
 
-interface CommittedScopedBasis {
-  readonly acceptedPaths: ReadonlySet<string>;
-  readonly admissionProjectRoots: readonly string[];
-  readonly admissionSourceRoots: readonly string[];
-  readonly applicableGitignoreDigest: string;
-  readonly catalogFingerprint: string;
-  readonly committedDigestRows: readonly (readonly [string, string, string])[];
-  readonly committedExtractorSet: string;
-  readonly committedFiles: readonly {readonly contentHash: string; readonly path: string}[];
-  readonly committedInventoryFingerprint: string;
-  readonly scope: ResolvedCodeGraphIndexScope;
-  readonly scopedCommittedPolicyExclusions: ReadonlyMap<string, PolicyExclusionEntry>;
-  readonly scopedCommittedTreeEntries: ReadonlyMap<string, GitTreeEntry>;
-}
-
-const COMMITTED_SCOPED_BASIS_CACHE_MAXIMUM = 8;
-const COMMITTED_SCOPED_BASIS_ENTRIES_MAXIMUM = 25_000;
-const COMMITTED_SCOPED_BASIS_CACHE_BYTES = 16 * 1_048_576;
-const committedScopedBasisCache = createLanguagePackLruCache<CommittedScopedBasis>({
-  maxBytes: COMMITTED_SCOPED_BASIS_CACHE_BYTES,
-  maxEntries: COMMITTED_SCOPED_BASIS_CACHE_MAXIMUM,
-});
-
-function committedScopedBasisCacheKey(
-  identity: RepositoryIdentity,
-  project: Pick<ProjectManifest, 'graph' | 'uri'>,
-  environmentFingerprint: string,
-  includeOpaqueCorpusAssets: boolean,
+/** A changed manifest or ignore file in the worktree can change the scope itself, not only the files inside it. */
+function changesScopeOrIgnoreControl(
+  overlay: CodeGraphRawDirtyOverlayPaths,
   languagePacks: CodeGraphLanguagePackRegistryShape,
-): string | undefined {
-  if (isZeroObjectId(identity.headCommit)) return undefined;
-  const {definitionDigest, scopeKey} = codeGraphProjectScopeIdentity(project);
-  return JSON.stringify([
-    identity.repoRoot,
-    identity.gitCommonDirectory,
-    identity.objectFormat,
-    identity.headCommit,
-    scopeKey,
-    definitionDigest,
-    environmentFingerprint,
-    includeOpaqueCorpusAssets,
-    codeGraphInventoryReuseContract(languagePacks, includeOpaqueCorpusAssets),
-    EffectArray.map(
-      languagePacks.packs,
-      pack =>
-        `${pack.id}:${pack.version}:${pack.extractor.version}:${pack.resolutionStrategy.domain}:${pack.resolutionStrategy.version}`,
-    ),
-  ]);
+): boolean {
+  return EffectArray.some(
+    [...overlay.changedPaths, ...overlay.deletedPaths],
+    relative =>
+      languagePacks.isResolutionContext(relative) ||
+      isOverlayAdmissionControlPath(relative) ||
+      /(?:^|\/)\.gitignore$/iu.test(relative),
+  );
 }
 
-const digestApplicableLiveGitignoreFiles = Effect.fn('codeGraph.digestLiveGitignoreFiles')(function* (
+const IGNORE_FILE_READS_MAXIMUM = 16;
+
+/** Identifies one version of a file, also when a later write restores its earlier content. */
+const fileVersion = (fs: FileSystem.FileSystem, file: string) =>
+  fs.stat(file).pipe(
+    Effect.map(info =>
+      // Other programs write to `/dev/null`, which can be the configured excludes file.
+      info.type === 'File'
+        ? `${Option.getOrUndefined(info.ino)}:${Option.getOrUndefined(info.mtime)?.getTime()}:${info.size}`
+        : 'not a regular file',
+    ),
+    Effect.orElseSucceed(() => 'missing'),
+  );
+
+/** The content digest of the live `.gitignore` files; `versions` also tells a restored file from an untouched one. */
+const observeLiveGitignoreFiles = Effect.fn('codeGraph.observeLiveGitignoreFiles')(function* (
   identity: RepositoryIdentity,
 ) {
-  const observed = yield* runCommandEffect(
-    'git',
-    ['-C', identity.repoRoot, 'ls-files', '-co', '-z', '--exclude-standard', ':(glob)**/.gitignore'],
-    {maxOutputBytes: 4 * 1_048_576, timeoutMs: 120_000},
-  );
-  const ignoredUntracked = yield* runCommandEffect(
-    'git',
+  // A file system that ignores case also reads `.GITIGNORE`.
+  const pathspec = ':(glob,icase)**/.gitignore';
+  const [observed, ignoredUntracked] = yield* Effect.all(
     [
-      '-C',
-      identity.repoRoot,
-      'ls-files',
-      '-o',
-      '-i',
-      '-z',
-      '--directory',
-      '--exclude-standard',
-      ':(glob)**/.gitignore',
+      runCommandEffect('git', ['-C', identity.repoRoot, 'ls-files', '-co', '-z', '--exclude-standard', pathspec], {
+        maxOutputBytes: 4 * 1_048_576,
+        timeoutMs: 120_000,
+      }),
+      runCommandEffect(
+        'git',
+        ['-C', identity.repoRoot, 'ls-files', '-o', '-i', '-z', '--directory', '--exclude-standard', pathspec],
+        {allowFailure: true, maxOutputBytes: 4 * 1_048_576, timeoutMs: 120_000},
+      ),
     ],
-    {allowFailure: true, maxOutputBytes: 4 * 1_048_576, timeoutMs: 120_000},
+    {concurrency: 2},
   );
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const records: Array<{readonly content: string; readonly path: string}> = [];
-  for (const raw of [
-    ...Effect2.pipe(observed.stdout, EffectString.split('\0'), EffectArray.filter(Boolean)),
-    ...(ignoredUntracked.exitCode === 0
-      ? Effect2.pipe(ignoredUntracked.stdout, EffectString.split('\0'), EffectArray.filter(Boolean))
-      : []),
-  ]) {
-    const fullPath = path.join(identity.repoRoot, raw);
-    if (Option.isSome(yield* fs.readLink(fullPath).pipe(Effect.option))) continue;
-    const content = yield* fs.readFileString(fullPath).pipe(Effect.option);
-    if (Option.isNone(content)) continue;
-    records.push({content: content.value, path: raw});
-  }
-  records.sort((left, right) => compareCodeUnits(left.path, right.path));
-  return sha256HexSync(
-    JSON.stringify(
-      EffectArray.map(records, record => ({
-        content: record.content,
-        path: record.path,
-      })),
-    ),
+  const versions: string[] = [];
+  yield* Effect.forEach(
+    [
+      ...Effect2.pipe(observed.stdout, EffectString.split('\0'), EffectArray.filter(Boolean)),
+      ...(ignoredUntracked.exitCode === 0
+        ? Effect2.pipe(ignoredUntracked.stdout, EffectString.split('\0'), EffectArray.filter(Boolean))
+        : []),
+    ],
+    raw =>
+      Effect.gen(function* () {
+        const fullPath = path.join(identity.repoRoot, raw);
+        if (Option.isSome(yield* fs.readLink(fullPath).pipe(Effect.option))) return;
+        versions.push(`${raw}:${yield* fileVersion(fs, fullPath)}`);
+        const content = yield* fs.readFileString(fullPath).pipe(Effect.option);
+        if (Option.isSome(content)) records.push({content: content.value, path: raw});
+      }),
+    {concurrency: IGNORE_FILE_READS_MAXIMUM, discard: true},
   );
+  records.sort((left, right) => compareCodeUnits(left.path, right.path));
+  return {
+    digest: sha256HexSync(JSON.stringify(EffectArray.map(records, ({content, path}) => ({content, path})))),
+    versions: versions.sort(compareCodeUnits),
+  };
 });
 
-function writeCachedCommittedScopedBasis(
-  languagePacks: CodeGraphLanguagePackRegistryShape,
-  key: string | undefined,
-  basis: CommittedScopedBasis,
-): Effect.Effect<CommittedScopedBasis> {
-  if (key === undefined || basis.scopedCommittedTreeEntries.size > COMMITTED_SCOPED_BASIS_ENTRIES_MAXIMUM) {
-    return Effect.succeed(basis);
+type IgnorePolicy = Effect.Success<ReturnType<typeof readCodeGraphInventoryReuseEnvironment>>;
+type LiveGitignoreFiles = Effect.Success<ReturnType<typeof observeLiveGitignoreFiles>>;
+
+/**
+ * Content and file versions of every ignore input, so that a change that is reverted later also shows. The Git index
+ * shows a switch to another branch and back. An untracked ignore file that exists only during the scan does not show.
+ */
+const ignoreInputsVersion = Effect.fn('codeGraph.ignoreInputsVersion')(function* (
+  policy: IgnorePolicy,
+  gitignore: LiveGitignoreFiles,
+  gitIndex: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  return JSON.stringify([
+    policy.fingerprint,
+    yield* Effect.forEach([...policy.files, gitIndex], file => fileVersion(fs, file)),
+    gitignore,
+  ]);
+});
+
+/**
+ * Scan the repository and keep the committed basis for later calls and processes. The scan reads the ignore files some
+ * time after the caller did, so the basis is kept only if no ignore input changed until the scan finished.
+ */
+const scanCommittedScopedBasis = Effect.fn('codeGraph.scanCommittedScopedBasis')(function* (
+  location: CommittedScopedBasisLocation,
+  policy: IgnorePolicy,
+  gitignore: LiveGitignoreFiles,
+  options: CodeGraphInventoryOptions,
+) {
+  const {identity, includeOpaqueCorpusAssets, languagePacks, project} = location;
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  // A linked worktree has its own index outside the worktree. Without its path, the basis is not kept.
+  const gitIndex = yield* runCommandEffect('git', ['-C', identity.repoRoot, 'rev-parse', '--git-path', 'index'], {
+    maxOutputBytes: 16_384,
+    timeoutMs: 30_000,
+  }).pipe(
+    Effect.map(result => path.resolve(identity.repoRoot, Effect2.pipe(result.stdout, EffectString.trim))),
+    Effect.orElseSucceed(() => undefined),
+  );
+  // `git diff` can refresh the index, but the caller observes the overlay before this.
+  const before = gitIndex === undefined ? undefined : yield* ignoreInputsVersion(policy, gitignore, gitIndex);
+  let captured: CodeGraphCommittedScopeBasisCapture | undefined;
+  const inventory = yield* inventoryRepository(identity, {
+    ...options,
+    includeOpaqueCorpusAssets,
+    languagePacks,
+    onCommittedScopeBasis: value => {
+      captured = value;
+    },
+    project,
+    scopeObservationOnly: true,
+  });
+  const stored = storedCommittedScopedBasis(languagePacks, captured!, inventory, gitignore.digest);
+  const basis = committedScopedBasis(identity, stored);
+  if (gitIndex !== undefined) {
+    const after = yield* Effect.all(
+      [readCodeGraphInventoryReuseEnvironment(identity, fs, path), observeLiveGitignoreFiles(identity)],
+      {concurrency: 2},
+    ).pipe(
+      Effect.flatMap(inputs => ignoreInputsVersion(...inputs, gitIndex)),
+      Effect.orElseSucceed(() => undefined),
+    );
+    if (after === before) yield* keepCommittedScopedBasis(location, stored, basis);
   }
-  let bytes = JSON.stringify(basis.scope).length * 2 + key.length * 2 + 256;
-  for (const [relative, entry] of basis.scopedCommittedTreeEntries) {
-    bytes += (relative.length * 2 + entry.blobId.length + entry.mode.length) * 2 + 48;
-    if (bytes > COMMITTED_SCOPED_BASIS_CACHE_BYTES) return Effect.succeed(basis);
-  }
-  for (const file of basis.committedFiles) {
-    bytes += (file.path.length + file.contentHash.length) * 2 + 32;
-    if (bytes > COMMITTED_SCOPED_BASIS_CACHE_BYTES) return Effect.succeed(basis);
-  }
-  for (const root of [...basis.admissionProjectRoots, ...basis.admissionSourceRoots]) {
-    bytes += root.length * 2;
-    if (bytes > COMMITTED_SCOPED_BASIS_CACHE_BYTES) return Effect.succeed(basis);
-  }
-  return committedScopedBasisCache.set(languagePacks, key, basis, bytes);
-}
+  return {basis, inventory};
+});
+
+/**
+ * The scope observation that starts an index run. Its scan is the one that a later status needs, so it also keeps the
+ * committed basis. Status reads without opaque corpus assets; an index run that includes them has a different basis.
+ */
+export const inventoryIndexScope = Effect.fn('codeGraph.inventoryIndexScope')(function* (
+  identity: RepositoryIdentity,
+  project: Pick<ProjectManifest, 'graph' | 'uri'>,
+  options: Omit<CommittedScopedBasisLocation, 'identity' | 'policyFingerprint' | 'project'> & {
+    readonly includeOverlay?: boolean;
+  },
+) {
+  const {includeOpaqueCorpusAssets, includeOverlay, languagePacks, threadnoteHome} = options;
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const overlayObservation = includeOverlay === false ? undefined : yield* observeRawDirtyOverlayPaths(identity);
+  const inputs =
+    includeOpaqueCorpusAssets ||
+    (overlayObservation !== undefined && changesScopeOrIgnoreControl(overlayObservation, languagePacks))
+      ? Option.none()
+      : yield* Effect.all(
+          [readCodeGraphInventoryReuseEnvironment(identity, fs, path), observeLiveGitignoreFiles(identity)],
+          {concurrency: 2},
+        ).pipe(Effect.option);
+  if (Option.isNone(inputs))
+    return yield* inventoryRepository(identity, {
+      project,
+      includeOverlay,
+      includeOpaqueCorpusAssets,
+      languagePacks,
+      overlayObservation,
+      scopeObservationOnly: true,
+    });
+  const [policy, gitignore] = inputs.value;
+  const location = {
+    identity,
+    includeOpaqueCorpusAssets,
+    languagePacks,
+    policyFingerprint: policy.fingerprint,
+    project,
+    threadnoteHome,
+  };
+  return (yield* scanCommittedScopedBasis(location, policy, gitignore, {includeOverlay, overlayObservation})).inventory;
+});
 
 /**
  * Observe scoped applicability for status/query freshness without repeating
@@ -379,17 +450,7 @@ export const observeCodeGraphStatusScope = Effect.fn('codeGraph.observeStatusSco
             '--untracked-files=normal',
           ])).stdout.length === 0;
   const rawOverlayPaths = worktreeClean ? EMPTY_RAW_DIRTY_OVERLAY_PATHS : yield* observeRawDirtyOverlayPaths(identity);
-  const hasScopeOrIgnoreControlChange =
-    !worktreeClean &&
-    EffectArray.some(
-      [...rawOverlayPaths.changedPaths, ...rawOverlayPaths.deletedPaths],
-      relative =>
-        languagePacks.isResolutionContext(relative) ||
-        isOverlayAdmissionControlPath(relative) ||
-        relative === '.gitignore' ||
-        Effect2.pipe(relative, EffectString.endsWith('/.gitignore')),
-    );
-  if (hasScopeOrIgnoreControlChange) {
+  if (!worktreeClean && changesScopeOrIgnoreControl(rawOverlayPaths, languagePacks)) {
     const inventory = yield* inventoryRepository(identity, {
       project,
       languagePacks,
@@ -408,66 +469,23 @@ export const observeCodeGraphStatusScope = Effect.fn('codeGraph.observeStatusSco
       ),
     };
   }
-  const basisKey = committedScopedBasisCacheKey(
+  const location = {
     identity,
-    project,
-    reuseEnvironment.fingerprint,
     includeOpaqueCorpusAssets,
     languagePacks,
-  );
-  let basis = yield* committedScopedBasisCache.get(languagePacks, basisKey);
-  if (basis !== undefined) {
-    const liveGitignoreDigest = yield* digestApplicableLiveGitignoreFiles(identity);
-    if (basis.applicableGitignoreDigest !== liveGitignoreDigest) basis = undefined;
-  }
-  if (basis === undefined) {
-    let captured: CodeGraphCommittedScopeBasisCapture | undefined;
-    const committedInventory = yield* inventoryRepository(identity, {
-      includeOpaqueCorpusAssets,
-      includeOverlay: false,
-      languagePacks,
-      onCommittedScopeBasis: value => {
-        captured = value;
-      },
-      project,
-      scopeObservationOnly: true,
-      statusScopeObservationOnly: true,
-    });
-    const scope = captured!.scopeObservation.scope;
-    const scopedTreeEntries = EffectArray.filter(captured!.allTreeEntries, entry =>
-      codeGraphScopeAdmitsPath(scope, entry.path),
-    );
-    const scopedCommittedTreeEntries = new Map(EffectArray.map(scopedTreeEntries, entry => [entry.path, entry]));
-    const scopedCommittedPolicyExclusions = new Map(
-      EffectArray.flatMap(scopedTreeEntries, entry => {
-        const exclusion = captured!.committedPolicyExclusions.get(entry.path);
-        return exclusion === undefined ? [] : [[entry.path, exclusion] as const];
-      }),
-    );
-    const committedFiles = EffectArray.map(committedInventory.committedFiles, file => ({
-      contentHash: file.contentHash,
-      path: file.path,
-    }));
-    const committedDigestRows = EffectArray.map(
-      captured!.accepted,
-      entry => [entry.path, entry.mode, entry.blobId] as const,
-    );
-    const applicableGitignoreDigest = yield* digestApplicableLiveGitignoreFiles(identity);
-    basis = yield* writeCachedCommittedScopedBasis(languagePacks, basisKey, {
-      acceptedPaths: captured!.acceptedPaths,
-      admissionProjectRoots: captured!.admissionProjectRoots,
-      admissionSourceRoots: captured!.admissionSourceRoots,
-      applicableGitignoreDigest,
-      catalogFingerprint: captured!.scopeObservation.catalog.fingerprint,
-      committedDigestRows,
-      committedExtractorSet: extractorSetIdentity(committedFiles, languagePacks),
-      committedFiles,
-      committedInventoryFingerprint: committedInventory.scopeCommittedInventoryFingerprint!,
-      scope,
-      scopedCommittedPolicyExclusions,
-      scopedCommittedTreeEntries,
-    });
-  }
+    policyFingerprint: reuseEnvironment.fingerprint,
+    project,
+    threadnoteHome: options.threadnoteHome,
+  };
+  const gitignore = yield* observeLiveGitignoreFiles(identity);
+  const kept = yield* readCommittedScopedBasis(location);
+  const basis =
+    kept?.applicableGitignoreDigest === gitignore.digest
+      ? kept
+      : (yield* scanCommittedScopedBasis(location, reuseEnvironment, gitignore, {
+          includeOverlay: false,
+          statusScopeObservationOnly: true,
+        })).basis;
 
   const hasInScopeOverlayCandidate =
     !worktreeClean &&
