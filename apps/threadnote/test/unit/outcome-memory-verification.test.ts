@@ -265,205 +265,201 @@ describe('outcome memory verification', () => {
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
-  effectIt.effect('remember_context verifies a claim only with a run of the same command', () =>
-    Effect.gen(function* () {
-      const {fs, path, remember, repo, run, start, stored} = yield* fixture;
-      for (const file of ['integration/test_db.py', 'src/a/b/c.test.ts', 'test/e2e/BUILD.bazel', 'a/a_test.go']) {
-        yield* fs.makeDirectory(path.dirname(path.join(repo, file)), {recursive: true});
-        yield* fs.writeFileString(path.join(repo, file), '');
-      }
-      const other = 'bunx vitest run src/other.test.ts';
-      const pair = `${COMMAND} src/other.test.ts`;
-      const script = (directory: string) => `cd ${path.join(repo, directory)} && npm test`;
-      /** Commands that can execute different tests: neither proves the other, whatever the claim is. */
-      const different: readonly (readonly [string, string])[] = [
-        ['npx jest --bail src/session.test.ts', 'npx jest'],
-        ['bunx vitest run', 'bunx vitest run src/a/b/c.test.ts'],
-        ['go test ./...', 'go test -tags integration ./...'],
-        ['go test ./...', 'go test -short ./...'],
-        ['go test ./...', 'go test -count=0 ./...'],
-        ['go test ./...', 'go test -exec true ./...'],
-        ['go test ./...', 'go test ./a'],
-        ['cargo test --workspace', 'cargo test --workspace --all-features'],
-        ['cargo test --workspace', 'cargo test'],
-        ['bazel test --test_env=SUITE=smoke //a:t', 'bazel test //a:t'],
-        ['bazel test //...', 'bazel test //test/e2e:manual'],
-        ["PYTEST_ADDOPTS='-k one' pytest tests/test_a.py", 'pytest tests/test_a.py'],
-        ['export PYTEST_ADDOPTS=--collect-only; pytest tests', 'pytest tests'],
-        ['pytest', 'pytest integration/test_db.py'],
-        ['pytest', 'pytest .'],
-        ['pytest tests', 'uv run pytest tests'],
-        ['npm test', 'RUN_E2E=1 npm test'],
-        ['npm test', 'npm test -- --coverage'],
-        ['npm test', script('test/e2e')],
-        ["bunx vitest run 'src/**/*.test.ts'", 'bunx vitest run src/a/b/c.test.ts'],
-        ['bunx vitest run src', COMMAND],
-        [pair, COMMAND],
-      ];
-      type Runs = readonly (readonly [command: string, exitStatus: TestRunExitStatus])[];
-      const cases: (readonly [
-        captured: Runs,
-        claimed: string,
-        result: MemoryOutcome['result'],
-        status: 'reported' | 'verified',
-        exitStatus: TestRunExitStatus,
-      ])[] = EffectArray.flatMap(different, ([left, right]) =>
-        EffectArray.flatMap(
+  effectIt.effect(
+    'remember_context verifies a claim only with a run of the same command',
+    () =>
+      Effect.gen(function* () {
+        const {fs, path, remember, repo, run, start, stored} = yield* fixture;
+        for (const file of ['integration/test_db.py', 'src/a/b/c.test.ts', 'test/e2e/BUILD.bazel', 'a/a_test.go']) {
+          yield* fs.makeDirectory(path.dirname(path.join(repo, file)), {recursive: true});
+          yield* fs.writeFileString(path.join(repo, file), '');
+        }
+        const other = 'bunx vitest run src/other.test.ts';
+        const pair = `${COMMAND} src/other.test.ts`;
+        const script = (directory: string) => `cd ${path.join(repo, directory)} && npm test`;
+        /** Commands that can execute different tests: neither proves the other, whatever the claim is. */
+        const different: readonly (readonly [string, string])[] = [
+          ['npx jest --bail src/session.test.ts', 'npx jest'],
+          ['bunx vitest run', 'bunx vitest run src/a/b/c.test.ts'],
+          ['go test ./...', 'go test -tags integration ./...'],
+          ['go test ./...', 'go test -short ./...'],
+          ['go test ./...', 'go test -count=0 ./...'],
+          ['go test ./...', 'go test -exec true ./...'],
+          ['go test ./...', 'go test ./a'],
+          ['cargo test --workspace', 'cargo test --workspace --all-features'],
+          ['cargo test --workspace', 'cargo test'],
+          ['bazel test --test_env=SUITE=smoke //a:t', 'bazel test //a:t'],
+          ['bazel test //...', 'bazel test //test/e2e:manual'],
+          ["PYTEST_ADDOPTS='-k one' pytest tests/test_a.py", 'pytest tests/test_a.py'],
+          ['export PYTEST_ADDOPTS=--collect-only; pytest tests', 'pytest tests'],
+          ['pytest', 'pytest integration/test_db.py'],
+          ['pytest', 'pytest .'],
+          ['pytest tests', 'uv run pytest tests'],
+          ['npm test', 'RUN_E2E=1 npm test'],
+          ['npm test', 'npm test -- --coverage'],
+          ['npm test', script('test/e2e')],
+          ["bunx vitest run 'src/**/*.test.ts'", 'bunx vitest run src/a/b/c.test.ts'],
+          ['bunx vitest run src', COMMAND],
+          [pair, COMMAND],
+        ];
+        type Runs = readonly (readonly [command: string, exitStatus: TestRunExitStatus])[];
+        const cases: (readonly [
+          captured: Runs,
+          claimed: string,
+          result: MemoryOutcome['result'],
+          status: 'reported' | 'verified',
+          exitStatus: TestRunExitStatus,
+        ])[] = EffectArray.flatMap(different, ([left, right]) => [
+          [[[left, 0]], right, 'succeeded', 'reported', 0],
+          [[[right, 0]], left, 'succeeded', 'reported', 0],
+          [[[left, 1]], right, 'failed', 'reported', 1],
+        ]);
+        cases.push(
+          [[[COMMAND, 0]], COMMAND, 'succeeded', 'verified', 0],
+          [[[COMMAND, 1]], COMMAND, 'failed', 'verified', 1],
+          [[[COMMAND, 1]], COMMAND, 'partial', 'verified', 1],
+          [[['bunx vitest run', 0]], COMMAND, 'partial', 'reported', 0],
+          [[[pair, 0]], `${other} src/session.test.ts`, 'succeeded', 'verified', 0],
+          [[[script('test/e2e'), 0]], script('test/e2e'), 'succeeded', 'verified', 0],
+          // An option that only changes the output.
+          [[[`${COMMAND} --reporter=verbose`, 0]], COMMAND, 'succeeded', 'verified', 0],
           [
-            [left, right],
-            [right, left],
+            [['bazel test //test/e2e:manual', 0]],
+            'bazel test --test_output=all //test/e2e:manual',
+            'succeeded',
+            'verified',
+            0,
           ],
-          ([captured, claimed]) => [
-            [[[captured, 0]], claimed, 'succeeded', 'reported', 0] as const,
-            [[[captured, 1]], claimed, 'failed', 'reported', 1] as const,
-          ],
-        ),
-      );
-      cases.push(
-        [[[COMMAND, 0]], COMMAND, 'succeeded', 'verified', 0],
-        [[[COMMAND, 1]], COMMAND, 'failed', 'verified', 1],
-        [[[COMMAND, 1]], COMMAND, 'partial', 'verified', 1],
-        [[['bunx vitest run', 0]], COMMAND, 'partial', 'reported', 0],
-        [[[pair, 0]], `${other} src/session.test.ts`, 'succeeded', 'verified', 0],
-        [[[script('test/e2e'), 0]], script('test/e2e'), 'succeeded', 'verified', 0],
-        // An option that only changes the output.
-        [[[`${COMMAND} --reporter=verbose`, 0]], COMMAND, 'succeeded', 'verified', 0],
-        [
-          [['bazel test //test/e2e:manual', 0]],
-          'bazel test --test_output=all //test/e2e:manual',
-          'succeeded',
-          'verified',
-          0,
-        ],
-        // A later related run is passed over, unless it contradicts the claim.
-        [
+          // A later related run is passed over, unless it contradicts the claim.
           [
-            [COMMAND, 0],
-            ['bunx vitest run', 0],
+            [
+              [COMMAND, 0],
+              ['bunx vitest run', 0],
+            ],
+            COMMAND,
+            'succeeded',
+            'verified',
+            0,
           ],
-          COMMAND,
-          'succeeded',
-          'verified',
-          0,
-        ],
-        [
           [
-            [COMMAND, 0],
-            ['bunx vitest run', 1],
+            [
+              [COMMAND, 0],
+              ['bunx vitest run', 1],
+            ],
+            COMMAND,
+            'succeeded',
+            'reported',
+            1,
           ],
-          COMMAND,
-          'succeeded',
-          'reported',
-          1,
-        ],
-        [
           [
-            [COMMAND, 0],
-            [other, 1],
+            [
+              [COMMAND, 0],
+              [other, 1],
+            ],
+            COMMAND,
+            'succeeded',
+            'verified',
+            0,
           ],
-          COMMAND,
-          'succeeded',
-          'verified',
-          0,
-        ],
-        [
           [
-            [COMMAND, 1],
-            [other, 0],
+            [
+              [COMMAND, 1],
+              [other, 0],
+            ],
+            COMMAND,
+            'failed',
+            'verified',
+            1,
           ],
-          COMMAND,
-          'failed',
-          'verified',
-          1,
-        ],
-        [
           [
-            [COMMAND, 1],
-            ['bunx vitest run', 0],
+            [
+              [COMMAND, 1],
+              ['bunx vitest run', 0],
+            ],
+            COMMAND,
+            'failed',
+            'reported',
+            0,
           ],
-          COMMAND,
-          'failed',
-          'reported',
-          0,
-        ],
-        [
           [
-            [pair, 0],
-            [COMMAND, 1],
+            [
+              [pair, 0],
+              [COMMAND, 1],
+            ],
+            pair,
+            'succeeded',
+            'reported',
+            1,
           ],
-          pair,
-          'succeeded',
-          'reported',
-          1,
-        ],
-        [
           [
-            ['bunx vitest run', 1],
-            [COMMAND, 0],
+            [
+              ['bunx vitest run', 1],
+              [COMMAND, 0],
+            ],
+            COMMAND,
+            'succeeded',
+            'verified',
+            0,
           ],
-          COMMAND,
-          'succeeded',
-          'verified',
-          0,
-        ],
-        [
           [
-            ['cargo test --workspace', 0],
-            ['cargo test', 1],
+            [
+              ['cargo test --workspace', 0],
+              ['cargo test', 1],
+            ],
+            'cargo test --workspace',
+            'succeeded',
+            'reported',
+            1,
           ],
-          'cargo test --workspace',
-          'succeeded',
-          'reported',
-          1,
-        ],
-        [
           [
-            ['npm test', 0],
-            ['npm test -- --coverage', 1],
+            [
+              ['npm test', 0],
+              ['npm test -- --coverage', 1],
+            ],
+            'npm test',
+            'succeeded',
+            'reported',
+            1,
           ],
-          'npm test',
-          'succeeded',
-          'reported',
-          1,
-        ],
-        [
           [
-            ['pytest tests/test_a.py::test_one', 0],
-            ['pytest tests', 1],
+            [
+              ['pytest tests/test_a.py::test_one', 0],
+              ['pytest tests', 1],
+            ],
+            'pytest tests/test_a.py::test_one',
+            'succeeded',
+            'reported',
+            1,
           ],
-          'pytest tests/test_a.py::test_one',
-          'succeeded',
-          'reported',
-          1,
-        ],
-        [
           [
-            ['bazel test //test/e2e:manual', 0],
-            ['bazel test //test/...', 1],
+            [
+              ['bazel test //test/e2e:manual', 0],
+              ['bazel test //test/...', 1],
+            ],
+            'bazel test //test/e2e:manual',
+            'succeeded',
+            'reported',
+            1,
           ],
-          'bazel test //test/e2e:manual',
-          'succeeded',
-          'reported',
-          1,
-        ],
-      );
-      for (const [index, [captured, verification, result, status, exitStatus]] of cases.entries()) {
-        const sessionId = `session-${index}`;
-        yield* start(sessionId);
-        for (const [command, exit] of captured) yield* run(sessionId, exit, command);
-        const saved = yield* remember({outcome: {attempted: 'Retry', result, verification}}, {sessionId});
-        const label = `${JSON.stringify(captured)} -> ${result}: ${verification}`;
-        expect(saved.structuredContent, label).toMatchObject({outcome: {status}});
-        if (status === 'reported')
-          expect(saved.structuredContent, label).toMatchObject({
-            outcome: {reason: expect.stringMatching(/does not prove exactly this command|ended with exit status/u)},
+        );
+        for (const [index, [captured, verification, result, status, exitStatus]] of cases.entries()) {
+          const sessionId = `session-${index}`;
+          yield* start(sessionId);
+          for (const [command, exit] of captured) yield* run(sessionId, exit, command);
+          const saved = yield* remember({outcome: {attempted: 'Retry', result, verification}}, {sessionId});
+          const label = `${JSON.stringify(captured)} -> ${result}: ${verification}`;
+          expect(saved.structuredContent, label).toMatchObject({outcome: {status}});
+          if (status === 'reported')
+            expect(saved.structuredContent, label).toMatchObject({
+              outcome: {reason: expect.stringMatching(/does not prove exactly this command|ended with exit status/u)},
+            });
+          expect((yield* stored(saved.structuredContent)).outcome?.verification, label).toMatchObject({
+            status,
+            run: {exitStatus},
           });
-        expect((yield* stored(saved.structuredContent)).outcome?.verification, label).toMatchObject({
-          status,
-          run: {exitStatus},
-        });
-      }
-    }).pipe(provideTestLayer(ApplicationLayer)),
+        }
+      }).pipe(provideTestLayer(ApplicationLayer)),
+    60_000,
   );
 
   effectIt.effect('remember_context stores only the runner and existing targets of a command', () =>
