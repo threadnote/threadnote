@@ -199,6 +199,28 @@ describe('team memory server metrics', () => {
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
+  effectIt.effect('counts purges by outcome and returned purged memories by share, and alerts on the latter', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const metrics = makeTeamMemoryMetrics();
+      yield* metrics.purge('success');
+      yield* metrics.purge('success');
+      yield* metrics.purge('partial');
+      yield* metrics.purgeTombstoneHit('docs');
+      yield* metrics.writeRefusal('docs', 'share-purging');
+      yield* metrics.writeRefusal('docs', 'content-purged');
+      const scraped = yield* metrics.scrape({recallQueued: 0, recallRunning: 0, sessions: 0});
+      expect(scraped).toContain('threadnote_purges_total{result="success"} 2');
+      expect(scraped).toContain('threadnote_purges_total{result="partial"} 1');
+      expect(scraped).toContain('threadnote_purge_tombstone_hits_total{share="docs"} 1');
+      expect(scraped).toContain('reason="share-purging"');
+      expect(scraped).toContain('reason="content-purged"');
+      expect(yield* fs.readFileString('deploy/team-memory/alerts.yaml')).toContain(
+        'expr: sum by (share) (increase(threadnote_purge_tombstone_hits_total[',
+      );
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
   effectIt.effect('counts share-read-only and token-read-only refusals by share only', () =>
     Effect.gen(function* () {
       const metrics = makeTeamMemoryMetrics();

@@ -1,0 +1,203 @@
+import {Array as EffectArray, Duration, Effect, Fiber, FileSystem, Path, Predicate} from 'effect';
+import {expect} from 'vitest';
+import type {CommandResult} from '@threadnote/platform/command';
+import {loadRecallIndexData} from '@threadnote/recall/index';
+import {EffectMcpServerRegistry} from '@threadnote/threadnote/effect/ai/mcp';
+import {registerTeamMemoryTools} from '@threadnote/threadnote/mcp/server/index';
+import {CHANGE_FEED_PREFIX, decodeChangeFeedRecord} from '@threadnote/threadnote/team_memory_server/change_feed';
+import {
+  DEFAULT_TEAM_MEMORY_LIMITS,
+  makeTeamMemoryOnboarding,
+  teamMemoryScope,
+} from '@threadnote/threadnote/team_memory_server/config';
+import {makeTeamMemoryMetrics} from '@threadnote/threadnote/team_memory_server/metrics';
+import type {TeamMemoryObjectStore} from '@threadnote/threadnote/team_memory_server/object_store';
+import {
+  makeTeamMemoryRecallGate,
+  teamMemoryToolHandlerWrapper,
+} from '@threadnote/threadnote/team_memory_server/recall_gate';
+import {
+  startTeamMemoryWriterRole,
+  type TeamMemoryWriterRole,
+  type TeamMemoryWriterRoleOptions,
+} from '@threadnote/threadnote/team_memory_server/recovery';
+import {makeDefaultShareGitRunner, type ShareGitRunner} from '@threadnote/threadnote/team_memory_server/write_pipeline';
+import {runCommand} from '@threadnote/threadnote/utils';
+import {gatewayRequestContext, gitResult} from './team-memory-server.js';
+
+export const USER = 'recovery-user';
+export const ROOT = `threadnote://user/${USER}/memories/shared/docs`;
+export const SHARE = 'docs';
+export const PROJECT = 'mobile-app';
+export const SEED =
+  'MEMORY\nkind: durable\nstatus: active\nproject: mobile-app\ntopic: release-train\nmemory_id: tn_mobile_release_train\n\nThe mobile release train leaves every Thursday at noon.\n';
+
+export const structured = (
+  result: {readonly structuredContent?: unknown} | undefined,
+): Readonly<Record<string, unknown>> => (Predicate.isObject(result?.structuredContent) ? result.structuredContent : {});
+
+/** Polls a live condition every 100 ms, at most 60 seconds. */
+export const eventually = <E, R>(what: string, check: Effect.Effect<boolean, E, R>) =>
+  Effect.gen(function* () {
+    for (let attempt = 0; attempt < 600; attempt += 1) {
+      if (yield* check) return;
+      yield* Effect.sleep(Duration.millis(100));
+    }
+    return yield* Effect.die(new Error(`Timed out waiting for ${what}`));
+  });
+
+/** A push that a test answers itself, or `undefined` to let Git run it. */
+export type PushHook = (args: readonly string[], worktree: string) => Effect.Effect<CommandResult | undefined>;
+
+/** Lets Git run the push. */
+export const noAnswer = Effect.as(Effect.void, undefined);
+
+/**
+ * A share Git runner that counts fetches, records every push, and can hold every push, as a lost network would.
+ * `onPush` runs before each push and can answer it.
+ */
+export const makeControlledGit = Effect.gen(function* () {
+  const real = yield* makeDefaultShareGitRunner();
+  const state: {
+    blockPush: boolean;
+    fetches: number;
+    onFetch: Effect.Effect<void>;
+    onPush: PushHook | undefined;
+    readonly pushes: string[];
+  } = {
+    blockPush: false,
+    fetches: 0,
+    onFetch: Effect.void,
+    onPush: undefined,
+    pushes: [],
+  };
+  const runner: ShareGitRunner = {
+    ...real,
+    run: (worktree, args, input) =>
+      Effect.gen(function* () {
+        if (args[0] === 'fetch') {
+          state.fetches += 1;
+          yield* state.onFetch;
+        }
+        if (args[0] === 'push') {
+          state.pushes.push(EffectArray.join(args, ' '));
+          const answer = yield* state.onPush?.(args, worktree) ?? noAnswer;
+          if (answer !== undefined) return answer;
+          if (state.blockPush) return gitResult('', 1, 'fatal: unable to access remote: Could not resolve host');
+        }
+        return yield* real.run(worktree, args, input);
+      }),
+  };
+  return {real, runner, state};
+});
+
+/** One writer role over its own data home, onboarded from the configured remote, with the team memory tools. */
+export const startWriter = Effect.fnUntraced(function* (
+  root: string,
+  name: string,
+  remote: string,
+  objectStore: TeamMemoryObjectStore,
+  git: ShareGitRunner,
+  tuning: TeamMemoryWriterRoleOptions['tuning'] = {},
+  otherShares: readonly {readonly id: string; readonly remote: string}[] = [],
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const home = path.join(root, name);
+  yield* fs.makeDirectory(home, {recursive: true});
+  const runtime = {
+    account: 'local',
+    agentContextHome: home,
+    agentId: 'threadnote',
+    manifestPath: path.join(home, 'seed-manifest.yaml'),
+    user: USER,
+  };
+  const metrics = makeTeamMemoryMetrics();
+  const role: TeamMemoryWriterRole = yield* startTeamMemoryWriterRole({
+    backoff: {initialMilliseconds: 100, maxMilliseconds: 400},
+    batchWindowMilliseconds: 0,
+    git,
+    metrics,
+    objectStore,
+    runtime,
+    tuning,
+  });
+  yield* loadRecallIndexData(runtime, {includeInactive: false, validateNow: true});
+  const config = {
+    bearerTokenFile: 'token',
+    limits: DEFAULT_TEAM_MEMORY_LIMITS,
+    shares: EffectArray.map([{id: SHARE, remote}, ...otherShares], share => ({...share, remoteWrites: true})),
+  };
+  const pass = yield* makeTeamMemoryOnboarding(runtime, role.onboarding);
+  /** One onboarding pass; a share whose remote could not be cloned is tried again. */
+  const onboard = Effect.gen(function* () {
+    yield* Fiber.joinAll(yield* pass(config));
+  });
+  yield* onboard;
+  expect(role.writer.hasShare(SHARE)).toBe(true);
+  const registry = new EffectMcpServerRegistry(
+    teamMemoryToolHandlerWrapper({
+      deadlineSeconds: 50,
+      metrics,
+      recallGate: yield* makeTeamMemoryRecallGate({concurrency: 4, queue: 4}),
+      stuckShares: role.writer.stuckShareNotices,
+    }),
+  );
+  registerTeamMemoryTools(registry, runtime, {
+    label: 'Team memory',
+    resolve: () => Effect.succeed(teamMemoryScope(config, USER)),
+    writer: role.writer,
+  });
+  const gateway = gatewayRequestContext(config);
+  const remember = (kind: 'durable' | 'handoff', topic: string, text: string, share = SHARE) =>
+    Effect.map(
+      registry.invokeTool(
+        'remember_context',
+        {
+          kind,
+          project: PROJECT,
+          text,
+          topic,
+          ...(kind === 'durable' ? {share} : {}),
+        },
+        gateway,
+      ),
+      structured,
+    );
+  const read = (uri: string) => Effect.map(registry.invokeTool('read_context', {uri}), JSON.stringify);
+  const status = (operationId: unknown) => Effect.map(role.writer.writeStatus(String(operationId)), structured);
+  const recall = (query: string) => Effect.map(registry.invokeTool('recall_context', {query}), JSON.stringify);
+  return {
+    home,
+    metrics,
+    onboard,
+    read,
+    recall,
+    remember,
+    role,
+    status,
+    worktree: role.writer.purgeAccess.lane(SHARE)?.worktree ?? '',
+  };
+});
+
+export const remoteHas = (remote: string, file: string) =>
+  Effect.map(
+    runCommand('git', ['-C', remote, 'cat-file', '-e', `main:${file}`], {allowFailure: true}),
+    result => result.exitCode === 0,
+  );
+
+/** Waits until the change feed holds the record of a sequence. */
+export const uploadedThrough = (role: TeamMemoryWriterRole, sequence: number) =>
+  eventually(
+    `change-feed record ${sequence}`,
+    Effect.sync(() => role.feed.uploadedThrough() >= sequence),
+  );
+
+export const feedRecords = (objectStore: TeamMemoryObjectStore) =>
+  Effect.gen(function* () {
+    const keys = yield* objectStore.list(CHANGE_FEED_PREFIX);
+    return EffectArray.flatMap(yield* Effect.forEach(keys, key => objectStore.get(key)), bytes => {
+      const record = bytes === undefined ? undefined : decodeChangeFeedRecord(bytes);
+      return record === undefined ? [] : [record];
+    });
+  });

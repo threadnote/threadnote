@@ -225,6 +225,41 @@ describe('team memory snapshots', () => {
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
+  effectIt.effect('a purge cleanup deletes what is at or below its snapshot, and nothing above it', () =>
+    Effect.gen(function* () {
+      const stub = yield* makeStubSnapshots();
+      const order: string[] = [];
+      for (const sequence of [1, 2, 3, 4]) yield* stub.local.put(changeFeedKey(sequence), encode(`record-${sequence}`));
+      stub.state.feed.sequence = 1;
+      yield* stub.snapshots.publish;
+      stub.state.parts = [{bytes: encode('handoffs-2'), name: 'handoffs'}];
+      stub.state.feed.sequence = 2;
+      const keys = yield* stub.local.list('');
+
+      // The flush is still below the purge: nothing is deleted.
+      yield* Effect.flip(stub.snapshots.publishAndForget(3, Effect.void));
+      for (const key of keys) expect(yield* stub.local.get(key), key).toBeDefined();
+      // A failed compaction also deletes nothing.
+      yield* Effect.flip(stub.snapshots.publishAndForget(2, Effect.fail('compaction')));
+      for (const key of keys) expect(yield* stub.local.get(key), key).toBeDefined();
+
+      stub.state.parts = [{bytes: encode('handoffs-3'), name: 'handoffs'}];
+      stub.state.feed.sequence = 3;
+      expect(
+        yield* stub.snapshots.publishAndForget(
+          3,
+          Effect.sync(() => order.push('compact')),
+        ),
+      ).toBe(3);
+      expect(order).toEqual(['compact']);
+      expect(yield* stub.local.list(CHANGE_FEED_PREFIX)).toEqual([changeFeedKey(4)]);
+      expect(yield* stub.snapshotKeys()).toHaveLength(1);
+      const parts = yield* stub.local.list(SNAPSHOT_PART_PREFIX);
+      expect(parts).toHaveLength(1);
+      expect(new TextDecoder().decode(yield* stub.local.get(parts[0] ?? ''))).toBe('handoffs-3');
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
   effectIt.effect('a share archive leaves out a memory file that is a symbolic link', () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

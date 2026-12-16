@@ -320,6 +320,30 @@ describe('team memory scaled-deployment readers', () => {
         expect(structured(reread).contentHash).toBe(conflict.contentHash);
         expect(text(reread)).toContain('within one hour');
 
+        // A purge: both readers get the delete from the feed, also the one that lags, and the cleanup breaks neither.
+        const purge = yield* writer.role.purges.start({reason: 'TICKET-1', target: seedUri});
+        yield* eventually(
+          'the purge',
+          Effect.sync(() => writer.role.purges.status(purge.id)?.state === 'success'),
+        );
+        const purgeSequence = writer.role.writer.journal.lastSequence();
+        for (const reader of [a, b]) {
+          const gone = yield* reader.call('read_context', {minSequence: purgeSequence, uri: seedUri});
+          expect(text(gone)).not.toContain('every Thursday at noon');
+          expect(text(yield* reader.call('read_context', {minSequence: purgeSequence, uri}))).toContain(
+            'within one hour',
+          );
+          expect(
+            text(
+              yield* reader.call('recall_context', {
+                minSequence: purgeSequence,
+                project: PROJECT,
+                query: 'mobile release train Thursday',
+              }),
+            ),
+          ).not.toContain(`shared/${SHARE}/durable/projects/${PROJECT}/release-train.md`);
+        }
+
         // P8-A4: consecutive stateless calls work across a reader restart and on a new reader that starts from the
         // newest snapshot.
         yield* a.stop;

@@ -1,48 +1,20 @@
 import {it as effectIt} from '@effect/vitest';
-import {
-  Array as EffectArray,
-  Duration,
-  Effect,
-  Fiber,
-  FileSystem,
-  Option,
-  Path,
-  Predicate,
-  String as EffectString,
-} from 'effect';
+import {Array as EffectArray, Duration, Effect, FileSystem, Option, Path, String as EffectString} from 'effect';
 import {TestClock} from 'effect/testing';
 import {describe, expect} from 'vitest';
-import {loadRecallIndexData} from '@threadnote/recall/index';
 import {ResourceStore} from '@threadnote/store/resource-store';
-import {EffectMcpServerRegistry} from '@threadnote/threadnote/effect/ai/mcp';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
-import {registerTeamMemoryTools} from '@threadnote/threadnote/mcp/server/index';
 import {
   CHANGE_FEED_PREFIX,
   changeFeedKey,
   decodeChangeFeedRecord,
 } from '@threadnote/threadnote/team_memory_server/change_feed';
-import {
-  DEFAULT_TEAM_MEMORY_LIMITS,
-  makeTeamMemoryOnboarding,
-  teamMemoryScope,
-} from '@threadnote/threadnote/team_memory_server/config';
 import {runTeamMemoryHandoffCleanup} from '@threadnote/threadnote/team_memory_server/handoff_cleanup';
-import {makeTeamMemoryMetrics} from '@threadnote/threadnote/team_memory_server/metrics';
 import {
   makeLocalDirectoryObjectStore,
   type TeamMemoryObjectStore,
 } from '@threadnote/threadnote/team_memory_server/object_store';
-import {
-  makeTeamMemoryRecallGate,
-  teamMemoryToolHandlerWrapper,
-} from '@threadnote/threadnote/team_memory_server/recall_gate';
-import {
-  startTeamMemoryWriterRole,
-  TEAM_MEMORY_RECOVERY_PATH,
-  type TeamMemoryWriterRole,
-  type TeamMemoryWriterRoleOptions,
-} from '@threadnote/threadnote/team_memory_server/recovery';
+import {TEAM_MEMORY_RECOVERY_PATH} from '@threadnote/threadnote/team_memory_server/recovery';
 import {
   encodeSnapshotArchive,
   SNAPSHOT_PREFIX,
@@ -51,11 +23,23 @@ import {
 } from '@threadnote/threadnote/team_memory_server/snapshots';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import {TEAM_MEMORY_PUBLISH_NOTIFICATION_PATH} from '@threadnote/threadnote/team_memory_server/webhook';
-import {makeDefaultShareGitRunner, type ShareGitRunner} from '@threadnote/threadnote/team_memory_server/write_pipeline';
 import {runCommand} from '@threadnote/threadnote/utils';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 import {
-  gatewayRequestContext,
+  file,
+  finished,
+  gitLeaks,
+  LEAKED,
+  LEAKED_URI,
+  leaksIn,
+  purge,
+  REASON,
+  SECRET,
+  settled,
+  setup,
+  writeLeakedNote,
+} from '../helpers/team-memory-purge.js';
+import {
   gitIdentity,
   gitIn,
   gitResult,
@@ -67,138 +51,20 @@ import {
   startScriptedWriterRole,
   untilTrue,
 } from '../helpers/team-memory-server.js';
-
-const USER = 'recovery-user';
-const ROOT = `threadnote://user/${USER}/memories/shared/docs`;
-const SHARE = 'docs';
-const PROJECT = 'mobile-app';
-const SEED =
-  'MEMORY\nkind: durable\nstatus: active\nproject: mobile-app\ntopic: release-train\nmemory_id: tn_mobile_release_train\n\nThe mobile release train leaves every Thursday at noon.\n';
-
-const structured = (result: {readonly structuredContent?: unknown} | undefined): Readonly<Record<string, unknown>> =>
-  Predicate.isObject(result?.structuredContent) ? result.structuredContent : {};
-
-/** Polls a live condition every 100 ms, at most 60 seconds. */
-const eventually = <E, R>(what: string, check: Effect.Effect<boolean, E, R>) =>
-  Effect.gen(function* () {
-    for (let attempt = 0; attempt < 600; attempt += 1) {
-      if (yield* check) return;
-      yield* Effect.sleep(Duration.millis(100));
-    }
-    return yield* Effect.die(new Error(`Timed out waiting for ${what}`));
-  });
-
-/** A share Git runner that counts fetches and can hold every push, as a lost network would. */
-const makeControlledGit = Effect.gen(function* () {
-  const real = yield* makeDefaultShareGitRunner();
-  const state = {blockPush: false, fetches: 0};
-  const runner: ShareGitRunner = {
-    ...real,
-    run: (worktree, args, input) =>
-      Effect.suspend(() => {
-        if (args[0] === 'fetch') state.fetches += 1;
-        if (args[0] === 'push' && state.blockPush)
-          return Effect.succeed(gitResult('', 1, 'fatal: unable to access remote: Could not resolve host'));
-        return real.run(worktree, args, input);
-      }),
-  };
-  return {runner, state};
-});
-
-/** One writer role over its own data home, onboarded from the configured remote, with the team memory tools. */
-const startWriter = Effect.fnUntraced(function* (
-  root: string,
-  name: string,
-  remote: string,
-  objectStore: TeamMemoryObjectStore,
-  git: ShareGitRunner,
-  tuning: TeamMemoryWriterRoleOptions['tuning'] = {},
-) {
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const home = path.join(root, name);
-  yield* fs.makeDirectory(home, {recursive: true});
-  const runtime = {
-    account: 'local',
-    agentContextHome: home,
-    agentId: 'threadnote',
-    manifestPath: path.join(home, 'seed-manifest.yaml'),
-    user: USER,
-  };
-  const metrics = makeTeamMemoryMetrics();
-  const role: TeamMemoryWriterRole = yield* startTeamMemoryWriterRole({
-    backoff: {initialMilliseconds: 100, maxMilliseconds: 400},
-    batchWindowMilliseconds: 0,
-    git,
-    metrics,
-    objectStore,
-    runtime,
-    tuning,
-  });
-  yield* loadRecallIndexData(runtime, {includeInactive: false, validateNow: true});
-  const config = {
-    bearerTokenFile: 'token',
-    limits: DEFAULT_TEAM_MEMORY_LIMITS,
-    shares: [{id: SHARE, remote, remoteWrites: true}],
-  };
-  const pass = yield* makeTeamMemoryOnboarding(runtime, role.onboarding);
-  yield* Fiber.joinAll(yield* pass(config));
-  expect(role.writer.hasShare(SHARE)).toBe(true);
-  const registry = new EffectMcpServerRegistry(
-    teamMemoryToolHandlerWrapper({
-      deadlineSeconds: 50,
-      metrics,
-      recallGate: yield* makeTeamMemoryRecallGate({concurrency: 4, queue: 4}),
-      stuckShares: role.writer.stuckShareNotices,
-    }),
-  );
-  registerTeamMemoryTools(registry, runtime, {
-    label: 'Team memory',
-    resolve: () => Effect.succeed(teamMemoryScope(config, USER)),
-    writer: role.writer,
-  });
-  const gateway = gatewayRequestContext(config);
-  const remember = (kind: 'durable' | 'handoff', topic: string, text: string) =>
-    Effect.map(
-      registry.invokeTool(
-        'remember_context',
-        {
-          kind,
-          project: PROJECT,
-          text,
-          topic,
-          ...(kind === 'durable' ? {share: SHARE} : {}),
-        },
-        gateway,
-      ),
-      structured,
-    );
-  const read = (uri: string) => Effect.map(registry.invokeTool('read_context', {uri}), JSON.stringify);
-  const status = (operationId: unknown) => Effect.map(role.writer.writeStatus(String(operationId)), structured);
-  return {home, read, remember, role, status};
-});
-
-const remoteHas = (remote: string, file: string) =>
-  Effect.map(
-    runCommand('git', ['-C', remote, 'cat-file', '-e', `main:${file}`], {allowFailure: true}),
-    result => result.exitCode === 0,
-  );
-
-/** Waits until the change feed holds the record of a sequence. */
-const uploadedThrough = (role: TeamMemoryWriterRole, sequence: number) =>
-  eventually(
-    `change-feed record ${sequence}`,
-    Effect.sync(() => role.feed.uploadedThrough() >= sequence),
-  );
-
-const feedRecords = (objectStore: TeamMemoryObjectStore) =>
-  Effect.gen(function* () {
-    const keys = yield* objectStore.list(CHANGE_FEED_PREFIX);
-    return EffectArray.flatMap(yield* Effect.forEach(keys, key => objectStore.get(key)), bytes => {
-      const record = bytes === undefined ? undefined : decodeChangeFeedRecord(bytes);
-      return record === undefined ? [] : [record];
-    });
-  });
+import {
+  eventually,
+  feedRecords,
+  makeControlledGit,
+  PROJECT,
+  remoteHas,
+  ROOT,
+  SEED,
+  SHARE,
+  startWriter,
+  structured,
+  uploadedThrough,
+  USER,
+} from '../helpers/team-memory-writer.js';
 
 describe('team memory volume recovery', () => {
   effectIt.live(
@@ -728,5 +594,114 @@ describe('team memory volume recovery', () => {
         const file = JSON.parse(yield* fs.readFileString(path.join(home.home, ...TEAM_MEMORY_RECOVERY_PATH)));
         expect(file.durables).toMatchObject([{path: relativePath, sequence: 1}]);
       }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.live(
+    'a finished purge does not come back on a new volume',
+    () =>
+      Effect.gen(function* () {
+        const {git, remote, root, start} = yield* setup();
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const first = yield* start('volume-1');
+            yield* writeLeakedNote(first);
+            const handoff = yield* first.remember('handoff', 'leaked-handoff', SECRET);
+            yield* first.role.snapshots.publish;
+            expect(yield* purge(first)).toMatchObject({state: 'success'});
+            expect(yield* purge(first, String(handoff.memoryUri))).toMatchObject({state: 'success'});
+            yield* first.remember('handoff', 'later-handoff', 'A handoff after both purges.');
+            yield* uploadedThrough(first.role, first.role.writer.journal.lastSequence());
+          }),
+        );
+        const forced = EffectArray.filter(git.state.pushes, push => EffectString.includes('--force')(push)).length;
+        const second = yield* start('volume-2');
+        yield* eventually('the share to settle', settled(second));
+        expect(yield* second.read(LEAKED_URI)).not.toContain('persimmon');
+        expect(yield* second.read(`${ROOT}/${file('after-note')}`)).toContain('after the leak');
+        expect(yield* leaksIn(`${root}/volume-2`)).toEqual([]);
+        expect(yield* gitLeaks(remote, 'reachable')).toEqual([]);
+        expect(EffectArray.filter(git.state.pushes, push => EffectString.includes('--force')(push))).toHaveLength(
+          forced,
+        );
+      }).pipe(provideTestLayer(ApplicationLayer)),
+    240_000,
+  );
+
+  effectIt.live(
+    'a purge that a volume loss cuts short deletes at once, rewrites Git when the share is served, and cleans the object store after the restores',
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const {bucket, git, remote, root, start} = yield* setup();
+        const platform = yield* makeBareShareRemote(
+          root,
+          'platform',
+          EffectString.replaceAll('release_train', 'platform_train')(SEED),
+        );
+        const shares = [{id: 'platform', remote: platform}];
+        const id = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const first = yield* start('volume-1', shares);
+            yield* first.remember('durable', 'after-note', 'The note after the leak.');
+            yield* eventually('the share to settle', settled(first));
+            // The snapshot holds the memory as a write that Git lacks, so volume recovery would restore it.
+            git.state.blockPush = true;
+            yield* first.remember('durable', 'leaked-note', SECRET);
+            yield* first.remember('durable', 'platform-note', 'A platform note that Git lacks.', 'platform');
+            yield* first.role.snapshots.publish;
+            git.state.blockPush = false;
+            git.state.onPush = (args, worktree) =>
+              Effect.succeed(
+                EffectString.endsWith('platform')(worktree) ||
+                  EffectArray.some(args, EffectString.startsWith('--force'))
+                  ? gitResult('', 128, 'fatal: unable to access the remote')
+                  : undefined,
+              );
+            yield* eventually('the leaked note in Git', remoteHas(remote, LEAKED));
+            const started = yield* first.role.purges.start({reason: REASON, target: LEAKED_URI});
+            yield* eventually(
+              'the purge to wait for the remote',
+              Effect.sync(() => first.role.purges.status(started.id)?.waitingFor === 'git-remote'),
+            );
+            return started.id;
+          }),
+        );
+        git.state.onPush = undefined;
+
+        // On the new volume, the other share cannot be cloned, so its restore stays pending.
+        yield* fs.rename(platform, `${platform}.away`);
+        const second = yield* start('volume-2', shares);
+        expect(yield* second.read(LEAKED_URI)).not.toContain('kumquat');
+        expect(yield* leaksIn(`${root}/volume-2/threadnote`)).toEqual([]);
+        yield* eventually(
+          'the purge to wait for the restores',
+          Effect.sync(() => second.role.purges.status(id)?.waitingFor === 'pending-restores'),
+        );
+        expect(second.role.purges.status(id)).toMatchObject({
+          state: 'waiting',
+          steps: {clean: 'done', delete: 'done', objects: 'pending', push: 'done'},
+        });
+        expect(yield* gitLeaks(remote, 'reachable')).toEqual([]);
+        expect((yield* second.role.writer.shareStatuses)[0]).toMatchObject({
+          purge: {id, state: 'waiting', waitingFor: 'pending-restores'},
+        });
+        expect(yield* leaksIn(bucket)).not.toEqual([]);
+        // A new purge is refused and names the restores.
+        const refused = yield* Effect.flip(
+          second.role.purges.start({reason: REASON, target: `${ROOT}/${file('after-note')}`}),
+        );
+        expect(refused.code).toBe('pending-restores');
+        expect(refused.message).toContain('1 memories');
+        expect(yield* second.read(`${ROOT}/${file('after-note')}`)).toContain('after the leak');
+
+        yield* fs.rename(`${platform}.away`, platform);
+        yield* second.onboard;
+        yield* eventually('the purge', finished(second.role, id));
+        expect(second.role.purges.status(id)).toMatchObject({state: 'success'});
+        yield* eventually('the platform note in Git', remoteHas(platform, file('platform-note')));
+        expect(yield* leaksIn(bucket)).toEqual([]);
+        expect(yield* leaksIn(`${root}/volume-2`)).toEqual([]);
+      }).pipe(provideTestLayer(ApplicationLayer)),
+    240_000,
   );
 });
