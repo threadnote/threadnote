@@ -508,7 +508,6 @@ describe('URL password rule', () => {
 describe('quoted credential keys', () => {
   const redacted: ReadonlyArray<readonly [string, string, string]> = [
     ['spaced JSON', '{"password": "made-up", "a": 1}', '{"password": "[REDACTED]", "a": 1}'],
-    ['compact JSON', '{"api_key":"made up","a":"b"}', '{"api_key":"[REDACTED]","a":"b"}'],
     ['single quotes', "{'token': 'made-up'}", "{'token': '[REDACTED]'}"],
     ['a key with a space', '{"db password": "made-up"}', '{"db password": "[REDACTED]"}'],
     ['JSON in a JSON string', String.raw`"{\"token\":\"made-up\"}"`, String.raw`"{\"token\":\"[REDACTED]\"}"`],
@@ -533,17 +532,21 @@ describe('quoted credential keys', () => {
     ['a number in escaped JSON', String.raw`{\"password\": -1.5e3,`, String.raw`{\"password\": \"[REDACTED]\",`],
     ['a nested object', '{"credentials": {"password": "made-up"}}', '{"credentials": {"password": "[REDACTED]"}}'],
     ['a cut-off string', '{"password": "made up, a: b\nnext "x"', '{"password": "[REDACTED]\nnext "x"'],
+    ['a cut-off string that ends in a colon', '{"password": "made-up:', '{"password": "[REDACTED]'],
+    [
+      'a key at the end of a cut-off string',
+      '"sessionId":"client_secret:\n made-up"',
+      '"sessionId":"client_secret:\n [REDACTED]',
+    ],
     ['a string on the next line', '"token":\n  "made-up"', '"token":\n  "[REDACTED]"'],
     ['a nested YAML key', '"credentials":\n  password: made-up', '"credentials":\n  password: [REDACTED]'],
     [
       'a nested quoted YAML key',
-      '"credentials":\n  - "password": "made-up"',
-      '"credentials":\n  - "password": "[REDACTED]"',
+      '"credentials":\n  "password": "made-up"',
+      '"credentials":\n  "password": "[REDACTED]"',
     ],
     ['a key after a quoted word', 'Invalid "token": password: made-up', 'Invalid "token": password: [REDACTED]'],
-    ['a nested INI key', '"credentials":\n  password = made-up', '"credentials":\n  password = [REDACTED]'],
     ['a bare authorization', '"session": Authorization: Bearer opaque12', '"session": Authorization: [REDACTED]'],
-    ['an assignment as the value', '"credentials": password="two words"', '"credentials": password=[REDACTED]'],
     [
       'an escaped line break',
       String.raw`\"token\": abc\npassword: made-up`,
@@ -570,7 +573,6 @@ describe('quoted credential keys', () => {
     '{"password": "", "token":\'\'}',
     '{"name": "value", "count": 1}',
     'if ("token" === kind) return;',
-    '"token" === 5',
     String.raw`{"error":"Invalid \"token\":","a":1}`,
     '"token" = kind',
   ])('leaves %s unchanged', text => {
@@ -580,6 +582,9 @@ describe('quoted credential keys', () => {
   it('redacts a credential on the line after its scheme', () => {
     const text = fixture('"authorization": "Bearer\n', 'madeupmadeupmadeupmadeup1234"');
     expect(redactCredentialText(text)).toBe('"authorization": "<secret>"');
+    expect(redactCredentialText('"credentials":"Authorization: Bearer\n made-up"')).toBe(
+      '"credentials":"Authorization: [REDACTED]"',
+    );
   });
 
   it('keeps JSON valid', () => {

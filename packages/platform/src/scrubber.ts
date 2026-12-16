@@ -186,7 +186,11 @@ function redactCredentialAssignments(content: string): string {
     const key = Effect.pipe(content, EffectString.slice(keyStart, nameEnd), EffectString.toLowerCase);
     if (!sensitiveCredentialKey(key)) continue;
     let valueStart = search;
-    while (valueStart < content.length && isAssignmentWhitespace(content[valueStart])) valueStart += 1;
+    let onLaterLine = false;
+    while (valueStart < content.length && isAssignmentWhitespace(content[valueStart])) {
+      if (content[valueStart] === '\n') onLaterLine = true;
+      valueStart += 1;
+    }
     let valueEnd: number | undefined;
     let delimiter = '';
     if (nameEnd === keyEnd) {
@@ -203,9 +207,7 @@ function redactCredentialAssignments(content: string): string {
         if (!isQuote(content[quote])) continue;
         // The same quote at a different escape level closes the string that contains the key.
         if (content[quote] === content[keyEnd - 1] && escapes !== keyEnd - 1 - nameEnd) continue;
-        if (newline < search) newline = indexOrEnd(content, '\n', search);
-        const onLaterLine = newline < valueStart;
-        if (onLaterLine) newline = indexOrEnd(content, '\n', valueStart);
+        if (newline < valueStart) newline = indexOrEnd(content, '\n', valueStart);
         valueStart = quote + 1;
         valueEnd = quotedValueEnd(content, valueStart, escapes, newline, onLaterLine);
       }
@@ -245,8 +247,11 @@ function quotedValueEnd(
   let end = closing - escapes;
   if (closing >= lineEnd) {
     end = lineEnd;
-    // The credential is on the next line, where SCRUBBER_PATTERNS find it only after its scheme.
-    if (/^\s*(?:bearer|basic)\s*$/i.test(Effect.pipe(content, EffectString.slice(start, end)))) return undefined;
+    let textEnd = lineEnd;
+    while (textEnd > start && isAssignmentWhitespace(content[textEnd - 1])) textEnd -= 1;
+    // The credential can be on the next line, where the rules find it only after this key or scheme.
+    const cue = Effect.pipe(content, EffectString.slice(Math.max(start, textEnd - 6), textEnd));
+    if (lineEnd < content.length && /(?:[:=]|bearer|basic)$/i.test(cue)) return undefined;
   } else if (onLaterLine) {
     // In YAML the string on the next line can be a nested key.
     KEY_SEPARATOR.lastIndex = closing + 1;
@@ -306,11 +311,8 @@ function credentialValueEnd(content: string, start: number): number | undefined 
 
 function isCredentialKeyCharacter(value: string | undefined): boolean {
   if (!value) return false;
-  const code = Effect.pipe(
-    value,
-    EffectString.charCodeAt(0),
-    Effect.Option.getOrElse(() => NaN),
-  );
+  // oxlint-disable-next-line effecttsgo/prefer-effect-string -- This runs for each key character; an Option for each one makes JSON 1.5 times slower.
+  const code = value.charCodeAt(0);
   return (
     value === '_' ||
     value === '.' ||
