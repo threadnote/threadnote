@@ -14,6 +14,7 @@ import {
 import {TestClock} from 'effect/testing';
 import * as BunHttpServer from '@effect/platform-bun/BunHttpServer';
 import {describe, expect} from 'vitest';
+import {CommandOutputLimitExceeded} from '@threadnote/platform/command';
 import {ResourceStore} from '@threadnote/store/resource-store';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import {
@@ -81,6 +82,10 @@ const bringBack = (laptop: string) =>
     yield* gitIn(laptop, 'checkout', old, '--', LEAKED);
     yield* gitIn(laptop, 'commit', '--quiet', '-m', 'the file again');
   });
+
+/** Every Git read of the remote branches of the clone fails. */
+const unreadableRemotes = (args: readonly string[]) =>
+  Effect.succeed(EffectArray.contains(args, '--remotes') ? gitResult('', 128, 'fatal: no read') : undefined);
 
 describe('team memory purge', () => {
   effectIt.live(
@@ -549,7 +554,7 @@ describe('team memory purge', () => {
     'the admin command starts a purge over HTTP, and a moved memory names its other path',
     () =>
       Effect.gen(function* () {
-        const {remote, root, start} = yield* setup();
+        const {git, remote, root, start} = yield* setup();
         const writer = yield* start();
         yield* writer.remember('durable', 'leaked-note', SECRET);
         yield* eventually('the note in Git', settled(writer));
@@ -593,10 +598,16 @@ describe('team memory purge', () => {
           [`threadnote://memory/${memoryId}`, 'leaked-note', 'partial'],
           [file('leaked-note'), undefined, 'success'],
         ] as const) {
+          // The first answer also says that the other refs were not searched.
+          git.state.onRun = other === undefined ? undefined : unreadableRemotes;
           const answer: unknown = JSON.parse(
             yield* requestTeamMemoryPurge(writer.home, {reason: REASON, target}, port, port),
           );
-          expect(answer).toMatchObject(other === undefined ? {} : {otherPaths: [file(other)]});
+          git.state.onRun = undefined;
+          expect(answer).toMatchObject(
+            other === undefined ? {} : {otherPaths: [file(other)], warning: expect.stringContaining('not searched')},
+          );
+          if (other === undefined) expect(answer).not.toHaveProperty('warning');
           const id = Predicate.isObject(answer) ? String(answer.id) : '';
           yield* eventually(
             'the purge status',
@@ -1140,6 +1151,123 @@ describe('team memory purge', () => {
         }).pipe(provideTestLayer(ApplicationLayer)),
       240_000,
     );
+
+  effectIt.live(
+    'a memory that only another branch holds is not unknown when that branch cannot be read',
+    () =>
+      Effect.gen(function* () {
+        const {git, remote, root, start} = yield* setup();
+        const laptop = yield* laptopClone(root, remote);
+        yield* laptopWrites(laptop, LEAKED, laptopNote(SECRET, 'leaked-note'));
+        yield* gitIn(laptop, 'push', '--quiet', 'origin', 'HEAD:draft');
+        const writer = yield* start();
+        git.state.onRun = unreadableRemotes;
+        expect(yield* refusalOf(writer.role.purges.start({reason: REASON, target: LEAKED_URI}))).toMatchObject({
+          code: 'store-unavailable',
+        });
+        git.state.onRun = undefined;
+        expect(
+          yield* refusalOf(writer.role.purges.start({reason: REASON, target: file('no-such-note')})),
+        ).toMatchObject({code: 'not-found'});
+      }).pipe(provideTestLayer(ApplicationLayer)),
+    240_000,
+  );
+
+  effectIt.live(
+    'a version over the size limit keeps the warning of the share until a purge by path removes it',
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const {git, remote, start} = yield* setup();
+        let large = 'none';
+        // Git reports a size over the limit for this blob.
+        Object.assign(git.runner, {
+          runBytes: (...call: Parameters<typeof git.real.runBytes>) =>
+            Effect.map(git.real.runBytes(...call), result =>
+              call[1][1] === '--batch-check'
+                ? {
+                    ...result,
+                    stdout: new TextEncoder().encode(
+                      EffectString.replace(
+                        new RegExp(`^${large} blob \\d+$`, 'mu'),
+                        `${large} blob 999999999`,
+                      )(new TextDecoder().decode(result.stdout)),
+                    ),
+                  }
+                : result,
+            ),
+        });
+        const writer = yield* start();
+        yield* writeLeakedNote(writer);
+        large = yield* gitIn(remote, 'rev-parse', `main:${LEAKED}`);
+        const hook = yield* rejectForcedPushes(remote);
+        const tooLarge = {hint: expect.stringContaining('128 MiB'), state: 'partial'};
+        const waiting = {operatorHint: expect.stringContaining('by path'), pendingRewrites: 1, state: 'degraded'};
+        const partial = yield* purge(writer);
+        expect(partial).toMatchObject(tooLarge);
+        expect((yield* writer.role.writer.shareStatuses)[0]).toMatchObject(waiting);
+        yield* fs.remove(hook);
+
+        // A purge of another memory rewrites the branch, but it cannot know this version.
+        expect(yield* purge(writer, file('before-note'))).toMatchObject({state: 'success'});
+        expect(yield* gitLeaks(remote, 'reachable')).not.toEqual([]);
+        expect((yield* writer.role.writer.shareStatuses)[0]).toMatchObject(waiting);
+
+        const retried = yield* purge(writer, partial?.id);
+        expect(retried).toMatchObject(tooLarge);
+        expect(retried?.hint).toContain('new purge by path');
+        expect((yield* writer.role.writer.shareStatuses)[0]).toMatchObject(waiting);
+
+        expect(yield* purge(writer, `${SHARE}/${LEAKED}`)).toMatchObject({state: 'success'});
+        expect(yield* gitLeaks(remote, 'reachable')).toEqual([]);
+        expect((yield* writer.role.writer.shareStatuses)[0]).toMatchObject({state: 'healthy'});
+      }).pipe(provideTestLayer(ApplicationLayer)),
+    240_000,
+  );
+
+  effectIt.live(
+    'a memory file over the output limit of a command does not hold the share, and a purge removes it',
+    () =>
+      Effect.gen(function* () {
+        const {git, remote, root, start} = yield* setup();
+        const limit = 4000;
+        const exceeded = CommandOutputLimitExceeded.make({
+          args: [],
+          executable: 'git',
+          maxOutputBytes: limit,
+          message: 'too long',
+        });
+        // The default output limit of a command, smaller here, for the commands that print a memory. `run` gives exit code
+        // 124 over the limit, and `runBytes` fails.
+        Object.assign(git.runner, {
+          run: (...call: Parameters<typeof git.real.run>) =>
+            Effect.map(git.real.run(...call), result =>
+              call[1][0] === 'show' && result.stdout.length > limit ? gitResult('', 124, 'too long') : result,
+            ),
+          runBytes: (...call: Parameters<typeof git.real.runBytes>) =>
+            Effect.filterOrFail(
+              git.real.runBytes(...call),
+              result => result.stdout.length <= (call[3]?.maxOutputBytes ?? limit),
+              () => exceeded,
+            ),
+        });
+        const writer = yield* start();
+        yield* eventually('the start of the share', settled(writer));
+        const laptop = yield* laptopClone(root, remote);
+        yield* laptopWrites(
+          laptop,
+          LEAKED,
+          laptopNote(`${SECRET}\n${EffectString.repeat(limit)('long ')}`, 'leaked-note'),
+        );
+        yield* gitIn(laptop, 'push', '--quiet', 'origin', 'HEAD:main');
+        yield* writer.remember('durable', 'next-note', 'A note beside the large one.');
+        yield* eventually('the next note in Git', remoteHas(remote, file('next-note')));
+        yield* eventually('the share to settle', settled(writer));
+        expect(yield* purge(writer)).toMatchObject({state: 'success'});
+        expect(yield* gitLeaks(remote, 'reachable')).toEqual([]);
+      }).pipe(provideTestLayer(ApplicationLayer)),
+    240_000,
+  );
 
   effectIt.live(
     'a pull request that cannot be read stops no rewrite of the share branch',
