@@ -333,7 +333,7 @@ jobs:
       matrix: ${{ fromJSON(needs.bazel-plan.outputs.shard_matrix) }}
     services:
       postgres:
-        image: ${{ matrix.postgres && 'public.ecr.aws/docker/library/postgres:17.6-alpine' || '' }}
+        image: ${{ matrix.postgres && 'public.ecr.aws/docker/library/postgres:17.6-alpine@sha256:ef257d85f76e48da1c64832459b59fcaba1a4dac97bf5d7450c77753542eee94' || '' }}
         env:
           POSTGRES_DB: threadnote_ci
           POSTGRES_PASSWORD: postgres
