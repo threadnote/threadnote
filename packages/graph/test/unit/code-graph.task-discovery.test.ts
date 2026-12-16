@@ -1812,6 +1812,16 @@ describe('task query repository identity words', () => {
     expect(taskSearchQuery('VS Code?', repositoryIdentityWords({displayName: 'microsoft/vscode'}))).toBe('VS Code');
   });
 
+  plainIt('drops the phrase "for example" and keeps a request for an example', () => {
+    expect(queryWords(taskSearchQuery('reset drops state, for example the cursor'))).toEqual([
+      'reset',
+      'drops',
+      'state',
+      'cursor',
+    ]);
+    expect(queryWords(taskSearchQuery('fix the example project'))).toContain('example');
+  });
+
   plainIt('drops orientation words as standalone words and keeps them inside identifiers', () => {
     const words = queryWords(
       taskSearchQuery(

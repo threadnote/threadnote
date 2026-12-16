@@ -4129,6 +4129,40 @@ describe('code graph full-build materialization store', () => {
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
+  effectIt.effect('ranks an example copy below product source unless the query names the example', () =>
+    Effect.gen(function* () {
+      const fixture = yield* Effect.promise(materializationFixture);
+      const playground = {...symbol('playground', 'renderAssetUrl', []), path: 'playground/assets/config.ts'};
+      const product = {...symbol('product', 'renderAssetUrl', []), path: 'src/node/plugins/build.ts'};
+      // A weaker product match never removes an example from a page that the example leads by its score.
+      const weak = {...symbol('weak', 'assetNames', []), path: 'src/node/names.ts'};
+
+      const store = yield* CodeGraphStore;
+      const search = (query: string, limit: number) =>
+        store.withSession(
+          fixture.databasePath,
+          store.searchSymbols(fixture.databasePath, readySnapshot(fixture.identity, 3, 0).id, query, limit),
+        );
+      yield* store.withSession(
+        fixture.databasePath,
+        Effect.gen(function* () {
+          yield* store.prepareActivation(fixture.databasePath, [fixture.file]);
+          yield* store.stageActivationFacts(fixture.databasePath, [playground, weak, product], []);
+          yield* store.activateStaged(fixture.databasePath, fixture.identity, readySnapshot(fixture.identity, 3, 0));
+        }),
+      );
+
+      const byName = yield* search('render asset url', 2);
+      expect(EffectArray.map(byName, node => node.path)).toEqual([
+        'src/node/plugins/build.ts',
+        'playground/assets/config.ts',
+      ]);
+      expect(byName[0]?.score).toBeGreaterThan(byName[1].score);
+      const byExample = yield* search('playground render asset url', 2);
+      expect(byExample[0]?.path).toBe('playground/assets/config.ts');
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
   it('keeps test symbols undemoted when the query asks for a test path', async () => {
     const fixture = await materializationFixture();
     const registration = {

@@ -142,6 +142,11 @@ export function repositoryIdentityWords(identity: {
   );
 }
 
+/** The task without the phrase "for example", which introduces a detail and does not ask for an example project. */
+export function withoutExamplePhrase(task: string): string {
+  return EffectString.replace(/\bfor\s+example\b/giu, ' ')(task);
+}
+
 /**
  * The task as a ranked symbol search query: the task words without question, function and request words, and
  * without trailing sentence punctuation. A word that names the repository is also dropped, alone or as two
@@ -152,7 +157,7 @@ export function repositoryIdentityWords(identity: {
  */
 export function taskSearchQuery(task: string, identityWords: ReadonlySet<string> = NO_IDENTITY_WORDS): string {
   const tokens = EffectArray.filter(
-    EffectArray.map(EffectString.split(/\s+/u)(EffectString.trim(task)), token =>
+    EffectArray.map(EffectString.split(/\s+/u)(EffectString.trim(withoutExamplePhrase(task))), token =>
       EffectString.replace(/[.,;:!?]+$/u, '')(token),
     ),
     token => token.length > 0,
