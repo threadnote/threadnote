@@ -2,7 +2,7 @@ import {readdirSync, readFileSync} from 'node:fs';
 import {Array as EffectArray, pipe} from 'effect';
 import * as EffectString from 'effect/String';
 import {configDefaults, mergeConfig} from 'vitest/config';
-import {createVitestConfig} from '../../vitest.config.js';
+import {createVitestConfig} from './vitest-ci.config.js';
 import WindowsSmokeSequencer from './windows-smoke-sequencer.js';
 
 const DEV_SKILLS = 'apps/threadnote/test/dev-skills';

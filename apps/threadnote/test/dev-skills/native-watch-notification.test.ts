@@ -5,6 +5,7 @@ import * as Array from 'effect/Array';
 import * as Clock from 'effect/Clock';
 import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
+import * as Fiber from 'effect/Fiber';
 import * as FileSystem from 'effect/FileSystem';
 import * as Layer from 'effect/Layer';
 import * as PlatformError from 'effect/PlatformError';
@@ -47,6 +48,7 @@ import {
   makeNativeWatchNotifier,
   maintainNativeWatchSubscription,
   nativeWatchCodexCandidatePaths,
+  nativeWatchStopGraceMilliseconds,
   resolveNativeWatchSessionWakeup,
 } from '../../src/workflow_automation/watch_notification.js';
 import {
@@ -1656,6 +1658,147 @@ effectIt.effect('resumes the exact Claude Code session in its workspace and reco
       lastReceipt: {kind: 'cli-session-completed', receipt: claudeTarget.sessionId},
     });
   }).pipe(provide, TestClock.withLive),
+);
+
+const claudeReply: CommandResult = {
+  ...success,
+  stdout: JSON.stringify({
+    type: 'result',
+    subtype: 'success',
+    is_error: false,
+    session_id: claudeTarget.sessionId,
+    result: 'fixture completion',
+  }),
+};
+const requestStop = (f: Effect.Success<ReturnType<typeof fixture>>) =>
+  Effect.gen(function* () {
+    const running = yield* f.read();
+    expect(running.envelope.notification?.outbox?.status).toBe('sending');
+    // As the collector does on a stop, record its event; no new wake may start for it during the grace.
+    const state = recordNativeWatchLifecycle(running.envelope.state, 'watcher_stopped', 'stop-requested', 0);
+    yield* writeNativeWatch(f.config, {...running.envelope, state, stopRequested: true}, running.revision);
+  });
+// Each test-clock step releases the drain's 100 ms wait; a short live pause lets its file I/O run.
+const advanceUntilDone = <A, E>(fiber: Fiber.Fiber<A, E>, step: number) =>
+  Effect.gen(function* () {
+    while (fiber.pollUnsafe() === undefined) {
+      yield* TestClock.adjust(step);
+      yield* TestClock.withLive(Effect.sleep(5));
+    }
+    return yield* Fiber.join(fiber);
+  });
+
+effectIt.effect('lets a session wake in flight at stop end inside the grace bound and keeps its receipt', () =>
+  Effect.gen(function* () {
+    const f = yield* fixture(1);
+    yield* useTarget(f, claudeTarget);
+    const started = yield* Deferred.make<void>();
+    const completion = yield* Deferred.make<CommandResult>();
+    let calls = 0;
+    const adapter = commandLayer(() =>
+      Effect.gen(function* () {
+        calls++;
+        yield* Deferred.succeed(started, undefined);
+        return yield* Deferred.await(completion);
+      }),
+    );
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        yield* f.dispatch().pipe(adapter);
+        yield* Deferred.await(started);
+        // The wake turn that handles the event requests the stop itself.
+        yield* requestStop(f);
+        const drained = yield* f.drain().pipe(adapter, Effect.forkChild);
+        yield* Deferred.succeed(completion, claudeReply);
+        yield* advanceUntilDone(drained, 100);
+      }),
+    );
+    expect(calls).toBe(1);
+    expect((yield* f.read()).envelope.notification).toMatchObject({
+      notifiedThrough: 1,
+      outbox: null,
+      lastReceipt: {kind: 'cli-session-completed', receipt: claudeTarget.sessionId},
+    });
+  }).pipe(provide),
+);
+
+effectIt.effect('starts no new session wake after a stop once the in-flight wake has ended', () =>
+  Effect.gen(function* () {
+    const f = yield* fixture(1);
+    yield* useTarget(f, claudeTarget);
+    const started = yield* Deferred.make<void>();
+    const completion = yield* Deferred.make<CommandResult>();
+    let calls = 0;
+    const adapter = commandLayer(() =>
+      Effect.gen(function* () {
+        calls++;
+        yield* Deferred.succeed(started, undefined);
+        return yield* Deferred.await(completion);
+      }),
+    );
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        yield* f.dispatch().pipe(adapter);
+        yield* Deferred.await(started);
+        yield* requestStop(f);
+        yield* Deferred.succeed(completion, claudeReply);
+        // The wake ends, and the collector loop's own tick settles it before the drain first looks at the stop.
+        while ((yield* f.read()).envelope.notification?.outbox !== null) {
+          yield* f.dispatch().pipe(adapter);
+          yield* TestClock.withLive(Effect.sleep(5));
+        }
+        yield* advanceUntilDone(yield* f.drain().pipe(adapter, Effect.forkChild), 100);
+      }),
+    );
+    expect(calls).toBe(1);
+    const stored = yield* f.read();
+    expect(stored.envelope.notification).toMatchObject({notifiedThrough: 1, outbox: null});
+    expect(stored.envelope.state.events.at(-1)?.kind).toBe('watcher_stopped');
+  }).pipe(provide),
+);
+
+effectIt.effect('interrupts a session wake that outlives the stop grace bound and records it as ambiguous', () =>
+  Effect.gen(function* () {
+    const f = yield* fixture(1);
+    yield* useTarget(f, claudeTarget);
+    const started = yield* Deferred.make<void>();
+    let cleaned = false;
+    const adapter = commandLayer(() =>
+      Effect.acquireUseRelease(
+        Effect.void,
+        () => Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never)),
+        () =>
+          Effect.sync(() => {
+            cleaned = true;
+          }),
+      ),
+    );
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        yield* f.dispatch().pipe(adapter);
+        yield* Deferred.await(started);
+        yield* requestStop(f);
+        const drained = yield* f.drain().pipe(adapter, Effect.forkChild);
+        yield* advanceUntilDone(drained, 60_000);
+        expect(cleaned).toBe(false);
+        expect(yield* Clock.currentTimeMillis).toBeGreaterThanOrEqual(nativeWatchStopGraceMilliseconds);
+      }),
+    );
+    expect(cleaned).toBe(true);
+    expect((yield* f.read()).envelope.notification?.outbox).toMatchObject({
+      status: 'failed',
+      error: 'host-delivery-ambiguous',
+      attempts: 1,
+    });
+    const inspected = yield* runNativeWatch(f.config, {
+      protocolVersion: 1,
+      executorVersion: 1,
+      action: 'watch',
+      command: 'inspect',
+      watchId: 'watch-1',
+    });
+    expect(inspected).toHaveProperty('notification.guidance', expect.stringContaining('workflow_task_finish'));
+  }).pipe(provide),
 );
 
 effectIt.effect('records a Claude Code turn that was denied the watch tool as an unhandled delivery', () =>

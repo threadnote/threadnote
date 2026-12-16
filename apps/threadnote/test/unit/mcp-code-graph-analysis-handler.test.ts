@@ -178,7 +178,7 @@ describe('registered analyze_code_graph snapshot resolution', () => {
     );
   });
 
-  it('advertises operation=contract on inspect_code_graph without a new tool name', () => {
+  it('advertises operation=contract and operation=check on inspect_code_graph without a new tool name', () => {
     const server = new EffectMcpServerAdapter('threadnote-contract-schema-test', '1.0.0', 'Test server.');
     registerCodeGraphTool(server, runtimeConfig('/nonexistent/manifest.json'));
     const tools = server.advertisedTools();
@@ -186,7 +186,7 @@ describe('registered analyze_code_graph snapshot resolution', () => {
     const inspect = EffectArray.findFirst(tools, tool => tool.name === 'inspect_code_graph');
     expect(Option.getOrUndefined(inspect)?.inputSchema).toMatchObject({
       properties: {
-        operation: {enum: ['query', 'node', 'neighbors', 'explain', 'path', 'impact', 'topology', 'contract']},
+        operation: {enum: ['query', 'node', 'neighbors', 'explain', 'path', 'impact', 'topology', 'contract', 'check']},
       },
     });
   });
@@ -290,6 +290,8 @@ describe('registered analyze_code_graph snapshot resolution', () => {
         [{operation: 'contract', symbol: 'run', nodeId: 'cgr_x', edgeLimit: 3}, 'omit edgeLimit, nodeId'],
         [{operation: 'contract'}, 'operation=contract requires symbol, or query'],
         [{operation: 'contract', symbol: 'run', budgetTokens: 100}, 'budgetTokens must be an integer from'],
+        [{operation: 'check', query: 'run', base: 'main'}, 'operation=check uses callerCwd, base'],
+        [{operation: 'check', budgetTokens: 100}, 'budgetTokens must be an integer from'],
       ] as const) {
         const result = yield* harness.invokeInspect({callerCwd: ready.identity.repoRoot, ...input});
         expect(result.isError).toBe(true);

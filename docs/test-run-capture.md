@@ -102,12 +102,15 @@ The hook uses only an integer `exitCode` of 0 or more. It never reads the `outpu
 The desktop `tool_input.cwd` is an empty string unless the agent sets an explicit working directory for the call
 (`cursor-post-tool-use-shell-no-cwd.json`). The hook resolves the directory in this order:
 
-1. A non-empty `tool_input.cwd`, or the Terminal UI `cwd`.
-2. The only entry of `workspace_roots`, or the Terminal UI `workspaceRoot`.
-3. Otherwise, no record. This includes several workspace roots.
+1. The path of an accepted leading `cd` (see [Recognized commands](#recognized-commands)). This applies to every host.
+2. A non-empty `tool_input.cwd`, or the `cwd` of Claude and the Terminal UI.
+3. Otherwise, no record.
 
-The hook then maps the directory to its Git worktree root. The fallback can be wrong when the persistent agent shell
-changed directory in an earlier call. We accept this risk because most desktop calls carry an empty `cwd`.
+The path must be absolute, must exist and must be a directory. The hook then maps the directory to its Git worktree
+root. It never uses `workspace_roots` or `workspaceRoot`, because the persistent agent shell can be in another checkout.
+
+As a result, the hook does not record a plain Cursor call with an empty `cwd`. To get a record, the agent can set the
+working directory of the Shell call, or it can use the `cd` form.
 
 ### Session
 
@@ -145,9 +148,33 @@ The recognizer discards leading environment assignments and these wrappers: `env
 
 Compound commands are conservative. Segments may be joined only by `&&`, `;` or a newline. Exactly one segment may run
 a test runner, and it must be the last segment so that the shell exit status belongs to it. Earlier segments may only
-be `export NAME=VALUE`. A command with a `cd` or `pushd` segment produces no record. Claude reports the shell directory
-after a successful command but before a failed one, so the recognizer cannot know where the runner started. A pipe,
-`||`, a background job, a subshell, command substitution, a heredoc or an unresolved variable also produces no record.
+be `export NAME=VALUE`. A pipe, `||`, a background job, a subshell, command substitution, a heredoc or an unresolved
+variable produces no record. The only `$` form that an environment assignment can contain is a
+plain `$NAME`. Every other form, such as `${NAME}` or `$'...'`, produces no record.
+
+The recognizer accepts one form of directory change: `cd <absolute path> && <one runner call>`. The hook credits the run
+to the worktree that the `cd` names. It ignores the directory that the host reports, because Claude reports the shell
+directory after a successful command but before a failed one. These rules apply:
+
+- The `cd` is the first segment and has one argument. `&&` joins it to the runner call. With `;` or a newline, the
+  runner would start in another directory after a failed `cd`.
+- The command has no other segment. An `export`, a second `cd`, a trailing `; echo`, or a trailing newline or `;`
+  produces no record.
+- The path is literal and absolute, and it has no `..` component. An unquoted path has only letters, digits and
+  `._-+/,@%:`. Put a path with other characters, such as a space, fully in single or double quotes. A double-quoted
+  path must not contain `$`, a backtick, a backslash or `!`. A backslash-escaped space produces no record.
+- The `cd` segment has no redirection.
+- A path that does not exist or is not a directory produces no record.
+
+If the `cd` fails but the directory exists, the hook stores the nonzero exit status. Such a record can never show a
+pass. All other commands with a `cd` or `pushd` segment produce no record.
+
+A Claude session has a boundary marker only in the worktrees where a SessionStart event ran. If a `cd` credits a Claude
+run to a worktree without that marker, the record goes to the `unknown` partition. `threadnote context prefinish` then
+shows `unknown` for that run.
+
+An unknown wrapper option produces no record, because it can change the directory. Examples are `env --chdir`, `env -C`,
+`uv run --directory` and `npm exec --workspace`.
 
 A name or selection filter produces no record, even when the command names targets. A record cannot say that only part
 of a target ran. Examples are `go test -run`, `pytest -k`, `pytest --lf`, `vitest -t`, `vitest --related`,
@@ -170,7 +197,15 @@ path-based runner), and has no extra script argument or scope-changing flag (con
 project or package). `cargo test` is whole-suite only with `--workspace`. For `go test`, `.` at the root is the root
 package target and is not whole-suite. From a subdirectory without targets, the record names that subdirectory as its
 target and is not whole-suite; `go test` without packages names the current package. `bazel test` without a target
-produces no record.
+produces no record. A run with an extra script argument or a scope-changing flag produces no record when it has a
+target, including the subdirectory target of a run without targets, because the scope can change which files the
+target collects. For `pytest`, `-o` and `--override-ini` count as scope-changing flags. A `vitest`, `jest` or
+`bun test` run that does not start at the worktree root produces no record, because these runners read the
+configuration in their working directory and the record does not keep it.
+
+A record shows that a run happened and its exit status. `threadnote context prefinish` can prove a pass only from a
+`vitest`, `jest` or `bun test` record; a record of another runner shows its exit status as unproven. See
+[the pre-finish check](prefinish-check.md).
 
 ## Store
 
@@ -192,3 +227,6 @@ its session partition only when that marker exists. A payload without a session 
 to the `unknown` partition. `listTestRuns(home, worktreeRoot, sessionId?)` returns the matched session's records and
 every `unknown` record, each marked with its session state; an `unknown` record can never verify an outcome
 (`testRunCaptureVerifies`).
+
+The [pre-finish check](prefinish-check.md) reads these records to show the run status of covering tests. It uses
+`testRunSessionActive` to tell `not-run` from `unknown`.

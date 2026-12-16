@@ -36,7 +36,10 @@ export const makeNativeTaskAuthoringCommand = (withRuntime: CliRuntimeRunner) =>
       team: optionalString('team', 'Writable shared team for plan publication'),
       jobRef: optionalString('job-ref', 'Opaque accepted semantic authoring job continuation'),
       jobOperation: optionalChoice('job-operation', ['status', 'result', 'cancel', 'resume'], 'Operate on one job'),
-      specRef: optionalString('spec-ref', 'Opaque approved specification reference for plan start'),
+      specRef: optionalString(
+        'spec-ref',
+        'Current ready specification reference for plan start, or for plan save to re-pin',
+      ),
       detail: optionalChoice('detail', ['summary', 'document'], 'Read full authored content on request'),
       userDecision: optionalChoice('decision', ['approve', 'reject', 'defer'], 'Caller-provided human decision'),
       userResponse: optionalString('response', 'Caller-provided response to the complete displayed document'),

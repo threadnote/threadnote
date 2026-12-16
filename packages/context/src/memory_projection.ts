@@ -132,6 +132,42 @@ export function requiredContextBriefAgentMemoryItem<T extends {readonly id: stri
   );
 }
 
+/**
+ * A long callerCwd leaves no inspect-node follow-up, so a memory read is the only next action. Put it directly after
+ * the first procedure, memory and card, so later optional evidence cannot push it out. A locate brief prefers its next
+ * action to the memory text, as it does with inspect-node. When these items do not all fit, the order stays unchanged.
+ */
+export function contextBriefPromoteMemoryRead<T extends {readonly id: string; readonly lane: string}>(
+  logical: ContextBriefLogicalResultV1,
+  requiredItems: readonly T[],
+  optionalItems: readonly T[],
+  fits: (items: readonly T[]) => boolean,
+): readonly T[] {
+  const next = logical.recommendedFollowUps[0];
+  // A trace or impact brief answers with contracts and a source brief with excerpts, so these keep their place. Without
+  // cards there is no page to continue, and the memory can be the only evidence.
+  if (
+    next?.operation !== 'read-memory' ||
+    logical.graph.cards.length === 0 ||
+    logical.scope.kind !== 'repository' ||
+    logical.mode === 'trace' ||
+    logical.mode === 'impact' ||
+    logical.sourceDetail === true
+  ) {
+    return optionalItems;
+  }
+  const read = EffectArray.filter(optionalItems, item => item.lane === 'follow-up' && item.id === next.id);
+  if (read.length === 0) return optionalItems;
+  const memoryLanes = logical.mode === 'locate' ? [] : [['handoff', 'durable-decision']];
+  const leads = EffectArray.flatMap([['verified-procedure'], ...memoryLanes, ['graph-card']], lanes =>
+    EffectArray.some(requiredItems, item => lanes.includes(item.lane))
+      ? []
+      : EffectArray.filter(optionalItems, item => lanes.includes(item.lane)).slice(0, 1),
+  );
+  const first = [...leads, ...read];
+  return fits(first) ? [...first, ...EffectArray.filter(optionalItems, item => !first.includes(item))] : optionalItems;
+}
+
 export function withStableContextBriefMemoryIdentityGap(
   logical: ContextBriefLogicalResultV1,
 ): ContextBriefLogicalResultV1 {

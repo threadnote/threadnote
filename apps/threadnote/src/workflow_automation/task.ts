@@ -6,6 +6,7 @@ import {
   Path,
   Predicate,
   Record as EffectRecord,
+  Result as EffectResult,
   Schema,
   String as EffectString,
 } from 'effect';
@@ -30,6 +31,7 @@ import {nativeNext, nativeWorkflowPolicyOf} from '@threadnote/workflow-automatio
 import {nativeCompactPlanReviewInstruction} from './task_start_support.js';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {readNativeWorkflowState} from './store.js';
+import {AuthoringRootSchema, artifactReference, decodeAuthoringArtifact} from './authoring_artifacts.js';
 import {nativeTaskWatchIdentityForConsumer, readNativeTaskPhaseWatch} from './task_pr_watch.js';
 import {readNativeTaskInspection, runWorkflowAutomation} from './index.js';
 import {gitValue} from '../utils.js';
@@ -666,6 +668,40 @@ const admittedAuthoringReference = (authoring: Readonly<Record<string, unknown>>
     (_, key) => !['packet', 'packetDetail', 'next', 'actorIdentity', 'blockers'].includes(key),
   );
 
+/** The latest verified root of one document kind, with the ref that workflow_task_author accepts for it. */
+const currentAuthoringReceipt = (
+  stored: NonNullable<Effect.Success<ReturnType<typeof readNativeWorkflowState>>>,
+  kind: 'spec' | 'plan',
+) => {
+  const operation = EffectOption.getOrUndefined(
+    EffectArray.findFirst(
+      [...stored.state.operations].reverse(),
+      item => item.status === 'verified' && item.intent.artifactKey === 'author-root-' + kind,
+    ),
+  );
+  const artifact = operation?.artifact;
+  if (!artifact) return undefined;
+  // An unreadable receipt has no usable ref, and it must not hide the task card itself.
+  const decoded = EffectResult.try(() => decodeAuthoringArtifact(artifact.body, AuthoringRootSchema));
+  if (decoded._tag === 'Failure') return undefined;
+  const {documentHash, readiness} = decoded.success;
+  return {
+    kind,
+    root: artifactReference(artifact),
+    documentHash,
+    readiness,
+    authoringRef: encodeNativeAuthoringTaskRef({
+      version: 1,
+      kind,
+      runId: stored.state.runId,
+      generationHash: sha256HexSync(stored.state.generation),
+      operationId: operation.intent.operationId,
+      documentHash,
+      stateRevision: stored.revision,
+    }),
+  };
+};
+
 /** Read the canonical run, then use the guarded native inspection path before projecting a task. */
 export const readNativeTaskView = (config: RuntimeConfig, input: unknown) =>
   Effect.gen(function* () {
@@ -714,44 +750,18 @@ export const readNativeTaskView = (config: RuntimeConfig, input: unknown) =>
         ? authoringResult.currentPlan
         : undefined;
     const authoringRoot = authoringValue && Predicate.isObject(authoringValue.root) ? authoringValue.root : undefined;
-    const authoringKind =
-      authoringValue && (authoringValue.kind === 'spec' || authoringValue.kind === 'plan')
-        ? authoringValue.kind
-        : undefined;
-    const authoringRootOperation =
-      authoringRoot && authoringKind
-        ? EffectOption.getOrUndefined(
-            EffectArray.findFirst(
-              [...stored.state.operations].reverse(),
-              operation =>
-                operation.status === 'verified' &&
-                operation.intent.role === 'authoring-root' &&
-                operation.intent.artifactKey === 'author-root-' + authoringKind &&
-                operation.artifact?.uri === authoringRoot.uri &&
-                operation.artifact.revision === authoringRoot.revision,
-            ),
-          )
-        : undefined;
+    const planReceipt = currentAuthoringReceipt(stored, 'plan');
     const authoringRef =
-      authoringValue && authoringKind && authoringRootOperation && typeof authoringValue.documentHash === 'string'
-        ? encodeNativeAuthoringTaskRef({
-            version: 1,
-            kind: authoringKind,
-            runId: stored.state.runId,
-            generationHash: sha256HexSync(stored.state.generation),
-            operationId: authoringRootOperation.intent.operationId,
-            documentHash: authoringValue.documentHash,
-            stateRevision: stored.revision,
-          })
+      planReceipt && planReceipt.root.uri === authoringRoot?.uri && planReceipt.root.revision === authoringRoot.revision
+        ? planReceipt.authoringRef
         : undefined;
-    const authoring =
-      authoringValue &&
-      authoringRef &&
-      Predicate.isObject(authoringValue.next) &&
-      authoringValue.next.action === 'compact-confirm'
+    const specReceipt = currentAuthoringReceipt(stored, 'spec');
+    const authoring = authoringValue && {
+      ...authoringValue,
+      ...(authoringRef ? {authoringRef} : {}),
+      ...(specReceipt ? {specRef: specReceipt.authoringRef} : {}),
+      ...(authoringRef && Predicate.isObject(authoringValue.next) && authoringValue.next.action === 'compact-confirm'
         ? {
-            ...authoringValue,
-            authoringRef,
             continuation: {
               tool: 'workflow_task_author',
               authoringRef,
@@ -759,7 +769,8 @@ export const readNativeTaskView = (config: RuntimeConfig, input: unknown) =>
               save: {command: 'save'},
             },
           }
-        : authoringValue;
+        : {}),
+    };
     const afterRead = yield* readNativeWorkflowState(config, request.runId);
     if (afterRead?.revision !== stored.revision)
       return yield* fail('inspection-failed', 'The native run changed while reading its current authoring root.');
@@ -767,7 +778,8 @@ export const readNativeTaskView = (config: RuntimeConfig, input: unknown) =>
       const closeout =
         'taskCloseout' in inspected && Predicate.isObject(inspected.taskCloseout) ? inspected.taskCloseout : undefined;
       if (closeout?.status === 'complete') return {...view, closeout};
-      if (!authoring) return view;
+      // A run with only a specification still returns its ref; the next step stays the same.
+      if (!authoring) return specReceipt ? {...view, authoring: specReceipt} : view;
       const currentRoot = Predicate.isObject(authoring.root) ? authoring.root : undefined;
       if (authoring.status === 'admitted')
         return view.next.action === 'reconcile-plan' && currentRoot
