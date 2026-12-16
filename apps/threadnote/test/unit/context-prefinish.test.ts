@@ -51,6 +51,7 @@ const emptyReport = (): PrefinishReport => ({
   base: {ref: 'main', commit: EffectString.repeat(40)('0'), mergeBase: true},
   changedPaths: {total: 0, omitted: 0, paths: []},
   symbols: {total: 0, omitted: 0, entries: []},
+  sourceFiles: 0,
   callers: {total: 0, omitted: 0, sites: []},
   uses: {total: 0, omitted: 0, sites: []},
   outsideFiles: 0,

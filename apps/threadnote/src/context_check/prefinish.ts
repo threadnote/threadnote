@@ -7,6 +7,7 @@ import {
   readCodeGraphContractEvidence,
   type CodeGraphContractEvidence,
 } from '@threadnote/graph/query/contract_evidence';
+import {CodeGraphLanguagePackRegistry} from '@threadnote/graph/languages/registry';
 import {
   CHANGED_FILE_DECLARATION_LIMIT,
   contractDeclarations,
@@ -139,6 +140,8 @@ export interface PrefinishReport {
       readonly removed?: true;
     }[];
   };
+  /** Number of changed source files, with or without changed symbols. */
+  readonly sourceFiles: number;
   /** Calls of the changed symbols in files that the diff does not change. */
   readonly callers: CodeGraphContractEvidence['callers'];
   /** Value uses of the changed symbols in files that the diff does not change. */
@@ -504,7 +507,7 @@ const linkLines = (link: PrefinishLink): readonly string[] => [
 
 function outsideLines(report: PrefinishReport): readonly string[] {
   const {callers, outsideFiles, symbols, uses} = report;
-  if (symbols.total === 0) return [];
+  if (symbols.total === 0 && report.sourceFiles === 0) return [];
   const more = report.mayHaveUnresolvedCalls
     ? ` More may exist: ${EffectArray.join(report.unresolvedReasons, ', ')}.`
     : '';
@@ -797,6 +800,7 @@ const readChangedSymbols = Effect.fn('contextPrefinish.changedSymbols')(function
   const uncompared = new Map<string, number>();
   let truncated = 0;
   let unparsed = 0;
+  let outside = 0;
   let known = 0;
   let unknown = 0;
   let unread = 0;
@@ -822,6 +826,7 @@ const readChangedSymbols = Effect.fn('contextPrefinish.changedSymbols')(function
     }
     if (file.truncated) truncated += 1;
     if (!file.parses) unparsed += 1;
+    if (file.outsideChanged) outside += 1;
     for (const {kinds, removed, symbol} of file.changed) {
       const ids = yield* graph.ids(path, symbol.name, symbol.qualifiedName, kinds);
       if (ids === undefined) unread += 1;
@@ -855,6 +860,11 @@ const readChangedSymbols = Effect.fn('contextPrefinish.changedSymbols')(function
         ([reason, count]) =>
           `${count} changed source file(s) could not be compared, and the graph has no declarations for them: ${reason}.`,
       ),
+      ...(outside > 0
+        ? [
+            `${outside} changed file(s) also changed outside the listed declarations (exports, decorators, module code); the users of that code are not listed.`,
+          ]
+        : []),
       ...(unparsed > 0
         ? [`${unparsed} changed file(s) have syntax errors, so the list of their changed symbols can be incomplete.`]
         : []),
@@ -931,6 +941,7 @@ export const readPrefinishCheck = Effect.fn('contextPrefinish.read')(function* (
   if (Option.isNone(selection))
     return {unavailable: 'Changed paths could not be read from Git.'} satisfies PrefinishRead;
   const paths = selection.value.paths;
+  const registry = yield* CodeGraphLanguagePackRegistry;
   const warnings = [...opened.notes];
 
   const lastChange = yield* lastChangeTime(identity.repoRoot, paths);
@@ -1078,6 +1089,9 @@ export const readPrefinishCheck = Effect.fn('contextPrefinish.read')(function* (
         ...(symbol.removed ? {removed: true as const} : {}),
       })),
     },
+    sourceFiles: EffectArray.filter(paths, path =>
+      Option.exists(registry.match(path), match => match.role === 'source'),
+    ).length,
     callers: evidence.callers,
     uses: evidence.uses,
     outsideFiles: evidence.outsideFiles ?? 0,

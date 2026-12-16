@@ -8,6 +8,7 @@ import {readBoundedContainedStableRegularFile} from '../inventory/contained_file
 import {appearsBinary} from '../inventory/content.js';
 import {CodeGraphLanguagePackRegistry} from '../languages/registry.js';
 import {createSourceLineIndex} from '../languages/source_line_index.js';
+import {isTestSourcePath} from '../test_source_path.js';
 import {isTypeScriptSource} from '../typescript_runtime.js';
 import type {CodeGraphInventoryFile, CodeGraphSymbol} from '../types.js';
 
@@ -39,6 +40,8 @@ export type ChangedFile =
   | {
       readonly state: 'compared';
       readonly changed: readonly ChangedDeclaration[];
+      /** Text outside the declarations of a source file that is no test changed, such as an export list. */
+      readonly outsideChanged: boolean;
       /** A side has more declarations than the limit, so later ones were not checked. */
       readonly truncated: boolean;
       /** False when the current content has syntax errors, so only base declarations were checked. */
@@ -90,15 +93,50 @@ const byLine = Order.mapInput(Order.Number, (symbol: CodeGraphSymbol) => symbol.
 const normalizeText = (content: string) =>
   EffectString.replace(/\r\n?/gu, '\n')(EffectString.replace(/^\uFEFF/u, '')(content));
 
+/** The line that a span ends on. A span that ends at the start of a line does not cover that line. */
+const lastLine = ({endColumn, endLine, line}: CodeGraphSymbol['span']) =>
+  endColumn === 1 && endLine > line ? endLine - 1 : endLine;
+
 /** A reader of the full source lines of a span, with the line numbers that the extractors use. */
 function spanLines(text: string) {
   const {lineStarts} = createSourceLineIndex(text);
   return ({span}: CodeGraphSymbol) => {
-    // A span that ends at the start of a line does not cover that line.
-    const last = span.endColumn === 1 && span.endLine > span.line ? span.endLine - 1 : span.endLine;
-    const lines = EffectString.slice(lineStarts[span.line - 1] ?? text.length, lineStarts[last])(text);
+    const lines = EffectString.slice(lineStarts[span.line - 1] ?? text.length, lineStarts[lastLine(span)])(text);
     return EffectString.replace(/[\n\u2028\u2029]$/u, '')(lines);
   };
+}
+
+/**
+ * The lines that no declaration covers, without blank lines and lines that hold only a `//`, `#` or block comment. This
+ * reads the lines without a parser, so a comment that shares a line with code stays.
+ */
+function outsideCode(text: string, declarations: readonly CodeGraphSymbol[]): string {
+  const {lineStarts} = createSourceLineIndex(text);
+  const code: string[] = [];
+  let next = 1;
+  const addUntil = (end: number) => {
+    for (; next < end; next += 1)
+      code.push(EffectString.trim(EffectString.slice(lineStarts[next - 1], lineStarts[next])(text)));
+  };
+  for (const {span} of declarations) {
+    addUntil(span.line);
+    next = Math.max(next, lastLine(span) + 1);
+  }
+  addUntil(lineStarts.length + 1);
+  const lastClose = Option.getOrElse(EffectArray.findLastIndex(code, EffectString.includes('*/')), () => -1);
+  let inComment = false;
+  const kept = EffectArray.filter(
+    EffectArray.map(code, (line, index) => {
+      inComment ||= index <= lastClose && EffectString.startsWith('/*')(line);
+      if (!inComment) return line;
+      const close = EffectString.indexOf('*/')(line);
+      if (Option.isNone(close)) return '';
+      inComment = false;
+      return EffectString.trim(EffectString.slice(close.value + 2)(line));
+    }),
+    line => line !== '' && !/^(?:\/\/|#(?:[\s#!]|$))/u.test(line),
+  );
+  return EffectArray.join(kept, '\n');
 }
 
 /** One side of a changed file. `complete` is false when the extractor reported a limit or an error. */
@@ -118,13 +156,18 @@ function fileDeclarations({symbols, text}: FileSide) {
     else known.push(symbol);
   }
   const padded = `\n${text}\n`;
+  const held = new Map<string, boolean>();
   return {
     all,
     checked: [...new Set(EffectArray.map(EffectArray.take(all, CHANGED_FILE_DECLARATION_LIMIT), declarationKey))],
     groups,
     linesOf,
     /** Whether the same full lines are anywhere in the file. */
-    holds: (lines: string) => EffectString.includes(`\n${lines}\n`)(padded),
+    holds: (lines: string) => {
+      const known = held.get(lines) ?? EffectString.includes(`\n${lines}\n`)(padded);
+      held.set(lines, known);
+      return known;
+    },
   };
 }
 
@@ -184,6 +227,7 @@ function selectChangedDeclarations(base: FileSide, current: FileSide | undefined
       Order.mapInput(Order.Number, (entry: ChangedDeclaration) => entry.symbol.span.line),
     ),
     declarations: EffectArray.take(after.all, CHANGED_FILE_DECLARATION_LIMIT),
+    outsideChanged: parses && outsideCode(base.text, before.all) !== outsideCode(current?.text ?? '', after.all),
     truncated: Math.max(before.all.length, after.all.length) > CHANGED_FILE_DECLARATION_LIMIT,
   };
 }
@@ -383,7 +427,7 @@ export const readChangedDeclarations = Effect.fn('codeGraph.changedDeclarations.
     const parses = !EffectArray.some(diagnostics, message =>
       SYNTAX_ERROR.test(EffectString.startsWith(file)(message) ? EffectString.slice(file.length)(message) : message),
     );
-    const {changed, declarations, truncated} = selectChangedDeclarations(
+    const {changed, declarations, outsideChanged, truncated} = selectChangedDeclarations(
       {complete: baseFacts.value.diagnostics.length === 0, symbols: baseFacts.value.symbols, text: baseText},
       Option.isNone(currentFacts) || currentText === undefined
         ? undefined
@@ -392,6 +436,7 @@ export const readChangedDeclarations = Effect.fn('codeGraph.changedDeclarations.
     );
     result.set(file, {
       changed,
+      outsideChanged: outsideChanged && matches.get(file)?.role === 'source' && !isTestSourcePath(file),
       parses,
       state: 'compared',
       truncated,

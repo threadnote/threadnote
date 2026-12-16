@@ -39,6 +39,12 @@ callers and users of these symbols. A changed symbol that the graph does not hav
 gives the count.
 
 - Declarations of one file with the same kind and qualified name, such as overloads, count as one symbol.
+- Declarations that share a source line count as changed together.
+- When the text outside the declarations of a source file changed, for example an export list, a decorator, an import or
+  other module code, a note gives the number of such files, because the users of that code are not listed. Test files
+  are not counted. A change of only blank lines or lines that hold only a `//`, `#` or block comment gives no note. The
+  check does not parse other comments, such as one after code on a line or a documentation string, so these give the
+  note.
 - Locals inside a function or value are not listed. Class and namespace members are listed.
 - A deleted file gives all its base declarations as removed. An added or untracked file and a mode change give none.
 - When the current file has syntax errors, a base declaration is changed when its lines are nowhere in the current text,

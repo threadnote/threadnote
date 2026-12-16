@@ -339,6 +339,9 @@ describe('context prefinish over a real Git worktree and graph', () => {
         yield* write('src/css/index.ts', fn('cssIndex'));
         yield* write('src/css.py', 'def css_module():\n    return 1\n');
         yield* write('src/lines.ts', `// \u2028\u2028\u2028\n${fn('drifted')}${fn('edited')}${fn('last')}`);
+        const listed = (comment: string, names: string) =>
+          lines(`/* ${comment}`, '   comment */', 'const inner = 1;', 'const other = 2;', `export {${names}};`);
+        yield* write('src/listed.ts', listed('old', 'inner, other'));
         yield* write('src/uncached.ts', fn('uncached'));
         yield* write('src/nul.ts', "export const nul = '\0';\n");
         yield* write('src/image.png', 'PNG\0');
@@ -443,6 +446,19 @@ describe('context prefinish over a real Git worktree and graph', () => {
         expect(EffectArray.filter(text.warnings, EffectString.includes('could not be compared'))).toEqual([
           '1 changed source file(s) could not be compared, and the graph has no declarations for them: binary content.',
         ]);
+        yield* git(['reset', '-q', '--hard']);
+
+        // A change of only the export list has no changed symbol, but its users are not proven absent.
+        yield* write('src/listed.ts', listed('new', 'inner, other'));
+        const commented = yield* check;
+        expect(commented.warnings).toEqual([]);
+        yield* write('src/listed.ts', listed('old', 'inner'));
+        const exported = yield* readPrefinishCheck(config, {cwd: repo});
+        expect(report(exported).symbols.total).toBe(0);
+        expect(report(exported).warnings).toContainEqual(
+          expect.stringContaining('1 changed file(s) also changed outside the listed declarations'),
+        );
+        expect('text' in exported ? exported.text : '').toContain('this does not prove that there is none');
         yield* git(['reset', '-q', '--hard']);
 
         // The specifier of the test names another file than the changed ones.
