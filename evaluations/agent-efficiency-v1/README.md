@@ -69,7 +69,7 @@ All paths in the commands are relative to this directory. The tools take `--help
 
    ```sh
    bun tools/sample.ts --protocol-commit "$(git rev-list -n 1 agent-efficiency-v1-protocol)" --finalize
-   bun tools/prepare.ts --task 'vite#23760'
+   bun tools/prepare.ts --task 'vite#24444'
    ```
 
    `prepare` writes `tasks/qualification/<task>.json` and, for a qualified task, the home of each Threadnote arm and
@@ -91,7 +91,7 @@ All paths in the commands are relative to this directory. The tools take `--help
 6. Measure the fixed cost for each turn on one prepared task.
 
    ```sh
-   bun tools/fixed-cost.ts --task 'vite#23760'
+   bun tools/fixed-cost.ts --task 'vite#24444'
    ```
 
 7. Make the report: `results/report.json` and `results/report.md`.

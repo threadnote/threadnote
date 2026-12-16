@@ -60,8 +60,8 @@ The hooks record test runs. Without them, the pre-finish check cannot know wheth
 
 | Repository              | Cross-file candidates | Local candidates |
 | ----------------------- | --------------------: | ---------------: |
-| `storybookjs/storybook` |                    87 |               59 |
-| `vitejs/vite`           |                    23 |               31 |
+| `storybookjs/storybook` |                    86 |               62 |
+| `vitejs/vite`           |                    18 |               36 |
 | `vuejs/core`            |                     9 |               54 |
 
 The counts come from `build-pool` for pull requests merged from 2026-07-01 to 2026-12-15, before rules 2, 3 and 7 of
@@ -130,8 +130,8 @@ The draft sample is 36 cross-file tasks and 12 local tasks:
 
 | Repository              | Cross-file | Local |
 | ----------------------- | ---------: | ----: |
-| `storybookjs/storybook` |         22 |     4 |
-| `vitejs/vite`           |         10 |     4 |
+| `storybookjs/storybook` |         24 |     4 |
+| `vitejs/vite`           |          8 |     4 |
 | `vuejs/core`            |          4 |     4 |
 
 The sampler is deterministic. Its seed is the SHA-256 of the frozen protocol commit ID, as lowercase hexadecimal text.
@@ -167,7 +167,8 @@ removed. The verifier adds those tests again after the run.
 - The checkout is a repository with one commit: the tree of the parent commit. It has no git history, so the agent
   cannot read the merge commit. A test file that the reference pull request changes keeps its parent content; the
   verifier replaces it with the merge-commit content.
-- The repository setup commands (for example the package install) run in the checkout before the run.
+- The repository setup commands (the package install and, for Storybook and Vite, the package build that their tests
+  load) run in the checkout before the run.
 - The prompt names the command that runs one test file and says where test files are (`testInstructions` of the
   repository), and it requires the agent to run the tests that cover its change. The text is the same in all arms. It
   names no test file of the task. Without it, the agents of the first pilot iterations ran no test, so the runs
@@ -252,7 +253,8 @@ These costs are reported apart and are not in the primary metric:
 A run is a verified completion only when the verifier passes:
 
 1. Apply the agent's final diff to a clean checkout of the base commit.
-2. Add the fail-to-pass tests from the reference pull request.
+2. Add the fail-to-pass tests from the reference pull request, and build the packages again when the repository has a
+   build command.
 3. Run the fail-to-pass tests. All must pass.
 4. Run the pass-to-pass tests recorded for the task. All must pass.
 

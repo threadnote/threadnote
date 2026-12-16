@@ -40,16 +40,26 @@
         "code/renderers/"
       ],
       "verifier": {
-        "setup": ["corepack yarn install --immutable"],
-        "build": [],
+        "setup": [
+          "corepack yarn install --immutable",
+          "NX_DAEMON=false corepack yarn nx run-many --targets compile --no-cloud"
+        ],
+        "build": ["corepack yarn nx run-many --targets compile --no-cloud"],
         "test": "npx vitest run {units}",
         "unitArgument": "{unit}",
         "environment": {
-          "CI": "1"
+          "CI": "1",
+          "NX_DAEMON": "false",
+          "STORYBOOK_DISABLE_TELEMETRY": "1"
         }
       },
-      "testInstructions": "To run tests, use `npx vitest run <path of a test file>` from the root of the repository. Test files are beside the source files and end in `.test.ts` or `.test.tsx`.",
-      "agentEnvironment": {}
+      "testInstructions": "To run tests, use `npx vitest run <path of a test file>` from the root of the repository. Test files are beside the source files and end in `.test.ts` or `.test.tsx`. The packages are already compiled. Run `corepack yarn nx run-many --targets compile --no-cloud` again only when you change a package that another package uses.",
+      "agentEnvironment": {
+        "COREPACK_HOME": "{workspace}/corepack",
+        "COREPACK_ENABLE_DOWNLOAD_PROMPT": "0",
+        "NX_DAEMON": "false",
+        "STORYBOOK_DISABLE_TELEMETRY": "1"
+      }
     },
     {
       "id": "vite",
@@ -72,8 +82,8 @@
       ],
       "sourceRoots": ["packages/vite/src/node/", "packages/vite/src/"],
       "verifier": {
-        "setup": ["corepack pnpm install --frozen-lockfile"],
-        "build": [],
+        "setup": ["corepack pnpm install --frozen-lockfile", "corepack pnpm run build"],
+        "build": ["corepack pnpm run build"],
         "test": "npx vitest run {units}",
         "unitArgument": "{unit}",
         "environment": {
@@ -81,7 +91,10 @@
         }
       },
       "testInstructions": "To run tests, use `npx vitest run <path of a test file>` from the root of the repository. Test files are in `__tests__/` folders under `packages/vite/src/` and end in `.spec.ts`.",
-      "agentEnvironment": {}
+      "agentEnvironment": {
+        "COREPACK_HOME": "{workspace}/corepack",
+        "COREPACK_ENABLE_DOWNLOAD_PROMPT": "0"
+      }
     },
     {
       "id": "vue",
@@ -113,7 +126,10 @@
         }
       },
       "testInstructions": "To run tests, use `npx vitest run <path of a test file>` from the root of the repository. Test files are in the `__tests__/` folder of each package and end in `.spec.ts`.",
-      "agentEnvironment": {}
+      "agentEnvironment": {
+        "COREPACK_HOME": "{workspace}/corepack",
+        "COREPACK_ENABLE_DOWNLOAD_PROMPT": "0"
+      }
     }
   ],
   "pool": {
@@ -126,11 +142,11 @@
     "localTasks": 12,
     "quotas": {
       "storybook": {
-        "crossFile": 22,
+        "crossFile": 24,
         "local": 4
       },
       "vite": {
-        "crossFile": 10,
+        "crossFile": 8,
         "local": 4
       },
       "vue": {
