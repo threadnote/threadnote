@@ -366,7 +366,7 @@ function prioritizeHandoffs(
 }
 
 /** The read ended before it could prove more than the gap says. */
-const graphReadIncomplete = (graph: ContextBriefGraphEvidenceV1) =>
+export const graphReadIncomplete = (graph: ContextBriefGraphEvidenceV1) =>
   EffectArray.some(graph.gaps, gap => CONTEXT_BRIEF_GRAPH_READ_INCOMPLETE_GAPS.includes(gap));
 
 /** One command for the project that the read used, only for a graph that is known to be missing or stale. */
@@ -377,6 +377,8 @@ function refreshCommand(
   const needed =
     plan.scope.kind === 'repository' &&
     (graph.gaps.includes(CONTEXT_BRIEF_GRAPH_READY_SNAPSHOT_MISSING_GAP) ||
+      // A read that expired after the status has no snapshot, only the state that the status found.
+      (graph.coverage.states.stale ?? 0) > 0 ||
       EffectArray.some(graph.resolvedSnapshots, snapshot => snapshot.freshness === 'stale'));
   if (!needed) return {};
   const project = graph.projectCoverage?.project ?? plan.projectSelection?.project ?? plan.graphProject;
@@ -518,7 +520,7 @@ function exactFollowUps(
 ): readonly ContextBriefFollowUpV1[] {
   const followUps: ContextBriefFollowUpV1[] = [];
   // callerCwd did not select this graph, so a follow-up without the project could fail or read another graph. Only the
-  // selection, the coverage or the manifest proves that the requested project is a graph project and not just a label.
+  // selection, the coverage or, after an expired read, the manifest proves that the requested project is not just a label.
   const graphProject =
     plan.projectSelection?.project ??
     (plan.scope.project === undefined ? undefined : (graph.projectCoverage?.project ?? plan.graphProject));

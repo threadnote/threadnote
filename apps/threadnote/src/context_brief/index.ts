@@ -406,9 +406,6 @@ const compileSelectedContextBrief = Effect.fn('contextBrief.compileSelected')(fu
   },
 ) {
   const {deadlines, lexical, selection, symbolBound} = prepared;
-  const requestedProject = selection === undefined ? request.scope.project : undefined;
-  const graphProject =
-    requestedProject === undefined ? undefined : yield* configuredContextBriefProject(config, requestedProject);
   const requestedRepositories = request.scope.kind === 'repository' ? 1 : 0;
   const reporter = makeContextBriefAnonymousTelemetryReporter(request.scope.kind === 'workset' ? 'workset' : 'local', {
     contract: request.codeAnchors.codeRefs.length === 0 ? 'task-only-v2' : 'code-anchored-v3',
@@ -504,7 +501,7 @@ const compileSelectedContextBrief = Effect.fn('contextBrief.compileSelected')(fu
         ...dependencies,
         deadlines,
         ...(selection === undefined ? {} : {projectSelection: selection}),
-        ...(graphProject === undefined ? {} : {graphProject}),
+        graphProject: requested => configuredContextBriefProject(config, requested),
         ...(symbolBound
           ? {}
           : {lexicalEvidence: lexical === undefined ? readContextBriefLexicalEvidence : () => Effect.succeed(lexical)}),

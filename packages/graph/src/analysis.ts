@@ -26,7 +26,6 @@ import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
 
 import {CODE_GRAPH_ANALYSIS_VERSION} from './analysis/contracts.js';
-import {codeGraphIndexCommand} from './query/render.js';
 import type {
   CodeGraphAnalysisStore,
   CodeGraphAnalysisLeasedStore,
@@ -961,7 +960,7 @@ export const analyzeCodeGraph = Effect.fn('codeGraph.analyze')(function* (
   const warnings: string[] = [];
   if (!persistedAggregateSource && (symbolPageAggregateSupported || edgePageAggregateSupported)) {
     warnings.push(
-      `Whole-graph counts used the bounded legacy page fallback; run \`${codeGraphIndexCommand(options.project)}\` once to persist the fast summary.`,
+      'Whole-graph counts used the bounded legacy page fallback; run graph index once to persist the fast summary.',
     );
   }
   if (!symbolAggregatesComplete) {

@@ -28,7 +28,7 @@ import {
   unavailableContextBriefMemoryEvidence,
   mergeContextBriefMemoryEvidence,
 } from './memory-evidence.js';
-import {assembleContextBriefLogicalResult, planContextBrief} from './planner.js';
+import {assembleContextBriefLogicalResult, graphReadIncomplete, planContextBrief} from './planner.js';
 import {projectContextBrief} from './projector.js';
 import {
   budgetExhaustedContextBriefGraphEvidence,
@@ -114,8 +114,8 @@ export interface ContextBriefCompilerDependencies<
   readonly deadlines?: ContextBriefDeadlines;
   /** The graph project that the application chose from request evidence. `scope.project` of the request names it too. */
   readonly projectSelection?: ContextBriefPlanV1['projectSelection'];
-  /** `scope.project` of the request when it names a configured graph project; otherwise it is only a memory label. */
-  readonly graphProject?: string;
+  /** The configured graph project that `scope.project` selects. Read only when the graph read expired without it. */
+  readonly graphProject?: (requested: string) => Effect.Effect<string | undefined, never, GraphR>;
   readonly projection?: (
     logical: ContextBriefLogicalResultV1,
     maximumEstimatedTokens: number,
@@ -175,7 +175,6 @@ export const compileContextBriefWith = Effect.fn('contextBrief.compileWith')(fun
   const plan: ContextBriefPlanV1 = {
     ...planContextBrief(input),
     ...(dependencies.projectSelection === undefined ? {} : {projectSelection: dependencies.projectSelection}),
-    ...(dependencies.graphProject === undefined ? {} : {graphProject: dependencies.graphProject}),
   };
   const ordinaryTaskAnchors =
     plan.scope.kind === 'repository' &&
@@ -503,11 +502,19 @@ export const compileContextBriefWith = Effect.fn('contextBrief.compileWith')(fun
   }
   graph = withContextBriefWeakMatch(graph, plan.mode === 'brief' || plan.mode === 'locate' ? lexical : undefined);
   if (lexical !== undefined) graph = withLexicalEvidence(graph, lexical);
+  const unresolvedProject =
+    plan.projectSelection === undefined && graph.projectCoverage === undefined && graphReadIncomplete(graph)
+      ? plan.scope.project
+      : undefined;
+  const graphProject =
+    unresolvedProject === undefined
+      ? undefined
+      : yield* dependencies.graphProject?.(unresolvedProject) ?? succeedUndefined;
   const logical = assembleContextBriefLogicalResult({
     graph,
     memory: withCitationBudgetGap(validatedMemory),
     observedAt,
-    plan,
+    plan: graphProject === undefined ? plan : {...plan, graphProject},
     verifiedProcedureGaps: procedureEvidence.gaps,
     verifiedProcedures: procedureEvidence.procedures,
   });

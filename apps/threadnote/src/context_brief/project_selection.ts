@@ -1,4 +1,4 @@
-import {Array as EffectArray, Clock, Effect, FileSystem, Option, Path, Schema} from 'effect';
+import {Array as EffectArray, Clock, Effect, FileSystem, Path, Schema} from 'effect';
 import * as EffectString from 'effect/String';
 import {extendContextBriefDeadlines, type ContextBriefDeadlines} from '@threadnote/context/compiler';
 import {contextBriefTaskPaths, readContextBriefLexicalEvidence} from '@threadnote/context/lexical_evidence';
@@ -9,6 +9,7 @@ import {
   type CodeGraphScopeEvidenceTier,
   type CodeGraphScopeRepository,
 } from '@threadnote/graph/scope/selection';
+import {requestedCodeGraphProjectName} from '@threadnote/graph/scope/routing';
 import {CommandExecutor} from '@threadnote/platform/command';
 import {
   isReadCleanupUnconfirmed,
@@ -100,17 +101,15 @@ type ContextBriefEvidenceTier = CodeGraphScopeEvidenceTier<
   Effect.Services<EvidenceRead>
 >;
 
-/** The requested name when the manifest configures it, as graph routing matches it. Any other name is a memory label. */
-export const configuredContextBriefProject = Effect.fn('contextBrief.configuredProject')(function* (
-  config: Pick<RuntimeConfig, 'manifestPath'>,
-  requested: string,
-) {
-  const manifest = Option.getOrUndefined(yield* readSeedManifest(config.manifestPath).pipe(Effect.option));
-  const name = EffectString.toLowerCase(EffectString.trim(requested));
-  return Option.getOrUndefined(
-    EffectArray.findFirst(manifest?.projects ?? [], project => EffectString.toLowerCase(project.name) === name),
-  )?.name;
-});
+/**
+ * The configured project that the requested name or graph root selects, for a graph read that expired before it could
+ * report its project. Absent for a name that the manifest does not know: that is only a memory label.
+ */
+export const configuredContextBriefProject = (config: Pick<RuntimeConfig, 'manifestPath'>, requested: string) =>
+  readSeedManifest(config.manifestPath).pipe(
+    Effect.map(manifest => requestedCodeGraphProjectName(manifest?.projects ?? [], requested)),
+    Effect.orElseSucceed(() => undefined),
+  );
 
 /**
  * Select the graph project of a brief before its reads start, strongest evidence first: code refs, then paths in the

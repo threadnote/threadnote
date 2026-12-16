@@ -173,7 +173,6 @@ export const serveCodeGraphAnalysisRead = Effect.fn('codeGraph.serveAnalysisRead
       databasePath: status.databasePath,
       deadlineMilliseconds: computeDeadline,
       limits: input.limits ?? codeGraphAnalysisLimitsForView(input.operation, input.memberLimit),
-      project: status.projectCoverage?.project,
       snapshot: status.readySnapshot,
     })
     .pipe(Effect.catchIf(Schema.is(CodeGraphAnalysisDeferred), () => Effect.void));

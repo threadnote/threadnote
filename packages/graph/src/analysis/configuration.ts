@@ -45,8 +45,6 @@ export interface CodeGraphAnalysisOptions {
   readonly limits?: CodeGraphAnalysisLimits;
   readonly minimumGodNodeDegree?: number;
   readonly minimumHubDegree?: number;
-  /** The selected graph project, for the index command in a warning. */
-  readonly project?: string;
   readonly snapshot: CodeGraphSnapshot;
 }
 

@@ -56,11 +56,10 @@ const observation = {
 };
 const span = (line: number) => ({line, column: 1, endLine: line, endColumn: 20});
 
-function input(target = 'path', project = scope.project): NavigationInput {
-  const graphScope = {...scope, project};
-  const source = {...graphScope, id: 'store-source', path: 'src/store.ts', contentHash: 'store-hash'};
+function input(target = 'path'): NavigationInput {
+  const source = {...scope, id: 'store-source', path: 'src/store.ts', contentHash: 'store-hash'};
   return {
-    scope: graphScope,
+    scope,
     target: {kind: 'task'},
     sources: [{...source, freshness: 'verified-current', snapshot: 'snapshot-id'}],
     candidates: [
@@ -441,16 +440,12 @@ describe('navigate lane', () => {
       for (const cut of cuts ?? []) expect(cut.reason.length).toBeGreaterThan(0);
       // The fixture graph has no selected project; a selected one is named.
       expect(cuts?.[0]?.nextStep?.instruction).toContain('`threadnote graph index`');
-      const selected: NavigationReadEvidenceV1 = {
-        ...known,
-        input: {...input('path', 'alpha'), gaps: known.input.gaps},
-      };
       const scoped = yield* compileContextBriefNavigationWith(
-        deps({navigationEvidence: () => Effect.succeed(selected)}),
+        deps({navigationEvidence: () => Effect.succeed({...known, project: 'repository'})}),
         request({responseFormat: 'agent'}),
       );
       expect(scoped.structuredContent.cuts?.[0]?.nextStep?.instruction).toContain(
-        '`threadnote graph index --project alpha`',
+        '`threadnote graph index --project repository`',
       );
       const cutLines = EffectArray.filter(EffectString.split('\n')(explained.text), EffectString.startsWith('cut: '));
       expect(cutLines).toHaveLength(5);

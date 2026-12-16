@@ -25,7 +25,6 @@ import {
 import {navigationScopeKey, withNavigationGaps, type NavigationAnswerV1} from './model.js';
 import {projectNavigationAnswer, selectNavigationMemory, type NavigationProjection} from './project.js';
 import {
-  NAVIGATION_REPOSITORY_PROJECT,
   navigationGraphDeadline,
   type NavigationReadEvidenceV1,
   type NavigationReadRequestV1,
@@ -297,9 +296,7 @@ export const compileContextBriefNavigationWith = Effect.fn('contextBrief.navigat
       Effect.succeed<NavigationReadResultV1>({status: 'unavailable', gaps: ['navigation-read-deadline-exhausted']}),
     ),
   );
-  const graphProject = evidence.status === 'ok' ? evidence.input.scope.project : evidence.project;
-  if (graphProject !== undefined && graphProject !== NAVIGATION_REPOSITORY_PROJECT)
-    request = {...request, graphProject};
+  if (evidence.project !== undefined) request = {...request, graphProject: evidence.project};
   if (evidence.status !== 'ok')
     return continuation === undefined
       ? finish(request, {gaps: evidence.gaps})

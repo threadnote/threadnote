@@ -686,6 +686,7 @@ const navigationRead = Schema.Union([
     }),
     repositoryIdentityKind: Schema.Literals(['local', 'remote']),
     readySymbolCount: optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+    project: optional(shortText),
     input: navigationInput,
     proofLocators: Schema.Array(
       Schema.Struct({

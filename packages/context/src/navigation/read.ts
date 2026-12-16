@@ -62,6 +62,8 @@ export interface NavigationReadEvidenceV1 {
    * from it (`navigationGraphDeadline`); absent means the base deadline.
    */
   readonly readySymbolCount?: number;
+  /** The selected graph project; `input.scope.project` also has a fixed name for a graph without one. */
+  readonly project?: string;
   readonly input: NavigationInput;
   readonly proofLocators: readonly NavigationProofLocator[];
   /** Only the owner-symbol and call-edge fields the proofs are closed against, so the parent can re-validate them. */
@@ -99,8 +101,7 @@ export type NavigationReadResultV1 =
 const LEASE_WAIT_MILLISECONDS = 250;
 /** Anchors offered to the semantic step for one answer. */
 export const NAVIGATION_SEMANTIC_ANCHORS = 2;
-/** The scope name of a graph without a selected project. */
-export const NAVIGATION_REPOSITORY_PROJECT = 'repository';
+const REPOSITORY_PROJECT = 'repository';
 /** Accounting bound for discovery plus the one source-proof batch; the worker reply limit is separate. */
 const DISCOVERY_BYTES = 16 * 1024 * 1024;
 const DISK_VIEW: NavigationScope['view'] = {kind: 'disk', id: 'saved', owner: 'graph', epoch: 0};
@@ -218,7 +219,7 @@ const readLeased = Effect.fn('navigation.readLeased')(function* (
     worktree: identity.worktreeId,
     // The structural adapter requires this to equal the coverage project. The assembler admits only nonempty
     // identities, so a graph with no project coverage uses a fixed name.
-    project: status.projectCoverage?.project ?? NAVIGATION_REPOSITORY_PROJECT,
+    project: status.projectCoverage?.project ?? REPOSITORY_PROJECT,
     view: DISK_VIEW,
   };
   const staleGaps = status.freshness === 'current' ? [] : [`navigation-graph-${status.freshness}`];
@@ -285,6 +286,7 @@ const readLeased = Effect.fn('navigation.readLeased')(function* (
   const callEdgeIds = new Set(EffectArray.map(proofLocators, locator => locator.accepted.proof.callEdgeId));
   return {
     status: 'ok',
+    ...(status.projectCoverage === undefined ? {} : {project: status.projectCoverage.project}),
     identity: replyIdentity(identity),
     observation: {repository: observation.repository, snapshot: observation.snapshot, freshness: observation.freshness},
     repositoryIdentityKind: identity.remoteIdentity === undefined ? 'local' : 'remote',

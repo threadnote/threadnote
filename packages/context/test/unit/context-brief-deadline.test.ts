@@ -454,7 +454,7 @@ describe('Context Brief shared elapsed budgets', () => {
                 Effect.never,
               ),
             memoryEvidence: () => Effect.succeed({...memory(), candidates: []}),
-            graphProject: 'alpha',
+            graphProject: () => Effect.succeed('alpha'),
           },
           {...request, scope: {...request.scope, project: 'alpha'}},
         ).pipe(Effect.forkScoped);
@@ -463,6 +463,7 @@ describe('Context Brief shared elapsed budgets', () => {
         expect(brief.coverage.gaps).toContain('graph-read-budget-exhausted');
         expect(brief.evidenceState).toBe('degraded');
         expect(brief.scope).toMatchObject({freshness, readyRepositories: 1, requestedRepositories: 1});
+        expect(brief.scope.indexCommand).toBe(statusStale ? 'threadnote graph index --project alpha' : undefined);
         expect(brief.recommendedFollowUps).toContainEqual(
           expect.objectContaining({operation: 'graph-status', arguments: expect.objectContaining({project: 'alpha'})}),
         );

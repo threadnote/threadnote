@@ -75,14 +75,7 @@ export const resolveCodeGraphScopeRoute = Effect.fn('codeGraph.resolveScopeRoute
   const path = yield* Path.Path;
   const caller = path.resolve(cwd);
   if (explicitProject !== undefined) {
-    const requested = Effect2.pipe(explicitProject, EffectString.trim, EffectString.toLowerCase);
-    const exactProject = Option.getOrUndefined(
-      EffectArray.findFirst(
-        manifest.projects,
-        candidate => Effect2.pipe(candidate.name, EffectString.toLowerCase) === requested,
-      ),
-    );
-    const aliasProjects = exactProject === undefined ? graphRootAliasProjects(manifest.projects, requested) : [];
+    const {exactProject, aliasProjects} = requestedProjects(manifest.projects, explicitProject);
     const localAliasProjects =
       aliasProjects.length === 0 ? [] : yield* projectsInCallerRepository(aliasProjects, caller);
     if (localAliasProjects.length > 1) {
@@ -533,6 +526,27 @@ function preferCallerGraphRootMatches(
       ),
   );
   return graphRootMatches.length > 0 ? graphRootMatches : [...projects];
+}
+
+/** The project with the requested name; without one, the projects that have a graph root of that name. */
+function requestedProjects(projects: readonly ProjectManifest[], explicitProject: string) {
+  const requested = Effect2.pipe(explicitProject, EffectString.trim, EffectString.toLowerCase);
+  const exactProject = Option.getOrUndefined(
+    EffectArray.findFirst(projects, candidate => Effect2.pipe(candidate.name, EffectString.toLowerCase) === requested),
+  );
+  return {exactProject, aliasProjects: exactProject === undefined ? graphRootAliasProjects(projects, requested) : []};
+}
+
+/**
+ * The name of the one project that routing would consider for this request. It starts no Git process, so it does not
+ * check that the project belongs to the repository of the caller.
+ */
+export function requestedCodeGraphProjectName(
+  projects: readonly ProjectManifest[],
+  explicitProject: string,
+): string | undefined {
+  const {exactProject, aliasProjects} = requestedProjects(projects, explicitProject);
+  return (exactProject ?? (aliasProjects.length === 1 ? aliasProjects[0] : undefined))?.name;
 }
 
 function graphRootAliasProjects(projects: readonly ProjectManifest[], requested: string): readonly ProjectManifest[] {
