@@ -602,7 +602,7 @@ describe('standalone release workflows', () => {
       const hostedReleaseRunners = ['macos-15-intel', 'windows-11-arm'] as const;
 
       expect(ci).toContain(
-        'docker://rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667',
+        'docker://mirror.gcr.io/rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667',
       );
       expect(ci).toContain('args: -color');
       expect(ci).not.toMatch(/^\s*args:[^\n]*-ignore/gm);

@@ -470,10 +470,18 @@ function changedNativeWitness(
 }
 
 const fs = process.getBuiltinModule('fs'),
-  path = process.getBuiltinModule('path'),
-  os = process.getBuiltinModule('os');
+  path = process.getBuiltinModule('path');
+/**
+ * The writer requires stable timestamps on every ancestor while it compares one sample, and each ancestor may give
+ * dangerous rights only to the current user, SYSTEM and administrators. The local application data directory passes the
+ * rights check, and a new child inherits its access list. The shared temporary directory passes too, but other tests
+ * change it. The account home is an ancestor here, and the cold setup test of
+ * `semantic-writer-process.test.ts` changes it, so CI does not run these files at the same time.
+ */
 function ownedFixture<A>(use: (directory: string) => A): A {
-  const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tn-windows-writer-')));
+  const parent = process.env.LOCALAPPDATA;
+  if (!parent) throw new Error('LOCALAPPDATA is required for the Windows writer fixture.');
+  const directory = fs.realpathSync(fs.mkdtempSync(path.join(parent, 'tn-windows-writer-')));
   try {
     return use(directory);
   } catch (error) {

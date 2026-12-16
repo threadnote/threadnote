@@ -1187,5 +1187,7 @@ effectIt.effect.each([
         ).toMatchObject({status: 'admitted', runId: started.taskRef});
       }
     }).pipe(TestClock.withLive, provideNative),
-  {timeout: process.platform === 'win32' ? 180_000 : 120_000},
+  // About 2,000 child processes run in this test. 36 passing Windows CI runs took 115 to 179 seconds, and the run that
+  // passed 180 seconds was still starting and ending processes.
+  {timeout: process.platform === 'win32' ? 300_000 : 120_000},
 );

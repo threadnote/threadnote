@@ -1,7 +1,7 @@
 import {Array as EffectArray} from 'effect';
 import * as EffectString from 'effect/String';
 import {describe, expect, it} from '@effect/vitest';
-import {Effect, FileSystem, Path} from 'effect';
+import {Clock, Deferred, Effect, Fiber, FileSystem, Option, Path} from 'effect';
 import {TestClock} from 'effect/testing';
 import {CodeGraphIndexer} from '@threadnote/graph/indexer';
 import {CodeGraphLanguagePackRegistry} from '@threadnote/graph/languages/registry';
@@ -11,12 +11,18 @@ import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {markSessionBaseline} from '../../src/context_check/session_baseline.js';
 import {readSessionStopMessage} from '../../src/context_check/stop_check.js';
 import {ApplicationLayer} from '../../src/effect/runtime.js';
+import {openTestRunSessionFiles} from '../../src/test_runs/store.js';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 
 const asset = (suffix: string, pattern = '__FIX_ASSET__') =>
   `export const assetUrlRE = /${pattern}/g;\nexport function formatBuiltAsset(id: string) {\n  return \`__FIX_ASSET__\${id}${suffix}\`;\n}\n`;
 const user = (name: string, comment = '') =>
   `import {assetUrlRE} from './asset';\n${comment}export const ${name} = (code: string) => code.replace(assetUrlRE, 'x');\n`;
+
+const manyPaths = EffectArray.join(
+  EffectArray.makeBy(2_001, index => `file-${index}`),
+  '\0',
+);
 
 /** A committed repository on `main` where `css.ts` and `html.ts` in the folder use the pattern of `asset.ts`. */
 const fixtureRepository = (folder: string) =>
@@ -93,6 +99,8 @@ describe('stop check over a real Git worktree and graph', () => {
         expect(yield* fs.exists(marker)).toBe(false);
         yield* write('src/asset.ts', asset('__'));
         yield* write('README.md', '# Changed\n');
+        // Codex and Cursor call this at every prompt. The edit is not older work.
+        yield* start('documents');
         const message = yield* stop('documents').pipe(
           Effect.provideService(CodeGraphLanguagePackRegistry, {
             ...registry,
@@ -185,6 +193,100 @@ describe('stop check over a real Git worktree and graph', () => {
         expect(yield* stop('slow')).toBeUndefined();
       }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
     120_000,
+  );
+
+  it.effect.each([
+    ['a Git timeout', CommandTimedOut.make({args: [], executable: 'git', message: 'timed out', timeoutMs: 2_000})],
+    ['the total time limit', Effect.never],
+    ['too many dirty paths', Effect.succeed({exitCode: 0, stderr: '', stdout: manyPaths})],
+  ] as const)(
+    'runs Git for a baseline only once: %s',
+    ([, answer]) =>
+      Effect.gen(function* () {
+        const {commit, start, stop} = yield* fixtureRepository('src');
+        yield* commit;
+        const executor = yield* CommandExecutor;
+        const commands: string[] = [];
+        const prompt = start('session').pipe(
+          Effect.provideService(CommandExecutor, {
+            ...executor,
+            execute: (executable, args, options) => {
+              commands.push(EffectArray.join(args, ' '));
+              return args.includes('diff') ? answer : executor.execute(executable, args, options);
+            },
+          }),
+        );
+        yield* prompt;
+        const first = commands.length;
+        expect(first).toBeGreaterThan(0);
+        yield* prompt;
+        expect(commands).toHaveLength(first);
+        expect(yield* stop('session')).toBeUndefined();
+      }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
+    30_000,
+  );
+
+  it.effect(
+    'tries the baseline again after a prompt without a commit and after an interrupted prompt',
+    () =>
+      Effect.gen(function* () {
+        const {commit, home, repo, start, stop, write} = yield* fixtureRepository('src');
+        yield* start('session');
+        yield* commit;
+        yield* (yield* CodeGraphIndexer).index({
+          cwd: repo,
+          threadnoteHome: home,
+          sourceOnly: true,
+          vectorPolicy: 'off',
+        });
+
+        const executor = yield* CommandExecutor;
+        const running = yield* Deferred.make<void>();
+        const prompt = yield* start('session').pipe(
+          Effect.provideService(CommandExecutor, {
+            ...executor,
+            execute: (executable, args, options) =>
+              args.includes('diff')
+                ? Effect.andThen(Deferred.succeed(running, undefined), Effect.never)
+                : executor.execute(executable, args, options),
+          }),
+          Effect.forkChild,
+        );
+        yield* Deferred.await(running);
+        yield* Fiber.interrupt(prompt);
+
+        yield* start('session');
+        yield* write('src/asset.ts', asset('__'));
+        expect(yield* stop('session')).toContain('- "src/css.ts":2');
+      }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
+    60_000,
+  );
+
+  it.effect(
+    'keeps the files of a session that is still used from expiring',
+    () =>
+      Effect.gen(function* () {
+        const {commit, fs, home, path, repo, start} = yield* fixtureRepository('src');
+        yield* commit;
+        yield* start('baseline');
+        yield* (yield* openTestRunSessionFiles(home, repo, 'silent', 'create')).write('silent', {});
+        const store = path.join(home, 'test-runs');
+        const files = EffectArray.filter(
+          yield* fs.readDirectory(store, {recursive: true}),
+          EffectString.includes('prefinish-'),
+        );
+        expect(files).toHaveLength(2);
+        const now = yield* Clock.currentTimeMillis;
+        const sixDaysAgo = now / 1_000 - 6 * 24 * 60 * 60;
+        yield* Effect.forEach(files, file => fs.utimes(path.join(store, file), sixDaysAgo, sixDaysAgo));
+        yield* start('baseline');
+        yield* start('silent');
+        for (const file of files) {
+          const {mtime} = yield* fs.stat(path.join(store, file));
+          expect(Option.getOrThrow(mtime).getTime()).toBeGreaterThan(now - 60_000);
+        }
+      }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
+    30_000,
   );
 
   it.effect(

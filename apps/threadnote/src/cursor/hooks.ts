@@ -1,6 +1,14 @@
 import {Array as EffectArray} from 'effect';
 import {Console, Effect, FileSystem, Path, Schema} from 'effect';
-import {HOOK_TEST_RUN_COMMAND, THREADNOTE_HOOK_MARKER, THREADNOTE_HOOK_MARKER_VALUE} from '../constants.js';
+import {
+  HOOK_CURSOR_BASELINE_COMMAND,
+  HOOK_CURSOR_PREFINISH_COMMAND,
+  HOOK_CURSOR_TEST_RUN_COMMAND,
+  HOOK_PREFINISH_HOST_TIMEOUT_SECONDS,
+  THREADNOTE_HOOK_MARKER,
+  THREADNOTE_HOOK_MARKER_VALUE,
+} from '../constants.js';
+import {openHookConfigFile} from '../hook_config_file.js';
 import {expandPath, getInvocationCwd} from '@threadnote/platform/paths';
 import {isJsonObject, parseJsonConfigObject} from '../utils.js';
 import type {HooksInstallOptions} from '../types.js';
@@ -44,7 +52,17 @@ export function withCursorHooks(input: JsonObject, target: CursorHookTarget, rem
       append(event, {type: 'command', command: `threadnote cursor-hook ${event}`, timeout: 15});
     }
     for (const event of testRunCaptureEvents) {
-      append(event, {type: 'command', command: HOOK_TEST_RUN_COMMAND, matcher: 'Shell', timeout: 5});
+      append(event, {type: 'command', command: HOOK_CURSOR_TEST_RUN_COMMAND, matcher: 'Shell', timeout: 5});
+    }
+    // Not in Cloud: there is no evidence from a real run.
+    if (target === 'desktop') {
+      append('beforeSubmitPrompt', {type: 'command', command: HOOK_CURSOR_BASELINE_COMMAND, timeout: 5});
+      append('stop', {
+        type: 'command',
+        command: HOOK_CURSOR_PREFINISH_COMMAND,
+        loop_limit: 1,
+        timeout: HOOK_PREFINISH_HOST_TIMEOUT_SECONDS,
+      });
     }
   }
   const next = {...input};
@@ -61,7 +79,6 @@ export function cursorHooksAreCurrent(input: JsonObject, target: CursorHookTarge
 }
 
 export const runCursorHooksInstall = Effect.fn('hooks.installCursor')(function* (options: HooksInstallOptions) {
-  const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const target = options.target ?? 'desktop';
   if (target === 'cloud' && !options.project) {
@@ -73,9 +90,13 @@ export const runCursorHooksInstall = Effect.fn('hooks.installCursor')(function* 
   const configPath = options.project
     ? path.resolve(yield* getInvocationCwd(), options.project, '.cursor/hooks.json')
     : yield* expandPath('~/.cursor/hooks.json');
-  const exists = yield* fs.exists(configPath);
-  const raw = exists ? yield* fs.readFileString(configPath) : '{}';
-  const parsed = parseJsonConfigObject(raw);
+  const file = yield* openHookConfigFile(
+    'Cursor',
+    configPath,
+    message => CursorHooksConfigError.make({message}),
+    !!options.project,
+  );
+  const parsed = parseJsonConfigObject(file.current ?? '{}');
   if (
     !parsed ||
     (parsed.version !== undefined && parsed.version !== 1) ||
@@ -93,7 +114,7 @@ export const runCursorHooksInstall = Effect.fn('hooks.installCursor')(function* 
   yield* Console.log(
     target === 'cloud'
       ? 'Cursor hosted Cloud: managed project preCompact command hook and Shell test-run capture (postToolUse, postToolUseFailure). sessionStart, sessionEnd, and workspaceOpen are unavailable; hooks begin only in a writable environment.'
-      : 'Cursor desktop: managed sessionStart and preCompact command hooks and Shell test-run capture (postToolUse, postToolUseFailure). workspaceOpen is supported by Cursor but is not used by Threadnote.',
+      : 'Cursor desktop: managed sessionStart and preCompact command hooks and Shell test-run capture (postToolUse, postToolUseFailure), and the pre-finish check (beforeSubmitPrompt, stop). workspaceOpen is supported by Cursor but is not used by Threadnote.',
   );
   if (!remove && target === 'desktop') {
     yield* Console.log(
@@ -115,8 +136,7 @@ export const runCursorHooksInstall = Effect.fn('hooks.installCursor')(function* 
     yield* Console.log('\nRe-run with --apply to actually modify the file.');
     return;
   }
-  yield* fs.makeDirectory(path.dirname(configPath), {recursive: true});
-  yield* fs.writeFileString(configPath, `${JSON.stringify(next, undefined, 2)}\n`, {mode: 0o600});
+  yield* file.replace(`${JSON.stringify(next, undefined, 2)}\n`);
   yield* Console.log(`${remove ? 'Removed' : 'Installed'} threadnote-managed Cursor hooks.`);
 });
 

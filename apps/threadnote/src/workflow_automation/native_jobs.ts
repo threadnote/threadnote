@@ -19,6 +19,7 @@ import {
   withExclusiveFileLock,
   withNativeFileLockWaitBudget,
 } from '@threadnote/platform/file/lock';
+import {replaceFileWithReaders} from '@threadnote/platform/file/replace';
 import {runBinaryCommandEffect, runDetachedCommandEffect} from '@threadnote/platform/command';
 import {SystemInfo} from '@threadnote/platform/system';
 import {redactCredentialText} from '@threadnote/platform/scrubber';
@@ -967,7 +968,7 @@ const write = Effect.fn('nativeJobs.write')(function* (
       return yield* fail('job-conflict', 'Job receipt changed; retry from current status.');
     if ((yield* jobPath(config, state.runId, state.jobId)) !== file)
       return yield* fail('unsafe-job-state', 'Job receipt path changed before commit.');
-    yield* fs.rename(temporary, file);
+    yield* replaceFileWithReaders(temporary, file);
     return {state, revision: sha256HexSync(serialized)};
   }).pipe(Effect.ensuring(fs.remove(temporary, {force: true}).pipe(Effect.ignore)));
 });
