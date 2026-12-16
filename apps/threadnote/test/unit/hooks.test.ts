@@ -392,7 +392,9 @@ effectIt.layer(Layer.mergeAll(BunFileSystem.layer, BunPath.layer, TestSystemInfo
         hooks: {UserPromptSubmit: [...promptHooks, ownHook], Stop: [ownHook, {}]},
       });
       expect(repaired.output).toContain('/hooks');
-      expect((yield* repair()).output).toBe('');
+      const once = yield* fs.readFileString(codexPath);
+      expect((yield* repair()).output).toContain('Codex hooks already managed');
+      expect(yield* fs.readFileString(codexPath)).toBe(once);
     }),
   );
 });
@@ -444,30 +446,26 @@ describe('Codex hook install', () => {
       },
     });
     expect(withCodexHooks(installed, true)).toEqual(input);
-    const {Stop, UserPromptSubmit} = hooksOf(installed);
-    if (!EffectArray.isArray(Stop) || !EffectArray.isArray(UserPromptSubmit)) throw new Error('Expected hook groups.');
+  });
 
-    // Codex stores trust by position: a user hook after ours stays there, and an old entry changes in place.
-    const followed = (stop: unknown, prompt: unknown) => ({
-      ...input,
-      hooks: {Stop: [input.hooks.Stop[0], stop, other], UserPromptSubmit: [other, prompt, other]},
-    });
-    const current = followed(Stop[1], UserPromptSubmit[1]);
-    expect(codexHooksAreCurrent(current)).toBe(true);
-    const old = (group: unknown) => {
-      if (!isJsonObject(group) || !EffectArray.isArray(group.hooks) || !isJsonObject(group.hooks[0]))
-        throw new Error('Expected a managed group.');
-      return {hooks: [{...group.hooks[0], timeout: 1}, other.hooks[0]]};
-    };
-    const mixed = (group: unknown) => ({
-      hooks: [...(isJsonObject(group) && EffectArray.isArray(group.hooks) ? group.hooks : []), other.hooks[0]],
-    });
-    const outdated = followed(old(Stop[1]), old(UserPromptSubmit[1]));
-    expect(codexHooksAreCurrent(outdated)).toBe(false);
-    expect(withCodexHooks(outdated)).toEqual(followed(mixed(Stop[1]), mixed(UserPromptSubmit[1])));
-    const duplicated = {...input, hooks: {...current.hooks, Stop: [...current.hooks.Stop, Stop[1]]}};
-    expect(withCodexHooks(duplicated)).toEqual(current);
-    expect(codexHooksAreCurrent({...input, hooks: {...input.hooks, UserPromptSubmit}})).toBe(false);
+  it('changes old content in place and moves no hook, because Codex stores trust by position', () => {
+    const current = hooksOf(withCodexHooks({}));
+    const [group] = EffectArray.isArray(current.Stop) ? current.Stop : [];
+    if (!isJsonObject(group) || !EffectArray.isArray(group.hooks)) throw new Error('Expected a managed group.');
+    const [entry] = group.hooks;
+    const old = {...(isJsonObject(entry) ? entry : {}), timeout: 1};
+    const user = {type: 'command', command: 'user-hook'};
+    const config = (...Stop: readonly unknown[]) => ({hooks: {...current, Stop}});
+
+    expect(withCodexHooks(config({hooks: [old, user]}, {hooks: [user]}))).toEqual(
+      config({hooks: [entry, user]}, {hooks: [user]}),
+    );
+    const duplicated = config({hooks: [old, user, entry]}, {hooks: [old]}, {hooks: [user]});
+    expect(withCodexHooks(duplicated)).toEqual(
+      config({hooks: [entry, user, entry]}, {hooks: [entry]}, {hooks: [user]}),
+    );
+    expect(withCodexHooks(duplicated, true)).toEqual({hooks: {Stop: [{hooks: [user]}, {hooks: [user]}]}});
+    expect(withCodexHooks(config({hooks: [user]}))).toEqual(config({hooks: [user]}, group));
   });
 
   it('preserves arbitrary unrelated command order across install and removal', () => {

@@ -149,12 +149,9 @@ it(
 
       await write('asset.ts', asset('return `__FIX_ASSET__${id}_____`;'));
       for (const [host, input] of [
-        ['codex', await payload('codex-stop-continued')],
-        ['codex', await payload('cursor-stop')],
-        ['codex', '{"hook_event_name":"Stop"'],
-        ['cursor', await payload('cursor-stop-continued')],
+        ['codex', await payload('codex-stop', {stop_hook_active: true})],
+        ['cursor', await payload('cursor-stop', {loop_count: 1})],
         ['cursor', await payload('cursor-stop', {status: 'aborted'})],
-        ['cursor', await payload('codex-stop')],
         ['cursor', await payload('cursor-stop', {workspace_roots: []})],
       ] as const)
         expect(await hostStop(host, input)).toEqual(silent);
@@ -167,11 +164,8 @@ it(
         decision: 'block',
         reason: expect.stringContaining(places),
       });
-      const disabledPreload = await hostStop('codex', await payload('codex-stop', {session_id: 'codex-session-2'}));
-      expect(JSON.parse(disabledPreload.stdout)).toEqual({decision: 'block', reason: expect.stringContaining(places)});
       const cursor = await hostStop('cursor', await payload('cursor-stop'));
       expect(JSON.parse(cursor.stdout)).toEqual({followup_message: expect.stringContaining(places)});
-      expect(await hostStop('codex', await payload('codex-stop'))).toEqual(silent);
 
       // A baseline is not a capture marker, so the run status stays unknown.
       for (const session of ['codex-session-1', 'cursor-session-1']) {

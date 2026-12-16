@@ -11,12 +11,14 @@ import {
   runCursorHooksInstall,
   withCursorHooks,
 } from '@threadnote/threadnote/cursor/hooks';
+import {openHookConfigFile} from '../../src/hook_config_file.js';
+import {cryptoLayer} from '@threadnote/platform/crypto';
 import {captureConsole} from '@threadnote/threadnote/effect/console';
 import {SystemInfo} from '@threadnote/platform/system';
 import {isJsonObject, type JsonObject} from '@threadnote/platform/json';
 import * as EffectRecord from 'effect/Record';
 
-const TestLayer = Layer.mergeAll(BunFileSystem.layer, BunPath.layer, TestSystemInfoLayer);
+const TestLayer = Layer.mergeAll(BunFileSystem.layer, BunPath.layer, TestSystemInfoLayer, cryptoLayer);
 const managed = {_threadnote: 'managed', command: 'old threadnote command'};
 
 const fixture = Effect.gen(function* () {
@@ -156,6 +158,32 @@ describe('Cursor hook config', () => {
           beforeSubmitPrompt: [],
         },
       });
+    }).pipe(provideTestLayer(TestLayer)),
+  );
+
+  effectIt.effect('writes no link, no non-file and no file that changed during the update', () =>
+    Effect.gen(function* () {
+      const {fs, root, configPath, system} = yield* fixture;
+      const install = runCursorHooksInstall({apply: true}).pipe(Effect.provideService(SystemInfo, system));
+      const directory = `${root}/.cursor`;
+      const target = `${root}/linked.json`;
+      yield* fs.makeDirectory(directory);
+      yield* fs.symlink(target, configPath);
+      expect((yield* Effect.flip(install)).message).toContain('Cursor hooks config through a symbolic link');
+      expect(yield* fs.exists(target)).toBe(false);
+      yield* fs.remove(configPath);
+      yield* fs.makeDirectory(configPath);
+      expect((yield* Effect.flip(install)).message).toContain('non-file Cursor hooks config');
+      yield* fs.remove(configPath, {recursive: true});
+
+      yield* fs.writeFileString(configPath, '{}', {mode: 0o644});
+      const file = yield* openHookConfigFile('Cursor', configPath, message => Effect.fail(message));
+      yield* fs.writeFileString(configPath, '{"version":1}');
+      expect(yield* Effect.flip(file.replace('{}'))).toContain('No change was applied');
+      expect(yield* fs.readFileString(configPath)).toBe('{"version":1}');
+      yield* install;
+      expect((yield* fs.stat(configPath)).mode & 0o777).toBe(0o600);
+      expect(yield* fs.readDirectory(directory)).toEqual(['hooks.json']);
     }).pipe(provideTestLayer(TestLayer)),
   );
 

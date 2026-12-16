@@ -8,6 +8,7 @@ import {
   THREADNOTE_HOOK_MARKER,
   THREADNOTE_HOOK_MARKER_VALUE,
 } from '../constants.js';
+import {openHookConfigFile} from '../hook_config_file.js';
 import {expandPath, getInvocationCwd} from '@threadnote/platform/paths';
 import {isJsonObject, parseJsonConfigObject} from '../utils.js';
 import type {HooksInstallOptions} from '../types.js';
@@ -78,7 +79,6 @@ export function cursorHooksAreCurrent(input: JsonObject, target: CursorHookTarge
 }
 
 export const runCursorHooksInstall = Effect.fn('hooks.installCursor')(function* (options: HooksInstallOptions) {
-  const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const target = options.target ?? 'desktop';
   if (target === 'cloud' && !options.project) {
@@ -90,9 +90,8 @@ export const runCursorHooksInstall = Effect.fn('hooks.installCursor')(function* 
   const configPath = options.project
     ? path.resolve(yield* getInvocationCwd(), options.project, '.cursor/hooks.json')
     : yield* expandPath('~/.cursor/hooks.json');
-  const exists = yield* fs.exists(configPath);
-  const raw = exists ? yield* fs.readFileString(configPath) : '{}';
-  const parsed = parseJsonConfigObject(raw);
+  const file = yield* openHookConfigFile('Cursor', configPath, message => CursorHooksConfigError.make({message}));
+  const parsed = parseJsonConfigObject(file.current ?? '{}');
   if (
     !parsed ||
     (parsed.version !== undefined && parsed.version !== 1) ||
@@ -132,8 +131,7 @@ export const runCursorHooksInstall = Effect.fn('hooks.installCursor')(function* 
     yield* Console.log('\nRe-run with --apply to actually modify the file.');
     return;
   }
-  yield* fs.makeDirectory(path.dirname(configPath), {recursive: true});
-  yield* fs.writeFileString(configPath, `${JSON.stringify(next, undefined, 2)}\n`, {mode: 0o600});
+  yield* file.replace(`${JSON.stringify(next, undefined, 2)}\n`);
   yield* Console.log(`${remove ? 'Removed' : 'Installed'} threadnote-managed Cursor hooks.`);
 });
 

@@ -1,12 +1,12 @@
-import {SecureRandom} from 'effect/crypto';
 import {Array as EffectArray} from 'effect';
-import {Console, Effect, FileSystem, Option, Path, PlatformError, Schema} from 'effect';
+import {Console, Effect, FileSystem, Schema} from 'effect';
 import {
   CODEX_HOOKS_PATH,
   HOOK_CODEX_PREFINISH_COMMAND,
   HOOK_CODEX_RESUME_COMMAND,
   HOOK_PREFINISH_HOST_TIMEOUT_SECONDS,
 } from '../constants.js';
+import {openHookConfigFile} from '../hook_config_file.js';
 import {expandPath} from '@threadnote/platform/paths';
 import {isJsonObject, parseJsonConfigObject} from '../utils.js';
 import type {HooksInstallOptions} from '../types.js';
@@ -56,32 +56,21 @@ const isCurrentEntry = (hook: unknown, entry: ManagedCodexEntry): boolean => {
   );
 };
 
-/** The first managed entry stays at its position, replaced only when its content is old; duplicates go. */
+/** An install changes old content in place and appends only a missing entry. It leaves duplicates: they do no harm. */
 function withManagedEntry(groups: readonly unknown[], entry: ManagedCodexEntry, remove: boolean): unknown[] {
-  let placed = remove;
+  let found = false;
   const next = EffectArray.flatMap(groups, group => {
     if (!isJsonObject(group) || !EffectArray.isArray(group.hooks)) return [group];
     if (!EffectArray.some(group.hooks, hook => isCommand(hook, entry.command))) return [group];
+    found = true;
     const hooks = EffectArray.flatMap(group.hooks, hook => {
       if (!isCommand(hook, entry.command)) return [hook];
-      if (placed) return [];
-      placed = true;
+      if (remove) return [];
       return [isCurrentEntry(hook, entry) ? hook : entry];
     });
     return hooks.length === 0 ? [] : [{...group, hooks}];
   });
-  return placed ? next : [...next, {hooks: [entry]}];
-}
-
-/** Whether a removal moves an unrelated hook of the event to another position. */
-function removalMovesHooks(groups: unknown, command: string): boolean {
-  const managed = EffectArray.flatMap(EffectArray.isArray(groups) ? groups : [], group =>
-    isJsonObject(group) && EffectArray.isArray(group.hooks)
-      ? EffectArray.map(group.hooks, hook => isCommand(hook, command))
-      : [],
-  );
-  const first = managed.indexOf(true);
-  return first !== -1 && managed.includes(false, first);
+  return found || remove ? next : [...next, {hooks: [entry]}];
 }
 
 /** Preserve every unrelated Codex hook and identify Threadnote ownership by its exact command. */
@@ -105,11 +94,9 @@ export function codexHooksAreCurrent(input: JsonObject): boolean {
 }
 
 export const runCodexHooksInstall = Effect.fn('hooks.installCodex')(function* (options: HooksInstallOptions) {
-  const fs = yield* FileSystem.FileSystem;
-  const pathService = yield* Path.Path;
   const configPath = yield* expandPath(CODEX_HOOKS_PATH);
-  const current = yield* readCodexHooksConfigFile(fs, configPath);
-  const parsed = parseJsonConfigObject(current ?? '{}');
+  const file = yield* openHookConfigFile('Codex', configPath, message => CodexHooksConfigError.make({message}));
+  const parsed = parseJsonConfigObject(file.current ?? '{}');
   if (
     !parsed ||
     (parsed.hooks !== undefined && !isJsonObject(parsed.hooks)) ||
@@ -132,35 +119,17 @@ export const runCodexHooksInstall = Effect.fn('hooks.installCodex')(function* (o
   for (const {description, entry, event} of MANAGED_CODEX_HOOKS) {
     yield* Console.log(remove ? `  - ${event}: ${entry.command}` : `  + ${event}: ${entry.command} (${description})`);
   }
-  const hooks = isJsonObject(parsed.hooks) ? parsed.hooks : {};
-  if (
-    remove &&
-    EffectArray.some(MANAGED_CODEX_HOOKS, ({entry, event}) => removalMovesHooks(hooks[event], entry.command))
-  ) {
-    yield* Console.log('Codex can ask for a new review of your hooks that come after the removed ones.');
-  }
-  if (!remove) {
-    yield* Console.log(
-      'Codex skips a new or changed hook until you review it: use /hooks in the Codex CLI, or Settings > Hooks in the app.',
-    );
-  }
+  yield* Console.log(
+    remove
+      ? 'Codex can ask for a new review of your hooks that come after the removed ones.'
+      : 'Codex skips a new or changed hook until you review it: use /hooks in the Codex CLI, or Settings > Hooks in the app.',
+  );
   if (!apply) {
     yield* Console.log('\nRe-run with --apply to actually modify the file.');
     return;
   }
 
-  yield* fs.makeDirectory(pathService.dirname(configPath), {recursive: true, mode: 0o700});
-  const crypto = yield* SecureRandom.SecureRandom;
-  const temporary = pathService.join(pathService.dirname(configPath), `.hooks.${yield* crypto.uuidV4()}.tmp`);
-  yield* fs.writeFileString(temporary, `${JSON.stringify(next, undefined, 2)}\n`, {flag: 'wx', mode: 0o600});
-  yield* Effect.gen(function* () {
-    if ((yield* readCodexHooksConfigFile(fs, configPath)) !== current) {
-      return yield* CodexHooksConfigError.make({
-        message: `Codex hooks config changed while Threadnote was preparing the update at ${configPath}. No change was applied; retry the command.`,
-      });
-    }
-    yield* fs.rename(temporary, configPath);
-  }).pipe(Effect.ensuring(fs.remove(temporary, {force: true}).pipe(Effect.ignore)));
+  yield* file.replace(`${JSON.stringify(next, undefined, 2)}\n`);
   yield* Console.log(`${remove ? 'Removed' : 'Installed'} threadnote-managed Codex hooks.`);
 });
 
@@ -193,24 +162,3 @@ export const hasCurrentCodexHooks = Effect.fn('hooks.hasCurrentCodexHooks')(func
   const parsed = parseJsonConfigObject(yield* fs.readFileString(configPath));
   return parsed !== undefined && codexHooksAreCurrent(parsed);
 });
-
-function readCodexHooksConfigFile(
-  fs: FileSystem.FileSystem,
-  configPath: string,
-): Effect.Effect<string | undefined, CodexHooksConfigError | PlatformError.PlatformError> {
-  return Effect.gen(function* () {
-    if (!(yield* fs.exists(configPath))) return undefined;
-    if (Option.isSome(yield* fs.readLink(configPath).pipe(Effect.option))) {
-      return yield* CodexHooksConfigError.make({
-        message: `Refusing to modify Codex hooks config through a symbolic link at ${configPath}.`,
-      });
-    }
-    const info = yield* fs.stat(configPath);
-    if (info.type !== 'File') {
-      return yield* CodexHooksConfigError.make({
-        message: `Refusing to modify non-file Codex hooks config at ${configPath}.`,
-      });
-    }
-    return yield* fs.readFileString(configPath);
-  });
-}

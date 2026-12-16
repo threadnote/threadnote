@@ -12,8 +12,8 @@ import {
   THREADNOTE_HOOK_MARKER,
   THREADNOTE_HOOK_MARKER_VALUE,
 } from './constants.js';
-import {hasCurrentCursorHooks, hasManagedCursorHooks, runCursorHooksInstall} from './cursor/hooks.js';
-import {hasCurrentCodexHooks, hasManagedCodexHooks, runCodexHooksInstall} from './codex/hooks.js';
+import {hasManagedCursorHooks, runCursorHooksInstall} from './cursor/hooks.js';
+import {hasManagedCodexHooks, runCodexHooksInstall} from './codex/hooks.js';
 import {runOmpHooksInstall} from './omp_hooks.js';
 import {parseAgentClient} from './mcp/index.js';
 import {captureConsole} from './effect/console.js';
@@ -124,16 +124,13 @@ export const repairCodexAndCursorHooks = Effect.fn('hooks.repairCodexAndCursor')
   config: RuntimeConfig,
   dryRun: boolean,
 ) {
-  const repair = <E, R>(
-    client: 'codex' | 'cursor',
-    managed: Effect.Effect<boolean, E, R>,
-    current: Effect.Effect<boolean, E, R>,
-  ) =>
-    Effect.gen(function* () {
-      if ((yield* managed) && !(yield* current)) yield* runHooksInstall(config, client, {apply: !dryRun, dryRun});
+  for (const [client, managed] of [
+    ['codex', hasManagedCodexHooks()],
+    ['cursor', hasManagedCursorHooks()],
+  ] as const)
+    yield* Effect.gen(function* () {
+      if (yield* managed) yield* runHooksInstall(config, client, {apply: !dryRun, dryRun});
     }).pipe(Effect.catch(error => Console.warn(`WARN ${client} hooks were not repaired: ${errorMessage(error)}`)));
-  yield* repair('codex', hasManagedCodexHooks(), hasCurrentCodexHooks());
-  yield* repair('cursor', hasManagedCursorHooks(), hasCurrentCursorHooks());
 });
 
 function runClaudeHooksInstall(options: {readonly apply: boolean; readonly remove: boolean}) {
