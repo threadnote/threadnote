@@ -15,9 +15,9 @@ import type {TestRunOutput} from './runner_summary.js';
  * both partition names are HMAC-SHA256 digests keyed by a random per-home salt, or the literal `unknown` session. A
  * record holds only the recognized fields; no command line, environment value or output is stored. Records, session
  * boundary markers, stop-check session files and leftover temporary files in partitions older than seven days are
- * pruned on every write and read of a run and at each session start; directories are removed only by a non-recursive rmdir, which keeps any directory that
- * is not empty. The store refuses a symbolic link at the root, the salt and each partition directory, and reads a linked
- * partition as empty.
+ * pruned on every write and read of a run and at each session start; directories are removed only by a non-recursive
+ * rmdir, which keeps any directory that is not empty. The store refuses a symbolic link at the root, the salt and each
+ * partition directory, and reads a linked partition as empty.
  */
 
 /**

@@ -293,6 +293,8 @@ interface BaseEntry {
 /** Paths are never patterns, and a missing object is never fetched from a remote. */
 const gitEnvironment = Effect.map(SystemInfo, system => ({
   ...system.environment(),
+  // An older Git ignores GIT_NO_LAZY_FETCH. Without an allowed protocol its fetch fails.
+  GIT_ALLOW_PROTOCOL: '',
   GIT_LITERAL_PATHSPECS: '1',
   GIT_NO_LAZY_FETCH: '1',
 }));
