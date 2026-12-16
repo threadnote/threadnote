@@ -159,12 +159,9 @@ function redactCredentialAssignments(content: string): string {
   let cursor = 0;
   let search = 0;
   while (search < content.length) {
-    // oxlint-disable-next-line effecttsgo/prefer-effect-string -- The native search position argument changes the search origin; Effect String has no position parameter.
-    const colon = content.indexOf(':', search);
-    // oxlint-disable-next-line effecttsgo/prefer-effect-string -- The native search position argument changes the search origin; Effect String has no position parameter.
-    const equals = content.indexOf('=', search);
-    const separator = colon < 0 ? equals : equals < 0 ? colon : Math.min(colon, equals);
-    if (separator < 0) break;
+    let separator = search;
+    while (separator < content.length && content[separator] !== ':' && content[separator] !== '=') separator += 1;
+    if (separator === content.length) break;
     let keyEnd = separator;
     while (keyEnd > cursor && isAssignmentWhitespace(content[keyEnd - 1])) keyEnd -= 1;
     let keyStart = keyEnd;
