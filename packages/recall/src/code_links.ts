@@ -4,7 +4,7 @@ import * as SqlClient from 'effect/sql/SqlClient';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import type {MemoryCodeCitationV1} from '@threadnote/memory/code/citation';
 import {parseMemoryDocument} from '@threadnote/memory/document';
-import {memoryOutcomeRank} from '@threadnote/memory/outcome';
+import {memoryOutcomeRank, memoryOutcomeStatus} from '@threadnote/memory/outcome';
 import {recallCandidateIsEligible, type RecallEligibilityPolicy} from './eligibility.js';
 import {recallEligibilityPredicate} from './index/eligibility.js';
 import {
@@ -301,23 +301,29 @@ export const selectRecallCodeLinks = Effect.fn('recall.selectCodeLinks')(functio
               selector => selector.selectorKind === row.match_kind && selector.selectorDigest === row.selector_digest,
             );
           return citationStillMatches
-            ? ({
-                anchorOrdinal: row.anchor_ordinal,
-                citationId: citation.id,
-                citationOrdinal: row.citation_ordinal,
-                matchKind: row.match_kind,
-                uri: row.uri,
-              } satisfies RecallCodeLinkMatch)
+            ? {
+                match: {
+                  anchorOrdinal: row.anchor_ordinal,
+                  citationId: citation.id,
+                  citationOrdinal: row.citation_ordinal,
+                  matchKind: row.match_kind,
+                  uri: row.uri,
+                } satisfies RecallCodeLinkMatch,
+                outcomeRank: memoryOutcomeRank(memoryOutcomeStatus(record.metadata.outcome)),
+              }
             : undefined;
         }),
         Effect.orElseSucceed(() => undefined),
       ),
     {concurrency: 4},
   );
-  const selected = EffectArray.filter(matches, match => match !== undefined);
+  // A row that an older version indexed has no outcome, so the limit must cut after a sort by the live outcome.
+  const selected = EffectArray.filter(matches, match => match !== undefined).sort(
+    (left, right) => left.outcomeRank - right.outcomeRank,
+  );
   const canonicalMismatchCount = matches.length - selected.length;
   if (canonicalMismatchCount > 0) options.onCanonicalMismatch?.(canonicalMismatchCount);
-  return selected.slice(0, limit);
+  return EffectArray.map(selected.slice(0, limit), ({match}) => match);
 });
 
 /** SQL form of `memoryOutcomeRank` for the indexed candidate. */

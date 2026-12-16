@@ -653,6 +653,18 @@ describe('recall code links', () => {
         expect(ranked.topics).toEqual(['z-verified', 'y-reported', 'note-10', 'note-11']);
         const navigated = yield* recall({codeRefs: 'src/session.ts'});
         expect(navigated.topics).toEqual(ranked.topics);
+        // An older version indexes the same files without outcomes; the bounded read still returns the outcomes.
+        yield* Effect.acquireUseRelease(
+          Effect.sync(() => new Database(path.join(home, 'indexes', 'lexical', recallIndexDatabaseFilename(false)))),
+          database =>
+            Effect.sync(() =>
+              database.exec(`UPDATE documents SET candidate_json = json_remove(candidate_json, '$.outcome');
+                UPDATE metadata SET value = (SELECT value FROM metadata WHERE key = 'mutation_sequence')
+                WHERE key = 'integrity_sequence'`),
+            ),
+          database => Effect.sync(() => database.close()),
+        );
+        expect((yield* recall({codeRefs: 'src/session.ts'})).topics).toEqual(ranked.topics);
         expect(
           (yield* recall({
             codeRefs: 'src/session.ts',
