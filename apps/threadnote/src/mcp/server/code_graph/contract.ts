@@ -2,11 +2,9 @@ import {Array as EffectArray, Effect, Option, Path} from 'effect';
 import type {CallToolResult} from '@modelcontextprotocol/sdk/types.js';
 import * as EffectString from 'effect/String';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
-import type {RepositoryIdentity} from '@threadnote/graph/types';
 import {CODE_GRAPH_CONTRACT_MAXIMUM_TOKENS} from '@threadnote/graph/query/contract_evidence';
-import {resolveCodeGraphScopeRoute} from '@threadnote/graph/scope/routing';
 import {CodeGraphWatcher} from '@threadnote/graph/watcher';
-import {readCodeGraphContract} from '../../../code_graph/commands/contract.js';
+import {readCodeGraphContract, type CodeGraphReadyReadGuard} from '../../../code_graph/commands/contract.js';
 import {MCP_CODE_GRAPH_MINIMUM_ESTIMATED_TOKENS} from '../../code_graph_projection.js';
 import {argumentError, mcpErrorResult} from '../common.js';
 import {codeGraphRefreshNeedsReconnect} from './ready_read.js';
@@ -56,9 +54,9 @@ export function codeGraphContractMcpResult(
       selector: symbol === '' ? {kind: 'query', value: query} : {kind: 'symbol', value: symbol},
       ...(input.budgetTokens === undefined ? {} : {maximumTokens: input.budgetTokens}),
       ...(project === undefined ? {} : {project}),
-      beforeRead: yield* readyReadGuard(config, input.callerCwd, project, 'contract evidence'),
+      beforeRead: yield* readyReadGuard(config, 'contract evidence'),
     });
-    if ('unavailable' in read) return unavailableResult(read, project);
+    if ('unavailable' in read) return unavailableResult(read);
     return evidenceResult(output, read.text, read.evidence);
   }).pipe(
     withRequestDeadline(
@@ -107,32 +105,32 @@ export function localReadArguments(
 /** A refresh that must reconnect the runtime blocks every ready read, as it does for the other operations. */
 export const readyReadGuard = Effect.fn('codeGraph.mcp.readyReadGuard')(function* (
   config: RuntimeConfig,
-  callerCwd: string,
-  project: string | undefined,
   evidence: string,
 ) {
-  const route = yield* resolveCodeGraphScopeRoute(config.manifestPath, callerCwd, project);
   const watcher = yield* CodeGraphWatcher;
-  return (identity: RepositoryIdentity) =>
+  // The read passes the project that it selected, so the guard and the read always use the same graph.
+  const guard: CodeGraphReadyReadGuard = (identity, project) =>
     watcher
       .cachedStatus(identity.worktreeId, {
         cwd: identity.repoRoot,
         threadnoteHome: config.agentContextHome,
-        ...(route.state === 'selected' ? {project: route.project} : {}),
+        ...(project === undefined ? {} : {project}),
       })
       .pipe(
         Effect.map(status =>
           codeGraphRefreshNeedsReconnect(Option.getOrUndefined(status))
-            ? `The code graph refresh needs the Threadnote runtime to reconnect before ${evidence} can be read. Restart the MCP client, then retry.`
+            ? `The code graph refresh needs the Threadnote runtime to reconnect before ${evidence}${project === undefined ? '' : ` for project "${project.name}"`} can be read. Restart the MCP client, then retry.`
             : undefined,
         ),
       );
+  return guard;
 });
 
-export function unavailableResult(
-  read: {readonly unavailable: string; readonly indexCommand?: string},
-  project?: string,
-) {
+export function unavailableResult(read: {
+  readonly unavailable: string;
+  readonly indexCommand?: string;
+  readonly project?: string;
+}) {
   return {
     content: [
       {
@@ -140,7 +138,7 @@ export function unavailableResult(
         text:
           read.indexCommand === undefined
             ? read.unavailable
-            : `${read.unavailable} Run analyze_code_graph with operation "stats" and freshness "ready"${project === undefined ? '' : ` and project "${project}"`} to build the graph, then retry. CLI: \`${read.indexCommand}\`.`,
+            : `${read.unavailable} Run analyze_code_graph with operation "stats" and freshness "ready"${read.project === undefined ? '' : ` and project "${read.project}"`} to build the graph, then retry. CLI: \`${read.indexCommand}\`.`,
       },
     ],
     isError: true,

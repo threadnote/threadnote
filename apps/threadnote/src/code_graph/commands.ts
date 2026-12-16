@@ -13,6 +13,7 @@ import {healAnchorsAfterWorksetPrepare} from '../memory/deferred/code_anchor_rec
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {CodeGraphIndexer} from '@threadnote/graph/indexer';
 import {configuredScopeNames} from './commands/scope_names.js';
+import {readStatusOrRenderEachScope} from './commands/scope_status.js';
 import {
   codeGraphIndexVectorOutcome,
   codeGraphIndexVectorRequest,
@@ -360,11 +361,8 @@ export const runCodeGraphStatus = Effect.fn('codeGraph.command.status')(function
   }
   const cwd = yield* commandCwd(options.cwd);
   const path = yield* Path.Path;
-  const query = yield* CodeGraphQueryService;
-  const ready = yield* query.status(config.agentContextHome, cwd, {
-    manifestPath: config.manifestPath,
-    ...(options.project === undefined ? {} : {project: options.project}),
-  });
+  const ready = yield* readStatusOrRenderEachScope(config, cwd, options);
+  if (ready === undefined) return;
   const identity = ready.identity;
   const statusScopeKey = observationFromCodeGraphStatus(ready)?.projectScope?.scope?.scopeKey;
   const layout = codeGraphLayout(

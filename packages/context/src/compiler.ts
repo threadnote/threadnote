@@ -109,6 +109,10 @@ export interface ContextBriefCompilerDependencies<
     fence: ContextBriefCitationValidationFenceV2 | undefined,
     deadline?: ReadDeadline,
   ) => Effect.Effect<NonNullable<ContextBriefMemoryRetrievalV1['citationValidations']>, unknown, CitationR>;
+  /** Set when the application already spent time of this request, so the compiler does not start the budget again. */
+  readonly deadlines?: ContextBriefDeadlines;
+  /** The graph project that the application chose from request evidence. `scope.project` of the request names it too. */
+  readonly projectSelection?: ContextBriefPlanV1['projectSelection'];
   readonly projection?: (
     logical: ContextBriefLogicalResultV1,
     maximumEstimatedTokens: number,
@@ -131,6 +135,30 @@ export const CONTEXT_BRIEF_MAXIMUM_READ_MILLISECONDS = 15_000;
  */
 export const CONTEXT_BRIEF_CITATION_VALIDATION_RESERVE_MILLISECONDS = 2_100;
 
+export interface ContextBriefDeadlines {
+  readonly readDeadline: ReadDeadline;
+  readonly maximumDeadline: ReadDeadline;
+}
+
+/** The two deadlines of one request. The caller that starts the request makes them once and passes them on. */
+export const makeContextBriefDeadlines: Effect.Effect<ContextBriefDeadlines> = Effect.all({
+  readDeadline: makeReadDeadline(CONTEXT_BRIEF_READ_MILLISECONDS),
+  maximumDeadline: makeReadDeadline(CONTEXT_BRIEF_MAXIMUM_READ_MILLISECONDS),
+});
+
+/** Move the shared deadline by the time that the lanes waited before they could start, inside the maximum. */
+export const extendContextBriefDeadlines = (
+  {maximumDeadline, readDeadline}: ContextBriefDeadlines,
+  waitedNanos: bigint,
+): ContextBriefDeadlines => {
+  const extended = readDeadline.expiresAtNanos + waitedNanos;
+  return {
+    readDeadline:
+      extended < maximumDeadline.expiresAtNanos ? Object.freeze({expiresAtNanos: extended}) : maximumDeadline,
+    maximumDeadline,
+  };
+};
+
 /** Deterministic compiler core with injected read boundaries for focused tests and alternate clients. */
 export const compileContextBriefWith = Effect.fn('contextBrief.compileWith')(function* <
   GraphR = never,
@@ -141,17 +169,19 @@ export const compileContextBriefWith = Effect.fn('contextBrief.compileWith')(fun
   dependencies: ContextBriefCompilerDependencies<GraphR, MemoryR, CitationR, ProjectR>,
   input: ContextBriefRequestV1 | unknown,
 ) {
-  const plan = planContextBrief(input);
+  const plan: ContextBriefPlanV1 = {
+    ...planContextBrief(input),
+    ...(dependencies.projectSelection === undefined ? {} : {projectSelection: dependencies.projectSelection}),
+  };
   const ordinaryTaskAnchors =
     plan.scope.kind === 'repository' &&
     (plan.mode === 'brief' || plan.mode === 'explain') &&
     plan.graph.codeRefs.length === 0;
-  const readDeadline = yield* makeReadDeadline(CONTEXT_BRIEF_READ_MILLISECONDS);
+  const {readDeadline, maximumDeadline} = dependencies.deadlines ?? (yield* makeContextBriefDeadlines);
   const memoryReadDeadline: ReadDeadline = Object.freeze({
     expiresAtNanos:
       readDeadline.expiresAtNanos - BigInt(CONTEXT_BRIEF_CITATION_VALIDATION_RESERVE_MILLISECONDS) * 1_000_000n,
   });
-  const maximumDeadline = yield* makeReadDeadline(CONTEXT_BRIEF_MAXIMUM_READ_MILLISECONDS);
   const scaledGraph = dependencies.scaledGraphDeadline === true;
   const graphDeadline: ReadDeadline = scaledGraph
     ? Object.freeze({
@@ -443,12 +473,8 @@ export const compileContextBriefWith = Effect.fn('contextBrief.compileWith')(fun
       anchorPaths.length > 0 && (yield* followUpGraphRead)
         ? yield* readGraph({...plan.graph, codeRefs: anchorPaths, detail: 'compact', mode: 'locate'})
         : undefined;
-    graph = fuseContextBriefLexicalGraphCards(
-      taskGraph,
-      anchored !== undefined && sameGraphValidationFence(taskGraph, anchored) ? anchored : undefined,
-      lexical.hits,
-      terms,
-    );
+    const resolved = anchored !== undefined && sameGraphValidationFence(taskGraph, anchored) ? anchored : undefined;
+    graph = fuseContextBriefLexicalGraphCards(taskGraph, resolved, lexical.hits, terms);
     const fused = graph;
     const impactOf = Effect.fnUntraced(function* (codeRefs: readonly string[]) {
       if (codeRefs.length === 0 || !(yield* followUpGraphRead)) return undefined;
@@ -461,7 +487,12 @@ export const compileContextBriefWith = Effect.fn('contextBrief.compileWith')(fun
     if (uses !== undefined) graph = withContextBriefUseSites(fused, useSites, uses, terms);
     // Without such a callable, a card that encloses a text match owns the literal; its direct callers are the sites.
     const owner = graph === fused ? contextBriefLiteralOwnerCard(fused, lexical.hits) : undefined;
-    if (owner !== undefined) graph = withContextBriefLiteralCallers(fused, owner, yield* impactOf([owner.ref]));
+    const calls = owner === undefined ? undefined : yield* impactOf([owner.ref]);
+    if (owner !== undefined) graph = withContextBriefLiteralCallers(fused, owner, calls);
+    graph = {
+      ...graph,
+      followUpExcerpts: EffectArray.flatMap([resolved, uses, calls], read => read?.sourceExcerpts ?? []),
+    };
   }
   graph = withContextBriefWeakMatch(graph, plan.mode === 'brief' || plan.mode === 'locate' ? lexical : undefined);
   if (lexical !== undefined) graph = withLexicalEvidence(graph, lexical);

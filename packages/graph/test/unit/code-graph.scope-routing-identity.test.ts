@@ -1,11 +1,19 @@
 import {it as effectIt} from '@effect/vitest';
 import {Array as EffectArray, Effect, FileSystem, Path, Schema} from 'effect';
 import {TestClock} from 'effect/testing';
-import {describe, expect} from 'vitest';
+import {describe, expect, it} from 'vitest';
 import {symlinkSync} from 'node:fs';
 import {CommandExecutor, runCommandEffect} from '@threadnote/platform/command';
-import {resolveCodeGraphScopeRoute} from '@threadnote/graph/scope/routing';
+import {callerRepositoryProjects, resolveCodeGraphScopeRoute} from '@threadnote/graph/scope/routing';
+import {
+  codeGraphScopeOwners,
+  resolveCodeGraphScopeRepository,
+  selectCodeGraphScopeProject,
+  type CodeGraphScopeEvidence,
+  type CodeGraphScopeEvidenceSource,
+} from '@threadnote/graph/scope/selection';
 import {citationPlatformLayer} from '../helpers/citation-platform.js';
+import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 
 const fixture = Effect.gen(function* () {
@@ -52,7 +60,9 @@ const fixture = Effect.gen(function* () {
   return {fs, path, home, root, git, repository, manifest, configure};
 });
 
-const observe = (manifest: string, cwd: string) =>
+const observe = (manifest: string, cwd: string) => observeGit(resolveCodeGraphScopeRoute(manifest, cwd, 'fixture'));
+
+const observeGit = <A, E, R>(read: Effect.Effect<A, E, R>) =>
   Effect.gen(function* () {
     const command = yield* CommandExecutor;
     const discoveries: string[] = [];
@@ -75,12 +85,38 @@ const observe = (manifest: string, cwd: string) =>
               return command.executeBytes!(executable, args, options);
             },
     });
-    const result = yield* resolveCodeGraphScopeRoute(manifest, cwd, 'fixture').pipe(
-      Effect.provideService(CommandExecutor, counted),
-      Effect.result,
-    );
+    const result = yield* read.pipe(Effect.provideService(CommandExecutor, counted), Effect.result);
     return {result, discoveries, commands};
   });
+
+describe('owners of repository paths', () => {
+  const projects = [
+    {name: 'alpha', roots: ['services/alpha', 'libs/shared/']},
+    {name: 'alpha2', roots: ['services/alpha2']},
+    {name: 'nested', roots: ['./services/alpha/nested']},
+    {name: 'dot', roots: ['.']},
+    {name: 'full', roots: []},
+  ];
+
+  it.each([
+    ['the root itself', ['services/alpha'], {alpha: ['services/alpha']}, []],
+    ['a sibling with the same prefix', ['services/alpha2/a.ts'], {alpha2: ['services/alpha2/a.ts']}, []],
+    ['the most specific root', ['services/alpha/nested/a.ts'], {nested: ['services/alpha/nested/a.ts']}, []],
+    [
+      'several projects',
+      ['services/alpha2/a.ts', 'libs/shared/b.ts'],
+      {alpha: ['libs/shared/b.ts'], alpha2: ['services/alpha2/a.ts']},
+      [],
+    ],
+    ['no narrower root', ['tools/x.ts', 'services', 'alpha'], {}, ['tools/x.ts', 'services', 'alpha']],
+  ] as const)('finds %s', (_name, paths, expected, outside) => {
+    const found = codeGraphScopeOwners(projects, paths);
+    expect(EffectRecord.fromEntries(EffectArray.map(found.owners, owner => [owner.name, owner.paths]))).toEqual(
+      expected,
+    );
+    expect(found).toMatchObject({outside, wholeRepository: ['dot', 'full']});
+  });
+});
 
 describe('fresh scope routing identity observations', () => {
   effectIt.layer(citationPlatformLayer)(test => {
@@ -117,6 +153,156 @@ describe('fresh scope routing identity observations', () => {
         }
       }).pipe(TestClock.withLive),
     );
+    test.effect('lets the first evidence decide, and never chooses one of several projects', () =>
+      Effect.gen(function* () {
+        const f = yield* fixture;
+        const configure = (names: readonly string[]) =>
+          f.fs.writeFileString(
+            f.manifest,
+            JSON.stringify({
+              version: 1,
+              projects: EffectArray.map(names, name => ({
+                name,
+                path: f.root,
+                seed: [],
+                uri: `threadnote://resources/repos/${name}`,
+                ...(name === 'whole' ? {} : {graph: {roots: [`services/${name}`], closure: 'dependencies'}}),
+              })),
+            }),
+          );
+        yield* configure(['alpha', 'beta']);
+        const reads: string[] = [];
+        const select = (
+          tiers: Partial<Record<CodeGraphScopeEvidenceSource, Partial<CodeGraphScopeEvidence>>>,
+          input: {readonly cwd?: string; readonly project?: string} = {},
+        ) =>
+          selectCodeGraphScopeProject({
+            manifestPath: f.manifest,
+            cwd: input.cwd ?? f.root,
+            project: input.project,
+            tiers: EffectArray.flatMap(['code-ref', 'task-path', 'text-match'] as const, selectedFrom => {
+              const evidence = tiers[selectedFrom];
+              return evidence === undefined
+                ? []
+                : [{selectedFrom, read: () => Effect.sync(() => (reads.push(selectedFrom), {paths: [], ...evidence}))}];
+            }),
+          });
+        const alpha = 'services/alpha/a.ts';
+
+        // A named project, a folder inside one root and a single configured graph need no evidence.
+        yield* f.fs.makeDirectory(f.path.join(f.root, 'services/beta'), {recursive: true});
+        expect(yield* select({'code-ref': {paths: [alpha]}}, {project: 'beta'})).toEqual({});
+        // The read that follows reuses the route of the folder.
+        const inside = yield* select({'code-ref': {paths: [alpha]}}, {cwd: f.path.join(f.root, 'services/beta')});
+        expect(inside).toMatchObject({route: {state: 'selected', project: {name: 'beta'}}});
+        expect(inside.selection).toBeUndefined();
+        expect(reads).toEqual([]);
+
+        expect(yield* select({'code-ref': {}, 'task-path': {paths: [alpha]}, 'text-match': {}})).toEqual({
+          selection: {project: 'alpha', selectedFrom: 'task-path', path: alpha},
+        });
+        expect(reads).toEqual(['code-ref', 'task-path']);
+
+        // Strong evidence that resolves to no project stops the search.
+        for (const evidence of [{unresolved: ['cgs_1']}, {paths: ['tools/x\u001b.ts']}]) {
+          const stopped = yield* select({'code-ref': evidence, 'text-match': {paths: [alpha]}}).pipe(Effect.flip);
+          expect(stopped).toMatchObject({reason: 'ambiguous', projects: [{name: 'alpha'}, {name: 'beta'}]});
+          expect(stopped).not.toHaveProperty('candidates');
+          expect(stopped.message).toContain('No project root contains the code refs: ');
+          expect(stopped.message).not.toContain('\u001b');
+        }
+        expect(reads).not.toContain('text-match');
+
+        const plain = yield* resolveCodeGraphScopeRoute(f.manifest, f.root).pipe(Effect.flip);
+        expect(String(yield* select({'code-ref': {}}).pipe(Effect.flip))).toBe(String(plain));
+        const unfinished = yield* select({'text-match': {incomplete: 'It did not finish.'}}).pipe(Effect.flip);
+        expect(unfinished).toMatchObject({message: `${String(plain.message)}\nIt did not finish.`});
+
+        // A file outside every root stays visible next to the projects to choose from.
+        const mixed = {'task-path': {paths: [alpha, 'services/beta/b.ts', 'packages/shared/index.ts', 'tools/new.ts']}};
+        expect((yield* select(mixed).pipe(Effect.flip)).message).toContain(
+          '- beta: services/beta/b.ts\nOutside the roots of these projects: packages/shared/index.ts, tools/new.ts',
+        );
+
+        yield* configure(['alpha', 'beta', 'whole']);
+        const several = yield* select({
+          'task-path': {
+            paths: ['services/beta/b.ts', ...EffectArray.map([1, 2, 3, 4], index => `services/alpha/${index}.ts`)],
+          },
+        }).pipe(Effect.flip);
+        expect(several).toMatchObject({candidates: ['alpha', 'beta', 'whole']});
+        expect(several.message).toContain(
+          '- alpha: services/alpha/1.ts, services/alpha/2.ts, services/alpha/3.ts and 1 more\n- beta: services/beta/b.ts',
+        );
+        // The full-repository project is the choice only when no narrower root contains a path.
+        expect(yield* select({'code-ref': {paths: ['tools/x.ts', alpha]}})).toMatchObject({
+          selection: {project: 'alpha'},
+        });
+        expect(yield* select({'code-ref': {paths: ['tools/x.ts']}})).toMatchObject({selection: {project: 'whole'}});
+      }).pipe(TestClock.withLive),
+    );
+
+    test.effect('lists the projects of one repository with one Git call, whatever else the manifest holds', () =>
+      Effect.gen(function* () {
+        const f = yield* fixture;
+        const linked = f.path.join(f.home, 'linked');
+        yield* f.git(f.root, ['worktree', 'add', '--quiet', '--detach', linked]);
+        const link = f.path.join(f.home, 'link');
+        symlinkSync(f.root, link);
+        const nested = f.path.join(f.root, 'vendor/nested');
+        const elsewhere = f.path.join(f.home, 'elsewhere');
+        for (const repository of [nested, elsewhere]) yield* f.repository(repository);
+        const projects = {
+          main: f.root,
+          link,
+          linked,
+          folder: f.path.join(f.root, 'vendor'),
+          nested,
+          elsewhere,
+          missing: f.path.join(f.root, 'missing'),
+        };
+        yield* f.fs.writeFileString(
+          f.manifest,
+          JSON.stringify({
+            version: 1,
+            projects: EffectArray.map(EffectRecord.toEntries(projects), ([name, path]) => ({
+              name,
+              path,
+              seed: [],
+              uri: `threadnote://resources/repos/${name}`,
+            })),
+          }),
+        );
+        for (const root of [f.root, linked])
+          expect(yield* observeGit(callerRepositoryProjects(f.manifest, root))).toMatchObject({
+            commands: 1,
+            result: {success: ['main', 'link', 'linked', 'folder']},
+          });
+      }).pipe(TestClock.withLive),
+    );
+
+    test.effect('reads absolute and caller-relative spellings as repository paths', () =>
+      Effect.gen(function* () {
+        const f = yield* fixture;
+        const tools = f.path.join(f.root, 'tools');
+        yield* f.fs.makeDirectory(tools);
+        const link = f.path.join(f.home, 'link');
+        symlinkSync(f.root, link);
+        const {relative} = yield* resolveCodeGraphScopeRepository(f.path.join(link, 'tools'));
+        const real = f.path.join(yield* f.fs.realPath(f.root), 'a.ts');
+        expect(
+          EffectArray.map(['../client/a.ts', './b.ts', 'client/a.ts', f.path.join(link, 'a.ts'), real], relative),
+        ).toEqual(['client/a.ts', 'tools/b.ts', 'client/a.ts', 'a.ts', 'a.ts']);
+        expect(EffectArray.map(['../../a.ts', '/other/a.ts', '', '.', '..'], relative)).toEqual([
+          undefined,
+          undefined,
+          undefined,
+          'tools',
+          undefined,
+        ]);
+      }).pipe(TestClock.withLive),
+    );
+
     test.effect('offers the full-repository project next to ambiguous scopes', () =>
       Effect.gen(function* () {
         const f = yield* fixture;

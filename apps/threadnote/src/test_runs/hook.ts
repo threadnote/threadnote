@@ -244,11 +244,18 @@ const writeSessionBoundaryForInput = Effect.fn('testRuns.markSessionBoundary')(f
   home: string,
   input: {readonly cwd?: string; readonly sessionId?: string},
 ) {
+  const session = yield* resolveHookSession(input);
+  if (session !== undefined) yield* writeTestRunSessionBoundary(home, session.worktreeRoot, session.sessionId);
+});
+
+/** The session id and the worktree of a hook payload; `undefined` when one is missing or invalid. */
+export const resolveHookSession = Effect.fn('testRuns.resolveHookSession')(function* (input: {
+  readonly cwd?: unknown;
+  readonly sessionId?: unknown;
+}) {
   const sessionId = boundedText(input.sessionId, MAXIMUM_SESSION_ID_LENGTH);
-  if (sessionId === undefined) return;
-  const location = yield* resolveTestRunLocation(input.cwd);
-  if (location === undefined) return;
-  yield* writeTestRunSessionBoundary(home, location.worktreeRoot, sessionId);
+  const location = sessionId === undefined ? undefined : yield* resolveTestRunLocation(input.cwd);
+  return sessionId === undefined || location === undefined ? undefined : {...location, sessionId};
 });
 
 /** The PostToolUse hook entrypoint: bounded stdin, no stdout, no stderr, exit 0. */

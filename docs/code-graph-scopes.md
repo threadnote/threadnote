@@ -46,14 +46,38 @@ threadnote graph index --project editor
 Commands and agent tools select a scope from the working directory:
 
 - With one configured scope, every folder of the repository uses that scope.
-- With several scopes, a folder inside one scope root uses that scope. At the repository root, or in a folder that no
-  scope covers, Threadnote does not guess. It lists the configured scopes and asks you to select one with
-  `--project <name>` (the MCP tools take `project`).
+- With several scopes, a folder inside one scope root uses that scope.
+- At the repository root, or in a folder that no scope covers, a context brief, the pre-finish check and contract
+  evidence select the project from the paths in the request. The output names the project and the path. The rules are
+  [below](#select-from-the-request).
+- If the paths do not select one project, Threadnote does not guess. It lists the projects and asks you to select one
+  with `--project <name>` (the MCP tools take `project`). The CLI also prints the command for each project.
+- Other commands, such as `graph query` and `graph index`, do not use paths to select a scope.
+- `threadnote graph status` at the repository root shows each scope: its roots, its ready snapshot, and the index
+  command if the snapshot is missing or stale. With `--json` you must select one scope.
 - To keep a full-repository graph next to the scopes, create a project without a scope:
   `threadnote project create <name> --path <repository>`.
 - A scope selects code only. Memories stay with the repository: a context brief or `recall_context` with the scope as
   its project recalls the repository's memories and the memories stored under the scope name. Only a project without a
   scope limits memory recall to that project.
+
+### Select from the request
+
+| Request           | Paths that select the project, in this order                                            |
+| ----------------- | --------------------------------------------------------------------------------------- |
+| Context brief     | The code refs, then paths in the task, then files whose text matches the task.          |
+| Pre-finish check  | The changed files.                                                                      |
+| Contract evidence | The file in `--path` or in `--symbol path#symbol`. A symbol without a path is not used. |
+
+- The first group that has a path decides. If that group does not select one project, Threadnote stops. It does not use
+  a later group.
+- A path in the task counts only if the file or folder exists, or if your changes deleted it.
+- The project whose root is nearest to the file gets the file. A full-repository project, or a scope with the root `.`,
+  is selected only when no other root contains any of the paths.
+- A scope also covers the dependencies of its roots. A file that is only a dependency does not select a scope, because
+  many scopes can use it.
+- A brief in `resume` mode does not use text matches. If the text search does not finish and selects nothing, the error
+  says so.
 
 ## Change or remove a scope
 

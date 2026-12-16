@@ -70,7 +70,7 @@ export function renderCodeGraphResult(
 
 /** A stale result may rank unrelated symbols; name the step that makes the snapshot current evidence again. */
 function codeGraphStaleNextStep(reason: CodeGraphStaleReason | undefined, project?: string): string {
-  return `${staleCause(reason)}; results can be incomplete or unrelated. Run \`${codeGraphIndexCommand(project)}\` in the worktree of this repository to refresh it, then repeat the query.`;
+  return `${codeGraphStaleCause(reason)}; results can be incomplete or unrelated. Run \`${codeGraphIndexCommand(project)}\` in the worktree of this repository to refresh it, then repeat the query.`;
 }
 
 /** The project a scoped result was read from; a full-repository result has no graph scope. */
@@ -84,7 +84,7 @@ export function codeGraphIndexCommand(project?: string): string {
   return `threadnote graph index --project ${shellQuote(project)}`;
 }
 
-function staleCause(reason: CodeGraphStaleReason | undefined): string {
+export function codeGraphStaleCause(reason: CodeGraphStaleReason | undefined): string {
   switch (reason) {
     case 'worktree-changed':
       return 'Uncommitted changes are newer than the snapshot';

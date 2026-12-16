@@ -248,7 +248,7 @@ describe('Claude code-brief hook install', () => {
 
 effectIt.layer(Layer.mergeAll(BunFileSystem.layer, BunPath.layer, TestSystemInfoLayer, cryptoLayer))(it => {
   it.effect(
-    'installs PostToolUse/PostToolUseFailure Bash capture, migrates SessionStart and removes only its own',
+    'installs PostToolUse/PostToolUseFailure Bash capture and Stop, migrates SessionStart and removes only its own',
     () =>
       EffectCore.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -264,7 +264,8 @@ effectIt.layer(Layer.mergeAll(BunFileSystem.layer, BunPath.layer, TestSystemInfo
           user: 'tester',
         };
         const other = {matcher: 'Bash', hooks: [{type: 'command', command: 'other-post'}]};
-        const original = {hooks: {PostToolUse: [other]}};
+        const ownStop = {hooks: [{type: 'command', command: 'say done', timeout: 3}]};
+        const original = {hooks: {PostToolUse: [other], Stop: [ownStop]}};
         const previous = {
           _threadnote: 'managed',
           matcher: '',
@@ -275,12 +276,35 @@ effectIt.layer(Layer.mergeAll(BunFileSystem.layer, BunPath.layer, TestSystemInfo
           matcher: 'Bash',
           hooks: [{type: 'command', command: 'threadnote test-run-hook'}],
         };
-        const stale = {hooks: {...original.hooks, PostToolUseFailure: [bareTestRunEntry], SessionStart: [previous]}};
+        const oldStop = {_threadnote: 'managed', matcher: '', hooks: [{type: 'command', command: 'threadnote old'}]};
+        const stale = {
+          hooks: {
+            ...original.hooks,
+            PostToolUseFailure: [bareTestRunEntry],
+            SessionStart: [previous],
+            Stop: [oldStop, ownStop],
+          },
+        };
         const current = withThreadnoteHooks(stale);
         if (!isJsonObject(current.hooks)) throw new Error('Expected installed hook settings.');
         expect(threadnoteHooksAreCurrent(current)).toBe(true);
         expect(
           threadnoteHooksAreCurrent({...current, hooks: {...current.hooks, PostToolUseFailure: [bareTestRunEntry]}}),
+        ).toBe(false);
+        const stopEntry = {
+          _threadnote: 'managed',
+          matcher: '',
+          hooks: [
+            {
+              type: 'command',
+              command: `out=$(threadnote prefinish-hook 2>/dev/null) && printf '%s' "$out" || true`,
+              timeout: 12,
+            },
+          ],
+        };
+        const withoutTimeout = {...stopEntry, hooks: [{type: 'command', command: stopEntry.hooks[0].command}]};
+        expect(
+          threadnoteHooksAreCurrent({...current, hooks: {...current.hooks, Stop: [ownStop, withoutTimeout]}}),
         ).toBe(false);
         yield* fs.makeDirectory(path.dirname(settingsPath), {recursive: true});
         yield* fs.writeFileString(settingsPath, JSON.stringify(stale));
@@ -304,6 +328,7 @@ effectIt.layer(Layer.mergeAll(BunFileSystem.layer, BunPath.layer, TestSystemInfo
             PostToolUse: [other, testRunEntry],
             PostToolUseFailure: [testRunEntry],
             SessionStart: [{hooks: [{type: 'command', command: 'threadnote session-start-hook --claude-payload'}]}],
+            Stop: [ownStop, stopEntry],
           },
         });
         expect(isJsonObject(installed) && isJsonObject(installed.hooks) && installed.hooks.SessionStart).toHaveLength(

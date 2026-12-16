@@ -1,25 +1,29 @@
 import {Array as EffectArray} from 'effect';
 import {
-  CONTEXT_BRIEF_READ_MILLISECONDS,
   compileContextBriefWith,
+  makeContextBriefDeadlines,
   retrieveSemanticContextSourceEvidence,
   retrieveSemanticContextSymbol,
   filterSemanticContextMemory,
   projectSemanticContextKnowledge,
   type ContextBriefCompilerDependencies,
+  type ContextBriefDeadlines,
 } from '@threadnote/context/compiler';
 import type {Evidence} from '@threadnote/semantic/contracts';
 import {compileContextBriefNavigationWith, type NavigationLaneDependencies} from '@threadnote/context/navigation/lane';
 import {makeNavigationSemanticDependency} from './navigation_semantic_adapter.js';
 import {readNavigationEvidenceWithMemory} from './navigation_memory.js';
+import {selectContextBriefProject} from './project_selection.js';
 export {compileContextBriefWith, type ContextBriefCompilerDependencies} from '@threadnote/context/compiler';
 import {Cause, Clock, DateTime, Effect, Exit, Schema} from 'effect';
 import {CodeGraphScopeRoutingError} from '@threadnote/graph/scope/routing';
+import type {CodeGraphScopeSelection} from '@threadnote/graph/scope/selection';
 import {withReadyRecallReadBoundary} from '../recall/ready_read_boundary.js';
 import {
   ReadDeadlineExceeded,
   hasReadCleanupUnconfirmed,
   isReadCleanupUnconfirmed,
+  readDeadlineRemaining,
   type ReadDeadline,
 } from '@threadnote/platform/read_deadline';
 import {RecallReadyReadUnavailable} from '@threadnote/recall/index';
@@ -59,8 +63,10 @@ import {retrieveContextBriefCodeLinkedMemoryEvidence, retrieveContextBriefMemory
 import {planContextBrief} from '@threadnote/context/planner';
 import {projectContextBrief} from '@threadnote/context/projector';
 import {readContextBriefLexicalEvidence} from '@threadnote/context/lexical_evidence';
+import {parseContextBriefNavigationRequestV1} from '@threadnote/context/navigation/request';
 import type {
   ContextBriefGraphEvidenceV1,
+  ContextBriefLexicalEvidenceV1,
   ContextBriefLogicalResultV1,
   ContextBriefMemoryRetrievalV1,
   ContextBriefPlanV1,
@@ -351,7 +357,55 @@ const compileContextBriefRuntime = Effect.fn('contextBrief.compileRuntime')(func
   options: ContextBriefCompilerOptions = {},
 ) {
   const startedAt = yield* Clock.currentTimeMillis;
-  const request = planContextBrief(input);
+  const plan = planContextBrief(input);
+  let request = plan;
+  const symbolBound = options.codeLinkedMemoryOnly === true || options.semanticMemoryTarget !== undefined;
+  return yield* Effect.gen(function* () {
+    const started = yield* makeContextBriefDeadlines;
+    // A private projection has no place to name a project that it did not ask for, so it keeps the ambiguity error.
+    const {deadlines, lexical, selection} =
+      options.projection !== undefined
+        ? {deadlines: started}
+        : yield* selectContextBriefProject(
+            config,
+            {scope: plan.scope, codeRefs: plan.codeAnchors.codeRefs, task: plan.task},
+            {deadlines: started, textMatches: !symbolBound && plan.mode !== 'resume'},
+          );
+    if (selection !== undefined) request = {...plan, scope: {...plan.scope, project: selection.project}};
+    return yield* compileSelectedContextBrief(config, request, options, {deadlines, lexical, selection, symbolBound});
+  }).pipe(
+    Effect.onExit(exit =>
+      Clock.currentTimeMillis.pipe(
+        Effect.flatMap(completedAt =>
+          recordContextBriefValueEvent(
+            config.agentContextHome,
+            contextBriefValueEventForExit(
+              request,
+              startedAt,
+              completedAt,
+              DateTime.formatIso(DateTime.makeUnsafe(completedAt)),
+              exit,
+            ),
+          ),
+        ),
+        Effect.ignore,
+      ),
+    ),
+  );
+});
+
+const compileSelectedContextBrief = Effect.fn('contextBrief.compileSelected')(function* (
+  config: RuntimeConfig,
+  request: ContextBriefPlanV1,
+  options: ContextBriefCompilerOptions,
+  prepared: {
+    readonly deadlines: ContextBriefDeadlines;
+    readonly lexical?: ContextBriefLexicalEvidenceV1;
+    readonly selection?: CodeGraphScopeSelection;
+    readonly symbolBound: boolean;
+  },
+) {
+  const {deadlines, lexical, selection, symbolBound} = prepared;
   const requestedRepositories = request.scope.kind === 'repository' ? 1 : 0;
   const reporter = makeContextBriefAnonymousTelemetryReporter(request.scope.kind === 'workset' ? 'workset' : 'local', {
     contract: request.codeAnchors.codeRefs.length === 0 ? 'task-only-v2' : 'code-anchored-v3',
@@ -443,9 +497,14 @@ const compileContextBriefRuntime = Effect.fn('contextBrief.compileRuntime')(func
     );
     return yield* compileContextBriefWith(
       // The text scan runs in this process, never in the native read worker. Symbol-bound briefs skip it.
-      options.codeLinkedMemoryOnly === true || options.semanticMemoryTarget !== undefined
-        ? dependencies
-        : {...dependencies, lexicalEvidence: readContextBriefLexicalEvidence},
+      {
+        ...dependencies,
+        deadlines,
+        ...(selection === undefined ? {} : {projectSelection: selection}),
+        ...(symbolBound
+          ? {}
+          : {lexicalEvidence: lexical === undefined ? readContextBriefLexicalEvidence : () => Effect.succeed(lexical)}),
+      },
       {
         budgetTokens: request.outputBudgetTokens,
         ...(request.codeAnchors.codeRefs.length === 0 ? {} : {codeRefs: request.codeAnchors.codeRefs}),
@@ -467,26 +526,8 @@ const compileContextBriefRuntime = Effect.fn('contextBrief.compileRuntime')(func
     ),
   );
   return yield* withReadyRecallReadBoundary(scopedCompilation, {
-    readMilliseconds: CONTEXT_BRIEF_READ_MILLISECONDS,
-  }).pipe(
-    Effect.onExit(exit =>
-      Clock.currentTimeMillis.pipe(
-        Effect.flatMap(completedAt =>
-          recordContextBriefValueEvent(
-            config.agentContextHome,
-            contextBriefValueEventForExit(
-              request,
-              startedAt,
-              completedAt,
-              DateTime.formatIso(DateTime.makeUnsafe(completedAt)),
-              exit,
-            ),
-          ),
-        ),
-        Effect.ignore,
-      ),
-    ),
-  );
+    readMilliseconds: yield* readDeadlineRemaining(deadlines.readDeadline),
+  });
 });
 
 /**
@@ -497,6 +538,11 @@ export const compileContextBriefNavigation = Effect.fn('contextBrief.compileNavi
   config: RuntimeConfig,
   input: unknown,
 ) {
+  const request = parseContextBriefNavigationRequestV1(input);
+  const {deadlines, selection} = yield* selectContextBriefProject(config, request, {
+    deadlines: yield* makeContextBriefDeadlines,
+    textMatches: true,
+  });
   const compilation = Effect.gen(function* () {
     const sources = yield* withNativeContextBriefReadSources(
       config,
@@ -525,8 +571,10 @@ export const compileContextBriefNavigation = Effect.fn('contextBrief.compileNavi
             ),
           ),
         navigationSemantic: makeNavigationSemanticDependency(config),
+        deadlines,
+        ...(selection === undefined ? {} : {projectSelection: selection}),
       },
-      input,
+      selection === undefined ? input : {...request, scope: {...request.scope, project: selection.project}},
     );
   });
   const scopedCompilation = Effect.scoped(compilation).pipe(
@@ -535,7 +583,9 @@ export const compileContextBriefNavigation = Effect.fn('contextBrief.compileNavi
       () => Effect.fail(ContextBriefNativeReadFailed.make({reason: 'cleanup-unconfirmed'})),
     ),
   );
-  return yield* withReadyRecallReadBoundary(scopedCompilation, {readMilliseconds: CONTEXT_BRIEF_READ_MILLISECONDS});
+  return yield* withReadyRecallReadBoundary(scopedCompilation, {
+    readMilliseconds: yield* readDeadlineRemaining(deadlines.readDeadline),
+  });
 });
 
 /** Compile a normal Context Brief using its stable two-argument public contract. */
