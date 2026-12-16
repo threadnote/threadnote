@@ -66,10 +66,46 @@ const dropPreparedText = (database: Database, isPurged: (uri: string) => boolean
   }
 };
 
+const quoted = (name: string) => `"${EffectString.replaceAll('"', '""')(name)}"`;
+
 /**
- * Removes deleted text from the pages of one index database, and never makes the file smaller, because a reader can
- * have it mapped. Deleted trigrams stay in an FTS5 index until it is optimized, and the free pages keep their bytes
- * until they are written again.
+ * Writes every row of the plain tables again, so no page in use keeps the bytes of a row that a connection without
+ * `secure_delete` deleted. The emptied pages are zeroed, the rows go back in the same order, and the triggers, which
+ * count the changes of the index, do not run. `VACUUM` would do the same, but it makes the file smaller. The tables of
+ * an FTS5 index hold trigrams, no text; `optimize` writes them again.
+ */
+const rewriteRows = (database: Database) => {
+  const triggers = database
+    .query<{readonly name: string; readonly sql: string}, []>(
+      "SELECT name, sql FROM sqlite_master WHERE type = 'trigger'",
+    )
+    .all();
+  const plain = database
+    .query<{readonly name: string}, []>(
+      "SELECT name FROM pragma_table_list WHERE schema = 'main' AND type = 'table' AND name NOT LIKE 'sqlite^_%' ESCAPE '^'",
+    )
+    .all();
+  database.run('PRAGMA foreign_keys = OFF');
+  database
+    .transaction(() => {
+      for (const trigger of triggers) database.run(`DROP TRIGGER ${quoted(trigger.name)}`);
+      for (const table of plain) {
+        const name = quoted(table.name);
+        database.run(`CREATE TABLE threadnote_purge_rows AS SELECT * FROM ${name}`);
+        database.run(`DELETE FROM ${name}`);
+        database.run(`INSERT INTO ${name} SELECT * FROM threadnote_purge_rows`);
+        database.run('DROP TABLE threadnote_purge_rows');
+      }
+      for (const trigger of triggers) database.run(trigger.sql);
+    })
+    .immediate();
+};
+
+/**
+ * Removes deleted text from the pages of one index database, whatever `secure_delete` the connections had that deleted
+ * it, and never makes the file smaller, because a reader can have it mapped. Deleted trigrams stay in an FTS5 index
+ * until it is optimized, the free pages keep their bytes until they are written again, and so do the gaps in the pages
+ * that other rows use.
  */
 const overwriteDeleted = (database: Database) => {
   database.run('PRAGMA secure_delete = ON');
@@ -85,8 +121,10 @@ const overwriteDeleted = (database: Database) => {
       for (let left = free; left > 0; left -= FILLER_BYTES) insert.run(Math.min(left, FILLER_BYTES));
       database.run('DROP TABLE threadnote_purge_filler');
     })();
-  // A reader can hold the log; then a later checkpoint writes it back, and the snapshot copies do not read it.
-  database.query('PRAGMA wal_checkpoint(TRUNCATE)').all();
+  rewriteRows(database);
+  // A reader can hold the log; then the old pages are still in the file, and the purge tries again.
+  const checkpoint = database.query<{readonly busy: number}, []>('PRAGMA wal_checkpoint(TRUNCATE)').get();
+  if (checkpoint?.busy === 1) throw IndexCompactionError.make({message: 'index-checkpoint-busy'});
 };
 
 /**
@@ -105,7 +143,10 @@ export const compactTeamMemoryIndexes = Effect.fnUntraced(function* (
   const path = yield* Path.Path;
   const open = <A>(file: string, use: (database: Database) => A) =>
     Effect.try({
-      catch: () => IndexCompactionError.make({message: 'index-compaction-failed'}),
+      catch: error =>
+        Schema.is(IndexCompactionError)(error)
+          ? error
+          : IndexCompactionError.make({message: 'index-compaction-failed'}),
       try: () => {
         const database = new Database(file, {create: false, readwrite: true});
         try {
