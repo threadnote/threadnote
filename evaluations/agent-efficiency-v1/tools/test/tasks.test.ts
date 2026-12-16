@@ -77,6 +77,12 @@ describe('issue text (protocol 4.2.6 and 4.5)', () => {
     expect(sanitizeIssueText(text)).toBe('See the docs and  at');
   });
 
+  test('leaves no comment or tag when removing one match forms another', () => {
+    expect(sanitizeIssueText('<!<!-- x -->-- y --> a')).toBe('a');
+    expect(sanitizeIssueText('<<b>script>a</script>')).toBe('a');
+    expect(sanitizeIssueText('a < b and c > d')).toBe('a < b and c > d');
+  });
+
   test('rejects an issue that contains a patch or names exact lines', () => {
     expect(issueLeaksPatch('diff --git a/x b/x\n', [])).not.toBeNull();
     expect(issueLeaksPatch('Look at src/vs/a.ts:42', ['src/vs/a.ts'])).not.toBeNull();

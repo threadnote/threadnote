@@ -31,15 +31,22 @@ export function categorize(
   return {category, topLevelDirectories: directories};
 }
 
+/** Removing one match can join the text around it into a new match, so repeat until nothing changes. */
+function removeAll(text: string, pattern: RegExp): string {
+  let current = text;
+  let previous: string;
+  do {
+    previous = current;
+    current = current.replace(pattern, '');
+  } while (current !== previous);
+  return current;
+}
+
 /** Protocol section 4.5: issue text as plain text, with links, images and HTML comments removed. */
 export function sanitizeIssueText(text: string): string {
-  return text
-    .replace(/\r\n/g, '\n')
-    .replace(/<!--[\s\S]*?-->/g, '')
-    .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
-    .replace(/<img\b[^>]*>/gi, '')
-    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/<\/?[a-z][^>]*>/gi, '')
+  const withoutComments = removeAll(text.replace(/\r\n/g, '\n'), /<!--[\s\S]*?-->/g);
+  const withoutLinks = withoutComments.replace(/!\[[^\]]*\]\([^)]*\)/g, '').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1');
+  return removeAll(withoutLinks, /<\/?[a-z][^>]*>/gi)
     .replace(/https?:\/\/\S+/g, '')
     .replace(/[ \t]+\n/g, '\n')
     .replace(/\n{3,}/g, '\n\n')

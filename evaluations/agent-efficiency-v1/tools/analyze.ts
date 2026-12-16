@@ -258,7 +258,7 @@ for (const a of analyses) {
     ].filter(Boolean);
     const input = c.input.length > 120 ? `${c.input.slice(0, 117)}...` : c.input;
     lines.push(
-      `| ${c.turn} | ${c.name} | \`${input.replace(/\|/g, '\\|').replace(/`/g, "'")}\` | ${c.latencyMs === null ? 'n/a' : (c.latencyMs / 1000).toFixed(1)} | ` +
+      `| ${c.turn} | ${c.name} | \`${input.replace(/[\\|]/g, '\\$&').replace(/`/g, "'")}\` | ${c.latencyMs === null ? 'n/a' : (c.latencyMs / 1000).toFixed(1)} | ` +
         `${fmtK(c.resultTokensEstimate)} | ${fmtK(c.carriedTokensEstimate)} | ${flags.join(', ')} |`,
     );
   }
