@@ -181,9 +181,35 @@ describe('Cursor hook config', () => {
       yield* fs.writeFileString(configPath, '{"version":1}');
       expect(yield* Effect.flip(file.replace('{}'))).toContain('No change was applied');
       expect(yield* fs.readFileString(configPath)).toBe('{"version":1}');
-      yield* install;
-      expect((yield* fs.stat(configPath)).mode & 0o777).toBe(0o600);
       expect(yield* fs.readDirectory(directory)).toEqual(['hooks.json']);
+    }).pipe(provideTestLayer(TestLayer)),
+  );
+
+  effectIt.effect('keeps the mode of a file and writes none that its owner cannot write', () =>
+    Effect.gen(function* () {
+      const {fs, root, configPath, system} = yield* fixture;
+      const install = runCursorHooksInstall({apply: true}).pipe(Effect.provideService(SystemInfo, system));
+      const mode = (file: string) => Effect.map(fs.stat(file), info => info.mode & 0o777);
+      yield* install;
+      expect(yield* mode(configPath)).toBe(0o600);
+      yield* fs.writeFileString(configPath, '{}');
+      yield* fs.chmod(configPath, 0o664);
+      yield* install;
+      expect(yield* mode(configPath)).toBe(0o664);
+      yield* fs.writeFileString(configPath, '{}');
+      yield* fs.chmod(configPath, 0o444);
+      expect((yield* Effect.flip(install)).message).toContain('without owner write permission');
+      expect(yield* fs.readFileString(configPath)).toBe('{}');
+      expect(yield* mode(configPath)).toBe(0o444);
+      expect(yield* fs.readDirectory(`${root}/.cursor`)).toEqual(['hooks.json']);
+
+      // Other accounts can use the checkout of a project, so its new files have the default mode.
+      const project = `${root}/project`;
+      yield* runCursorHooksInstall({project, apply: true}).pipe(Effect.provideService(SystemInfo, system));
+      yield* fs.makeDirectory(`${root}/default`);
+      yield* fs.writeFileString(`${root}/default/file`, '');
+      expect(yield* mode(`${project}/.cursor`)).toBe(yield* mode(`${root}/default`));
+      expect(yield* mode(`${project}/.cursor/hooks.json`)).toBe(yield* mode(`${root}/default/file`));
     }).pipe(provideTestLayer(TestLayer)),
   );
 

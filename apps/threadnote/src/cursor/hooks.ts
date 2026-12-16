@@ -90,7 +90,12 @@ export const runCursorHooksInstall = Effect.fn('hooks.installCursor')(function* 
   const configPath = options.project
     ? path.resolve(yield* getInvocationCwd(), options.project, '.cursor/hooks.json')
     : yield* expandPath('~/.cursor/hooks.json');
-  const file = yield* openHookConfigFile('Cursor', configPath, message => CursorHooksConfigError.make({message}));
+  const file = yield* openHookConfigFile(
+    'Cursor',
+    configPath,
+    message => CursorHooksConfigError.make({message}),
+    !!options.project,
+  );
   const parsed = parseJsonConfigObject(file.current ?? '{}');
   if (
     !parsed ||

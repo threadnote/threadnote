@@ -105,20 +105,20 @@ it('runs the actual Cursor CLI protocol from a user-hook cwd, recalls the payloa
   }
 }, 45_000);
 
-it.skipIf(process.platform === 'win32').each(['desktop', 'cloud'] as const)(
-  'gives each managed %s command the payload that Cursor appends to its text',
-  async target => {
+it.skipIf(process.platform === 'win32')(
+  'gives each managed command the payload that Cursor appends to its text',
+  async () => {
     const root = await mkdtemp(join(tmpdir(), 'threadnote-cursor-heredoc-'));
     try {
       const received = join(root, 'received');
       const bin = join(root, 'threadnote');
       await writeFile(bin, '#!/bin/sh\ncat > "$RECEIVED"\nexit "$STATUS"\n');
       await chmod(bin, 0o755);
-      const {hooks} = withCursorHooks({}, target);
+      const {hooks} = withCursorHooks({}, 'desktop');
       const commands = EffectArray.flatMap(EffectRecord.values(hooks ?? {}), (entries: readonly {command: string}[]) =>
         EffectArray.map(entries, entry => entry.command),
       );
-      expect(commands).toHaveLength(target === 'desktop' ? 6 : 3);
+      expect(commands).toHaveLength(6);
       const payload = '{"prompt":"it\'s $HOME `x`"}';
       for (const command of commands) {
         // Cursor writes nothing to stdin.

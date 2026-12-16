@@ -1,4 +1,4 @@
-import {Array as EffectArray, Clock, Effect, Option} from 'effect';
+import {Array as EffectArray, Cause, Clock, Effect, Option, Predicate} from 'effect';
 import * as EffectString from 'effect/String';
 import {CommandExecutor} from '@threadnote/platform/command';
 import {SystemInfo} from '@threadnote/platform/system';
@@ -76,7 +76,8 @@ const changedPathsSince = (git: HookGit, commit: string) =>
 /**
  * Store the baseline of a session once. Codex and Cursor call this at every prompt, so it is tried once: a later
  * baseline would count the edits of the session as old work, and slow Git would delay each prompt. After a failure the
- * session stays silent, also when the total time limit interrupts the work.
+ * session stays silent, also at the total time limit. An interruption from outside is no failure: the next prompt tries
+ * again. A later prompt keeps the files of the session from expiring.
  */
 const storeSessionBaseline = Effect.fn('sessionBaseline.store')(function* (
   home: string,
@@ -85,7 +86,8 @@ const storeSessionBaseline = Effect.fn('sessionBaseline.store')(function* (
   const session = yield* resolveHookSession(input);
   if (session === undefined) return;
   const files = yield* openTestRunSessionFiles(home, session.worktreeRoot, session.sessionId, 'create');
-  if ((yield* files.has('baseline')) || (yield* files.has('silent'))) return;
+  for (const file of ['baseline', 'silent'] as const)
+    if (yield* files.has(file)) return yield* Effect.ignore(files.refresh(file));
   const git = makeHookGit(session.worktreeRoot, Effect.void);
   yield* Effect.gen(function* () {
     const startedAt = yield* Clock.currentTimeMillis;
@@ -99,15 +101,15 @@ const storeSessionBaseline = Effect.fn('sessionBaseline.store')(function* (
       startedAt,
       dirty: EffectArray.map(dirty, path => files.digest('path', path)),
     });
-  }).pipe(Effect.onError(() => Effect.ignore(files.write('silent', {}))));
+  }).pipe(
+    Effect.timeoutOrElse({duration: BASELINE_TIMEOUT, orElse: () => Effect.fail('baseline-too-slow')}),
+    Effect.onErrorIf(Predicate.not(Cause.hasInterruptsOnly), () => Effect.ignore(files.write('silent', {}))),
+  );
 });
 
-/** The step at the session start or at a prompt: bounded, prints nothing and never fails. */
+/** The step at the session start or at a prompt: its Git work is bounded, it prints nothing and never fails. */
 export const markSessionBaseline = (home: string, input: {readonly cwd?: unknown; readonly sessionId?: unknown}) =>
-  storeSessionBaseline(home, input).pipe(
-    Effect.timeoutOrElse({duration: BASELINE_TIMEOUT, orElse: () => Effect.void}),
-    Effect.ignoreCause,
-  );
+  storeSessionBaseline(home, input).pipe(Effect.ignoreCause);
 
 export const readSessionBaseline = Effect.fn('sessionBaseline.read')(function* (files: TestRunSessionFiles) {
   const value = yield* files.read('baseline');

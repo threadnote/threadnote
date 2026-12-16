@@ -386,6 +386,12 @@ effectIt.layer(Layer.mergeAll(BunFileSystem.layer, BunPath.layer, TestSystemInfo
 
       yield* fs.remove(codexPath);
       yield* fs.writeFileString(codexPath, oldCodex);
+      yield* fs.chmod(codexPath, 0o444);
+      yield* fs.writeFileString(cursorPath, JSON.stringify({version: 1, hooks: cursorHooks}));
+      expect((yield* repair()).output).toMatch(/codex hooks were not repaired: .*without owner write permission/u);
+      expect(yield* fs.readFileString(codexPath)).toBe(oldCodex);
+      expect(cursorHooksAreCurrent(yield* read(cursorPath), 'desktop')).toBe(true);
+      yield* fs.chmod(codexPath, 0o644);
       const repaired = yield* repair();
       expect(codexHooksAreCurrent(yield* read(codexPath))).toBe(true);
       expect(yield* read(codexPath)).toMatchObject({

@@ -326,8 +326,9 @@ The hook uses it to find the changes:
   dirty paths at the start, after a Git timeout at the start, and when the baseline needs more than 3 seconds. Threadnote
   does not try again in that session.
 - The message leaves out a path that is not plain, because a file name can hold instructions for the agent. A plain path
-  has only letters and digits of any script and the characters `/ . _ - @ + ~ $ ( ) [ ] # = ,`. A path with a space is
-  left out too. When no place is left, the hook is silent.
+  has only letters and digits of any script and the characters `/ . _ - @ + ~ $ ( ) [ ] # = ,`, but not `$(`. A path with
+  a space is left out too. A name or a shared text with an invisible character, or with one that looks like a space, is
+  also left out, with its places. When no place is left, the hook is silent.
 
 `threadnote install-hooks claude --remove --apply` removes the hook together with the other managed Claude hooks. Your
 own `Stop` hooks stay. [Security](security.md) describes the stored files and the Git commands.
@@ -339,7 +340,8 @@ the time limits and the message are the same as for [Claude Code](#claude-code-s
 
 `threadnote repair` and an update, also an automatic one, rewrite the user hook files `~/.codex/hooks.json` and
 `~/.cursor/hooks.json` when these already have Threadnote entries. They add the new entries and keep your own hooks. An
-install, a repair and a removal refuse a hook file that is a symbolic link.
+install, a repair and a removal refuse a hook file that is a symbolic link or that its owner cannot write. They keep the
+mode of an existing file.
 
 | Host and surface                                          | Support       | Evidence                                         |
 | --------------------------------------------------------- | ------------- | ------------------------------------------------ |
@@ -357,11 +359,9 @@ command also ran in real sessions. In `codex exec` with both versions it gave on
 in a later turn. In Cursor desktop 3.32.25 it gave one message, and it was silent at the stop after the agent's answer;
 a later turn was not tested there.
 
-That Cursor version ran the agent through the Grok agent service (`cursor_version` `"headless"`). `sessionStart` did
-fire, and `user_email` and `transcript_path` were null. Cursor appends the payload to the command text as a heredoc, so
-the commands are wrapped in `sh -c '...'`. Cursor shows the message as Markdown, so a name such as `__NAME__` can appear
-in the chat without its underscores. The agent gets the exact text. Version 2026.12.15 of the Cursor CLI is no longer
-available: its command now starts the Grok Build CLI.
+Cursor appends the payload to the command text as a heredoc, so the commands are wrapped in `sh -c '...'`. Cursor shows
+the message as Markdown, so a name such as `__NAME__` can appear in the chat without its underscores. The agent gets the
+exact text. Version 2026.12.15 of the Cursor CLI is no longer available: its command now starts the Grok Build CLI.
 
 The commands of this check need a POSIX `sh`. They are not tested on Windows.
 
@@ -379,8 +379,9 @@ write. The `stop` entry has `loop_limit: 1`, so Cursor does not run it again for
 Both hosts store the baseline at the first prompt of a session, not at the session start. Codex uses the existing
 `UserPromptSubmit` entry, whose command does not change, also when `THREADNOTE_CODEX_RESUME_PRELOAD=off`. The first
 prompt waits for the Git reads of the baseline, at most 3 seconds and the start of the process. Codex makes the baseline
-beside the preload. At a later prompt Threadnote runs no Git for the baseline, also when the first try failed. Only in a
-repository without a commit does it try again. The hook process still starts at each prompt.
+beside the preload. At a later prompt Threadnote runs no Git for the baseline, also when the first try failed. It tries
+again only in a repository without a commit, or when the first try was interrupted. The hook process still starts at each
+prompt.
 
 In a session that was already open when you installed the hooks, the first prompt after the installation stores the
 baseline. Earlier edits of that session count as old work, and the hook does not report them.

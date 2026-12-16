@@ -282,6 +282,9 @@ export const openTestRunSessionFiles = Effect.fn('testRuns.openSessionFiles')(fu
         if (!(yield* fs.exists(fileOf(file))) || (yield* isSymbolicLink(fileOf(file)))) return undefined;
         return parseJsonConfigObject(yield* fs.readFileString(fileOf(file)));
       }),
+    /** Sets the time of the file to now, so that the files of the session expire later. */
+    refresh: (file: SessionFile) =>
+      Effect.flatMap(Clock.currentTimeMillis, now => fs.utimes(fileOf(file), now / 1_000, now / 1_000)),
     write: (file: SessionFile, value: JsonObject) => writeAtomically(fileOf(file), content(value)),
     /** Fails when the file exists, so only one of several concurrent writers succeeds. */
     writeOnce: (file: SessionFile, value: JsonObject) => writeExclusive(fileOf(file), content(value)),

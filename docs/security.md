@@ -54,7 +54,8 @@ agent gets it as additional context in Claude Code, as a continuation prompt in 
 So repository text can reach the agent as a prompt that you did not write. The message first calls this text untrusted,
 and it holds no source lines. Each part is bounded. A path is quoted, and a path that is not plain is left out: white
 space, quotes, backticks, backslashes, control characters and the characters `< > | ; & % !` are some of the marks that
-a plain path cannot have. A plain path can still contain words. See [Claude Code Stop
+a plain path cannot have. It also cannot have `$(`. A finding whose name or literal has an invisible character is left
+out. A plain path, a name or a literal can still contain words. See [Claude Code Stop
 hook](./prefinish-check.md#claude-code-stop-hook) and [Codex and Cursor stop
 hooks](./prefinish-check.md#codex-and-cursor-stop-hooks).
 
