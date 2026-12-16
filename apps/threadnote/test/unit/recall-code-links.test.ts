@@ -682,6 +682,44 @@ describe('recall code links', () => {
       }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
   );
 
+  effectIt.effect('finds a verified outcome behind more notes on one file than the scan window holds', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-recall-code-links-outcome-'});
+      const user = 'outcome-user';
+      const repositoryId = EffectString.repeat(64)('d');
+      const symbol = citation({repositoryId, symbolSeed: '4'});
+      const file = citation({repositoryId, symbolSeed: undefined});
+      // The window holds 24 * 4 links; every note cites the symbol, the outcome cites only its file.
+      for (let index = 100; index < 197; index += 1)
+        yield* writeMemory(fs, path, home, user, 'threadnote', `note-${index}`, [symbol]);
+      yield* writeMemory(fs, path, home, user, 'threadnote', 'z-verified', [file], false, {
+        outcome: {
+          attempted: 'Fence the retry',
+          result: 'succeeded',
+          verification: {
+            command: 'vitest',
+            status: 'verified',
+            run: {runner: 'vitest', exitStatus: 0, observedAt: '2026-12-15T10:00:00.000Z'},
+          },
+        },
+      });
+      const config = {account: 'local', agentContextHome: home, user};
+      for (const anchor of [file, symbol]) {
+        const matches = yield* loadRecallCodeLinks(config, {
+          anchors: [anchor],
+          forceRefresh: true,
+          includeInactive: false,
+          limit: 24,
+          project: 'threadnote',
+        });
+        expect(matches, anchor.target.kind).toHaveLength(24);
+        expect(matches[0]?.uri, anchor.target.kind).toContain('z-verified');
+      }
+    }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
+  );
+
   it('accepts only safe repository-relative paths and symbol IDs', () => {
     expect(parseRecallCodeRefs([' src/a.ts ', 'src/a.ts', 'cgs_abc'])).toEqual(['src/a.ts', 'cgs_abc']);
     for (const ref of ['/a.ts', '../a.ts', 'src/../../a.ts', 'src\\a.ts', 'C:/a.ts', 'cgr_abc'])
