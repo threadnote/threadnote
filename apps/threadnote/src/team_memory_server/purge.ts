@@ -83,6 +83,8 @@ const RETRY_MILLISECONDS = 1000;
 const MAX_RETRY_MILLISECONDS = 60_000;
 /** The remote head can move this many times in a row before the purge waits between its tries. */
 const MAX_QUICK_LEASE_RETRIES = 5;
+/** A rewrite of the history that fails this many times in one run is given up; the purge then deletes with a commit. */
+const MAX_REWRITE_TRIES = 5;
 /** A purged version that comes back is purged again at most once in this time for each path. */
 const REPURGE_INTERVAL_MILLISECONDS = 60 * 60 * 1000;
 /** The commit messages of a purge name no path. */
@@ -131,7 +133,7 @@ class PurgeStepError extends Schema.TaggedError<PurgeStepError, {readonly brand:
 }) {}
 const stepFailed = (code: string) => PurgeStepError.make({message: code});
 
-export type TeamMemoryPurgeStepState = 'done' | 'not-needed' | 'pending' | 'rejected';
+export type TeamMemoryPurgeStepState = 'done' | 'failed' | 'not-needed' | 'pending' | 'rejected';
 
 /** The answer of `serve admin purge-status`: hashes and codes only. */
 export interface TeamMemoryPurgeStatus {
@@ -576,7 +578,8 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
 
   /**
    * Writes and stages the tombstone file, and commits the staged files when there are any. The index gets the file as a
-   * blob with exactly these bytes, so nothing in the repository, such as an attribute or an ignore rule, can change it.
+   * blob with exactly these bytes, and the commit is made from the index alone, so nothing in the repository, such as an
+   * attribute, an ignore rule or a submodule, can change or stop it.
    */
   const commitTombstones = (lane: Lane, entries: readonly SharePurgeTombstone[]) =>
     Effect.gen(function* () {
@@ -600,7 +603,13 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
         `100644,${blob},${SHARE_PURGE_TOMBSTONE_FILE}`,
       ]);
       const staged = yield* writer.purgeAccess.git.run(lane.worktree, ['diff', '--cached', '--quiet', 'HEAD']);
-      if (staged.exitCode !== 0) yield* gitRun(lane, ['commit', '--quiet', '--no-verify', '-m', PURGE_MESSAGE]);
+      if (staged.exitCode !== 0) {
+        const tree = parseGitSha(yield* gitRun(lane, ['write-tree']));
+        if (tree === undefined) return yield* stepFailed('git-commit-failed');
+        const commit = parseGitSha(yield* gitRun(lane, ['commit-tree', tree, '-p', 'HEAD', '-m', PURGE_MESSAGE]));
+        if (commit === undefined) return yield* stepFailed('git-commit-failed');
+        yield* gitRun(lane, ['update-ref', 'HEAD', commit]);
+      }
       const head = yield* git.resolve(lane.worktree, 'HEAD');
       return head === undefined ? yield* stepFailed('git-head-unknown') : head;
     });
@@ -628,16 +637,18 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
 
   /**
    * What a rewrite of `base` removes: the purged path, and each path whose rewrite still waits. A resumed purge finds
-   * the path by its hash, also when only another ref of the remote still has it. Only a purge record names a target: the
-   * tombstone file of the share only tells that the remote has the deletion of this purge already, by its start time.
+   * the path by its hash, also when only another ref of the remote still has it; without `readable`, only the files of
+   * `base` are looked at. Only a purge record names a target: the tombstone file of the share only tells that the remote has the deletion of this purge already, by its start time.
    */
-  const targetsAt = (lane: Lane, record: TeamMemoryPurgeRecord, base: string) =>
+  const targetsAt = (lane: Lane, record: TeamMemoryPurgeRecord, base: string, readable: boolean) =>
     Effect.gen(function* () {
       const known = yield* tombstonesAt(lane, base);
       const recorded = registry.tombstones(lane.share);
       const paths = new Set(knownPaths.get(record.id) ?? []);
-      for (const change of yield* git.changes(lane.worktree, git.withFetchedRefs(base), [OWNED_MEMORY_DIRECTORY]))
-        paths.add(change.path);
+      if (readable)
+        for (const change of yield* git.changes(lane.worktree, git.withFetchedRefs(base), [OWNED_MEMORY_DIRECTORY]))
+          paths.add(change.path);
+      else for (const file of yield* git.files(lane.worktree, base, OWNED_MEMORY_DIRECTORY)) paths.add(file);
       const targets: PurgeGitTarget[] = [];
       for (const file of paths) {
         const pathHash = sharePurgePathHash(file);
@@ -697,20 +708,33 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
     );
 
   /**
+   * In the share lock: finds what the purge removes from the fetched head `base`, and notes every version that the
+   * history or another ref holds, before any push can hide one. A history that is not `readable` adds no version.
+   */
+  const findTargets = (lane: Lane, id: string, base: string, readable: boolean) =>
+    lane.lock(
+      Effect.gen(function* () {
+        const {known, targets} = yield* targetsAt(lane, yield* recordOf(id), base, readable);
+        if (!readable) return {known, targets};
+        const held = yield* git.heldVersions(lane.worktree, base, targets);
+        const versions = new Map(
+          EffectArray.map([...held.versions], ([file, found]) => [sharePurgePathHash(file), found] as const),
+        );
+        const record = withVersions(yield* recordOf(id), versions);
+        yield* note({...record, blobs: EffectArray.union(record.blobs ?? [], held.blobs)});
+        return {known, targets};
+      }).pipe(Effect.provideContext(services)),
+    );
+
+  /**
    * In the share lock: rewrites the fetched head `base` without the purged versions, and commits the tombstone on it.
    * The store sync marker is durable before HEAD moves, so the store follows the other changes of the remote later,
    * also after a crash. The old commits stay in the clone until the remote has the new ones.
    */
-  const rewriteOnto = (lane: Lane, id: string, base: string) =>
+  const rewriteOnto = (lane: Lane, base: string, {known, targets}: Effect.Success<ReturnType<typeof findTargets>>) =>
     lane.lock(
       Effect.gen(function* () {
-        const {known, targets} = yield* targetsAt(lane, yield* recordOf(id), base);
         const rewrite = yield* git.rewrite(lane.worktree, base, targets);
-        const versions = new Map(
-          EffectArray.map([...rewrite.versions], ([file, found]) => [sharePurgePathHash(file), found] as const),
-        );
-        const record = withVersions(yield* recordOf(id), versions);
-        yield* note({...record, blobs: EffectArray.union(record.blobs ?? [], rewrite.blobs)});
         yield* followLater(lane);
         yield* moveHead(lane, rewrite.tip, targets);
         yield* removeLeftovers(lane, targets);
@@ -722,7 +746,7 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
             pendingRewrite === undefined || rewritten.has(entry.pathHash) ? entry : {...entry, pendingRewrite},
           ),
         );
-        return {rewrite, targets, tip};
+        return {rewritten: rewrite.rewritten, tip};
       }).pipe(Effect.provideContext(services)),
     );
 
@@ -742,25 +766,47 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
     });
 
   /**
-   * The fallback of a rejected forced push, in one share lock section: HEAD goes back to the remote head `base`, and
-   * one commit deletes the file, or brings back the last good version, and adds the tombstone. The record and the
-   * tombstone name `base`, so the versions in the history up to it are known and start no new purge.
+   * The fallback of a rejected forced push, or of a history that cannot be rewritten (`failure`), in one share lock
+   * section: HEAD goes back to the remote head `base`, and one commit deletes the file and adds the tombstone. After a
+   * rejected push, it brings back the last good version, which `rewritten` has. The record and the tombstone name
+   * `base`, so the versions in the history up to it are known and start no new purge.
    */
-  const deleteOnto = (lane: Lane, id: string, base: string, rewritten: string, targets: readonly PurgeGitTarget[]) =>
+  const deleteOnto = (
+    lane: Lane,
+    id: string,
+    base: string,
+    {known, targets}: Effect.Success<ReturnType<typeof findTargets>>,
+    from: {readonly failure: string} | {readonly rewritten: string},
+  ) =>
     lane.lock(
       Effect.gen(function* () {
-        yield* note({...(yield* recordOf(id)), onto: base, remains: 'pending-rewrite'});
-        const known = yield* tombstonesAt(lane, base);
+        const {rewriteFailure: _failure, ...record} = yield* recordOf(id);
+        yield* note({
+          ...record,
+          onto: base,
+          remains: 'pending-rewrite',
+          ...('failure' in from ? {rewriteFailure: from.failure} : {}),
+        });
+        yield* followLater(lane);
         yield* moveHead(lane, base, targets);
         for (const target of targets) {
-          const good = yield* writer.purgeAccess.git.run(lane.worktree, [
-            'cat-file',
-            '-e',
-            `${rewritten}:${target.path}`,
-          ]);
-          yield* good.exitCode === 0
-            ? gitRun(lane, ['checkout', rewritten, '--', target.path])
-            : gitRun(lane, ['rm', '--force', '--quiet', '--ignore-unmatch', '--', target.path]);
+          const file = path.join(lane.worktree, target.path);
+          if ('rewritten' in from) {
+            const object = `${from.rewritten}:${target.path}`;
+            const good = yield* writer.purgeAccess.git.run(lane.worktree, ['cat-file', '-e', object]);
+            if (good.exitCode === 0) {
+              yield* gitRun(lane, ['checkout', from.rewritten, '--', target.path]);
+              continue;
+            }
+          } else if (target.mode === 'versions') {
+            const content = yield* fs.readFile(file).pipe(Effect.option);
+            if (!Option.exists(content, bytes => target.digests.has(sharePurgeFileDigest(bytes)))) continue;
+          }
+          const tracked = yield* gitRun(lane, ['ls-files', '--', target.path]);
+          if (tracked.stdout === '') continue;
+          // Not `git rm`, which reads `.gitmodules` for a submodule at the path.
+          yield* gitRun(lane, ['update-index', '--force-remove', '--', target.path]);
+          yield* fs.remove(file, {force: true, recursive: true});
         }
         yield* removeLeftovers(
           lane,
@@ -772,26 +818,45 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
 
   /**
    * One try of the Git step: fetch, rewrite in the lock, push outside it. `moved` says that the remote head moved, so
-   * the next try starts at once. Any failure that is not a moved head or a rule keeps the purge as it is.
+   * the next try starts at once. When the history could not be read or rewritten `MAX_REWRITE_TRIES` times, which
+   * `tries` counts, the purge takes the same way as after a forced push that a rule rejects, so it never holds the
+   * share for good. Any other failure, such as an unreachable remote, keeps the purge as it is.
    */
-  const pushOnce = (lane: Lane, branch: string, id: string) =>
+  const pushOnce = (lane: Lane, branch: string, id: string, tries: {failed: number}) =>
     Effect.gen(function* () {
       if (lane.permanentFailure !== undefined) return yield* stepFailed('share-not-usable');
       const {head: base} = yield* git.fetch(lane, branch);
-      const {rewrite, targets, tip} = yield* rewriteOnto(lane, id, base);
+      const giveUp = (error: unknown) =>
+        Effect.suspend(() => {
+          tries.failed += 1;
+          const failure = errorCode(error);
+          return tries.failed < MAX_REWRITE_TRIES ? Effect.fail(stepFailed(failure)) : Effect.succeed({failure});
+        });
+      let from: Parameters<typeof deleteOnto>[4] | undefined;
+      const read = yield* attempt(findTargets(lane, id, base, true));
+      if (!read.ok) from = yield* giveUp(read.error);
+      const found = read.ok ? read.value : yield* findTargets(lane, id, base, false);
       // The object store knows every purged version before the remote loses it.
       yield* Effect.flatMap(recordOf(id), upload).pipe(Effect.mapError(() => stepFailed('object-store-unavailable')));
-      const outcome =
-        tip === base
-          ? 'ok'
-          : yield* rewrite.rewritten ? git.pushRewritten(lane, branch, tip, base) : git.pushForward(lane, branch, tip);
-      if (outcome === 'ok') return {_tag: 'pushed' as const};
-      if (outcome === 'lease') return {_tag: 'moved' as const};
-      if (outcome === 'unavailable' || !rewrite.rewritten) return yield* stepFailed('git-remote-unavailable');
+      if (from === undefined) {
+        const rewrite = yield* attempt(rewriteOnto(lane, base, found));
+        if (!rewrite.ok) from = yield* giveUp(rewrite.error);
+        else {
+          const {rewritten, tip} = rewrite.value;
+          const outcome =
+            tip === base
+              ? 'ok'
+              : yield* rewritten ? git.pushRewritten(lane, branch, tip, base) : git.pushForward(lane, branch, tip);
+          if (outcome === 'ok') return {_tag: 'pushed' as const};
+          if (outcome === 'lease') return {_tag: 'moved' as const};
+          if (outcome === 'unavailable' || !rewritten) return yield* stepFailed('git-remote-unavailable');
+          from = {rewritten: tip};
+        }
+      }
       yield* Effect.logError(
-        `Team memory share ${lane.share}: the remote rejected the forced push of purge ${id} by a rule; the purge deletes the memory with a normal commit, and its old versions stay in the Git history.`,
+        `Team memory share ${lane.share}: ${'failure' in from ? `the Git history could not be rewritten for purge ${id} (${from.failure})` : `the remote rejected the forced push of purge ${id} by a rule`}; the purge deletes the memory with a normal commit, and its old versions stay in the Git history.`,
       );
-      const deletion = yield* deleteOnto(lane, id, base, tip, targets);
+      const deletion = yield* deleteOnto(lane, id, base, found, from);
       const forwarded = yield* git.pushForward(lane, branch, deletion);
       if (forwarded === 'ok') return {_tag: 'deleted' as const};
       if (forwarded === 'lease') return {_tag: 'moved' as const};
@@ -805,15 +870,15 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
     return code === 'git-remote-unavailable' ? 'git-remote' : 'retry';
   };
 
-  const gitStep = (lane: Lane, id: string) =>
+  const gitStep = (lane: Lane, id: string, tries: {failed: number}) =>
     Effect.gen(function* () {
       const branch = lane.branch;
       if (branch === undefined) return yield* stepFailed('share-not-usable');
       for (let attempt = 0; attempt < MAX_QUICK_LEASE_RETRIES; attempt += 1) {
-        const pushed = yield* pushOnce(lane, branch, id);
+        const pushed = yield* pushOnce(lane, branch, id, tries);
         if (pushed._tag === 'moved') continue;
         const record = yield* recordOf(id);
-        const {onto: _onto, remains: _remains, ...rewritten} = record;
+        const {onto: _onto, remains: _remains, rewriteFailure: _failure, ...rewritten} = record;
         // The remote has the tombstone, so from now on only the known versions are purged.
         yield* note({...withStep(pushed._tag === 'deleted' ? record : rewritten, 'pushed'), mode: 'versions'});
         return pushed;
@@ -861,7 +926,14 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
                 ['rev-list', '--count', 'HEAD', '--not', '--remotes=origin'],
                 'git-history-unreadable',
               );
-              if (parseGitCount(ahead) !== 0) return false;
+              const unpushed = parseGitCount(ahead);
+              if (unpushed !== 0) {
+                // After a forced push to the share, the writer has commits that the remote lost and that no write
+                // counts. They become the backlog, so the push lane brings the two histories together.
+                const at = yield* Clock.currentTimeMillis;
+                for (let index = 0; index < (unpushed ?? 0); index += 1) lane.pending.push({at});
+                return false;
+              }
               // Before HEAD can become a rewrite that the remote does not have: after this record, a restart never
               // takes HEAD for a backlog.
               yield* note(withStep(yield* recordOf(id), 'drained'));
@@ -940,7 +1012,7 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
       yield* untilDone(id, deleteDurable(id, share, lane));
       yield* save(id);
       if (!(yield* recordOf(id)).done.includes('cleaned')) {
-        const pushed = yield* untilDone(id, gitStep(lane, id), waitForRemote, lane.idle);
+        const pushed = yield* untilDone(id, gitStep(lane, id, {failed: 0}), waitForRemote, lane.idle);
         yield* save(id);
         yield* untilDone(
           id,
@@ -970,7 +1042,11 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
             waitForRemote,
             lane.idle,
           );
-          if (cleaned.copies > 0)
+          if (cleaned.returned)
+            yield* Effect.logWarning(
+              `Team memory purge ${id}: a clone pushed the old history of share ${share} back during the purge.`,
+            );
+          else if (cleaned.copies > 0)
             yield* Effect.logWarning(
               `Team memory purge ${id}: ${cleaned.copies} purged file versions stay in Git, because another file of share ${share} has the same content. Purge that memory too.`,
             );
@@ -979,7 +1055,13 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
               `Team memory purge ${id}: ${cleaned.otherRefs ? 'other refs' : 'no checked ref'} of the remote of share ${share} still hold the purged memory, and ${cleaned.unproved} could not be checked.`,
             );
           const remains =
-            cleaned.otherRefs || cleaned.unproved > 0 ? 'other-refs' : cleaned.copies > 0 ? 'copies' : undefined;
+            cleaned.otherRefs || cleaned.unproved > 0
+              ? 'other-refs'
+              : cleaned.returned
+                ? 'returned'
+                : cleaned.copies > 0
+                  ? 'copies'
+                  : undefined;
           if (remains !== undefined)
             yield* untilDone(
               id,
@@ -1450,17 +1532,21 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
         ? wait?.lastFailure
         : record.outcome === 'failed'
           ? drainFailures.get(id)
-          : undefined;
+          : record.rewriteFailure;
     const hint =
-      record.remains === 'pending-rewrite'
-        ? `The remote rejected the forced push, so its Git history still holds the memory. Allow the server to force-push the share branch, then run: threadnote serve admin purge ${id} --reason <text>`
-        : record.remains === 'other-refs'
-          ? `Other refs of the share remote (branches, tags or pull requests) still hold the memory, or the remote did not let the server check them. Delete them, or ask the support of the Git host to remove them, then run: threadnote serve admin purge ${id} --reason <text>`
-          : record.remains === 'copies'
-            ? 'Another memory of the share has the same content, so the text stays in Git and in the object store. Purge that memory too.'
-            : record.outcome === 'failed'
-              ? 'The purge changed nothing: the share did not push its backlog in time, or the intent was not recorded. Check /healthz/shares, then start it again.'
-              : undefined;
+      record.remains === 'pending-rewrite' && record.rewriteFailure !== undefined
+        ? `The server could not rewrite the Git history of the share, so it deleted the memory with a normal commit and the history still holds it. Correct what lastFailure names, then run: threadnote serve admin purge ${id} --reason <text>`
+        : record.remains === 'returned'
+          ? `A clone pushed the old history of the share back during the purge. The server purges the memory again when it finds it. To do that yourself, stop the use of that clone, then run: threadnote serve admin purge ${id} --reason <text>`
+          : record.remains === 'pending-rewrite'
+            ? `The remote rejected the forced push, so its Git history still holds the memory. Allow the server to force-push the share branch, then run: threadnote serve admin purge ${id} --reason <text>`
+            : record.remains === 'other-refs'
+              ? `Other refs of the share remote (branches, tags or pull requests) still hold the memory, have a version at its path that the share branch does not have, or could not be checked. Delete them, or ask the support of the Git host to remove them, then run: threadnote serve admin purge ${id} --reason <text>`
+              : record.remains === 'copies'
+                ? 'Another memory of the share has the same content, so the text stays in Git and in the object store. Purge that memory too.'
+                : record.outcome === 'failed'
+                  ? 'The purge changed nothing: the share did not push its backlog in time, or the intent was not recorded. Check /healthz/shares, then start it again.'
+                  : undefined;
     return {
       id,
       kind: record.kind,
@@ -1531,6 +1617,6 @@ function stepsOf(record: TeamMemoryPurgeRecord): TeamMemoryPurgeStatus['steps'] 
     delete: state('deleted'),
     drain: state('drained', durable),
     objects: state('objects', record.trigger === 'operator'),
-    push: rejected ? 'rejected' : state('pushed', durable),
+    push: rejected ? (record.rewriteFailure === undefined ? 'rejected' : 'failed') : state('pushed', durable),
   };
 }

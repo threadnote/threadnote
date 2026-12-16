@@ -117,10 +117,13 @@ const PurgeFields = {
   /** The change-feed sequence of the delete, once it is journaled. */
   sequence: Schema.optionalKey(Schema.Int),
   /**
-   * Where the purged text stays: in the remote history, because a rule rejected the forced push; in another ref of the
-   * remote; or in another file of the share with the same bytes.
+   * Where the purged text stays: in the remote history, because a rule rejected the forced push or the history could not
+   * be rewritten; in another ref of the remote; in the share branch, because a clone pushed the old history during the
+   * purge; or in another file of the share with the same bytes.
    */
-  remains: Schema.optionalKey(Schema.Literals(['pending-rewrite', 'other-refs', 'copies'])),
+  remains: Schema.optionalKey(Schema.Literals(['pending-rewrite', 'other-refs', 'returned', 'copies'])),
+  /** With `pending-rewrite`, the code of the failure when the history could not be rewritten. */
+  rewriteFailure: Schema.optionalKey(Schema.String),
   /**
    * With `pending-rewrite`, the remote head that the fallback deletion was committed on: the versions in it and in the
    * commits before it are known and are no new return of the memory.

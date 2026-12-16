@@ -40,6 +40,7 @@ import {
   OWNED_MEMORY_PATH,
   type PendingCommit,
   type PushFailureClass,
+  parseCatFileBatch,
   parseGitCount,
   parseGitSha,
   sameContent,
@@ -137,36 +138,6 @@ export const pendingCommit = Effect.map(Clock.currentTimeMillis, (at): PendingCo
 const MAX_REBASE_STEPS = 1000;
 const decoder = new TextDecoder();
 
-/**
- * Parses `git cat-file --batch` output, as bytes, for the requested objects in order: the content of each blob, or
- * `undefined` for a missing object. Sizes count bytes, so only the blob slices are decoded. Returns `undefined` when
- * the output does not have the expected form.
- */
-function parseCatFileBatch(bytes: Uint8Array, specs: readonly string[]) {
-  const result = new Map<string, string | undefined>();
-  let offset = 0;
-  for (const spec of specs) {
-    const end = bytes.indexOf(0x0a, offset);
-    if (end < 0) return undefined;
-    const header = decoder.decode(bytes.subarray(offset, end));
-    if (EffectString.endsWith(' missing')(header)) {
-      result.set(spec, undefined);
-      offset = end + 1;
-      continue;
-    }
-    const match = /^[0-9a-f]{40,64} (?<type>[a-z]+) (?<size>\d+)$/u.exec(header);
-    if (match?.groups === undefined) return undefined;
-    const size = Number(match.groups.size);
-    if (end + 1 + size >= bytes.length || bytes[end + 1 + size] !== 0x0a) return undefined;
-    result.set(
-      spec,
-      match.groups.type === 'blob' ? decoder.decode(bytes.subarray(end + 1, end + 1 + size)) : undefined,
-    );
-    offset = end + 1 + size + 1;
-  }
-  return result;
-}
-
 /** The paths of `git ls-files -u -z` output and whether each has stage 2, the upstream side during a rebase. */
 function unmergedStages(stdout: string) {
   const ours = new Map<string, boolean>();
@@ -252,7 +223,13 @@ export const makeLaneReconciler = Effect.fnUntraced(function* (dependencies: Lan
               )
               .pipe(Effect.orElseSucceed(() => undefined));
       const parsed = batch?.exitCode === 0 ? parseCatFileBatch(batch.stdout, keys) : undefined;
-      if (parsed !== undefined) return parsed;
+      if (parsed !== undefined)
+        return new Map(
+          EffectArray.map([...parsed], ([key, content]) => [
+            key,
+            content === undefined ? undefined : decoder.decode(content),
+          ]),
+        );
       const each = new Map<string, string | undefined>();
       for (const [revision, relativePath] of specs)
         each.set(`${revision}:${relativePath}`, yield* showAt(lane, revision, relativePath));
@@ -791,12 +768,23 @@ export const makeLaneReconciler = Effect.fnUntraced(function* (dependencies: Lan
         [head, ...(since === undefined ? [] : [`^${since}`])],
         [OWNED_MEMORY_DIRECTORY],
       );
+      const named = (change: (typeof found)[number]) => {
+        const pathHash = sharePurgePathHash(change.path);
+        return EffectArray.filter([recorded.get(pathHash), filed.get(pathHash)], Predicate.isNotUndefined);
+      };
+      const contents = yield* purgeGit.readBlobs(
+        lane.worktree,
+        EffectArray.flatMap(found, change =>
+          change.blob === undefined || named(change).length === 0 ? [] : [change.blob],
+        ),
+      );
       const known = new Map<string, ReadonlySet<string>>();
       const reported = new Set<string>();
       for (const change of found) {
         const pathHash = sharePurgePathHash(change.path);
-        const entries = EffectArray.filter([recorded.get(pathHash), filed.get(pathHash)], Predicate.isNotUndefined);
-        if (entries.length === 0 || change.blob === undefined || reported.has(pathHash)) continue;
+        const entries = named(change);
+        const content = change.blob === undefined ? undefined : contents.get(change.blob);
+        if (content === undefined || reported.has(pathHash)) continue;
         const onto = entries[0]?.pendingRewrite?.onto;
         if (onto !== undefined) {
           if (!known.has(onto))
@@ -808,7 +796,7 @@ export const makeLaneReconciler = Effect.fnUntraced(function* (dependencies: Lan
             );
           if (known.get(onto)?.has(change.commit) === true) continue;
         }
-        const digest = sharePurgeFileDigest(yield* purgeGit.readBlob(lane.worktree, change.blob));
+        const digest = sharePurgeFileDigest(content);
         const entry = Option.getOrUndefined(
           EffectArray.findFirst(entries, candidate =>
             EffectArray.some(candidate.versions, version => version.fileDigest === digest),
