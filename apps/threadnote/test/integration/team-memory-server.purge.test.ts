@@ -33,8 +33,18 @@ import {
 import {changeFeedKey} from '@threadnote/threadnote/team_memory_server/change_feed';
 import type {TeamMemoryPurgeRefused} from '@threadnote/threadnote/team_memory_server/purge';
 import {provideTestLayer} from '../helpers/effect-layer.js';
-import {gitIn, makeBareShareRemote} from '../helpers/team-memory-server.js';
-import {eventually, feedRecords, noAnswer, remoteHas, ROOT, SEED, SHARE, USER} from '../helpers/team-memory-writer.js';
+import {gitIn, gitResult, makeBareShareRemote} from '../helpers/team-memory-server.js';
+import {
+  eventually,
+  feedRecords,
+  noAnswer,
+  remoteHas,
+  ROOT,
+  SEED,
+  SHARE,
+  uploadedThrough,
+  USER,
+} from '../helpers/team-memory-writer.js';
 import {
   file,
   finished,
@@ -661,6 +671,15 @@ describe('team memory purge', () => {
 
         expect(yield* purge(writer, deleted)).toMatchObject({state: 'success', steps: {delete: 'done'}});
         expect(yield* leaksIn(bucket, ['kumquat'])).toEqual([]);
+        // No snapshot ever has this one, only the feed.
+        const fed = String((yield* writer.remember('handoff', 'fed-handoff', 'A pomegranate handoff.')).memoryUri);
+        yield* uploadedThrough(writer.role, writer.role.writer.journal.lastSequence());
+        yield* writer.role.writer.markHandoffsPending([fed]);
+        yield* store.remove(location, fed);
+        yield* writer.role.writer.journalHandoffChanges([fed]);
+        expect(yield* leaksIn(bucket, ['pomegranate'])).toHaveLength(1);
+        expect(yield* purge(writer, fed)).toMatchObject({state: 'success', steps: {delete: 'done'}});
+        expect(yield* leaksIn(bucket, ['pomegranate'])).toEqual([]);
         expect(yield* purge(writer, moved)).toMatchObject({state: 'success'});
         expect(yield* writer.read(archived)).not.toContain('persimmon');
         expect(yield* leaksIn(bucket)).toEqual([]);
@@ -786,6 +805,79 @@ describe('team memory purge', () => {
     240_000,
   );
 
+  for (const kind of ['attributes', 'a submodule'] as const)
+    for (const push of ['accepted', 'rejected'] as const)
+      effectIt.live(
+        `${kind} in the repository cannot stop a purge whose forced push is ${push}`,
+        () =>
+          Effect.gen(function* () {
+            const {git, remote, root, start} = yield* setup();
+            const writer = yield* start();
+            yield* writeLeakedNote(writer);
+            const laptop = yield* laptopClone(root, remote);
+            if (kind === 'attributes') {
+              const fs = yield* FileSystem.FileSystem;
+              yield* fs.writeFileString(`${laptop}/.gitignore`, '*.json\n');
+              yield* fs.writeFileString(
+                `${laptop}/.gitattributes`,
+                `${SHARE_PURGE_TOMBSTONE_FILE} working-tree-encoding=UTF-16\n*.md working-tree-encoding=UTF-32\n`,
+              );
+              yield* gitIn(laptop, 'add', '.gitignore', '.gitattributes');
+              yield* gitIn(laptop, 'commit', '--quiet', '-m', 'attributes');
+            } else {
+              const head = yield* gitIn(laptop, 'rev-parse', 'HEAD');
+              yield* gitIn(laptop, 'update-index', '--cacheinfo', `160000,${head},${LEAKED}`);
+              yield* gitIn(laptop, 'commit', '--quiet', '-m', 'a submodule at the path');
+              yield* gitIn(laptop, 'revert', '--no-edit', 'HEAD');
+            }
+            yield* gitIn(laptop, 'push', '--quiet', 'origin', 'HEAD:main');
+            yield* refreshed(writer, git);
+            yield* eventually('the share to settle', settled(writer));
+            if (push === 'rejected') yield* rejectForcedPushes(remote);
+
+            expect(yield* purge(writer)).toMatchObject({state: push === 'accepted' ? 'success' : 'partial'});
+            expect(yield* remoteHas(remote, LEAKED)).toBe(false);
+            expect(
+              decodeSharePurgeTombstones(yield* gitIn(remote, 'show', `main:${SHARE_PURGE_TOMBSTONE_FILE}`)),
+            ).toMatchObject([{pathHash: sharePurgePathHash(LEAKED)}]);
+            expect(yield* writer.remember('durable', 'next-note', 'A note after the purge.')).toHaveProperty(
+              'operationId',
+            );
+            yield* eventually('the next note in Git', remoteHas(remote, file('next-note')));
+            // The bytes in Git are the bytes of the memory.
+            expect(yield* gitIn(remote, 'show', `main:${file('next-note')}`)).toContain('A note after the purge.');
+          }).pipe(provideTestLayer(ApplicationLayer)),
+        240_000,
+      );
+
+  effectIt.live(
+    'a retry still finds a version that only a pull request ever had',
+    () =>
+      Effect.gen(function* () {
+        const {git, remote, root, start} = yield* setup();
+        const writer = yield* start();
+        yield* writeLeakedNote(writer);
+        const laptop = yield* laptopClone(root, remote);
+        yield* gitIn(laptop, 'checkout', '--quiet', '-b', 'draft', 'HEAD~4');
+        yield* laptopWrites(laptop, LEAKED, laptopNote('A draft with the zanzibar word.', 'leaked-note'));
+        yield* gitIn(laptop, 'push', '--quiet', 'origin', 'HEAD:refs/pull/7/head');
+        // The first cleanup fails after it removed the refs.
+        let cleanups = 0;
+        git.state.onRun = args =>
+          Effect.sync(() => (args[0] === 'gc' && cleanups++ === 0 ? gitResult('', 128, 'fatal: no space') : undefined));
+        const first = yield* purge(writer);
+        expect(cleanups).toBe(2);
+        expect(first).toMatchObject({state: 'partial'});
+        // Nothing changed in the remote.
+        const second = yield* purge(writer, first?.id);
+        expect(second).toMatchObject({state: 'partial'});
+        yield* gitIn(remote, 'update-ref', '-d', 'refs/pull/7/head');
+        expect(yield* purge(writer, second?.id)).toMatchObject({state: 'success'});
+        expect(yield* gitLeaks(writer.worktree, 'all')).toEqual([]);
+      }).pipe(provideTestLayer(ApplicationLayer)),
+    240_000,
+  );
+
   effectIt.live(
     'a pull request that still holds the memory, or a file with the same content, makes the purge partial',
     () =>
@@ -838,7 +930,16 @@ describe('team memory purge', () => {
         yield* fs.writeFileString(`${writer.worktree}/${file('after-note')}`, `${after}\nThe uncommitted version.\n`);
         // A torn write of the purged file is in the way too.
         yield* fs.writeFileString(`${writer.worktree}/${LEAKED}`, 'zanzibar, torn');
+        // The first record of the version that is in the way fails, as on a full disk.
+        const {conflicts} = writer.role.writer.purgeAccess;
+        const {record} = conflicts;
+        let failures = 0;
+        Object.assign(conflicts, {
+          record: (...args: Parameters<typeof record>) =>
+            Effect.suspend(() => (failures++ === 0 ? Effect.die('disk-full') : record(...args))),
+        });
         expect(yield* purge(writer)).toMatchObject({state: 'success'});
+        expect(failures).toBeGreaterThan(1);
         expect(yield* fs.readFileString(other)).toBe(text);
         expect(yield* gitIn(writer.worktree, 'show', `HEAD:${file('after-note')}`)).toContain('The laptop version.');
         expect(yield* writer.role.writer.purgeAccess.conflicts.recordsFor(SHARE, () => true)).toMatchObject([

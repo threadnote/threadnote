@@ -63,18 +63,23 @@ export const makeControlledGit = Effect.gen(function* () {
     fetches: number;
     onFetch: Effect.Effect<void>;
     onPush: PushHook | undefined;
+    /** Answers any command before it runs, or lets it run. */
+    onRun: PushHook | undefined;
     readonly pushes: string[];
   } = {
     blockPush: false,
     fetches: 0,
     onFetch: Effect.void,
     onPush: undefined,
+    onRun: undefined,
     pushes: [],
   };
   const runner: ShareGitRunner = {
     ...real,
     run: (worktree, args, input) =>
       Effect.gen(function* () {
+        const instead = yield* state.onRun?.(args, worktree) ?? noAnswer;
+        if (instead !== undefined) return instead;
         if (args[0] === 'fetch') {
           state.fetches += 1;
           yield* state.onFetch;
