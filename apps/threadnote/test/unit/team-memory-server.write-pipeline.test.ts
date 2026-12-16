@@ -678,6 +678,49 @@ describe('push retry by class', () => {
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
+  effectIt.effect('a sequence counts as journaled only after its append finished', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const {home} = yield* makeHome();
+      const syncing = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      // The journal exists already, so the gate holds only the append below.
+      yield* makeTeamMemoryWriteJournal(home);
+      const slowDisk = yield* makeTeamMemoryWriteJournal(home).pipe(
+        Effect.provideService(FileSystem.FileSystem, {
+          ...fs,
+          open: (file, options) =>
+            Effect.map(fs.open(file, options), handle =>
+              options?.flag === 'a'
+                ? new Proxy(handle, {
+                    get: (target, key) =>
+                      key === 'sync'
+                        ? Deferred.succeed(syncing, undefined).pipe(
+                            Effect.andThen(Deferred.await(release)),
+                            Effect.andThen(target.sync),
+                          )
+                        : Reflect.get(target, key, target),
+                  })
+                : handle,
+            ),
+        }),
+      );
+      const uri = `${rootOf('docs')}/durable/projects/demo/cache.md`;
+      const append = yield* Effect.forkChild(
+        slowDisk.appendMany([
+          {committed: false, kind: 'remote', path: 'durable/projects/demo/cache.md', share: 'docs', uri},
+        ]),
+      );
+      yield* Deferred.await(syncing);
+      expect(slowDisk.lastSequence()).toBe(0);
+      expect(slowDisk.operation(1)).toBeUndefined();
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(append);
+      expect(slowDisk.lastSequence()).toBe(1);
+      expect(slowDisk.lastWriteForUri(uri)).toMatchObject({kind: 'remote', sequence: 1});
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
   effectIt.effect('a backlog that Git cannot list never marks journaled writes pushed', () =>
     Effect.gen(function* () {
       const {home, worktrees} = yield* makeHome();
