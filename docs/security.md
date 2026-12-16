@@ -38,12 +38,13 @@ partitioned by HMAC digests of the worktree root and the host session id (keyed 
 expire after seven days. The hook prints nothing and fails open. Claude Code, Cursor desktop and Cloud agents, and the
 Grok Build Terminal UI run it. Threadnote writes managed entries to the user `~/.cursor/hooks.json`, which desktop
 agents and the Terminal UI read. A committed Cursor Cloud `.cursor/hooks.json` makes every cloud agent in that
-repository run `threadnote test-run-hook` after each shell call. The entry fails open when `threadnote` is missing.
+repository run the managed hooks. Among them are `threadnote test-run-hook` after each shell call and
+`threadnote prefinish-hook` at each prompt and at the end of a turn. These two fail open when `threadnote` is missing.
 Cursor-family captures write their own session boundary. For those hosts, a `matched` record means that the host sent a
 session id, not that Threadnote observed a session start. See [Test-run capture](./test-run-capture.md).
 
-For the stop hooks of Claude Code, Codex, Cursor desktop and the interactive Cursor CLI (`threadnote prefinish-hook`),
-the session partition also holds the HEAD commit and the time of the session start (for Codex and Cursor, of the first
+For the stop hooks of Claude Code, Codex, Cursor desktop, Cursor Cloud and the interactive Cursor CLI
+(`threadnote prefinish-hook`), the session partition also holds the HEAD commit and the time of the session start (for Codex and Cursor, of the first
 prompt), HMAC digests, keyed by the same secret, of the paths that were dirty at that time and of the last checked
 state, a marker for a first timeout, and a marker that the session stays silent, after a message, a failed baseline or a
 second timeout. It holds no path and no file content in clear text, and it expires seven days after the last activity of

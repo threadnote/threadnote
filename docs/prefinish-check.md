@@ -352,7 +352,7 @@ mode of an existing file.
 | Cursor CLI, interactive                                   | supported     | measured with 2026.12.15 only, see below         |
 | Cursor CLI, headless (`-p`)                               | not supported | measured with 2026.10.22: it runs no `stop` hook |
 | Grok Build CLI (`grok`, also installed as `cursor-agent`) | not proven    | no real run                                      |
-| Cursor Cloud                                              | not installed | none from a real run                             |
+| Cursor Cloud                                              | supported     | hook events measured on 2026-12-16, see below    |
 
 Measured means that a temporary hook recorded real payloads and that the host used the hook output. The built Threadnote
 command also ran in real sessions. In `codex exec` with both versions it gave one message, and in 0.177.4 it was silent
@@ -372,9 +372,22 @@ move your own hooks. `threadnote install-hooks codex --remove --apply` removes t
 hooks. The hooks after a removed entry move, so Codex can ask you to review them again.
 
 **Cursor.** The entries are `beforeSubmitPrompt` and `stop` in `~/.cursor/hooks.json`, or in the project file with
-`--project`. Cursor sends the message as the next user prompt, so you see it in the chat as a prompt that you did not
-write. The `stop` entry has `loop_limit: 1`, so Cursor does not run it again for the turn that the message starts. Add
-`--remove` to the install command to remove the entries.
+`--project`. Cursor sends the message as the next user prompt. On desktop you see it in the chat as a prompt that you
+did not write. The Cursor Cloud page shows only the agent's answer. The `stop` entry has `loop_limit: 1`, so Cursor does
+not run it again for the turn that the message starts. Add `--remove` to the install command to remove the entries.
+
+**Cursor Cloud.** `threadnote install-hooks cursor --target cloud --project <repository> --apply` writes the entries to
+the project file. Commit this file. `threadnote repair` and an update do not change it, so run the command again and
+commit the result to get new entries.
+
+The cloud environment must install `threadnote` on the `PATH` and build the code graph with
+`threadnote graph index --no-vectors` before the agent starts. Without them the check is silent. The default machine has
+no `threadnote`. In the measured environment, the `install` command of a committed `.cursor/environment.json` had not
+run, so make sure that your setup ran. It is not measured whether `~/.local/bin` is on the `PATH` of cloud hooks.
+
+In real cloud turns, `beforeSubmitPrompt` ran before the first edit, and `stop` ran at the end of the turn. The agent
+answered one follow-up message, and `stop` did not run again after that answer. The messages came from a temporary hook.
+The real Threadnote stop message itself has not run in Cursor Cloud yet.
 
 Both hosts store the baseline at the first prompt of a session, not at the session start. Codex uses the existing
 `UserPromptSubmit` entry, whose command does not change, also when `THREADNOTE_CODEX_RESUME_PRELOAD=off`. The first
