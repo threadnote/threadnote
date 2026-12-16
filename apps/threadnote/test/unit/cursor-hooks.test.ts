@@ -11,12 +11,14 @@ import {
   runCursorHooksInstall,
   withCursorHooks,
 } from '@threadnote/threadnote/cursor/hooks';
+import {openHookConfigFile} from '../../src/hook_config_file.js';
+import {cryptoLayer} from '@threadnote/platform/crypto';
 import {captureConsole} from '@threadnote/threadnote/effect/console';
 import {SystemInfo} from '@threadnote/platform/system';
 import {isJsonObject, type JsonObject} from '@threadnote/platform/json';
 import * as EffectRecord from 'effect/Record';
 
-const TestLayer = Layer.mergeAll(BunFileSystem.layer, BunPath.layer, TestSystemInfoLayer);
+const TestLayer = Layer.mergeAll(BunFileSystem.layer, BunPath.layer, TestSystemInfoLayer, cryptoLayer);
 const managed = {_threadnote: 'managed', command: 'old threadnote command'};
 
 const fixture = Effect.gen(function* () {
@@ -38,7 +40,7 @@ describe('Cursor hook config', () => {
     const capture = {
       _threadnote: 'managed',
       type: 'command',
-      command: 'threadnote test-run-hook >/dev/null 2>&1 || true',
+      command: `sh -c 'threadnote test-run-hook >/dev/null 2>&1 || true'`,
       matcher: 'Shell',
       timeout: 5,
     };
@@ -53,6 +55,23 @@ describe('Cursor hook config', () => {
         ],
         postToolUse: [capture],
         postToolUseFailure: [capture],
+        beforeSubmitPrompt: [
+          {
+            _threadnote: 'managed',
+            type: 'command',
+            command: `sh -c 'threadnote prefinish-hook --host cursor >/dev/null 2>&1 || true'`,
+            timeout: 5,
+          },
+        ],
+        stop: [
+          {
+            _threadnote: 'managed',
+            type: 'command',
+            command: `sh -c 'out=$(threadnote prefinish-hook --host cursor 2>/dev/null) && printf "%s" "$out" || true'`,
+            loop_limit: 1,
+            timeout: 12,
+          },
+        ],
       },
     });
     expect(cursorHooksAreCurrent(withCursorHooks({}, 'desktop'), 'desktop')).toBe(true);
@@ -65,18 +84,20 @@ describe('Cursor hook config', () => {
       ],
       postToolUse: [capture],
       postToolUseFailure: [capture],
+      beforeSubmitPrompt: [],
+      stop: [],
     });
     const desktop = withCursorHooks({}, 'desktop');
     if (!isJsonObject(desktop.hooks)) throw new Error('Expected desktop cursor hooks.');
-    const {postToolUse: _capture, postToolUseFailure: _failure, ...lifecycleHooks} = desktop.hooks;
-    expect(cursorHooksAreCurrent({...desktop, hooks: lifecycleHooks}, 'desktop')).toBe(false);
+    const {stop: _stop, ...withoutStop} = desktop.hooks;
+    expect(cursorHooksAreCurrent({...desktop, hooks: withoutStop}, 'desktop')).toBe(false);
   });
 
   it('preserves unrelated hooks through idempotent installs, target changes, and removal', () => {
     fc.assert(
       fc.property(
         fc.dictionary(
-          fc.constantFrom('sessionStart', 'preCompact', 'workspaceOpen', 'stop', 'custom'),
+          fc.constantFrom('sessionStart', 'preCompact', 'workspaceOpen', 'beforeSubmitPrompt', 'stop', 'custom'),
           fc.array(fc.record({command: fc.string(), timeout: fc.nat({max: 120})}), {maxLength: 5}),
         ),
         fc.jsonValue(),
@@ -128,8 +149,67 @@ describe('Cursor hook config', () => {
       expect(JSON.parse(yield* fs.readFileString(configPath))).toEqual({
         version: 1,
         metadata: {preserve: true},
-        hooks: {sessionStart: [user], preCompact: [], stop: [], postToolUse: [], postToolUseFailure: []},
+        hooks: {
+          sessionStart: [user],
+          preCompact: [],
+          stop: [],
+          postToolUse: [],
+          postToolUseFailure: [],
+          beforeSubmitPrompt: [],
+        },
       });
+    }).pipe(provideTestLayer(TestLayer)),
+  );
+
+  effectIt.effect('writes no link, no non-file and no file that changed during the update', () =>
+    Effect.gen(function* () {
+      const {fs, root, configPath, system} = yield* fixture;
+      const install = runCursorHooksInstall({apply: true}).pipe(Effect.provideService(SystemInfo, system));
+      const directory = `${root}/.cursor`;
+      const target = `${root}/linked.json`;
+      yield* fs.makeDirectory(directory);
+      yield* fs.symlink(target, configPath);
+      expect((yield* Effect.flip(install)).message).toContain('Cursor hooks config through a symbolic link');
+      expect(yield* fs.exists(target)).toBe(false);
+      yield* fs.remove(configPath);
+      yield* fs.makeDirectory(configPath);
+      expect((yield* Effect.flip(install)).message).toContain('non-file Cursor hooks config');
+      yield* fs.remove(configPath, {recursive: true});
+
+      yield* fs.writeFileString(configPath, '{}', {mode: 0o644});
+      const file = yield* openHookConfigFile('Cursor', configPath, message => Effect.fail(message));
+      yield* fs.writeFileString(configPath, '{"version":1}');
+      expect(yield* Effect.flip(file.replace('{}'))).toContain('No change was applied');
+      expect(yield* fs.readFileString(configPath)).toBe('{"version":1}');
+      expect(yield* fs.readDirectory(directory)).toEqual(['hooks.json']);
+    }).pipe(provideTestLayer(TestLayer)),
+  );
+
+  effectIt.effect('keeps the mode of a file and writes none that its owner cannot write', () =>
+    Effect.gen(function* () {
+      const {fs, root, configPath, system} = yield* fixture;
+      const install = runCursorHooksInstall({apply: true}).pipe(Effect.provideService(SystemInfo, system));
+      const mode = (file: string) => Effect.map(fs.stat(file), info => info.mode & 0o777);
+      yield* install;
+      expect(yield* mode(configPath)).toBe(0o600);
+      yield* fs.writeFileString(configPath, '{}');
+      yield* fs.chmod(configPath, 0o664);
+      yield* install;
+      expect(yield* mode(configPath)).toBe(0o664);
+      yield* fs.writeFileString(configPath, '{}');
+      yield* fs.chmod(configPath, 0o444);
+      expect((yield* Effect.flip(install)).message).toContain('without owner write permission');
+      expect(yield* fs.readFileString(configPath)).toBe('{}');
+      expect(yield* mode(configPath)).toBe(0o444);
+      expect(yield* fs.readDirectory(`${root}/.cursor`)).toEqual(['hooks.json']);
+
+      // Other accounts can use the checkout of a project, so its new files have the default mode.
+      const project = `${root}/project`;
+      yield* runCursorHooksInstall({project, apply: true}).pipe(Effect.provideService(SystemInfo, system));
+      yield* fs.makeDirectory(`${root}/default`);
+      yield* fs.writeFileString(`${root}/default/file`, '');
+      expect(yield* mode(`${project}/.cursor`)).toBe(yield* mode(`${root}/default`));
+      expect(yield* mode(`${project}/.cursor/hooks.json`)).toBe(yield* mode(`${root}/default/file`));
     }).pipe(provideTestLayer(TestLayer)),
   );
 
@@ -150,7 +230,7 @@ describe('Cursor hook config', () => {
         {
           _threadnote: 'managed',
           type: 'command',
-          command: 'threadnote test-run-hook >/dev/null 2>&1 || true',
+          command: `sh -c 'threadnote test-run-hook >/dev/null 2>&1 || true'`,
           matcher: 'Shell',
           timeout: 5,
         },

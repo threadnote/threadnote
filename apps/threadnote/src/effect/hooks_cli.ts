@@ -7,6 +7,8 @@ import type {CliRuntimeRunner} from './cli_runtime_contract.js';
 import {readHookJson, runClaudeSessionStartHook, runSessionStartHook} from '../hooks.js';
 import {HOOK_CLAUDE_SESSION_START_FLAG} from '../constants.js';
 import {runClaudeStopHook} from '../context_check/claude_stop_hook.js';
+import {runCodexStopHook} from '../context_check/codex_stop_hook.js';
+import {runCursorStopHook} from '../context_check/cursor_stop_hook.js';
 import {runTestRunHook} from '../test_runs/hook.js';
 
 export function makeInstallHooksCommand<E, R>(
@@ -89,12 +91,18 @@ export const makeTestRunHookCommand = (withRuntime: CliRuntimeRunner) =>
     Command.unlisted,
   );
 
-/** The Claude Stop hook; it reads the hook payload itself and prints at most one hook result. */
+/** The stop hook of each host; it reads the hook payload itself and prints at most one hook result. */
 export const makePrefinishHookCommand = (withRuntime: CliRuntimeRunner) =>
-  Command.make('prefinish-hook', {}, () => withRuntime(config => runClaudeStopHook(config, readHookJson()))).pipe(
-    Command.withDescription('Name unchanged code that the changes of this session can affect'),
-    Command.unlisted,
-  );
+  Command.make(
+    'prefinish-hook',
+    {host: optionalChoice('host', ['codex', 'cursor'], 'Host that runs the hook (default: Claude Code)')},
+    ({host}) =>
+      withRuntime(config => {
+        if (host === 'codex') return runCodexStopHook(config, readHookJson());
+        if (host === 'cursor') return runCursorStopHook(config, readHookJson());
+        return runClaudeStopHook(config, readHookJson());
+      }),
+  ).pipe(Command.withDescription('Name unchanged code that the changes of this session can affect'), Command.unlisted);
 
 /** SessionStart context; the Claude-installed command adds the flag so only Claude's stdin payload is read. */
 export const makeSessionStartHookCommand = (withRuntime: CliRuntimeRunner) =>
