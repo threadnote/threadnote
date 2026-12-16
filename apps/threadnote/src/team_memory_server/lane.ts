@@ -4,7 +4,7 @@ import {
   type Context,
   Effect,
   FileSystem,
-  type Path,
+  Path,
   type Queue,
   type Semaphore,
   String as EffectString,
@@ -60,6 +60,22 @@ export interface ShareGitRunner {
 export const shareGitEnvironment = Effect.gen(function* () {
   const system = yield* SystemInfo;
   return {...system.environment(), GIT_LITERAL_PATHSPECS: '1', LANG: 'C', LC_ALL: 'C'} satisfies NodeJS.ProcessEnv;
+});
+
+/**
+ * Makes Git ignore every `.gitattributes` file in a share clone of the writer, because anyone who pushes to the share
+ * can write one: a filter, an encoding or a line ending rule would change the files that Git reads and writes. The
+ * attributes file of the clone has precedence over the ones in the repository.
+ */
+export const ignoreShareAttributes = Effect.fnUntraced(function* (git: Pick<ShareGitRunner, 'run'>, worktree: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  if (!(yield* fs.exists(path.join(worktree, '.git')))) return;
+  const found = yield* git.run(worktree, ['rev-parse', '--git-path', 'info/attributes']);
+  if (found.exitCode !== 0) return yield* Effect.fail('git-directory-unknown' as const);
+  const file = path.resolve(worktree, EffectString.trim(found.stdout));
+  yield* fs.makeDirectory(path.dirname(file), {recursive: true});
+  yield* fs.writeFileString(file, '* -text !eol !filter !ident !working-tree-encoding !diff !merge\n');
 });
 
 export const makeDefaultShareGitRunner = Effect.fnUntraced(function* () {

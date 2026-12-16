@@ -573,7 +573,12 @@ export const makeLaneReconciler = Effect.fnUntraced(function* (dependencies: Lan
                 const present = yield* fs.exists(file);
                 const change = {path: file, relativePath};
                 if (!present) return [{...change, status: 'removed' as const}];
-                if (!purges.guards(lane.share) || !purges.isPurged(lane.share, relativePath, yield* fs.readFile(file)))
+                if (
+                  !purges.guards(lane.share) ||
+                  // A submodule at the path is a directory, which the store refuses; it holds no purged memory.
+                  (yield* fs.stat(file)).type === 'Directory' ||
+                  !purges.isPurged(lane.share, relativePath, yield* fs.readFile(file))
+                )
                   return [{...change, status: 'modified' as const}];
                 // Git holds a purged version. The store keeps a later good copy, and drops anything else.
                 const uri = `${lane.root}/${relativePath}`;

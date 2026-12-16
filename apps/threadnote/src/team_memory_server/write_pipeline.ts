@@ -39,6 +39,7 @@ import {
 } from './conflicts.js';
 import {DEFAULT_TEAM_MEMORY_LIMITS} from './config.js';
 import {
+  ignoreShareAttributes,
   type Lane,
   lines,
   makeDefaultShareGitRunner,
@@ -1276,7 +1277,8 @@ export const makeTeamMemoryWriter = Effect.fnUntraced(function* (options: TeamMe
       const lane = yield* makeLane(share, options.runtime.user, locks.forShare(share.id), backoff.initialMilliseconds);
       // A purge that stopped before its Git step was done holds the share before the first write reaches it.
       lane.purge = purges.hold(share.id);
-      yield* reconciler.prepareLane(lane, true).pipe(
+      yield* ignoreShareAttributes(git, lane.worktree).pipe(
+        Effect.andThen(reconciler.prepareLane(lane, true)),
         Effect.provideContext(services),
         Effect.catchCause(cause =>
           Effect.sync(() => {

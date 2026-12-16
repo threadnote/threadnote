@@ -83,5 +83,5 @@ groups:
           severity: ticket
           team: threadnote-maintainers
         annotations:
-          summary: 'A purged memory came back to the share {{ $labels.share }} through Git.'
-          description: 'The writer does not serve it, and purges it again at most once an hour. Find the client that pushes it, and upgrade its Threadnote or remove its old clone.'
+          summary: 'Git holds a memory version of the share {{ $labels.share }} that a purge tombstone names.'
+          description: 'Read the writer log. "Git brought back a purged memory": the writer does not serve it, and purges it again at most once an hour; find the client that pushes it, and upgrade its Threadnote or remove its old clone. "The tombstone file names a memory version that no purge of this server removed": the writer still serves it and does not purge it; find who changed the tombstone file, and purge the memory if it must go.'

@@ -105,6 +105,11 @@ const PurgeFields = {
   mode: Schema.Literals(['path', 'versions']),
   /** An operator command, the operator retry of a pending rewrite, or a purged version that came back through Git. */
   trigger: Schema.Literals(['operator', 'retry', 'tombstone']),
+  /**
+   * The Git blob IDs of the purged versions, also of those that only another ref had, known before the first push. The
+   * purge is a success only when nothing in the share remote still has one of them.
+   */
+  blobs: Schema.optionalKey(Schema.Array(Schema.String)),
   /** When the purge started, in epoch milliseconds. */
   startedAt: Schema.Finite,
   /** The finished steps, in order. */

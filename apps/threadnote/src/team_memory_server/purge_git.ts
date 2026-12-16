@@ -4,6 +4,7 @@ import {
   FileSystem,
   Option,
   Path,
+  Predicate,
   Schema,
   Semaphore,
   String as EffectString,
@@ -13,6 +14,8 @@ import {type Lane, lines, parseGitCount, parseGitSha, type ShareGitRunner} from 
 
 /** The output limit of the purge Git reads, which cover the whole history of a share. */
 const MAX_HISTORY_BYTES = 1024 * 1024 * 1024;
+/** The output limit of the ref list of a remote: about a million refs. */
+const MAX_REFS_BYTES = 64 * 1024 * 1024;
 
 /** The temporary refs of a purge. They never leave the writer clone. */
 const PURGE_REFS = 'refs/threadnote/purge/';
@@ -59,8 +62,8 @@ export interface PurgeRewrite {
   /** The new tip; the old one when no commit had to change. */
   readonly tip: string;
   readonly rewritten: boolean;
-  readonly dirtyBlobs: readonly string[];
-  /** Every purged version that history held, by target path. */
+  /** The purged versions that the history or another fetched ref held: their blobs, and the versions by target path. */
+  readonly blobs: readonly string[];
   readonly versions: ReadonlyMap<string, readonly SharePurgedVersion[]>;
 }
 
@@ -101,7 +104,8 @@ export function classifyPurgePush(result: {
 }
 
 const encoder = new TextEncoder();
-const RAW_CHANGE = /:\d+ \d+ [0-9a-f]+ ([0-9a-f]+) [A-Z]\d*\0([^\0]+)\0/gu;
+/** A file change; group 1 is set for a submodule, which names a commit and has no content here. */
+const RAW_CHANGE = /:\d+ (?:(160000)|\d+) [0-9a-f]+ ([0-9a-f]+) [A-Z]\d*\0([^\0]+)\0/gu;
 const NO_BLOB = /^0+$/u;
 const CHARACTERS_PER_CALL = 8192;
 /** The memory ID line of a memory document; the character set holds no regular expression operator. */
@@ -235,6 +239,10 @@ export const makePurgeGit = Effect.fnUntraced(function* (git: ShareGitRunner) {
           .runBytes(worktree, args, input, {maxOutputBytes: MAX_HISTORY_BYTES})
           .pipe(Effect.mapBoth({onFailure: () => failed(code), onSuccess: result => result.stdout}));
 
+  /** The text of a Git list, which can be long: anyone who pushes to the share can add refs and files. */
+  const list = (worktree: string, args: readonly string[], code: string) =>
+    Effect.map(runBytes(worktree, args, code), bytes => new TextDecoder().decode(bytes));
+
   const resolve = (worktree: string, revision: string) =>
     git.run(worktree, ['rev-parse', '--verify', '--quiet', `${revision}^{commit}`]).pipe(
       Effect.map(parseGitSha),
@@ -273,8 +281,12 @@ export const makePurgeGit = Effect.fnUntraced(function* (git: ShareGitRunner) {
           const commit = /^[0-9a-f]{40,64}/u.exec(section)?.[0];
           if (commit === undefined) continue;
           for (const change of EffectString.matchAll(RAW_CHANGE)(section))
-            if (change[1] !== undefined && change[2] !== undefined)
-              found.push({blob: NO_BLOB.test(change[1]) ? undefined : change[1], commit, path: change[2]});
+            if (change[2] !== undefined && change[3] !== undefined)
+              found.push({
+                blob: change[1] !== undefined || NO_BLOB.test(change[2]) ? undefined : change[2],
+                commit,
+                path: change[3],
+              });
         }
         return found;
       },
@@ -345,6 +357,8 @@ export const makePurgeGit = Effect.fnUntraced(function* (git: ShareGitRunner) {
         [
           'log',
           '--format=%H',
+          // The messages as their bytes are, because the rewrite changes bytes: a commit can name any encoding.
+          '--encoding=none',
           '--fixed-strings',
           ...EffectArray.map(messageForms(relativePath), form => `--grep=${form}`),
           tip,
@@ -360,25 +374,19 @@ export const makePurgeGit = Effect.fnUntraced(function* (git: ShareGitRunner) {
       bytes => new Set(lines(new TextDecoder().decode(bytes))),
     );
 
+  const purgedOf = (target: PurgeGitTarget, blobs: ReadonlyMap<string, SharePurgedVersion>) =>
+    EffectArray.filter([...blobs], ([, version]) => target.mode === 'path' || target.digests.has(version.fileDigest));
+
   /** What a rewrite of `base` removes: the blobs of each target path, and the commits whose message changes. */
   const plan = (worktree: string, base: string, targets: readonly PurgeGitTarget[]) =>
     Effect.gen(function* () {
       const dropped = new Map<string, ReadonlySet<string>>();
-      const versions = new Map<string, readonly SharePurgedVersion[]>();
       const direct = new Set<string>();
       const messages = new Map<string, string[]>();
       for (const target of targets) {
         const history = yield* versionsOf(worktree, [base], target);
-        const blobs = EffectArray.filter(
-          [...history.blobs],
-          ([, version]) => target.mode === 'path' || target.digests.has(version.fileDigest),
-        );
-        const purged = new Set(EffectArray.map(blobs, ([blob]) => blob));
+        const purged = new Set(EffectArray.map(purgedOf(target, history.blobs), ([blob]) => blob));
         dropped.set(target.path, purged);
-        versions.set(
-          target.path,
-          EffectArray.map(blobs, ([, version]) => version),
-        );
         const holding = new Set(
           EffectArray.flatMap(history.changes, change =>
             change.blob !== undefined && purged.has(change.blob) ? [change.commit] : [],
@@ -397,7 +405,7 @@ export const makePurgeGit = Effect.fnUntraced(function* (git: ShareGitRunner) {
           messages.set(commit, [...(messages.get(commit) ?? []), ...messageForms(target.path)]);
         }
       }
-      return {direct, dropped, messages, versions};
+      return {direct, dropped, messages};
     });
 
   const removeRefs = (worktree: string, refs: readonly string[]) =>
@@ -421,9 +429,12 @@ export const makePurgeGit = Effect.fnUntraced(function* (git: ShareGitRunner) {
           );
 
   const deleteRefs = (worktree: string) =>
-    Effect.flatMap(run(worktree, ['for-each-ref', '--format=%(refname)', PURGE_REFS], 'git-refs-unreadable'), listed =>
-      removeRefs(worktree, lines(listed.stdout)),
+    Effect.flatMap(list(worktree, ['for-each-ref', '--format=%(refname)', PURGE_REFS], 'git-refs-unreadable'), listed =>
+      removeRefs(worktree, lines(listed)),
     );
+
+  /** A commit and every ref that `fetch` read, as revisions. */
+  const withFetchedRefs = (revision: string) => [revision, '--remotes=origin', `--glob=${PURGE_REFS}*`];
 
   /**
    * Rewrites the history of `base` without the purged versions and without the purged paths in messages. Only the
@@ -433,9 +444,19 @@ export const makePurgeGit = Effect.fnUntraced(function* (git: ShareGitRunner) {
    */
   const rewrite = (worktree: string, base: string, targets: readonly PurgeGitTarget[]) =>
     Effect.gen(function* () {
-      const {direct, dropped, messages, versions} = yield* plan(worktree, base, targets);
-      const dirtyBlobs = EffectArray.dedupe(EffectArray.flatMap([...dropped.values()], blobs => [...blobs]));
-      if (direct.size === 0) return {dirtyBlobs, rewritten: false, tip: base, versions} satisfies PurgeRewrite;
+      const {direct, dropped, messages} = yield* plan(worktree, base, targets);
+      // Another ref can hold a version that the share branch never had, such as a draft in a pull request.
+      const blobs: string[] = [];
+      const versions = new Map<string, readonly SharePurgedVersion[]>();
+      for (const target of targets) {
+        const held = purgedOf(target, (yield* versionsOf(worktree, withFetchedRefs(base), target)).blobs);
+        for (const [blob] of held) blobs.push(blob);
+        versions.set(
+          target.path,
+          EffectArray.map(held, ([, version]) => version),
+        );
+      }
+      if (direct.size === 0) return {blobs, rewritten: false, tip: base, versions} satisfies PurgeRewrite;
       const graph = EffectArray.map(
         lines(
           new TextDecoder().decode(
@@ -473,10 +494,14 @@ export const makePurgeGit = Effect.fnUntraced(function* (git: ShareGitRunner) {
         'git-rewrite-failed',
         `${EffectArray.join([SOURCE_REF, ...EffectArray.map([...kept], commit => `^${commit}`)], '\n')}\n`,
       );
+      // Also a submodule at the path, which has no blob.
+      const whole = new Set(
+        EffectArray.flatMap(targets, target => (target.mode === 'path' ? [utf8Text(target.path)] : [])),
+      );
       const byPath = new Map(EffectArray.map([...dropped], ([file, blobs]) => [utf8Text(file), blobs] as const));
       const filtered = filterFastExport(
         exported,
-        (file, blob) => byPath.get(file)?.has(blob) === true,
+        (file, blob) => whole.has(file) || byPath.get(file)?.has(blob) === true,
         (commit, message) =>
           EffectArray.reduce(commit === undefined ? [] : (messages.get(commit) ?? []), message, (text, form) =>
             EffectString.replaceAll(utf8Text(form), PURGED_PATH_TEXT)(text),
@@ -491,7 +516,7 @@ export const makePurgeGit = Effect.fnUntraced(function* (git: ShareGitRunner) {
       const tip = yield* resolve(worktree, REWRITTEN_REF);
       if (tip === undefined) return yield* failed('git-rewrite-failed');
       yield* check(worktree, base, tip, targets);
-      return {dirtyBlobs, rewritten: true, tip, versions} satisfies PurgeRewrite;
+      return {blobs, rewritten: true, tip, versions} satisfies PurgeRewrite;
     }).pipe(Effect.ensuring(removeImportReports(worktree)));
 
   /** A rewrite must keep every commit and every other file, and must leave nothing to remove. */
@@ -502,13 +527,13 @@ export const makePurgeGit = Effect.fnUntraced(function* (git: ShareGitRunner) {
       const commits = yield* count(base);
       if (commits === undefined || commits !== (yield* count(tip))) return yield* failed('git-rewrite-unproved');
       if ((yield* plan(worktree, tip, targets)).direct.size > 0) return yield* failed('git-rewrite-unproved');
-      const different = yield* run(
+      const different = yield* list(
         worktree,
         ['diff', '--no-renames', '--name-only', '-z', base, tip],
         'git-rewrite-unproved',
       );
       const allowed = new Set(EffectArray.map(targets, target => target.path));
-      for (const file of EffectString.split('\0')(different.stdout))
+      for (const file of EffectString.split('\0')(different))
         if (file !== '' && !allowed.has(file)) return yield* failed('git-rewrite-unproved');
     });
 
@@ -528,16 +553,21 @@ export const makePurgeGit = Effect.fnUntraced(function* (git: ShareGitRunner) {
 
   /** The files of a NUL-separated Git list. */
   const filesOf = (worktree: string, args: readonly string[]) =>
-    Effect.map(run(worktree, args, 'git-reset-failed'), listed =>
-      EffectArray.filter(EffectString.split('\0')(listed.stdout), file => file !== ''),
+    Effect.map(list(worktree, args, 'git-reset-failed'), listed =>
+      EffectArray.filter(EffectString.split('\0')(listed), file => file !== ''),
     );
 
   /**
    * Moves the branch, the index and the worktree to `commit`. Uncommitted files that the move does not touch stay. One
-   * that is in the way goes back to HEAD for the move; its content is returned, unless `drops` says that the purge
-   * removes it. A failed move puts the content back.
+   * that is in the way goes back to HEAD for the move. Before that, `save` decides about its content: `purged` is
+   * dropped, `saved` has a durable copy by now, and `returns` goes back into the worktree after the move. A failed move
+   * puts everything but a purged content back.
    */
-  const moveHead = (lane: Lane, commit: string, drops: (file: string, content: Uint8Array) => boolean) =>
+  const moveHead = (
+    lane: Lane,
+    commit: string,
+    save: (file: string, content: Uint8Array) => Effect.Effect<'purged' | 'returns' | 'saved', unknown>,
+  ) =>
     Effect.gen(function* () {
       const {worktree} = lane;
       const keep = ['reset', '--quiet', '--keep', commit];
@@ -545,15 +575,17 @@ export const makePurgeGit = Effect.fnUntraced(function* (git: ShareGitRunner) {
         Effect.map(result => result.exitCode === 0),
         Effect.orElseSucceed(() => false),
       );
-      if (moved) return new Map<string, Uint8Array>();
+      if (moved) return;
       const changed = new Set(yield* filesOf(worktree, ['diff', '--no-renames', '--name-only', '-z', 'HEAD', commit]));
       const tracked = yield* filesOf(worktree, ['diff', '--no-renames', '--name-only', '-z', 'HEAD']);
       const untracked = yield* filesOf(worktree, ['ls-files', '--others', '-z']);
       const inTheWay = EffectArray.filter(EffectArray.dedupe([...tracked, ...untracked]), file => changed.has(file));
-      const kept = new Map<string, Uint8Array>();
+      const kept: {readonly content: Uint8Array; readonly file: string; readonly returns: boolean}[] = [];
       for (const file of inTheWay) {
         const content = yield* fs.readFile(path.join(worktree, file)).pipe(Effect.option);
-        if (Option.isSome(content) && !drops(file, content.value)) kept.set(file, content.value);
+        if (Option.isNone(content)) continue;
+        const saved = yield* save(file, content.value);
+        if (saved !== 'purged') kept.push({content: content.value, file, returns: saved === 'returns'});
       }
       yield* Effect.gen(function* () {
         for (const file of inTheWay) {
@@ -565,12 +597,12 @@ export const makePurgeGit = Effect.fnUntraced(function* (git: ShareGitRunner) {
         yield* run(worktree, keep, 'git-reset-failed');
       }).pipe(
         Effect.onError(() =>
-          Effect.forEach(kept, ([file, content]) => Effect.ignore(fs.writeFile(path.join(worktree, file), content)), {
+          Effect.forEach(kept, ({content, file}) => Effect.ignore(fs.writeFile(path.join(worktree, file), content)), {
             discard: true,
           }),
         ),
       );
-      return kept;
+      for (const {content, file, returns} of kept) if (returns) yield* fs.writeFile(path.join(worktree, file), content);
     }).pipe(Effect.mapError(() => failed('git-reset-failed')));
 
   const onNetwork = <A, E, R>(lane: Lane, effect: Effect.Effect<A, E, R>) =>
@@ -579,8 +611,8 @@ export const makePurgeGit = Effect.fnUntraced(function* (git: ShareGitRunner) {
   /**
    * Fetches every branch, every tag and every other ref that the remote shows, such as the pull requests of a Git host,
    * and returns the head of the share branch. The other refs are only read, to find the ones that still hold a purged
-   * version. `unproved` counts the refs that the remote shows but does not serve: nobody can tell what they hold. A
-   * failure is always `git-remote-unavailable`.
+   * version. `unproved` counts the refs that the remote shows but does not serve, and is 1 when the remote shows more
+   * refs than the writer can read: nobody can tell what they hold. A failure is always `git-remote-unavailable`.
    */
   const fetch = (lane: Lane, branch: string) =>
     Effect.gen(function* () {
@@ -588,16 +620,26 @@ export const makePurgeGit = Effect.fnUntraced(function* (git: ShareGitRunner) {
       const remote = (args: readonly string[]) => onNetwork(lane, run(worktree, args, 'git-remote-unavailable'));
       yield* remote([
         'fetch',
+        '--quiet',
         '--prune',
         '--no-tags',
         'origin',
         '+refs/heads/*:refs/remotes/origin/*',
         `+refs/tags/*:${PURGE_REFS}tags/*`,
       ]);
-      const listed = yield* remote(['ls-remote', '--refs', 'origin']);
+      const listed = yield* onNetwork(
+        lane,
+        git.runBytes === undefined
+          ? Effect.fail('git-bytes-unavailable' as const)
+          : git.runBytes(worktree, ['ls-remote', '--refs', 'origin'], undefined, {maxOutputBytes: MAX_REFS_BYTES}),
+      ).pipe(
+        Effect.map(result => new TextDecoder().decode(result.stdout)),
+        Effect.catchIf(Predicate.isTagged('CommandOutputLimitExceeded'), () => Effect.void),
+        Effect.mapError(() => failed('git-remote-unavailable')),
+      );
       /** The other refs by their first name part, so a host with many pull requests needs one fetch. */
       const others = new Map<string, {count: number; readonly refspec: string}>();
-      for (const line of lines(listed.stdout)) {
+      for (const line of lines(listed ?? '')) {
         const name = /^[0-9a-f]{40,64}\trefs\/(.+)$/u.exec(line)?.[1];
         if (name === undefined || /^(?:heads|tags)\//u.test(name)) continue;
         const [group = '', ...rest] = EffectString.split('/')(name);
@@ -606,9 +648,12 @@ export const makePurgeGit = Effect.fnUntraced(function* (git: ShareGitRunner) {
         if (known === undefined) others.set(pattern, {count: 1, refspec: `+refs/${pattern}:${OTHER_REFS}${pattern}`});
         else known.count += 1;
       }
-      let unproved = 0;
+      let unproved = listed === undefined ? 1 : 0;
       for (const {count, refspec} of others.values()) {
-        const fetched = yield* onNetwork(lane, git.run(worktree, ['fetch', '--no-tags', 'origin', refspec])).pipe(
+        const fetched = yield* onNetwork(
+          lane,
+          git.run(worktree, ['fetch', '--quiet', '--no-tags', 'origin', refspec]),
+        ).pipe(
           Effect.map(result => result.exitCode === 0),
           Effect.orElseSucceed(() => false),
         );
@@ -617,9 +662,6 @@ export const makePurgeGit = Effect.fnUntraced(function* (git: ShareGitRunner) {
       const head = yield* resolve(worktree, `refs/remotes/origin/${branch}`);
       return head === undefined ? yield* failed('git-remote-unavailable') : {head, unproved};
     });
-
-  /** A commit and every ref that `fetch` read, as revisions. */
-  const withFetchedRefs = (revision: string) => [revision, '--remotes=origin', `--glob=${PURGE_REFS}*`];
 
   const push = (lane: Lane, args: readonly string[]) =>
     onNetwork(lane, git.run(lane.worktree, ['push', '--porcelain', ...args])).pipe(
@@ -639,44 +681,47 @@ export const makePurgeGit = Effect.fnUntraced(function* (git: ShareGitRunner) {
     push(lane, ['origin', `${tip}:refs/heads/${branch}`]);
 
   /**
-   * After the forced push: removes every local way to the old history (other refs that hold a purged version, reflogs
-   * and the temporary heads), then the unreachable objects. `otherRefs` counts the other remote refs that still
-   * hold a purged version; the purge never changes them. `copies` counts the purged blobs that stay because another
-   * file of the share has the same bytes.
+   * The last Git step of a purge, after a fetch: says what the remote still holds, then removes every local way to the
+   * old history (every ref but the share branch, the reflogs and the temporary heads) and the unreachable objects.
+   * `otherRefs`: another ref holds one of `blobs`, or a version of a purged path that the share branch does not have.
+   * `copies` counts the `blobs` that stay, because another file of the share branch has the same bytes. Both come from
+   * the refs and the objects themselves, so a purge that resumes after a restart gets the same answer.
    */
   const removeOldObjects = (
     lane: Lane,
     branch: string,
-    targets: readonly PurgeGitTarget[],
-    dirtyBlobs: readonly string[],
+    isPurgedPath: (file: string) => boolean,
+    blobs: readonly string[],
   ) =>
     Effect.gen(function* () {
       const worktree = lane.worktree;
       yield* Effect.forEach([SOURCE_REF, REWRITTEN_REF], ref => git.run(worktree, ['update-ref', '-d', ref])).pipe(
         Effect.mapError(() => failed('git-refs-unreadable')),
       );
-      const keep = new Set([`refs/heads/${branch}`, `refs/remotes/origin/${branch}`, 'refs/remotes/origin/HEAD']);
-      const listed = yield* run(worktree, ['for-each-ref', '--format=%(refname)'], 'git-refs-unreadable');
-      const holding = (revision: string, candidates: readonly PurgeGitTarget[]) =>
-        Effect.filter(candidates, target =>
-          Effect.map(versionsOf(worktree, [revision, `^refs/heads/${branch}`], target), held =>
-            EffectArray.some(
-              [...held.blobs.values()],
-              version => target.mode === 'path' || target.digests.has(version.fileDigest),
-            ),
+      const own = [`refs/heads/${branch}`, `refs/remotes/origin/${branch}`];
+      const others = ['--all', ...EffectArray.map(own, ref => `^${ref}`)];
+      const versions = (revisions: readonly string[]) =>
+        Effect.map(changes(worktree, revisions), found =>
+          EffectArray.flatMap(found, change =>
+            change.blob !== undefined && isPurgedPath(change.path) ? [change.blob] : [],
           ),
         );
-      // One look at all refs, because a Git host can have thousands of pull requests and mostly none holds a version.
-      const held = yield* holding('--all', targets);
-      const otherRefs: string[] = [];
-      for (const ref of held.length === 0 ? [] : lines(listed.stdout)) {
-        if (keep.has(ref)) continue;
-        // A tag can name something else than a commit; it has no history to check.
-        if ((yield* resolve(worktree, ref)) === undefined) continue;
-        if ((yield* holding(ref, held)).length > 0) otherRefs.push(ref);
-      }
-      yield* removeRefs(worktree, otherRefs);
-      yield* deleteRefs(worktree);
+      const onBranch = new Set(yield* versions(own));
+      const objects = new Set(
+        EffectArray.map(
+          lines(yield* list(worktree, ['rev-list', '--objects', ...others], 'git-history-unreadable')),
+          line => EffectString.split(' ')(line)[0],
+        ),
+      );
+      const otherRefs =
+        EffectArray.some(blobs, blob => objects.has(blob)) ||
+        EffectArray.some(yield* versions(others), blob => !onBranch.has(blob));
+      const keep = new Set([...own, 'refs/remotes/origin/HEAD']);
+      const refs = lines(yield* list(worktree, ['for-each-ref', '--format=%(refname)'], 'git-refs-unreadable'));
+      yield* removeRefs(
+        worktree,
+        EffectArray.filter(refs, ref => !keep.has(ref)),
+      );
       const directory = yield* gitDirectory(worktree);
       for (const head of ['FETCH_HEAD', 'ORIG_HEAD', 'REBASE_HEAD', 'AUTO_MERGE'])
         yield* fs
@@ -690,13 +735,13 @@ export const makePurgeGit = Effect.fnUntraced(function* (git: ShareGitRunner) {
       );
       yield* run(worktree, ['gc', '--quiet', '--prune=now'], 'git-prune-failed');
       let copies = 0;
-      for (const blob of dirtyBlobs) {
+      for (const blob of blobs) {
         const present = yield* git
           .run(worktree, ['cat-file', '-e', blob])
           .pipe(Effect.mapError(() => failed('git-prune-failed')));
         if (present.exitCode === 0) copies += 1;
       }
-      return {copies, otherRefs: otherRefs.length};
+      return {copies, otherRefs};
     });
 
   return {
