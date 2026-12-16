@@ -10,7 +10,7 @@ import {CodeGraphLanguagePackRegistry} from '../languages/registry.js';
 import {createSourceLineIndex} from '../languages/source_line_index.js';
 import {isTestSourcePath} from '../test_source_path.js';
 import {isTypeScriptSource} from '../typescript_runtime.js';
-import type {CodeGraphInventoryFile, CodeGraphSymbol} from '../types.js';
+import type {CodeGraphFileFacts, CodeGraphInventoryFile, CodeGraphSymbol} from '../types.js';
 
 /** Changed files compared in one request, and the bytes of one file and of all files on one side. */
 const FILE_LIMIT = 64;
@@ -107,26 +107,37 @@ function spanLines(text: string) {
 }
 
 /**
- * The lines that no declaration covers, without blank lines and lines that hold only a `//`, `#` or block comment. This
- * reads the lines without a parser, so a comment that shares a line with code stays.
+ * Import statements of several names that give no import edge, as Go, Rust and others write them. The bound keeps the
+ * search linear. A `pub use` is a re-export and stays.
  */
-function outsideCode(text: string, declarations: readonly CodeGraphSymbol[]): string {
+const LISTED_IMPORT =
+  /^(?:from\s+\S+\s+import\s*(?:\([^)]{0,4000}\)|(?:.*\\\n){0,100}.*)|use\s[^;]{0,4000};|import\s*\([^)]{0,4000}\))/gmu;
+
+/**
+ * The lines that no declaration and no import covers, without blank lines and lines that hold only a `//`, `#` or block
+ * comment. This reads the lines without a parser, so a comment that shares a line with code stays.
+ */
+function outsideCode({imports, text}: FileSide, declarations: readonly CodeGraphSymbol[]): string {
   const {lineStarts} = createSourceLineIndex(text);
-  const code: string[] = [];
+  const outside: string[] = [];
   let next = 1;
   const addUntil = (end: number) => {
     for (; next < end; next += 1)
-      code.push(EffectString.trim(EffectString.slice(lineStarts[next - 1], lineStarts[next])(text)));
+      outside.push(EffectString.trim(EffectString.slice(lineStarts[next - 1], lineStarts[next])(text)));
   };
-  for (const {span} of declarations) {
+  const covered = EffectArray.sort(
+    [...EffectArray.map(declarations, symbol => symbol.span), ...imports],
+    Order.mapInput(Order.Number, (span: CodeGraphSymbol['span']) => span.line),
+  );
+  for (const span of covered) {
     addUntil(span.line);
     next = Math.max(next, lastLine(span) + 1);
   }
   addUntil(lineStarts.length + 1);
-  const lastClose = Option.getOrElse(EffectArray.findLastIndex(code, EffectString.includes('*/')), () => -1);
+  const lastClose = Option.getOrElse(EffectArray.findLastIndex(outside, EffectString.includes('*/')), () => -1);
   let inComment = false;
   const kept = EffectArray.filter(
-    EffectArray.map(code, (line, index) => {
+    EffectArray.map(outside, (line, index) => {
       inComment ||= index <= lastClose && EffectString.startsWith('/*')(line);
       if (!inComment) return line;
       const close = EffectString.indexOf('*/')(line);
@@ -136,15 +147,26 @@ function outsideCode(text: string, declarations: readonly CodeGraphSymbol[]): st
     }),
     line => line !== '' && !/^(?:\/\/|#(?:[\s#!]|$))/u.test(line),
   );
-  return EffectArray.join(kept, '\n');
+  const code = EffectString.replace(LISTED_IMPORT, '')(EffectArray.join(kept, '\n'));
+  return EffectArray.join(EffectArray.filter(EffectString.split('\n')(code), EffectString.isNonEmpty), '\n');
 }
+
+/** The names that a package file `__init__.py` imports are the names of the package, so its imports count as code. */
+const importSpans = (path: string, facts: CodeGraphFileFacts) =>
+  EffectString.endsWith('__init__.py')(path)
+    ? []
+    : EffectArray.flatMap(facts.edges, edge => (edge.relation === 'imports' ? [edge.evidenceSpan] : []));
 
 /** One side of a changed file. `complete` is false when the extractor reported a limit or an error. */
 interface FileSide {
   readonly complete: boolean;
+  /** Spans of the import statements; a re-export is none. */
+  readonly imports: readonly CodeGraphSymbol['span'][];
   readonly symbols: readonly CodeGraphSymbol[];
   readonly text: string;
 }
+
+const NO_FILE: FileSide = {complete: true, imports: [], symbols: [], text: ''};
 
 function fileDeclarations({symbols, text}: FileSide) {
   const all = EffectArray.sort(contractDeclarations(symbols), byLine);
@@ -179,7 +201,7 @@ function fileDeclarations({symbols, text}: FileSide) {
  */
 function selectChangedDeclarations(base: FileSide, current: FileSide | undefined, parses: boolean) {
   const before = fileDeclarations(base);
-  const after = fileDeclarations(current ?? {complete: true, symbols: [], text: ''});
+  const after = fileDeclarations(current ?? NO_FILE);
   const complete = base.complete && current?.complete !== false;
   const changed: ChangedDeclaration[] = [];
   const replacedKinds = new Map<string, string[]>();
@@ -227,7 +249,7 @@ function selectChangedDeclarations(base: FileSide, current: FileSide | undefined
       Order.mapInput(Order.Number, (entry: ChangedDeclaration) => entry.symbol.span.line),
     ),
     declarations: EffectArray.take(after.all, CHANGED_FILE_DECLARATION_LIMIT),
-    outsideChanged: parses && outsideCode(base.text, before.all) !== outsideCode(current?.text ?? '', after.all),
+    outsideChanged: parses && outsideCode(base, before.all) !== outsideCode(current ?? NO_FILE, after.all),
     truncated: Math.max(before.all.length, after.all.length) > CHANGED_FILE_DECLARATION_LIMIT,
   };
 }
@@ -428,10 +450,20 @@ export const readChangedDeclarations = Effect.fn('codeGraph.changedDeclarations.
       SYNTAX_ERROR.test(EffectString.startsWith(file)(message) ? EffectString.slice(file.length)(message) : message),
     );
     const {changed, declarations, outsideChanged, truncated} = selectChangedDeclarations(
-      {complete: baseFacts.value.diagnostics.length === 0, symbols: baseFacts.value.symbols, text: baseText},
+      {
+        complete: baseFacts.value.diagnostics.length === 0,
+        imports: importSpans(file, baseFacts.value),
+        symbols: baseFacts.value.symbols,
+        text: baseText,
+      },
       Option.isNone(currentFacts) || currentText === undefined
         ? undefined
-        : {complete: diagnostics.length === 0, symbols: currentFacts.value.symbols, text: currentText},
+        : {
+            complete: diagnostics.length === 0,
+            imports: importSpans(file, currentFacts.value),
+            symbols: currentFacts.value.symbols,
+            text: currentText,
+          },
       parses,
     );
     result.set(file, {

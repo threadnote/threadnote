@@ -339,8 +339,17 @@ describe('context prefinish over a real Git worktree and graph', () => {
         yield* write('src/css/index.ts', fn('cssIndex'));
         yield* write('src/css.py', 'def css_module():\n    return 1\n');
         yield* write('src/lines.ts', `// \u2028\u2028\u2028\n${fn('drifted')}${fn('edited')}${fn('last')}`);
-        const listed = (comment: string, names: string) =>
-          lines(`/* ${comment}`, '   comment */', 'const inner = 1;', 'const other = 2;', `export {${names}};`);
+        const listed = (comment: string, names: string, imported = 'gamma') =>
+          lines(
+            'import {',
+            `  ${imported},`,
+            "} from './order';",
+            `/* ${comment}`,
+            '   comment */',
+            'const inner = 1;',
+            'const other = 2;',
+            `export {${names}};`,
+          );
         yield* write('src/listed.ts', listed('old', 'inner, other'));
         yield* write('src/uncached.ts', fn('uncached'));
         yield* write('src/nul.ts', "export const nul = '\0';\n");
@@ -452,6 +461,12 @@ describe('context prefinish over a real Git worktree and graph', () => {
         yield* write('src/listed.ts', listed('new', 'inner, other'));
         const commented = yield* check;
         expect(commented.warnings).toEqual([]);
+        yield* write('src/listed.ts', listed('old', 'inner, other', 'alpha,\n  beta'));
+        const imported = yield* check;
+        expect(imported.warnings).toEqual([]);
+        yield* write('src/listed.ts', `${listed('old', 'inner, other')}export {alpha} from './order';\n`);
+        const reexported = yield* check;
+        expect(reexported.warnings).toContainEqual(expect.stringContaining('outside the listed declarations'));
         yield* write('src/listed.ts', listed('old', 'inner'));
         const exported = yield* readPrefinishCheck(config, {cwd: repo});
         expect(report(exported).symbols.total).toBe(0);
