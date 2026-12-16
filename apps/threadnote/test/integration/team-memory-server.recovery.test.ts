@@ -24,11 +24,15 @@ import {
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import {TEAM_MEMORY_PUBLISH_NOTIFICATION_PATH} from '@threadnote/threadnote/team_memory_server/webhook';
 import {runCommand} from '@threadnote/threadnote/utils';
+import {SHARE_PURGE_TOMBSTONE_FILE} from '@threadnote/threadnote/share/purge_tombstone';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 import {
   file,
   finished,
+  forcedPushes,
   gitLeaks,
+  laptopClone,
+  laptopWrites,
   LEAKED,
   LEAKED_URI,
   leaksIn,
@@ -610,10 +614,12 @@ describe('team memory volume recovery', () => {
     () =>
       Effect.gen(function* () {
         const {git, remote, root, start} = yield* setup();
+        let leaked = '';
         yield* Effect.scoped(
           Effect.gen(function* () {
             const first = yield* start('volume-1');
             yield* writeLeakedNote(first);
+            leaked = yield* (yield* FileSystem.FileSystem).readFileString(`${first.worktree}/${LEAKED}`);
             const handoff = yield* first.remember('handoff', 'leaked-handoff', SECRET);
             yield* first.role.snapshots.publish;
             expect(yield* purge(first)).toMatchObject({state: 'success'});
@@ -622,16 +628,76 @@ describe('team memory volume recovery', () => {
             yield* uploadedThrough(first.role, first.role.writer.journal.lastSequence());
           }),
         );
-        const forced = EffectArray.filter(git.state.pushes, push => EffectString.includes('--force')(push)).length;
+        const forced = forcedPushes(git).length;
         const second = yield* start('volume-2');
         yield* eventually('the share to settle', settled(second));
         expect(yield* second.read(LEAKED_URI)).not.toContain('persimmon');
         expect(yield* second.read(`${ROOT}/${file('after-note')}`)).toContain('after the leak');
         expect(yield* leaksIn(`${root}/volume-2`)).toEqual([]);
         expect(yield* gitLeaks(remote, 'reachable')).toEqual([]);
-        expect(EffectArray.filter(git.state.pushes, push => EffectString.includes('--force')(push))).toHaveLength(
-          forced,
+        expect(forcedPushes(git)).toHaveLength(forced);
+
+        // The purge records of the object store alone still refuse the memory that an old laptop pushes back, also
+        // without the tombstone file.
+        const laptop = yield* laptopClone(root, remote);
+        yield* gitIn(laptop, 'rm', '--quiet', SHARE_PURGE_TOMBSTONE_FILE);
+        yield* laptopWrites(laptop, LEAKED, leaked);
+        yield* gitIn(laptop, 'push', '--quiet', 'origin', 'HEAD:main');
+        yield* second.role.writer.requestRefresh(SHARE);
+        yield* eventually(
+          'the purge of the returned file',
+          Effect.sync(() => forcedPushes(git).length === forced + 1),
         );
+        yield* eventually('the share to settle again', settled(second));
+        expect(yield* second.read(LEAKED_URI)).not.toContain('persimmon');
+        expect(yield* gitLeaks(remote, 'reachable')).toEqual([]);
+        expect(yield* remoteHas(remote, SHARE_PURGE_TOMBSTONE_FILE)).toBe(true);
+      }).pipe(provideTestLayer(ApplicationLayer)),
+    240_000,
+  );
+
+  effectIt.live(
+    'a handoff that was written after its purge survives a volume loss, and the cleanup waits for every configured share',
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const {bucket, remote, root, start} = yield* setup();
+        const platform = yield* makeBareShareRemote(
+          root,
+          'platform',
+          EffectString.replaceAll('release_train', 'platform_train')(SEED),
+        );
+        yield* fs.rename(platform, `${platform}.away`);
+        const shares = [{id: 'platform', remote: platform}];
+        const {id, uri} = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const first = yield* start('volume-1', shares);
+            const leaked = yield* first.remember('handoff', 'branch-x', SECRET);
+            yield* first.role.snapshots.publish;
+            const started = yield* first.role.purges.start({reason: REASON, target: String(leaked.memoryUri)});
+            // The other share is not served, so no snapshot can replace the old ones yet.
+            yield* eventually(
+              'the purge to wait for the other share',
+              Effect.sync(() => first.role.purges.status(started.id)?.waitingFor === 'share'),
+            );
+            expect(yield* leaksIn(bucket)).not.toEqual([]);
+            const newer = yield* first.remember('handoff', 'branch-x', 'The harmless handoff.');
+            expect(newer.memoryUri).toBe(leaked.memoryUri);
+            yield* uploadedThrough(first.role, first.role.writer.journal.lastSequence());
+            return {id: started.id, uri: String(leaked.memoryUri)};
+          }),
+        );
+        const second = yield* start('volume-2', shares);
+        expect(yield* second.read(uri)).toContain('The harmless handoff.');
+        expect(second.role.purges.status(id)).toMatchObject({steps: {delete: 'done', objects: 'pending'}});
+        yield* fs.rename(`${platform}.away`, platform);
+        yield* second.onboard;
+        yield* eventually('the purge', finished(second.role, id));
+        expect(second.role.purges.status(id)).toMatchObject({state: 'success'});
+        expect(yield* second.read(uri)).toContain('The harmless handoff.');
+        expect(yield* leaksIn(bucket)).toEqual([]);
+        expect(yield* leaksIn(`${root}/volume-2`)).toEqual([]);
+        expect(yield* remoteHas(remote, LEAKED)).toBe(false);
       }).pipe(provideTestLayer(ApplicationLayer)),
     240_000,
   );

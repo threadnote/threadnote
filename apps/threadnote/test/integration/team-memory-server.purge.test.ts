@@ -5,18 +5,22 @@ import {
   Deferred,
   Duration,
   Effect,
+  Exit,
   FileSystem,
-  Path,
   Predicate,
+  Scope,
   String as EffectString,
 } from 'effect';
 import {TestClock} from 'effect/testing';
 import * as BunHttpServer from '@effect/platform-bun/BunHttpServer';
 import {describe, expect} from 'vitest';
+import {ResourceStore} from '@threadnote/store/resource-store';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import {
   decodeSharePurgeTombstones,
+  encodeSharePurgeTombstones,
   SHARE_PURGE_TOMBSTONE_FILE,
+  sharePurgedVersion,
   sharePurgePathHash,
 } from '@threadnote/threadnote/share/purge_tombstone';
 import {
@@ -28,29 +32,24 @@ import {
 } from '@threadnote/threadnote/team_memory_server/admin';
 import {changeFeedKey} from '@threadnote/threadnote/team_memory_server/change_feed';
 import type {TeamMemoryPurgeRefused} from '@threadnote/threadnote/team_memory_server/purge';
-import {runCommand} from '@threadnote/threadnote/utils';
 import {provideTestLayer} from '../helpers/effect-layer.js';
-import {gitIdentity, gitIn, makeBareShareRemote} from '../helpers/team-memory-server.js';
-import {
-  eventually,
-  feedRecords,
-  noAnswer,
-  PROJECT,
-  remoteHas,
-  ROOT,
-  SEED,
-  SHARE,
-} from '../helpers/team-memory-writer.js';
+import {gitIn, makeBareShareRemote} from '../helpers/team-memory-server.js';
+import {eventually, feedRecords, noAnswer, remoteHas, ROOT, SEED, SHARE, USER} from '../helpers/team-memory-writer.js';
 import {
   file,
   finished,
+  forcedPushes,
   gitLeaks,
+  laptopClone,
+  laptopNote,
+  laptopWrites,
   LEAKED,
   LEAKED_URI,
   leaksIn,
   NEWER_SECRET,
   purge,
   REASON,
+  refreshed,
   rejectForcedPushes,
   SECRET,
   SECRETS,
@@ -63,34 +62,12 @@ const OTHER_SHARE = 'platform';
 
 const refusalOf = <A, R>(effect: Effect.Effect<A, TeamMemoryPurgeRefused, R>) => Effect.flip(effect);
 
-const laptopClone = (root: string, remote: string, name = 'laptop') =>
-  Effect.gen(function* () {
-    const laptop = (yield* Path.Path).join(root, name);
-    yield* runCommand('git', ['clone', '--quiet', remote, laptop]);
-    yield* gitIdentity(laptop);
-    return laptop;
-  });
-
-const laptopWrites = (laptop: string, relativePath: string, content: string) =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const target = path.join(laptop, relativePath);
-    yield* fs.makeDirectory(path.dirname(target), {recursive: true});
-    yield* fs.writeFileString(target, content);
-    yield* gitIn(laptop, 'add', '.');
-    yield* gitIn(laptop, 'commit', '--quiet', '-m', `laptop: ${relativePath}`);
-  });
-
-const laptopNote = (text: string, topic = 'laptop-note') =>
-  `MEMORY\nkind: durable\nstatus: active\nproject: ${PROJECT}\ntopic: ${topic}\nmemory_id: tn_${EffectString.replaceAll('-', '_')(topic)}_fixture\n\n${text}\n`;
-
 describe('team memory purge', () => {
   effectIt.live(
     'a durable purge removes every version from the writer, Git, the feed, the snapshots and the writer volume',
     () =>
       Effect.gen(function* () {
-        const {bucket, objectStore, remote, root, start} = yield* setup();
+        const {bucket, objectStore, remote, start} = yield* setup();
         const lines: string[] = [];
         const console = yield* Console.Console;
         const writer = yield* start();
@@ -98,6 +75,7 @@ describe('team memory purge', () => {
         const beforeDates = yield* gitIn(remote, 'log', '--format=%an %ae %aI %cI', 'main');
         expect(yield* leaksIn(bucket)).not.toEqual([]);
         expect(yield* gitLeaks(remote, 'reachable')).not.toEqual([]);
+        expect(yield* writer.recall('zanzibar passphrase')).toContain('leaked-note');
 
         const {id} = yield* writer.role.purges.start({reason: REASON, target: LEAKED_URI}).pipe(
           Effect.provideService(Console.Console, {
@@ -146,14 +124,13 @@ describe('team memory purge', () => {
           'threadnote_purges_total{result="success"} 1',
         );
 
-        // A record above the snapshot stays, and writes work again.
+        // Writes work again, and the feed goes on after the cleanup.
         const next = yield* writer.remember('durable', 'next-note', 'A note after the purge.');
         yield* eventually('the next note in Git', remoteHas(remote, file('next-note')));
         yield* eventually(
           'the feed record of the next note',
           Effect.map(objectStore.get(changeFeedKey(Number(next.sequence))), record => record !== undefined),
         );
-        yield* laptopClone(root, remote);
       }).pipe(provideTestLayer(ApplicationLayer)),
     240_000,
   );
@@ -198,9 +175,10 @@ describe('team memory purge', () => {
               return push === 'rejected' || push === 'done';
             }),
           );
+          // The purge releases the share after the store followed the new HEAD.
           yield* eventually(
             'the share to take writes',
-            Effect.map(writer.role.writer.shareStatuses, statuses => statuses[0]?.unpushedCommits === 0),
+            Effect.sync(() => writer.role.writer.purgeAccess.lane(SHARE)?.purge === undefined),
           );
           yield* uploaded;
           const later = EffectArray.filter(yield* feedRecords(objectStore), record => record.sequence > before);
@@ -366,9 +344,16 @@ describe('team memory purge', () => {
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const {bucket, git, remote, start} = yield* setup();
-        const writer = yield* start();
-        yield* writeLeakedNote(writer);
-        const hook = yield* rejectForcedPushes(remote);
+        const first = yield* Scope.make();
+        const hook = yield* Effect.gen(function* () {
+          const writer = yield* start();
+          yield* writeLeakedNote(writer);
+          return yield* rejectForcedPushes(remote);
+        }).pipe(Scope.provide(first));
+        yield* Scope.close(first, Exit.void);
+        const second = yield* Scope.make();
+        let writer = yield* start().pipe(Scope.provide(second));
+        yield* eventually('the share to settle', settled(writer));
         const head = yield* gitIn(remote, 'rev-parse', 'main');
 
         const partial = yield* purge(writer);
@@ -383,15 +368,19 @@ describe('team memory purge', () => {
         expect(yield* leaksIn(bucket)).toEqual([]);
         expect((yield* writer.role.writer.shareStatuses)[0]).toMatchObject({pendingRewrites: 1, state: 'degraded'});
 
-        // The share works: the next push is a fast-forward, and no purge runs for the old history.
-        const forced = () =>
-          EffectArray.filter(git.state.pushes, push => EffectString.includes('--force')(push)).length;
-        const before = forced();
+        // The share works: the next push is a fast-forward, and no purge runs for the old history, also when a new
+        // start checks the whole history.
+        const before = forcedPushes(git).length;
         yield* writer.remember('durable', 'next-note', 'A note after the partial purge.');
         yield* eventually('the next note in Git', remoteHas(remote, file('next-note')));
-        yield* writer.role.writer.requestRefresh(SHARE);
-        yield* Effect.sleep(Duration.seconds(2));
-        expect(forced()).toBe(before);
+        yield* Scope.close(second, Exit.void);
+        writer = yield* start();
+        yield* refreshed(writer, git);
+        expect(writer.role.writer.purgeAccess.lane(SHARE)?.purgeCheckedThrough).toBe(
+          yield* gitIn(remote, 'rev-parse', 'main'),
+        );
+        expect(forcedPushes(git)).toHaveLength(before);
+        expect((yield* writer.role.writer.shareStatuses)[0]).toMatchObject({pendingRewrites: 1, state: 'degraded'});
         expect(yield* gitIn(remote, 'rev-list', '--count', `${head}..main`)).toBe('2');
         expect(yield* writer.metrics.scrape({recallQueued: 0, recallRunning: 0, sessions: 0})).not.toContain(
           `threadnote_purge_tombstone_hits_total{share="${SHARE}"}`,
@@ -456,8 +445,7 @@ describe('team memory purge', () => {
         expect(writer.role.writer.journal.lastSequence(SHARE)).toBe(sequence);
         yield* writer.remember('durable', 'leaked-note', 'A new note on the same topic.');
         yield* eventually('the new memory in Git', remoteHas(remote, LEAKED));
-        yield* writer.role.writer.requestRefresh(SHARE);
-        yield* Effect.sleep(Duration.seconds(1));
+        yield* refreshed(writer, git);
         expect(yield* writer.read(LEAKED_URI)).toContain('A new note on the same topic.');
         const scraped = yield* writer.metrics.scrape({recallQueued: 0, recallRunning: 0, sessions: 0});
         expect(scraped).toMatch(/reason="share-purging".* 1\n/u);
@@ -482,8 +470,7 @@ describe('team memory purge', () => {
         const old = yield* fs.readFileString(`${laptop}/${LEAKED}`);
         expect(yield* purge(writer)).toMatchObject({state: 'success'});
 
-        const forced = () =>
-          EffectArray.filter(git.state.pushes, push => EffectString.includes('--force')(push)).length;
+        const forced = () => forcedPushes(git).length;
         const hits = (count: number) =>
           Effect.map(writer.metrics.scrape({recallQueued: 0, recallRunning: 0, sessions: 0}), text =>
             EffectString.includes(`threadnote_purge_tombstone_hits_total{share="${SHARE}"} ${count}\n`)(text),
@@ -514,17 +501,14 @@ describe('team memory purge', () => {
         // The second return in the same hour: refused and counted, with no forced push.
         yield* pushBack;
         yield* eventually('the second hit', hits(2));
-        for (let attempt = 0; attempt < 3; attempt += 1) {
-          yield* writer.role.writer.requestRefresh(SHARE);
-          yield* Effect.sleep(Duration.seconds(1));
-        }
+        yield* refreshed(writer, git);
         expect(forced()).toBe(before + 1);
         expect(yield* remoteHas(remote, LEAKED)).toBe(true);
         expect(yield* writer.read(LEAKED_URI)).not.toContain('persimmon');
         expect(yield* leaksIn(bucket)).toEqual([]);
 
+        // Nobody pushes or refreshes any more: the end of the hour alone starts the next purge.
         yield* TestClock.adjust(Duration.hours(1));
-        yield* writer.role.writer.requestRefresh(SHARE);
         yield* eventually(
           'the second purge of the returned file',
           Effect.map(remoteHas(remote, LEAKED), present => !present),
@@ -579,10 +563,11 @@ describe('team memory purge', () => {
           () => Effect.orDie(fs.chmod(index, 0o755)),
         );
         expect(failed).toMatchObject({code: 'store-unavailable'});
-        // By the identity alias, then by the share path of a memory that is no longer live.
-        for (const [target, other] of [
-          [`threadnote://memory/${memoryId}`, 'leaked-note'],
-          [file('leaked-note'), undefined],
+        // By the identity alias, then by the share path of a memory that is no longer live. The history has the same
+        // content at both paths, so only the second purge removes the text.
+        for (const [target, other, state] of [
+          [`threadnote://memory/${memoryId}`, 'leaked-note', 'partial'],
+          [file('leaked-note'), undefined, 'success'],
         ] as const) {
           const answer: unknown = JSON.parse(
             yield* requestTeamMemoryPurge(writer.home, {reason: REASON, target}, port, port),
@@ -592,7 +577,7 @@ describe('team memory purge', () => {
           yield* eventually(
             'the purge status',
             Effect.map(requestTeamMemoryPurgeStatus(writer.home, id, port, port), text =>
-              EffectString.includes('"success"')(text),
+              EffectString.includes(`"state":"${state}"`)(EffectString.replaceAll(': ', ':')(text)),
             ),
           );
         }
@@ -644,6 +629,222 @@ describe('team memory purge', () => {
         yield* gitIn(remote, 'tag', '-d', 'old-state');
         expect(yield* purge(writer, status?.id)).toMatchObject({state: 'success'});
         expect(yield* gitLeaks(remote, 'reachable')).toEqual([]);
+      }).pipe(provideTestLayer(ApplicationLayer)),
+    240_000,
+  );
+
+  effectIt.live(
+    'a handoff that only the feed or a snapshot still holds can be purged, and a purge takes the archived copies',
+    () =>
+      Effect.gen(function* () {
+        const {bucket, start} = yield* setup();
+        const writer = yield* start();
+        const store = yield* ResourceStore;
+        const location = {account: 'local', home: writer.home, user: USER};
+        const deleted = String((yield* writer.remember('handoff', 'deleted-handoff', SECRET)).memoryUri);
+        const moved = String((yield* writer.remember('handoff', 'moved-handoff', NEWER_SECRET)).memoryUri);
+        yield* writer.role.snapshots.publish;
+        // As the daily cleanup does it: one handoff goes, the other one becomes an archived copy.
+        const archived = EffectString.replace('/handoffs/active/', '/handoffs/archived/')(moved);
+        expect(archived).not.toBe(moved);
+        const copy = EffectString.replace(
+          'status: active',
+          `status: archived\narchived_from: ${moved}`,
+        )(yield* store.read(location, moved));
+        const uris = [deleted, moved, archived];
+        yield* writer.role.writer.markHandoffsPending(uris);
+        yield* store.write(location, archived, copy, {mode: 'upsert'});
+        yield* store.remove(location, deleted);
+        yield* store.remove(location, moved);
+        yield* writer.role.writer.journalHandoffChanges(uris);
+        expect(yield* writer.read(archived)).toContain('persimmon');
+
+        expect(yield* purge(writer, deleted)).toMatchObject({state: 'success', steps: {delete: 'done'}});
+        expect(yield* leaksIn(bucket, ['kumquat'])).toEqual([]);
+        expect(yield* purge(writer, moved)).toMatchObject({state: 'success'});
+        expect(yield* writer.read(archived)).not.toContain('persimmon');
+        expect(yield* leaksIn(bucket)).toEqual([]);
+        expect(yield* leaksIn(writer.home)).toEqual([]);
+      }).pipe(provideTestLayer(ApplicationLayer)),
+    240_000,
+  );
+
+  effectIt.live(
+    'a tombstone file that a laptop writes removes, hides and blocks nothing',
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const {git, remote, root, start} = yield* setup();
+        const writer = yield* start();
+        yield* writeLeakedNote(writer);
+        const laptop = yield* laptopClone(root, remote);
+        const victim = file('before-note');
+        const body = yield* fs.readFileString(`${laptop}/${victim}`);
+        const victimCommits = gitIn(remote, 'log', '--format=%s', 'main', '--', victim);
+        const version = sharePurgedVersion(`${ROOT}/${victim}`, body);
+        const forge = (pendingRewrite: {readonly onto: string} | undefined) =>
+          Effect.gen(function* () {
+            const entry = {pathHash: sharePurgePathHash(victim), purgedAt: 4_000_000_000_000, versions: [version]};
+            yield* laptopWrites(
+              laptop,
+              SHARE_PURGE_TOMBSTONE_FILE,
+              encodeSharePurgeTombstones([pendingRewrite === undefined ? entry : {...entry, pendingRewrite}]),
+            );
+            yield* gitIn(laptop, 'push', '--quiet', 'origin', 'HEAD:main');
+            yield* refreshed(writer, git);
+          });
+        // The victim comes back after the tombstone, as a purged memory would.
+        yield* gitIn(laptop, 'rm', '--quiet', victim);
+        yield* gitIn(laptop, 'commit', '--quiet', '-m', 'tidy');
+        yield* laptopWrites(laptop, victim, body);
+        yield* forge(undefined);
+        yield* eventually('the share to settle', settled(writer));
+        const commits = yield* victimCommits;
+        expect(commits).not.toBe('');
+        expect(writer.role.purges.status('tp-none')).toBeUndefined();
+        expect(forcedPushes(git)).toEqual([]);
+        expect(yield* writer.read(`${ROOT}/${victim}`)).toContain('The note before the leak.');
+        expect(yield* writer.remember('durable', 'copied-note', 'The note before the leak.')).toHaveProperty(
+          'operationId',
+        );
+        yield* eventually('the copied note in Git', remoteHas(remote, file('copied-note')));
+        expect(yield* writer.metrics.scrape({recallQueued: 0, recallRunning: 0, sessions: 0})).toContain(
+          `threadnote_purge_tombstone_hits_total{share="${SHARE}"} 1\n`,
+        );
+
+        // A pending rewrite in the file adds nothing to the history that an operator purge rewrites.
+        yield* gitIn(laptop, 'pull', '--quiet', '--rebase', 'origin', 'main');
+        yield* forge({onto: yield* gitIn(remote, 'rev-parse', 'main')});
+        expect(yield* purge(writer)).toMatchObject({state: 'success'});
+        expect(yield* victimCommits).toBe(commits);
+        expect(yield* remoteHas(remote, victim)).toBe(true);
+        expect(yield* gitLeaks(remote, 'reachable')).toEqual([]);
+      }).pipe(provideTestLayer(ApplicationLayer)),
+    240_000,
+  );
+
+  for (const kind of ['a directory', 'an oversized file', 'a damaged file'] as const)
+    effectIt.live(
+      `the tombstone path as ${kind} does not stop a purge or the writes`,
+      () =>
+        Effect.gen(function* () {
+          const {git, remote, root, start} = yield* setup();
+          const writer = yield* start();
+          yield* writeLeakedNote(writer);
+          expect(yield* purge(writer, file('after-note'))).toMatchObject({state: 'success'});
+          const laptop = yield* laptopClone(root, remote);
+          yield* gitIn(laptop, 'rm', '--quiet', SHARE_PURGE_TOMBSTONE_FILE);
+          yield* laptopWrites(
+            laptop,
+            kind === 'a directory' ? `${SHARE_PURGE_TOMBSTONE_FILE}/x` : SHARE_PURGE_TOMBSTONE_FILE,
+            kind === 'an oversized file' ? EffectString.repeat(40 * 1024 * 1024)(' ') : 'x',
+          );
+          yield* gitIn(laptop, 'push', '--quiet', 'origin', 'HEAD:main');
+          yield* refreshed(writer, git);
+          yield* eventually('the share to settle', settled(writer));
+
+          expect(yield* purge(writer)).toMatchObject({state: 'success'});
+          expect(yield* writer.remember('durable', 'next-note', 'A note after the purge.')).toHaveProperty(
+            'operationId',
+          );
+          expect(yield* gitIn(remote, 'rev-list', '--objects', 'main')).not.toContain(LEAKED);
+          // The file names the earlier purge again, from its record.
+          const tombstones = decodeSharePurgeTombstones(
+            yield* gitIn(remote, 'show', `main:${SHARE_PURGE_TOMBSTONE_FILE}`),
+          );
+          expect(EffectArray.map(tombstones ?? [], entry => entry.pathHash)).toEqual(
+            expect.arrayContaining([sharePurgePathHash(LEAKED), sharePurgePathHash(file('after-note'))]),
+          );
+        }).pipe(provideTestLayer(ApplicationLayer)),
+      240_000,
+    );
+
+  effectIt.live(
+    'a path with glob characters removes only itself, and a parent directory that became a file stops no purge',
+    () =>
+      Effect.gen(function* () {
+        const {git, remote, root, start} = yield* setup();
+        const writer = yield* start();
+        yield* writeLeakedNote(writer);
+        const laptop = yield* laptopClone(root, remote);
+        const glob = file('[b]efore-note');
+        const below = 'durable/projects/mobile-app/sub/below-note.md';
+        yield* laptopWrites(laptop, glob, laptopNote('A note with an odd name.', 'odd-note'));
+        yield* laptopWrites(laptop, below, laptopNote('A note in a directory.', 'below-note'));
+        yield* gitIn(laptop, '--literal-pathspecs', 'rm', '--quiet', glob, below);
+        yield* laptopWrites(laptop, 'durable/projects/mobile-app/sub', 'a file');
+        yield* gitIn(laptop, 'push', '--quiet', 'origin', 'HEAD:main');
+        yield* refreshed(writer, git);
+        yield* rejectForcedPushes(remote);
+
+        expect(yield* purge(writer, glob)).toMatchObject({state: 'partial'});
+        expect(yield* remoteHas(remote, file('before-note'))).toBe(true);
+        expect(yield* writer.read(`${ROOT}/${file('before-note')}`)).toContain('before the leak');
+        expect(yield* purge(writer, below)).toMatchObject({state: 'partial'});
+        expect((yield* writer.role.writer.shareStatuses)[0]).toMatchObject({pendingRewrites: 2});
+      }).pipe(provideTestLayer(ApplicationLayer)),
+    240_000,
+  );
+
+  effectIt.live(
+    'a pull request that still holds the memory, or a file with the same content, makes the purge partial',
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const {git, remote, root, start} = yield* setup();
+        const writer = yield* start();
+        yield* writeLeakedNote(writer);
+        yield* gitIn(remote, 'update-ref', 'refs/pull/1/head', 'main');
+        yield* gitIn(remote, 'update-ref', 'refs/pull/2/head', 'main~4');
+        const status = yield* purge(writer);
+        expect(status).toMatchObject({state: 'partial', steps: {push: 'done'}});
+        expect(status?.hint).toContain('pull requests');
+        expect(status?.limits).toHaveLength(2);
+        // The purge never changes such a ref, and the clone of the writer keeps nothing of it.
+        expect(yield* gitIn(remote, 'show', `refs/pull/1/head:${LEAKED}`)).toContain('persimmon');
+        expect(yield* gitLeaks(writer.worktree, 'all')).toEqual([]);
+        yield* gitIn(remote, 'update-ref', '-d', 'refs/pull/1/head');
+        expect(yield* purge(writer, status?.id)).toMatchObject({state: 'success'});
+
+        const laptop = yield* laptopClone(root, remote);
+        yield* laptopWrites(laptop, file('twin-note'), yield* fs.readFileString(`${laptop}/${file('after-note')}`));
+        yield* gitIn(laptop, 'push', '--quiet', 'origin', 'HEAD:main');
+        yield* refreshed(writer, git);
+        const copied = yield* purge(writer, file('after-note'));
+        expect(copied).toMatchObject({state: 'partial', steps: {push: 'done'}});
+        expect(yield* refusalOf(writer.role.purges.start({reason: REASON, target: copied?.id ?? ''}))).toMatchObject({
+          code: 'invalid-target',
+        });
+      }).pipe(provideTestLayer(ApplicationLayer)),
+    240_000,
+  );
+
+  effectIt.live(
+    'a purge keeps the uncommitted files of other memories',
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const {remote, root, start} = yield* setup();
+        const writer = yield* start();
+        yield* writeLeakedNote(writer);
+        const other = `${writer.worktree}/${file('before-note')}`;
+        const text = `${yield* fs.readFileString(other)}\nan uncommitted line\n`;
+        yield* fs.writeFileString(other, text);
+        // A laptop changed another memory meanwhile, so its uncommitted version is in the way of the new HEAD.
+        const laptop = yield* laptopClone(root, remote);
+        const after = yield* fs.readFileString(`${laptop}/${file('after-note')}`);
+        yield* laptopWrites(laptop, file('after-note'), `${after}\nThe laptop version.\n`);
+        yield* gitIn(laptop, 'push', '--quiet', 'origin', 'HEAD:main');
+        yield* fs.writeFileString(`${writer.worktree}/${file('after-note')}`, `${after}\nThe uncommitted version.\n`);
+        // A torn write of the purged file is in the way too.
+        yield* fs.writeFileString(`${writer.worktree}/${LEAKED}`, 'zanzibar, torn');
+        expect(yield* purge(writer)).toMatchObject({state: 'success'});
+        expect(yield* fs.readFileString(other)).toBe(text);
+        expect(yield* gitIn(writer.worktree, 'show', `HEAD:${file('after-note')}`)).toContain('The laptop version.');
+        expect(yield* writer.role.writer.purgeAccess.conflicts.recordsFor(SHARE, () => true)).toMatchObject([
+          {localContent: expect.stringContaining('The uncommitted version.')},
+        ]);
+        expect(yield* leaksIn(writer.worktree)).toEqual([]);
       }).pipe(provideTestLayer(ApplicationLayer)),
     240_000,
   );

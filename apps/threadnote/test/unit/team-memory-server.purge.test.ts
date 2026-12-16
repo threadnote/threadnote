@@ -1,31 +1,41 @@
 import {it as effectIt} from '@effect/vitest';
-import {Array as EffectArray, Deferred, Duration, Effect, Schema, String as EffectString} from 'effect';
+import {Database} from 'bun:sqlite';
+import {Array as EffectArray, Deferred, Duration, Effect, FileSystem, Schema, String as EffectString} from 'effect';
+import {ResourceStore} from '@threadnote/store/resource-store';
+import {sharePurgedVersion, sharePurgePathHash} from '@threadnote/threadnote/share/purge_tombstone';
+import {compactTeamMemoryIndexes} from '@threadnote/threadnote/team_memory_server/index_compaction';
+import {makeLane} from '@threadnote/threadnote/team_memory_server/reconcile';
 import {describe, expect} from 'vitest';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import {CHANGE_FEED_PREFIX} from '@threadnote/threadnote/team_memory_server/change_feed';
 import type {TeamMemoryObjectStore} from '@threadnote/threadnote/team_memory_server/object_store';
 import {makeTeamMemoryMetrics} from '@threadnote/threadnote/team_memory_server/metrics';
 import {PURGE_PREFIX} from '@threadnote/threadnote/team_memory_server/purge';
-import {classifyPurgePush, filterFastExport} from '@threadnote/threadnote/team_memory_server/purge_git';
+import {classifyPurgePush, filterFastExport, makePurgeGit} from '@threadnote/threadnote/team_memory_server/purge_git';
+import {makeTeamMemoryPurgeRegistry} from '@threadnote/threadnote/team_memory_server/purge_registry';
 import {startTeamMemoryWriterRole} from '@threadnote/threadnote/team_memory_server/recovery';
-import {SNAPSHOT_PREFIX} from '@threadnote/threadnote/team_memory_server/snapshots';
 import {TeamMemoryPurgeRecordSchema} from '@threadnote/threadnote/team_memory_server/write_journal';
 import {provideTestLayer} from '../helpers/effect-layer.js';
-import {gitResult} from '../helpers/team-memory-server.js';
-import {eventually, noAnswer, remoteHas, SHARE, USER} from '../helpers/team-memory-writer.js';
+import {gitIn, gitResult} from '../helpers/team-memory-server.js';
+import {eventually, noAnswer, remoteHas, ROOT, SHARE, USER} from '../helpers/team-memory-writer.js';
 import {
   file,
   finished,
   gitLeaks,
+  laptopClone,
+  laptopNote,
+  laptopWrites,
   LEAKED,
   LEAKED_URI,
   leaksIn,
   purge,
   REASON,
+  SECRET,
   settled,
   setup,
   TUNING,
   writeLeakedNote,
+  type Writer,
 } from '../helpers/team-memory-purge.js';
 
 const decodeRecord = Schema.decodeUnknownSync(Schema.fromJsonString(TeamMemoryPurgeRecordSchema));
@@ -155,10 +165,11 @@ describe('team memory purge steps', () => {
         );
         expect(writer.role.purges.status(id)).toMatchObject({
           steps: {clean: 'pending', delete: 'done', push: 'pending'},
+          lastFailure: 'git-remote-unavailable',
           waitingFor: 'git-remote',
         });
         expect((yield* writer.role.writer.shareStatuses)[0]).toMatchObject({
-          purge: {id, state: 'waiting', waitingFor: 'git-remote'},
+          purge: {id, lastFailure: 'git-remote-unavailable', state: 'waiting', waitingFor: 'git-remote'},
           state: 'degraded',
         });
         expect(yield* remoteHas(remote, LEAKED)).toBe(true);
@@ -228,8 +239,15 @@ describe('team memory purge steps', () => {
     240_000,
   );
 
-  for (const seam of ['drain', 'delete', 'before-push', 'after-push', 'snapshot', 'cleanup'] as const)
-    for (const volume of ['writer', 'new-volume'] as const)
+  // A stop before the push on a new volume is the case above.
+  for (const [seam, volumes] of [
+    ['drain', ['writer', 'new-volume']],
+    ['delete', ['writer', 'new-volume']],
+    ['before-push', ['writer']],
+    ['after-push', ['writer', 'new-volume']],
+    ['cleanup', ['writer', 'new-volume']],
+  ] as const)
+    for (const volume of volumes)
       effectIt.live(
         `a writer that stops at the ${seam} step finishes the purge on ${volume === 'writer' ? 'its volume' : 'a new volume'}`,
         () =>
@@ -251,11 +269,10 @@ describe('team memory purge steps', () => {
                   );
                 }
                 faults.put = key =>
-                  (seam === 'delete' &&
-                    EffectString.startsWith(PURGE_PREFIX)(key) &&
-                    writer.role.purges.status(EffectString.slice(PURGE_PREFIX.length, -'.json'.length)(key))?.steps
-                      .delete === 'done') ||
-                  (seam === 'snapshot' && EffectString.startsWith(SNAPSHOT_PREFIX)(key))
+                  seam === 'delete' &&
+                  EffectString.startsWith(PURGE_PREFIX)(key) &&
+                  writer.role.purges.status(EffectString.slice(PURGE_PREFIX.length, -'.json'.length)(key))?.steps
+                    .delete === 'done'
                     ? stop
                     : Effect.void;
                 faults.remove = () => (seam === 'cleanup' ? stop : Effect.void);
@@ -286,9 +303,361 @@ describe('team memory purge steps', () => {
             expect(yield* leaksIn(bucket)).toEqual([]);
             expect(yield* leaksIn(`${root}/${volume}`)).toEqual([]);
             if (seam === 'drain') yield* eventually('the waiting note in Git', remoteHas(remote, file('waiting-note')));
+            yield* eventually('the share to be healthy', settled(second));
           }).pipe(provideTestLayer(ApplicationLayer)),
         240_000,
       );
+});
+
+describe('a resumed team memory purge', () => {
+  /** Starts a purge that cannot push, closes the writer, and returns the purge ID. */
+  const stopAtThePush = (
+    {git, start}: Pick<Effect.Success<ReturnType<typeof setup>>, 'git' | 'start'>,
+    store: TeamMemoryObjectStore,
+    before: (writer: Writer) => ReturnType<typeof writeLeakedNote>,
+  ) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const writer = yield* start('writer', [], store);
+        yield* writeLeakedNote(writer);
+        yield* before(writer);
+        git.state.onPush = args => Effect.succeed(isForced(args) ? gitResult('', 128, 'fatal: no route') : undefined);
+        const {id} = yield* writer.role.purges.start({reason: REASON, target: LEAKED_URI});
+        yield* eventually(
+          'the purge to wait for the remote',
+          Effect.sync(() => writer.role.purges.status(id)?.waitingFor === 'git-remote'),
+        );
+        return id;
+      }),
+    );
+
+  effectIt.live(
+    'does not take the steps of a lost volume for its own after a second start, and loads what a laptop pushed meanwhile',
+    () =>
+      Effect.gen(function* () {
+        const context = yield* setup();
+        const {bucket, git, objectStore, remote, root, start} = context;
+        const {faults, store} = makeFaultStore(objectStore);
+        // The feed of the lost volume stops early, so the sequence of its delete is above the restored feed.
+        const id = yield* stopAtThePush(context, store, writer =>
+          Effect.gen(function* () {
+            yield* eventually(
+              'the feed',
+              Effect.sync(() => writer.role.feed.uploadedThrough() >= writer.role.writer.journal.lastSequence()),
+            );
+            faults.put = key =>
+              EffectString.startsWith(CHANGE_FEED_PREFIX)(key) ? Effect.fail('the store is down') : Effect.void;
+            for (let index = 0; index < 12; index += 1)
+              yield* writer.remember('handoff', `lost-${index}`, `A handoff that the feed never got, ${index}.`);
+          }),
+        );
+        // The first start on the new volume ends before any share is served.
+        yield* Effect.scoped(
+          startTeamMemoryWriterRole({
+            git: git.runner,
+            metrics: makeTeamMemoryMetrics(),
+            objectStore,
+            runtime: {account: 'local', agentContextHome: `${root}/new-volume`, agentId: 'threadnote', user: USER},
+          }),
+        );
+        const second = yield* start('new-volume');
+        yield* eventually(
+          'the resumed purge to wait for the remote',
+          Effect.sync(() => second.role.purges.status(id)?.waitingFor === 'git-remote'),
+        );
+        const laptop = yield* laptopClone(root, remote);
+        yield* laptopWrites(laptop, file('laptop-note'), laptopNote('The laptop wrote this meanwhile.'));
+        yield* gitIn(laptop, 'push', '--quiet', 'origin', 'HEAD:main');
+        git.state.onPush = undefined;
+        yield* eventually('the purge', finished(second.role, id));
+        expect(second.role.purges.status(id)).toMatchObject({state: 'success'});
+        yield* eventually('the share to settle', settled(second));
+        expect(yield* second.read(`${ROOT}/${file('laptop-note')}`)).toContain('The laptop wrote this meanwhile.');
+        expect(yield* leaksIn(bucket)).toEqual([]);
+      }).pipe(provideTestLayer(ApplicationLayer)),
+    240_000,
+  );
+
+  effectIt.live(
+    'still reports an uncommitted file of another memory when it releases the share',
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const context = yield* setup();
+        const {git, objectStore, start} = context;
+        let worktree = '';
+        const id = yield* stopAtThePush(context, objectStore, writer =>
+          Effect.sync(() => {
+            worktree = writer.worktree;
+          }),
+        );
+        git.state.onPush = undefined;
+        const note = file('before-note');
+        const torn = `${worktree}/${note}`;
+        yield* fs.writeFileString(torn, 'a torn write');
+        const second = yield* start();
+        yield* eventually('the purge', finished(second.role, id));
+        expect(second.role.purges.status(id)).toMatchObject({state: 'success'});
+        yield* eventually(
+          'the status of the uncommitted file',
+          Effect.map(second.role.writer.shareStatuses, statuses => statuses[0]?.reason === 'unresolved-files'),
+        );
+        expect((yield* second.role.writer.shareStatuses)[0]).toMatchObject({unresolvedFiles: [note]});
+      }).pipe(provideTestLayer(ApplicationLayer)),
+    240_000,
+  );
+
+  effectIt.live(
+    'reports another branch that holds the memory after a stop between the push and the cleanup',
+    () =>
+      Effect.gen(function* () {
+        const {git, remote, start} = yield* setup();
+        const reached = yield* Deferred.make<void>();
+        const id = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const writer = yield* start();
+            yield* writeLeakedNote(writer);
+            yield* gitIn(remote, 'branch', 'old-copy', 'main');
+            git.state.onPush = (args, worktree) =>
+              isForced(args)
+                ? Effect.andThen(
+                    Effect.orDie(git.real.run(worktree, args, undefined)),
+                    Effect.andThen(Deferred.succeed(reached, undefined), Effect.never),
+                  )
+                : noAnswer;
+            const started = yield* writer.role.purges.start({reason: REASON, target: LEAKED_URI});
+            yield* Deferred.await(reached);
+            return started.id;
+          }),
+        );
+        git.state.onPush = undefined;
+        const second = yield* start();
+        yield* eventually('the purge', finished(second.role, id));
+        expect(second.role.purges.status(id)).toMatchObject({state: 'partial'});
+        expect(yield* gitLeaks(second.worktree, 'all')).toEqual([]);
+        yield* gitIn(remote, 'branch', '-D', 'old-copy');
+        expect(yield* purge(second, id)).toMatchObject({state: 'success'});
+      }).pipe(provideTestLayer(ApplicationLayer)),
+    240_000,
+  );
+
+  effectIt.live(
+    'hands the share to the next unfinished purge',
+    () =>
+      Effect.gen(function* () {
+        const context = yield* setup();
+        const {git, objectStore, remote, start} = context;
+        const id = yield* stopAtThePush(context, objectStore, () => Effect.void);
+        git.state.onPush = undefined;
+        // An intent whose failure could not be recorded anywhere.
+        const other = `tp-${EffectString.repeat(24)('b')}`;
+        const key = `${PURGE_PREFIX}${id}.json`;
+        const first = decodeRecord(new TextDecoder().decode(yield* objectStore.get(key)));
+        yield* objectStore.put(
+          `${PURGE_PREFIX}${other}.json`,
+          new TextEncoder().encode(
+            JSON.stringify({
+              ...first,
+              done: [],
+              entries: [{pathHash: sharePurgePathHash(file('after-note')), versions: []}],
+              id: other,
+              mode: 'path',
+            }),
+          ),
+        );
+        const second = yield* start();
+        for (const each of [id, other]) {
+          yield* eventually(`purge ${each}`, finished(second.role, each));
+          expect(second.role.purges.status(each)).toMatchObject({state: 'success'});
+        }
+        expect(yield* remoteHas(remote, file('after-note'))).toBe(false);
+        yield* eventually('the share to settle', settled(second));
+      }).pipe(provideTestLayer(ApplicationLayer)),
+    240_000,
+  );
+
+  effectIt.live(
+    'deletes a handoff that the lost volume purged, and never restores it',
+    () =>
+      Effect.gen(function* () {
+        const {bucket, objectStore, root, start} = yield* setup();
+        const {faults, store} = makeFaultStore(objectStore);
+        const reached = yield* Deferred.make<void>();
+        const started = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const writer = yield* start('writer', [], store);
+            const uri = String((yield* writer.remember('handoff', 'leaked-handoff', SECRET)).memoryUri);
+            yield* writer.role.snapshots.publish;
+            // Neither the delete nor its step reaches the object store.
+            faults.put = key =>
+              EffectString.startsWith(CHANGE_FEED_PREFIX)(key)
+                ? Effect.never
+                : EffectString.startsWith(PURGE_PREFIX)(key)
+                  ? Effect.gen(function* () {
+                      const id = EffectString.slice(PURGE_PREFIX.length, -'.json'.length)(key);
+                      if (writer.role.purges.status(id)?.steps.delete !== 'done') return;
+                      yield* Deferred.succeed(reached, undefined);
+                      return yield* Effect.never;
+                    })
+                  : Effect.void;
+            const {id} = yield* writer.role.purges.start({reason: REASON, target: uri});
+            yield* Deferred.await(reached);
+            return {id, uri};
+          }),
+        );
+        // Every write of the new volume into its store, so a handoff that is restored and then deleted shows.
+        const base = yield* ResourceStore;
+        const written: string[] = [];
+        const second = yield* start('new-volume').pipe(
+          Effect.provideService(ResourceStore, {
+            ...base,
+            write: (location, uri, content, options) =>
+              Effect.andThen(
+                Effect.sync(() => written.push(`${uri} ${content}`)),
+                base.write(location, uri, content, options),
+              ),
+          }),
+        );
+        yield* eventually('the purge', finished(second.role, started.id));
+        expect(second.role.purges.status(started.id)).toMatchObject({kind: 'handoff', state: 'success'});
+        expect(EffectArray.filter(written, EffectString.includes('kumquat'))).toEqual([]);
+        expect(yield* second.read(started.uri)).not.toContain('kumquat');
+        expect(yield* leaksIn(bucket)).toEqual([]);
+        expect(yield* leaksIn(`${root}/new-volume`)).toEqual([]);
+      }).pipe(provideTestLayer(ApplicationLayer)),
+    240_000,
+  );
+});
+
+describe('purge registry', () => {
+  effectIt.effect('a restored handoff is purged by the time of its record, or by its digest', () =>
+    Effect.gen(function* () {
+      const uri = `threadnote://user/${USER}/memories/handoffs/active/mobile-app/leaked-handoff.md`;
+      const digest = sharePurgedVersion(uri, SECRET);
+      const registry = yield* makeTeamMemoryPurgeRegistry;
+      const record = decodeRecord(
+        JSON.stringify({
+          done: ['drained'],
+          entries: [{pathHash: sharePurgePathHash(uri), versions: [digest]}],
+          id: `tp-${EffectString.repeat(24)('c')}`,
+          kind: 'handoff',
+          mode: 'path',
+          startedAt: 10,
+          trigger: 'operator',
+          uriHash: EffectString.repeat(64)('c'),
+        }),
+      );
+      registry.set(record);
+      registry.arm(record.id);
+      expect(registry.isPurgedHandoff(uri, 'An unknown older version.', 1, 9)).toBe(true);
+      expect(registry.isPurgedHandoff(uri, 'Written during the purge.', 2, 11)).toBe(false);
+      expect(registry.isPurgedHandoff(uri, SECRET, 2, 11)).toBe(true);
+      // After a volume loss the purge names only its versions, and a known delete record ends its reach.
+      registry.set({...record, mode: 'versions', sequence: 5});
+      expect(registry.isPurgedHandoff(uri, 'An unknown older version.', 1, 9)).toBe(false);
+      expect(registry.isPurgedHandoff(uri, SECRET, 5, 11)).toBe(true);
+      expect(registry.isPurgedHandoff(uri, SECRET, 6, 12)).toBe(false);
+    }),
+  );
+});
+
+describe('purge index compaction', () => {
+  effectIt.effect('no page keeps a row that a connection without secure_delete deleted', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const home = yield* fs.makeTempDirectoryScoped({prefix: 'purge-compaction-'});
+      yield* fs.makeDirectory(`${home}/indexes/lexical`, {recursive: true});
+      const file = `${home}/indexes/lexical/active.sqlite`;
+      const open = <A>(use: (database: Database) => A) =>
+        Effect.acquireUseRelease(
+          Effect.sync(() => new Database(file)),
+          database => Effect.sync(() => use(database)),
+          database => Effect.sync(() => database.close()),
+        );
+      const rows = (database: Database) => ({
+        changes: database.query('SELECT * FROM changes').all(),
+        documents: database.query('SELECT * FROM documents ORDER BY id').all(),
+        postings: database.query('SELECT * FROM postings').all(),
+        schema: database
+          .query("SELECT name, sql FROM sqlite_master WHERE name NOT LIKE 'threadnote%' ORDER BY name")
+          .all(),
+        search: database.query("SELECT rowid FROM search WHERE search MATCH 'kep'").all(),
+      });
+      const before = yield* open(database => {
+        database.run('PRAGMA journal_mode = WAL');
+        database.run('PRAGMA secure_delete = OFF');
+        database.run('CREATE TABLE documents (id INTEGER PRIMARY KEY, uri TEXT UNIQUE NOT NULL, body TEXT)');
+        database.run(
+          'CREATE TABLE postings (term TEXT, document_id INTEGER REFERENCES documents(id) ON DELETE CASCADE, PRIMARY KEY (term, document_id)) WITHOUT ROWID',
+        );
+        database.run('CREATE TABLE changes (count INTEGER NOT NULL)');
+        database.run('INSERT INTO changes VALUES (0)');
+        database.run(
+          'CREATE TRIGGER documents_deleted AFTER DELETE ON documents BEGIN UPDATE changes SET count = count + 1; END',
+        );
+        database.run(
+          "CREATE VIRTUAL TABLE search USING fts5(body, content = '', contentless_delete = 1, tokenize = 'trigram')",
+        );
+        // Small rows share their pages with the row that goes.
+        for (let id = 1; id <= 40; id += 1) {
+          const text = id % 10 === 0 ? 'zanzibar kumquat' : `kept text ${id}`;
+          database.query('INSERT INTO documents VALUES (?, ?, ?)').run(id, `note-${id}`, text);
+          database.query('INSERT INTO postings VALUES (?, ?)').run(id % 10 === 0 ? `kumquat${id}` : `kept${id}`, id);
+          database.query('INSERT INTO search (rowid, body) VALUES (?, ?)').run(id, text);
+        }
+        database.run('DELETE FROM postings WHERE document_id % 10 = 0');
+        database.run('DELETE FROM search WHERE rowid % 10 = 0');
+        database.run('DELETE FROM documents WHERE id % 10 = 0');
+        database.query('PRAGMA wal_checkpoint(TRUNCATE)').all();
+        return rows(database);
+      });
+      expect(yield* leaksIn(home)).not.toEqual([]);
+      const size = (yield* fs.stat(file)).size;
+
+      yield* compactTeamMemoryIndexes(
+        home,
+        () => false,
+        () => Effect.void,
+      );
+      expect(yield* leaksIn(home)).toEqual([]);
+      expect(yield* open(rows)).toEqual(before);
+      // A reader can have the file mapped, so it never gets smaller.
+      expect((yield* fs.stat(file)).size).toBeGreaterThanOrEqual(size);
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+});
+
+describe('purge fetch', () => {
+  effectIt.effect('counts the refs that the remote shows but does not serve', () =>
+    Effect.gen(function* () {
+      const sha = EffectString.repeat(40)('a');
+      const names = ['heads/main', 'tags/v1', 'pull/1/head', 'pull/2/head', 'changes/3'];
+      const fetches: string[] = [];
+      const git = yield* makePurgeGit({
+        commit: () => Effect.succeed([]),
+        run: (_worktree, args) =>
+          Effect.sync(() => {
+            if (args[0] === 'fetch') fetches.push(args.at(-1) ?? '');
+            if (args[0] === 'ls-remote')
+              return gitResult(
+                EffectArray.join(
+                  EffectArray.map(names, name => `${sha}\trefs/${name}\n`),
+                  '',
+                ),
+              );
+            return args[0] === 'fetch' && EffectString.includes('pull')(args.at(-1) ?? '')
+              ? gitResult('', 128, 'fatal: not our ref')
+              : gitResult(`${sha}\n`);
+          }),
+      });
+      const lane = yield* makeLane({id: SHARE, worktree: '/worktree'}, USER, effect => effect, 1);
+      expect(yield* git.fetch(lane, 'main')).toEqual({head: sha, unproved: 2});
+      expect(fetches.slice(1)).toEqual([
+        '+refs/pull/*:refs/threadnote/purge/other/pull/*',
+        '+refs/changes/*:refs/threadnote/purge/other/changes/*',
+      ]);
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
 });
 
 describe('purge push classes', () => {
@@ -306,6 +675,18 @@ describe('purge push classes', () => {
     // Text of a remote hook never decides.
     expect(classifyPurgePush({exitCode: 128, stderr: 'fatal: protected branch', stdout: ''})).toBe('unavailable');
     expect(classifyPurgePush({exitCode: 0, stderr: '', stdout: ''})).toBe('ok');
+  });
+
+  effectIt('the history filter puts the deletions of a commit before its other changes', () => {
+    const commit = (changes: string) => `commit refs/x\noriginal-oid c1\ndata 1\na${changes}\n`;
+    const filtered = filterFastExport(
+      new TextEncoder().encode(`${commit('M 100644 b1 a/b\nD a\n')}${commit('M 100644 b2 c\n')}done\n`),
+      () => false,
+      (_commit, text) => text,
+    );
+    expect(new TextDecoder().decode(filtered)).toBe(
+      `${commit('D a\nM 100644 b1 a/b\n')}${commit('M 100644 b2 c\n')}done\n`,
+    );
   });
 
   effectIt('the history filter changes only the named file and message', () => {

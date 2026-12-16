@@ -7,6 +7,7 @@ import {
   decodeSharePurgeTombstones,
   encodeSharePurgeTombstones,
   isSharePurgedContentHash,
+  MAX_SHARE_PURGE_TOMBSTONE_BYTES,
   matchSharePurgeTombstone,
   mergeSharePurgeTombstones,
   readSharePurgeTombstones,
@@ -71,7 +72,7 @@ describe('share purge tombstones', () => {
     expect(isSharePurgedContentHash(entries, version('other').contentHash ?? '')).toBe(false);
   });
 
-  effectIt.effect('a share without the file, or with a damaged one, has no tombstone', () =>
+  effectIt.effect('a share without a usable file has no tombstone', () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -79,7 +80,18 @@ describe('share purge tombstones', () => {
       expect(yield* readSharePurgeTombstones(worktree)).toEqual([]);
       yield* fs.writeFileString(path.join(worktree, SHARE_PURGE_TOMBSTONE_FILE), 'not json');
       expect(yield* readSharePurgeTombstones(worktree)).toEqual([]);
+      const file = path.join(worktree, SHARE_PURGE_TOMBSTONE_FILE);
+      yield* fs.remove(file);
+      yield* fs.makeDirectory(file);
+      expect(yield* readSharePurgeTombstones(worktree)).toEqual([]);
+      yield* fs.remove(file, {recursive: true});
       const entries = [tombstone(['one'], 5)];
+      // Whole JSON above the size limit.
+      yield* fs.writeFileString(
+        file,
+        encodeSharePurgeTombstones(entries) + EffectString.repeat(MAX_SHARE_PURGE_TOMBSTONE_BYTES)(' '),
+      );
+      expect(yield* readSharePurgeTombstones(worktree)).toEqual([]);
       yield* fs.writeFileString(path.join(worktree, SHARE_PURGE_TOMBSTONE_FILE), encodeSharePurgeTombstones(entries));
       expect(yield* readSharePurgeTombstones(worktree)).toEqual(entries);
     }).pipe(provideTestLayer(ApplicationLayer)),
