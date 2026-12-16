@@ -238,7 +238,7 @@ describe('context prefinish over a real Git worktree and graph', () => {
           'src/page.ts',
           "import {formatAsset, label, neighbour} from './asset';\nexport const page = () => formatAsset(neighbour(label));\n",
         );
-        // The nested manifest makes the tests another project, so their relative imports stay unresolved in the graph.
+        // The nested manifest makes the tests another project that declares no dependency on the app.
         yield* write('src/__tests__/package.json', '{"name": "app-tests", "type": "module"}\n');
         yield* write(
           'src/__tests__/css.spec.ts',
@@ -487,9 +487,13 @@ describe('context prefinish over a real Git worktree and graph', () => {
         yield* write('src/css.py', 'def css_module():\n    return 2\n');
         const css = yield* check;
         expect(symbolsOf(css)).toEqual(['css.py css_module:1', 'css/index.ts cssIndex:1']);
+        expect(css.tests.total).toBe(0);
         expect(css.indirectTests).toBeUndefined();
         yield* write('src/css.ts', fn('cssFile', 'return 2;'));
-        expect((yield* check).indirectTests?.files).toEqual([{path: 'test/css.spec.ts', via: 'src/css.ts'}]);
+        // The call in the other project resolves, so this is a direct test.
+        const called = yield* check;
+        expect(called.tests.files).toMatchObject([{path: 'test/css.spec.ts'}]);
+        expect(called.indirectTests).toBeUndefined();
       }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
     120_000,
   );

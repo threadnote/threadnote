@@ -6,7 +6,8 @@ import {isTypeScriptSource} from '../typescript_runtime.js';
 
 const ROW_LIMIT = 20_000;
 const SOURCE_EXTENSION = /\.(?:[cm]?[jt]s|[jt]sx)$/u;
-const RUNTIME_EXTENSIONS = ['.js', '.jsx', '.mjs', '.cjs'];
+// Resolution ignores the case of a runtime extension, but the name index does not.
+const RUNTIME_EXTENSIONS = ['.js', '.jsx', '.mjs', '.cjs', '.JS', '.JSX', '.MJS', '.CJS'];
 
 export interface RelativeImportersInput {
   /** Added files: a relative import that had another target, or none, can now name one of them. */
@@ -107,11 +108,12 @@ function moduleBases(path: string): readonly string[] {
 /**
  * What the simple-name index keeps of a relative specifier for a module path: the text after its last `.`, `:` or `#`.
  * `../late` gives `/late`, `../late.js` gives `js`, and `..` gives an empty name.
+ * A doubled slash is kept, so the names include the one that can follow the leading dots.
  */
 function specifierSimpleNames(base: string): readonly string[] {
   const tail = EffectString.replace(/^.*[.:#]/su, '')(base);
   const segments = EffectString.split('/')(tail);
   const suffixes = EffectArray.map(segments, (_, index) => `/${EffectArray.join(segments.slice(index), '/')}`);
   const names = tail === base ? suffixes : [tail, ...suffixes.slice(1)];
-  return ['', '/', ...names, ...EffectArray.map(names, name => `${name}/`)];
+  return ['', '/', ...EffectArray.flatMap(names, name => [name, `${name}/`, `/${name}`])];
 }

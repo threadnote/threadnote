@@ -75,8 +75,6 @@ import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
 
-export {moduleCandidates};
-
 interface ExtractionContext {
   readonly contentHash: string;
   readonly language: string;

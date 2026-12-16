@@ -26,6 +26,8 @@ const NESTED_PACKAGE = {
   [`${TESTS}/barrel.spec.ts`]: 'import {build} from "../index";\nexport function barrel() { return build(); }\n',
   [`${TESTS}/kept.spec.ts`]: 'import * as lib from "../build.js";\nexport function member() { return lib.kept(); }\n',
   [`${TESTS}/late.spec.ts`]: 'import {late} from "../late";\nexport function early() { return late(); }\n',
+  [`${TESTS}/loud.spec.ts`]: 'import {late} from "../late.JS";\nexport function loud() { return late(); }\n',
+  [`${TESTS}/spaced.spec.ts`]: 'import {late} from "..//late";\nexport function spaced() { return late(); }\n',
   [`${TESTS}/bare.spec.ts`]:
     'import {other} from "@fixture/other";\nimport {build} from "@fixture/lib";\nexport function bare() { return other() + build(); }\n',
   // The helper project passes a library function on, so its importer needs the helper's own boundary crossing.
@@ -112,7 +114,9 @@ describe('relative imports across a nested package.json', () => {
           `direct -> ${LIB}/build.ts#build`,
           'early -> unresolved',
           `helper -> ${LIB}/build.ts#build`,
+          'loud -> unresolved',
           `member -> ${LIB}/build.ts#kept`,
+          'spaced -> unresolved',
         ]);
       }),
     ),
@@ -141,7 +145,7 @@ describe('relative imports across a nested package.json', () => {
     {
       label: 'an added target file',
       files: {[`${LIB}/late.ts`]: 'export function late() { return 4; }\n'},
-      expected: [`early -> ${LIB}/late.ts#late`],
+      expected: EffectArray.map(['early', 'loud', 'spaced'], name => `${name} -> ${LIB}/late.ts#late`),
     },
     {
       label: 'an added file that takes precedence over the old target',
