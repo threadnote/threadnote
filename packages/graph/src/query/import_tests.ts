@@ -1,6 +1,7 @@
-import {Array as EffectArray, Effect, Order} from 'effect';
+import {Array as EffectArray, Effect, Option, Order} from 'effect';
 import * as EffectString from 'effect/String';
 import {moduleCandidates} from '../extractor.js';
+import {normalizeContainedSegments} from '../extractor_package_exports.js';
 import type {CodeGraphStoreShape} from '../store.js';
 import {isTestSourcePath} from '../test_source_path.js';
 import {isTypeScriptSource} from '../typescript_runtime.js';
@@ -33,17 +34,6 @@ const pathSuffixes = (path: string) => {
   return EffectArray.map(segments, (_, index) => `/${EffectArray.join(segments.slice(index), '/')}`);
 };
 
-/** The repository path that a relative specifier names, or undefined when it leaves the repository. */
-function resolveSpecifier(from: string, specifier: string): string | undefined {
-  const segments = EffectArray.dropRight(EffectString.split('/')(from), 1);
-  for (const segment of EffectString.split('/')(specifier)) {
-    if (segment === '' || segment === '.') continue;
-    if (segment !== '..') segments.push(segment);
-    else if (segments.pop() === undefined) return undefined;
-  }
-  return EffectArray.join(segments, '/');
-}
-
 type ImportTestStore = Pick<
   CodeGraphStoreShape,
   'edgesForNodes' | 'effectiveSnapshotFilesByPaths' | 'searchSymbolsByPaths' | 'unresolvedImporters'
@@ -69,7 +59,8 @@ const readUnresolvedImporters = Effect.fn('codeGraph.importTests.unresolved')(fu
   );
   const possible = EffectArray.flatMap(rows, ({path, specifier}) => {
     if (!EffectString.startsWith('.')(specifier) || !isTypeScriptSource(path)) return [];
-    const resolved = resolveSpecifier(path, specifier);
+    const directory = EffectArray.dropRight(EffectString.split('/')(path), 1);
+    const resolved = normalizeContainedSegments([...directory, specifier]);
     const candidates = resolved === undefined ? [] : moduleCandidates(resolved);
     return EffectArray.some(candidates, candidate => targets.has(candidate)) ? [{candidates, path}] : [];
   });
@@ -82,18 +73,10 @@ const readUnresolvedImporters = Effect.fn('codeGraph.importTests.unresolved')(fu
       batch,
     ))
       if (observation.file !== undefined) existing.add(observation.path);
-  return EffectArray.flatMap(possible, ({candidates, path}) =>
-    EffectArray.map(
-      EffectArray.filter(
-        EffectArray.take(
-          EffectArray.filter(candidates, candidate => existing.has(candidate)),
-          1,
-        ),
-        via => targets.has(via),
-      ),
-      via => ({path, via}),
-    ),
-  );
+  return EffectArray.flatMap(possible, ({candidates, path}) => {
+    const via = EffectArray.findFirst(candidates, candidate => existing.has(candidate));
+    return Option.isSome(via) && targets.has(via.value) ? [{path, via: via.value}] : [];
+  });
 });
 
 /**
