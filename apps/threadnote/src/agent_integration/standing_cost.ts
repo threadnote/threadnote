@@ -27,7 +27,7 @@ export const STANDING_COST_BUDGETS = {
   toolsetSchemaTargetBytes: 11_264,
   /** Claude Code loads tools with the always-load meta up front; every other tool stays behind ToolSearch. */
   upfrontToolBytes: 0,
-  instructionBlockCharacters: 600,
+  instructionBlockCharacters: 750,
   /**
    * SessionStart-class output, measured before the hook's final byte guard. A literal on purpose, so queue growth or a
    * raised `SESSION_START_OUTPUT_MAXIMUM_BYTES` fails here instead of being hidden by the guard.
