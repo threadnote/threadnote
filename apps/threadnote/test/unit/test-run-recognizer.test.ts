@@ -65,9 +65,10 @@ describe('test-run recognizer', () => {
     expect(recognize('pytest ./tests/../tests/test_a.py', '/repo/apps/py')).toEqual(
       run('pytest', ['apps/py/tests/test_a.py']),
     );
-    expect(recognize('vitest run /repo/test/a.test.ts /elsewhere/b.test.ts')).toEqual(
-      run('vitest', ['test/a.test.ts']),
-    );
+    expect(recognize('vitest run /repo/test/a.test.ts /elsewhere/b.test.ts')).toEqual({
+      ...run('vitest', ['test/a.test.ts']),
+      inexact: true,
+    });
     expect(recognize('vitest run /elsewhere/b.test.ts ../outside.test.ts')).toBeUndefined();
     expect(recognize('bazel test :unit', '/repo/packages/graph')).toEqual(run('bazel-test', ['//packages/graph:unit']));
   });
@@ -212,7 +213,9 @@ describe('test-run recognizer', () => {
     ['vitest run ../..', '/repo/apps/web', undefined],
     ['jest', '/repo/apps/web', undefined],
     ['bun test', '/repo/apps/web', undefined],
-    ['pytest', '/repo/apps/py', run('pytest', ['apps/py'], false)],
+    ['pytest', '/repo/apps/py', {...run('pytest', ['apps/py'], false), inexact: true}],
+    ['pytest .', '/repo', {...run('pytest'), inexact: true}],
+    ['vitest run . a.test.ts', '/repo', {...run('vitest', ['a.test.ts']), inexact: true}],
     ['pytest -o python_files=*.py tests/a.py', '/repo', undefined],
     ['pytest --override-ini=python_files=*.py tests/a.py', '/repo', undefined],
     ['export CI=1 && bunx vitest run', '/repo', run('vitest')],
@@ -246,7 +249,8 @@ describe('test-run recognizer', () => {
     ['vitest --someFilter=x a.test.ts', '/repo', undefined],
     ['cargo test --workspace -- --test-threads=1', '/repo', run('cargo-test')],
     ['bazel --output_base=/tmp/b test //...', '/repo', run('bazel-test', [], false)],
-    ['bazel test //...', '/repo/packages', run('bazel-test')],
+    ['bazel test //...', '/repo/packages', {...run('bazel-test'), inexact: true}],
+    ['bazel test //a:b', '/repo/packages', {...run('bazel-test', ['//a:b']), inexact: true}],
     ['bunx vitest run', '/elsewhere', undefined],
   ])('scopes %s from %s', (command, cwd, expected) => {
     expect(recognize(command, cwd)).toEqual(expected);

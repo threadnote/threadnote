@@ -6,9 +6,8 @@ import {describe, expect} from 'vitest';
 import {resolveRepositoryIdentity} from '@threadnote/graph/repository';
 import {createMemoryCodeCitation, MEMORY_SCHEMA_VERSION} from '@threadnote/memory/code/citation';
 import {formatMemoryDocument, parseMemoryDocument} from '@threadnote/memory/document';
-import type {MemoryOutcome} from '@threadnote/memory/outcome';
+import {memoryOutcomeStatus, type MemoryOutcome} from '@threadnote/memory/outcome';
 import {runCommandEffect} from '@threadnote/platform/command';
-import {redactCommandText} from '@threadnote/platform/scrubber';
 import {isJsonObject} from '@threadnote/platform/json';
 import {deriveRecallEligibilityPolicy} from '@threadnote/recall/eligibility';
 import {loadRecallIndexData} from '@threadnote/recall/index';
@@ -25,12 +24,40 @@ import {resolveMemoryOutcome, testRunCoversOutcome} from '../../src/test_runs/ou
 import {provideTestLayer} from '../helpers/effect-layer.js';
 
 const COMMAND = 'bunx vitest run src/session.test.ts';
+const STORED_COMMAND = 'vitest src/session.test.ts';
 /** An obviously fake value: no real key format. */
 const FAKE = 'not-a-real-value';
 const OUTCOME = {attempted: 'Retry', result: 'succeeded', verification: COMMAND};
-const UNREADABLE_COMMANDS = [
-  `cd "$(git rev-parse --show-toplevel)" && AUTH_HEADER="Bearer ${FAKE}" bunx vitest run a.test.ts`,
-  `bun test --token \\\n  ${FAKE}`,
+/** Commands that hold `FAKE`, and what is stored; no text means that the command is not a recognized test run. */
+const SECRET_COMMANDS: readonly (readonly [command: string, stored?: string])[] = [
+  [`pytest --redis-url redis://:${FAKE}@localhost`],
+  [`pytest --dburi=postgresql+psycopg2://u:${FAKE}@h/db tests/test_a.py`],
+  [`bun test --pass ${FAKE} src/session.test.ts`],
+  [`curl -u a:${FAKE} https://example.test && ${COMMAND}`],
+  [`bun test --encryption-key=${FAKE}`],
+  [`bun test --token ${FAKE} src/session.test.ts`],
+  [`docker run -eKEY=${FAKE}== image`],
+  [`curl -H Cookie:${FAKE} example.test`],
+  [`cd "$(git rev-parse --show-toplevel)" && AUTH="Bearer ${FAKE}" ${COMMAND}`],
+  [`bun test --token \\\n  ${FAKE}`],
+  [`pytest https://user:${FAKE}@host/x`],
+  [`bazel test @${FAKE}//x`],
+  [`NPM_AUTH='${FAKE} with spaces' API_TOKEN=${FAKE} ${COMMAND}`, STORED_COMMAND],
+  [`export NPM_AUTH=${FAKE}; ${COMMAND}`, STORED_COMMAND],
+  [`bazel test --test_env=NPM_AUTH=${FAKE} //src:session`, 'bazel-test //src:session'],
+  [`pytest -o addopts=${FAKE} tests/test_a.py`],
+  [`bunx vitest run --config ${FAKE}`, 'vitest [arguments omitted]'],
+  [`npm test -- ${FAKE}`, 'npm-test-script [arguments omitted]'],
+  [`bunx vitest run ${FAKE}`, 'vitest [arguments omitted]'],
+  [`bunx vitest run src/session.test.ts ${FAKE}`, `${STORED_COMMAND} [arguments omitted]`],
+  [`bunx vitest run src/session.test.ts https://${FAKE}`, `${STORED_COMMAND} [arguments omitted]`],
+  [`pytest tests/test_a.py::test_one[${FAKE}]`, 'pytest [arguments omitted]'],
+  [`pytest ${FAKE}/../tests/test_a.py`, 'pytest tests/test_a.py'],
+  [`pytest ${FAKE}::test_one`, 'pytest [arguments omitted]'],
+  [`bazel test //${FAKE}/../src:session`, 'bazel-test [arguments omitted]'],
+  [`bazel test //src:${FAKE}`, 'bazel-test [arguments omitted]'],
+  [`bazel test //${FAKE}/...`, 'bazel-test [arguments omitted]'],
+  [`go test ./${FAKE}`, 'go-test [arguments omitted]'],
 ];
 
 interface HostRequest {
@@ -47,6 +74,10 @@ const fixture = Effect.gen(function* () {
   const repo = path.join(base, 'repository');
   yield* fs.makeDirectory(path.join(repo, '.git'), {recursive: true});
   yield* fs.makeDirectory(home);
+  for (const file of ['src/session.test.ts', 'src/other.test.ts', 'tests/test_a.py']) {
+    yield* fs.makeDirectory(path.dirname(path.join(repo, file)), {recursive: true});
+    yield* fs.writeFileString(path.join(repo, file), '');
+  }
   const config = {
     account: 'local',
     agentContextHome: home,
@@ -107,7 +138,7 @@ const fixture = Effect.gen(function* () {
   return {config, fs, home, path, remember, repo, resolve, run, start, statusAs, stored};
 });
 
-const statusOf = (resolved: {readonly outcome?: MemoryOutcome}) => resolved.outcome?.verification?.status;
+const statusOf = (resolved: {readonly outcome?: MemoryOutcome}) => memoryOutcomeStatus(resolved.outcome);
 
 describe('outcome memory verification', () => {
   effectIt.effect('verifies a claim that the newest matching run of the storing session proves', () =>
@@ -123,7 +154,7 @@ describe('outcome memory verification', () => {
           attempted: 'Retry the session lease',
           result: 'succeeded',
           verification: {
-            command: COMMAND,
+            command: STORED_COMMAND,
             status: 'verified',
             run: {runner: 'vitest', exitStatus: 0, observedAt: '2026-12-15T10:02:00.000Z'},
           },
@@ -156,11 +187,17 @@ describe('outcome memory verification', () => {
       yield* start('session-a');
       yield* run('session-a', 0);
 
-      for (const command of ['bunx vitest run src/other.test.ts', 'bunx vitest run', 'echo src/session.test.ts']) {
+      for (const [command, text] of [
+        ['bunx vitest run src/other.test.ts', 'vitest src/other.test.ts'],
+        ['bunx vitest run', 'vitest'],
+      ]) {
         const resolved = yield* resolve('succeeded', command);
-        expect(resolved.outcome.verification, command).toEqual({command, status: 'reported'});
+        expect(resolved.outcome.verification, command).toEqual({command: text, status: 'reported'});
         expect(resolved.reason, command).toBeDefined();
       }
+      const unrecognized = yield* resolve('succeeded', 'echo src/session.test.ts');
+      expect(unrecognized.outcome).toEqual({attempted: 'Retry the session lease', result: 'succeeded'});
+      expect(unrecognized.reason).toContain('not a recognized test run');
       expect((yield* resolve('succeeded', '')).outcome.verification).toBeUndefined();
       expect(statusOf(yield* resolve('succeeded', `cd ${repo} && ${COMMAND}`))).toBe('verified');
       expect(statusOf(yield* resolve('succeeded', `cd ${home} && ${COMMAND}`))).toBe('reported');
@@ -256,58 +293,46 @@ describe('outcome memory verification', () => {
     expect(covers('bunx vitest run', COMMAND, {vitest: {source: 'inferred'}})).toBe(false);
   });
 
-  effectIt('redacts environment values and credential flags in a stored command', () => {
-    for (const [command, stored] of [
-      [`NPM_AUTH=${FAKE} bun test`, 'NPM_AUTH=[REDACTED] bun test'],
-      [`export NPM_AUTH='${FAKE} with spaces'; bun test`, 'export NPM_AUTH=[REDACTED]; bun test'],
-      [`A[0]=${FAKE} B+="a"'${FAKE}' bun test`, 'A[0]=[REDACTED] B+=[REDACTED] bun test'],
-      [`bazel test --test_env=NPM_AUTH=${FAKE} //a:b`, 'bazel test --test_env=[REDACTED] //a:b'],
-      [`docker run -eKEY=bm90LWEtcmVhbC1rZXk== image`, 'docker run -eKEY=[REDACTED] image'],
-      [`docker run -eNAME=${FAKE} -e OTHER=${FAKE} image`, 'docker run -eNAME=[REDACTED] -e OTHER=[REDACTED] image'],
-      [`bun test --token ${FAKE} a.test.ts`, 'bun test --token [REDACTED] a.test.ts'],
-      [`bun test --token --password ${FAKE}`, 'bun test --token [REDACTED] [REDACTED]'],
-      [`bun test --api-key="a ${FAKE}"`, 'bun test --api-key=[REDACTED]'],
-      [`curl -H "Authorization: Basic ${FAKE}" x | jq`, 'curl -H [REDACTED] x | jq'],
-      [`curl -H 'Cookie: ${FAKE}' x`, 'curl -H [REDACTED] x'],
-      [
-        `curl -H "Cookie:${FAKE}" --header=X-Auth:${FAKE} X-Auth:${FAKE} x`,
-        'curl -H [REDACTED] [REDACTED] [REDACTED] x',
-      ],
-      [`run -Pwd:${FAKE} a.test.ts`, 'run [REDACTED] a.test.ts'],
-      [`bash -c "NPM_AUTH='a ${FAKE}' bun test"`, 'bash -c NPM_AUTH=[REDACTED]'],
-      [`bash -c "bun test --token ${FAKE} A=b"`, 'bash -c [REDACTED]'],
-      [`bun test '--url=token:${FAKE}=b'`, 'bun test --url=[REDACTED]'],
-    ])
-      expect(redactCommandText(command), command).toBe(stored);
-    for (const command of [
-      ...UNREADABLE_COMMANDS,
-      `NPM_AUTH="${FAKE} never closed`,
-      `$env:A = '${FAKE}'`,
-      `A=<(echo ${FAKE}) bun test`,
-      `A=(x ${FAKE}) bun test`,
-      `: ${'$'}{A:=${FAKE}}; bun test`,
-      `NPM_AUTH=a\\ ${FAKE} bun test`,
-      `NPM_AUTH=$(printf "%s" "${FAKE} x") bun test`,
-      `NPM_AUTH=\`echo ${FAKE}\` bun test`,
-      `bash -c $'NPM_AUTH=\\'a ${FAKE}\\' bun test'`,
-      `cat <<< ${FAKE}`,
-      `bun test --token ${FAKE}`,
-    ])
-      expect(redactCommandText(command), command).toBe('[REDACTED]');
-    const plain = `bunx vitest run --config=vitest.ci.config.ts --passWithNoTests 'src/a b.test.ts' src/auth.test.ts tests/test_auth.py::test_a && bazel test //auth:test :auth && go test -run TestX ./...`;
-    expect(redactCommandText(`\n${plain}\n`)).toBe(plain);
-  });
-
-  effectIt.effect('remember_context stores no part of a command that the redaction cannot read', () =>
+  effectIt.effect('remember_context stores only the runner and existing targets of a command', () =>
     Effect.gen(function* () {
       const {remember, start, stored} = yield* fixture;
       yield* start('session-a');
-      for (const verification of [...UNREADABLE_COMMANDS, `bazel test --test_env=NPM_AUTH=${FAKE} //a:b`]) {
-        const outcome = {attempted: 'Retry', result: 'succeeded', verification};
-        const saved = yield* stored((yield* remember({outcome})).structuredContent);
-        expect(saved.outcome?.verification?.command, verification).toContain('[REDACTED]');
+      for (const [verification, text] of SECRET_COMMANDS) {
+        const result = yield* remember({outcome: {...OUTCOME, verification}});
+        expect(JSON.stringify(result), verification).not.toContain(FAKE);
+        expect(result.structuredContent, verification).toMatchObject({
+          outcome: {status: 'reported', reason: expect.any(String)},
+        });
+        const saved = yield* stored(result.structuredContent);
         expect(saved.content, verification).not.toContain(FAKE);
+        expect(saved.outcome, verification).toEqual({
+          attempted: 'Retry',
+          result: 'succeeded',
+          ...(text === undefined ? {} : {verification: {command: text, status: 'reported'}}),
+        });
       }
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('stores target names that exist in the worktree and no link out of it', () =>
+    Effect.gen(function* () {
+      const {fs, home, path, repo, resolve} = yield* fixture;
+      yield* fs.writeFileString(path.join(home, 'outside.test.ts'), '');
+      yield* fs.symlink(home, path.join(repo, 'linked'));
+      for (const [command, text] of [
+        ['pytest tests/test_a.py::TestA::test_one', 'pytest tests/test_a.py::TestA::test_one'],
+        ['pytest tests', 'pytest tests'],
+        ['bazel test //src/...', 'bazel-test //src/...'],
+        ['bazel test //:all', 'bazel-test //:all'],
+        ['bazel test //src/session.test.ts:a', 'bazel-test [arguments omitted]'],
+        ['bazel test //...', 'bazel-test'],
+        ['go test ./src/... ./missing', 'go-test src/... [arguments omitted]'],
+        ['go test', 'go-test .'],
+        ["bunx vitest run 'src/**/*.test.ts'", 'vitest [arguments omitted]'],
+        ['bunx vitest run linked/outside.test.ts', 'vitest [arguments omitted]'],
+        ['pytest .', 'pytest [arguments omitted]'],
+      ])
+        expect((yield* resolve('succeeded', command)).outcome.verification?.command, command).toBe(text);
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
@@ -329,7 +354,7 @@ describe('outcome memory verification', () => {
       expect(first.outcome).toMatchObject({
         attempted: 'Retry status: archived password=[REDACTED]',
         verification: {
-          command: `NPM_AUTH=[REDACTED] API_TOKEN=[REDACTED] ${COMMAND}`,
+          command: STORED_COMMAND,
           status: 'verified',
           run: {runner: 'vitest', exitStatus: 0},
         },

@@ -150,54 +150,6 @@ export function redactCredentialText(content: string): string {
   return redacted;
 }
 
-const REDACTED = '[REDACTED]';
-/** Expansions, escapes, subshells, heredocs, and every control, invisible or space character except space and tab. */
-const UNREADABLE_COMMAND = /[$`\\()]|<<|[^\P{C}\t]|[^\P{Z} ]/u;
-const BALANCED_QUOTES = /^(?:[^"']|"[^"]*"|'[^']*')*$/u;
-const COMMAND_PART = /[ \t]+|[;&|]+|(?:"[^"]*"|'[^']*'|[^ \t;&|"'])+/gu;
-const CREDENTIAL_NAME =
-  /token|secret|password|passwd|pwd|passphrase|(?:api|access|private)[_-]?key|auth|credential|cookie|bearer/iu;
-/** The only words that keep a value after `=`: `--long=value`, with one `=` and no credential in the name. */
-const COMMAND_OPTION = /^(--[^\s=]+)=[^=]*$/u;
-const COMMAND_NAME = /^[\w.[\]+-]+=/u;
-
-/**
- * Redact a shell command line before it is stored: everything after the first `=` of a word, except in a plain
- * `--long=value` option, the value of every option or header with a credential name, and everything
- * `redactSensitiveText` covers. Only plain words, plain quotes and the separators `;`, `&` and `|` are read. Any other
- * command is replaced as a whole, because a partial reading of shell syntax can miss a value. Callers bound the
- * command length.
- */
-export function redactCommandText(command: string): string {
-  const text = EffectString.trim(command);
-  if (UNREADABLE_COMMAND.test(text) || !BALANCED_QUOTES.test(text)) return REDACTED;
-  let redactNext = false;
-  const parts = EffectArray.map(
-    Effect.Option.getOrElse(EffectString.match(COMMAND_PART)(text), () => []),
-    part => {
-      if (/^[ \t]/u.test(part)) return part;
-      const word = EffectString.replace(/"([^"]*)"|'([^']*)'/gu, '$1$2')(part);
-      const redactWord = redactNext;
-      redactNext = /^-[^:]*$|:$/u.test(word) && !/[\s=]/u.test(word) && CREDENTIAL_NAME.test(word);
-      return redactWord && !/^[;&|]/u.test(part) ? REDACTED : redactCommandWord(part, word);
-    },
-  );
-  return redactSensitiveText(EffectArray.join(parts, ''));
-}
-
-/** `part` is the word as written, and `word` is its text without quotes. */
-function redactCommandWord(part: string, word: string): string {
-  const option = COMMAND_OPTION.exec(word)?.[1];
-  if (EffectString.includes('=')(word) && (option === undefined || CREDENTIAL_NAME.test(option)))
-    return `${COMMAND_NAME.exec(word)?.[0] ?? ''}${REDACTED}`;
-  // `Cookie:value` is a header and `-Pwd:value` an option. A name has no slash, so `//auth:test` is a label.
-  const name = /^([^/:]*):/u.exec(word)?.[1];
-  if (name !== undefined && CREDENTIAL_NAME.test(name)) return REDACTED;
-  // A word with spaces can be a command itself, such as the argument of `bash -c`.
-  const readable = /\s/u.test(word) ? redactCommandText(word) === EffectString.trim(word) : true;
-  return readable && redactCredentialText(word) === word ? part : REDACTED;
-}
-
 function redactCredentialAssignments(content: string): string {
   const output: string[] = [];
   let cursor = 0;

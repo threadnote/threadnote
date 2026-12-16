@@ -47,6 +47,11 @@ export interface RecognizedTestRun {
   readonly runner: TestRunner;
   readonly targets: readonly string[];
   readonly wholeSuite: boolean;
+  /**
+   * The runner, targets and whole-suite flag do not identify the run: another command with other tests can give the
+   * same values. Such a run proves nothing about a command, and such a command is proved by no run.
+   */
+  readonly inexact?: true;
 }
 
 interface Word {
@@ -157,17 +162,33 @@ function shapeRun(invocation: RecognizedInvocation, cwd: string, root: string): 
   if (directory !== '' && JAVASCRIPT_RUNNERS.has(invocation.runner)) return undefined;
   const targets: string[] = [];
   let whole = false;
+  let dropped = false;
   for (const word of invocation.words) {
     const target = normalizeTarget(invocation.targetKind, word.value, cwd, root);
     if (target === WHOLE_WORKTREE) whole = true;
-    else if (target !== undefined && !EffectArray.contains(targets, target)) targets.push(target);
+    else if (target === undefined) dropped = true;
+    else if (!EffectArray.contains(targets, target)) targets.push(target);
   }
   if (invocation.words.length > 0) {
     // Every candidate was dropped: the run is about something this record cannot name.
     if (targets.length === 0 && !whole) return undefined;
     // A scope flag may change which files the targets collect, so a target cannot prove that a file ran.
     if (targets.length > 0 && invocation.narrowed) return undefined;
-    return {runner: invocation.runner, targets, wholeSuite: targets.length === 0 && !invocation.narrowed};
+    const inexact =
+      dropped ||
+      (whole && targets.length > 0) ||
+      // `pytest .` ignores the `testpaths` that limit a plain `pytest`.
+      (whole && invocation.runner === 'pytest') ||
+      // A subdirectory can be another Bazel workspace, where `//` has another meaning.
+      (directory !== '' &&
+        invocation.targetKind === 'bazel-label' &&
+        EffectArray.some(invocation.words, word => startsWith(word.value, '//')));
+    return {
+      runner: invocation.runner,
+      targets,
+      wholeSuite: targets.length === 0 && !invocation.narrowed,
+      ...(inexact ? {inexact} : {}),
+    };
   }
   if (invocation.targetKind === 'bazel-label') return undefined;
   if ((directory !== '' || invocation.targetKind === 'go-package') && invocation.narrowed) return undefined;
@@ -175,7 +196,14 @@ function shapeRun(invocation: RecognizedInvocation, cwd: string, root: string): 
     // `go test` without packages tests only the package in the current directory.
     return {runner: invocation.runner, targets: [directory === '' ? '.' : directory], wholeSuite: false};
   }
-  if (directory !== '') return {runner: invocation.runner, targets: [directory], wholeSuite: false};
+  if (directory !== '')
+    return {
+      runner: invocation.runner,
+      targets: [directory],
+      wholeSuite: false,
+      // The configuration of the subdirectory can limit the run, but not `pytest <directory>` from the root.
+      ...(invocation.runner === 'pytest' ? {inexact: true} : {}),
+    };
   return {runner: invocation.runner, targets: [], wholeSuite: !invocation.narrowed};
 }
 
