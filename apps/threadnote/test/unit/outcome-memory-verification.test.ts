@@ -18,9 +18,9 @@ import {ApplicationLayer} from '../../src/effect/runtime.js';
 import {registerStoreTool} from '../../src/mcp/server/store.js';
 import {readRecallCodeRefMemories} from '../../src/recall/code_refs.js';
 import {stripPersonalProvenanceForSharedPublication} from '../../src/share/core.js';
-import {recognizeTestRun} from '../../src/test_runs/recognizer.js';
+import {recognizeTestRun, splitLeadingDirectory} from '../../src/test_runs/recognizer.js';
 import {recordTestRun, writeTestRunSessionBoundary, type TestRunExitStatus} from '../../src/test_runs/store.js';
-import {resolveMemoryOutcome, matchOutcomeRun} from '../../src/test_runs/outcome_match.js';
+import {resolveMemoryOutcome} from '../../src/test_runs/outcome_match.js';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 
 const COMMAND = 'bunx vitest run src/session.test.ts';
@@ -42,9 +42,9 @@ const SECRET_COMMANDS: readonly (readonly [command: string, stored?: string])[] 
   [`bun test --token \\\n  ${FAKE}`],
   [`pytest https://user:${FAKE}@host/x`],
   [`bazel test @${FAKE}//x`],
-  [`NPM_AUTH='${FAKE} with spaces' API_TOKEN=${FAKE} ${COMMAND}`, STORED_COMMAND],
-  [`export NPM_AUTH=${FAKE}; ${COMMAND}`, STORED_COMMAND],
-  [`bazel test --test_env=NPM_AUTH=${FAKE} //src:session`, 'bazel-test //src:session'],
+  [`NPM_AUTH='${FAKE} with spaces' API_TOKEN=${FAKE} ${COMMAND}`, `${STORED_COMMAND} [arguments omitted]`],
+  [`export NPM_AUTH=${FAKE}; ${COMMAND}`, `${STORED_COMMAND} [arguments omitted]`],
+  [`bazel test --test_env=NPM_AUTH=${FAKE} //src:session`, 'bazel-test //src:session [arguments omitted]'],
   [`pytest -o addopts=${FAKE} tests/test_a.py`],
   [`bunx vitest run --config ${FAKE}`, 'vitest [arguments omitted]'],
   [`npm test -- ${FAKE}`, 'npm-test-script [arguments omitted]'],
@@ -52,7 +52,7 @@ const SECRET_COMMANDS: readonly (readonly [command: string, stored?: string])[] 
   [`bunx vitest run src/session.test.ts ${FAKE}`, `${STORED_COMMAND} [arguments omitted]`],
   [`bunx vitest run src/session.test.ts https://${FAKE}`, `${STORED_COMMAND} [arguments omitted]`],
   [`pytest tests/test_a.py::test_one[${FAKE}]`, 'pytest [arguments omitted]'],
-  [`pytest ${FAKE}/../tests/test_a.py`, 'pytest tests/test_a.py'],
+  [`pytest ${FAKE}/../tests/test_a.py`, 'pytest tests/test_a.py [arguments omitted]'],
   [`pytest ${FAKE}::test_one`, 'pytest [arguments omitted]'],
   [`bazel test //${FAKE}/../src:session`, 'bazel-test [arguments omitted]'],
   [`bazel test //src:${FAKE}`, 'bazel-test [arguments omitted]'],
@@ -89,14 +89,12 @@ const fixture = Effect.gen(function* () {
   yield* TestClock.setTime(Date.parse('2026-12-15T10:00:00.000Z'));
   const tick = TestClock.adjust('1 minute');
   const start = (session: string) => Effect.andThen(writeTestRunSessionBoundary(home, repo, session), tick);
-  const run = (session: string, exitStatus: TestRunExitStatus, command = COMMAND, directory = '.') =>
-    Effect.andThen(
-      recordTestRun(home, repo, session, {
-        ...recognizeTestRun(command, path.join(repo, directory), repo)!,
-        exitStatus,
-      }),
-      tick,
-    );
+  /** Capture a command as the hook does, with its leading `cd`. */
+  const run = (session: string, exitStatus: TestRunExitStatus, command = COMMAND) => {
+    const leading = splitLeadingDirectory(command);
+    const recognized = recognizeTestRun(leading?.command ?? command, leading?.directory ?? repo, repo)!;
+    return Effect.andThen(recordTestRun(home, repo, session, {...recognized, exitStatus}), tick);
+  };
   const resolve = (result: MemoryOutcome['result'], verification: string | undefined = COMMAND) =>
     resolveMemoryOutcome(home, {attempted: 'Retry the session lease', result, verification}, repo, 'session-a');
   const server = new EffectMcpServerRegistry();
@@ -193,14 +191,9 @@ describe('outcome memory verification', () => {
       yield* start('session-a');
       yield* run('session-a', 0);
 
-      for (const [command, text] of [
-        ['bunx vitest run src/other.test.ts', 'vitest src/other.test.ts'],
-        ['bunx vitest run', 'vitest'],
-      ]) {
-        const resolved = yield* resolve('succeeded', command);
-        expect(resolved.outcome.verification, command).toEqual({command: text, status: 'reported'});
-        expect(resolved.reason, command).toBeDefined();
-      }
+      const unrelated = yield* resolve('succeeded', 'bunx vitest run src/other.test.ts');
+      expect(unrelated.outcome.verification).toEqual({command: 'vitest src/other.test.ts', status: 'reported'});
+      expect(unrelated.reason).toContain('no related test run');
       const unrecognized = yield* resolve('succeeded', 'echo src/session.test.ts');
       expect(unrecognized.outcome).toEqual({attempted: 'Retry the session lease', result: 'succeeded'});
       expect(unrecognized.reason).toContain('not a recognized test run');
@@ -272,136 +265,199 @@ describe('outcome memory verification', () => {
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
-  effectIt('proves a command by the same targets or by a known broader JavaScript run only', () => {
-    const match = (
-      captured: string,
-      command: string,
-      result: MemoryOutcome['result'] = 'succeeded',
-      exitStatus: TestRunExitStatus = result === 'failed' ? 1 : 0,
-      scope = {},
-    ) => {
-      const claimed = recognizeTestRun(command, '/repo', '/repo')!;
-      const run = {...recognizeTestRun(captured, '/repo', '/repo')!, exitStatus};
-      return matchOutcomeRun(run, claimed, result, scope, new Set(claimed.targets));
-    };
-    const pair = 'bunx vitest run src/a.test.ts src/session.test.ts';
-    for (const [captured, command] of [
-      ['bunx vitest run src', COMMAND],
-      ['bunx vitest run', COMMAND],
-      ['bunx vitest run', 'bunx vitest run'],
-      [pair, COMMAND],
-      ['npx jest src', 'npx jest src/session.test.ts'],
-      ['bun test', 'bun test src/session.test.ts'],
-      ['bazel test //packages/memory:test', 'bazel test //packages/memory:test'],
-      ['pytest tests/test_a.py::test_one', 'pytest tests/test_a.py::test_one'],
-      ['pytest tests/test_a.py tests/test_b.py', 'pytest tests/test_a.py'],
-      ['npm test', 'npm test'],
-    ])
-      expect(match(captured, command), `${captured} -> ${command}`).toBe('proof');
-    for (const [captured, command] of [
-      ['bunx vitest run', 'bunx vitest run src'],
-      ['bunx vitest run', 'bunx vitest run src/session.ts'],
-      ['bunx vitest run src', "bunx vitest run 'src/*.test.ts'"],
-      ["bunx vitest run 'src/**/*.test.ts'", 'bunx vitest run src/a/b/c.test.ts'],
-      ['bunx vitest run --config ci.ts', COMMAND],
-      ['bunx vitest run session', COMMAND],
-      ['npx jest src/.*', 'npx jest src/session.test.ts'],
-      ['pytest', 'pytest tests/test_a.py'],
-      ['pytest', 'pytest .'],
-      ['pytest .', 'pytest .'],
-      ['pytest tests', 'pytest tests/test_a.py'],
-      ['pytest tests/test_a.py', 'pytest tests/test_a.py::test_one'],
-      ['pytest tests/test_a.py /outside/test_b.py', 'pytest tests/test_a.py'],
-      ['bazel test //...', 'bazel test //test/e2e:manual'],
-      ['bazel test //test/...', 'bazel test //test/e2e:manual'],
-      ['bazel test //test/e2e:all', 'bazel test //test/e2e:manual'],
-      ['bazel test //test/e2e', 'bazel test //test/e2e:e2e'],
-      ['go test ./...', 'go test ./pkg'],
-      ['go test ./pkg/...', 'go test ./pkg/a'],
-    ])
-      expect(match(captured, command), `${captured} -> ${command}`).toBe('candidate');
-    for (const [captured, command] of [
-      [COMMAND, 'bunx vitest run'],
-      [COMMAND, pair],
-      [COMMAND, 'bunx jest src/session.test.ts'],
-      ['bunx vitest run src/other.test.ts', COMMAND],
-      ['pytest tests/test_a.py::test_one', 'pytest tests/test_a.py'],
-      ['bazel test //test/unit/...', 'bazel test //test/e2e:manual'],
-      ['go test ./pkg', 'go test ./pkg/...'],
-    ])
-      expect(match(captured, command), `${captured} -> ${command}`).toBeUndefined();
-    expect(match('bunx vitest run', COMMAND, 'succeeded', 0, {vitest: {source: 'inferred'}})).toBe('candidate');
-
-    // A failure is proof only for the same targets or some of them; a passing part says nothing about the rest.
-    for (const [captured, command, expected] of [
-      [COMMAND, COMMAND, 'proof'],
-      [COMMAND, pair, 'proof'],
-      ['bunx vitest run', 'bunx vitest run', 'proof'],
-      [pair, COMMAND, 'candidate'],
-      ['bunx vitest run', COMMAND, 'candidate'],
-      ['pytest .', 'pytest', 'candidate'],
-      [COMMAND, 'bunx vitest run', undefined],
-    ] as const)
-      expect(match(captured, command, 'failed'), `failed ${captured} -> ${command}`).toBe(expected);
-    expect(match(COMMAND, pair, 'failed', 0)).toBeUndefined();
-  });
-
-  effectIt.effect('remember_context reports a claim that a broader or another run does not prove', () =>
+  effectIt.effect('remember_context verifies a claim only with a run of the same command', () =>
     Effect.gen(function* () {
       const {fs, path, remember, repo, run, start, stored} = yield* fixture;
-      for (const file of ['integration/test_db.py', 'src/a/b/c.test.ts', 'test/e2e/BUILD.bazel']) {
+      for (const file of ['integration/test_db.py', 'src/a/b/c.test.ts', 'test/e2e/BUILD.bazel', 'a/a_test.go']) {
         yield* fs.makeDirectory(path.dirname(path.join(repo, file)), {recursive: true});
         yield* fs.writeFileString(path.join(repo, file), '');
       }
-      const inE2e = (command: string) => `cd ${path.join(repo, 'test/e2e')} && ${command}`;
-      const cases: readonly (readonly [
-        captured: readonly (readonly [command: string, exitStatus: TestRunExitStatus, directory?: string])[],
-        verification: string,
+      const other = 'bunx vitest run src/other.test.ts';
+      const pair = `${COMMAND} src/other.test.ts`;
+      const script = (directory: string) => `cd ${path.join(repo, directory)} && npm test`;
+      /** Commands that can execute different tests: neither proves the other, whatever the claim is. */
+      const different: readonly (readonly [string, string])[] = [
+        ['npx jest --bail src/session.test.ts', 'npx jest'],
+        ['bunx vitest run', 'bunx vitest run src/a/b/c.test.ts'],
+        ['go test ./...', 'go test -tags integration ./...'],
+        ['go test ./...', 'go test -short ./...'],
+        ['go test ./...', 'go test -count=0 ./...'],
+        ['go test ./...', 'go test -exec true ./...'],
+        ['go test ./...', 'go test ./a'],
+        ['cargo test --workspace', 'cargo test --workspace --all-features'],
+        ['cargo test --workspace', 'cargo test'],
+        ['bazel test --test_env=SUITE=smoke //a:t', 'bazel test //a:t'],
+        ['bazel test //...', 'bazel test //test/e2e:manual'],
+        ["PYTEST_ADDOPTS='-k one' pytest tests/test_a.py", 'pytest tests/test_a.py'],
+        ['export PYTEST_ADDOPTS=--collect-only; pytest tests', 'pytest tests'],
+        ['pytest', 'pytest integration/test_db.py'],
+        ['pytest', 'pytest .'],
+        ['pytest tests', 'uv run pytest tests'],
+        ['npm test', 'RUN_E2E=1 npm test'],
+        ['npm test', 'npm test -- --coverage'],
+        ['npm test', script('test/e2e')],
+        ["bunx vitest run 'src/**/*.test.ts'", 'bunx vitest run src/a/b/c.test.ts'],
+        ['bunx vitest run src', COMMAND],
+        [pair, COMMAND],
+      ];
+      type Runs = readonly (readonly [command: string, exitStatus: TestRunExitStatus])[];
+      const cases: (readonly [
+        captured: Runs,
+        claimed: string,
         result: MemoryOutcome['result'],
         status: 'reported' | 'verified',
         exitStatus: TestRunExitStatus,
-      ])[] = [
-        [[['pytest', 0]], 'pytest integration/test_db.py', 'succeeded', 'reported', 0],
-        [[['npm test', 0]], inE2e('npm test'), 'succeeded', 'reported', 0],
-        [[['npm test', 0, 'test/e2e']], inE2e('npm test'), 'succeeded', 'verified', 0],
-        [[['bazel test //...', 0]], 'bazel test //test/e2e:manual', 'succeeded', 'reported', 0],
-        [[['bazel test //...', 0, 'test/e2e']], 'bazel test //...', 'succeeded', 'reported', 0],
-        [[['pytest', 0, 'test/e2e']], 'pytest test/e2e', 'succeeded', 'reported', 0],
-        [[["bunx vitest run 'src/**/*.test.ts'", 0]], 'bunx vitest run src/a/b/c.test.ts', 'succeeded', 'reported', 0],
-        [[['bunx vitest run', 0]], 'bunx vitest run src/a/b/c.test.ts', 'succeeded', 'verified', 0],
-        [[['bunx vitest run', 0]], 'bunx vitest run src/missing.test.ts', 'succeeded', 'reported', 0],
-        // The newer suite decides, although it is no proof.
-        [
+      ])[] = EffectArray.flatMap(different, ([left, right]) =>
+        EffectArray.flatMap(
           [
-            ['pytest integration/test_db.py', 0],
-            ['pytest', 1],
+            [left, right],
+            [right, left],
           ],
-          'pytest integration/test_db.py',
-          'succeeded',
-          'reported',
-          1,
-        ],
-        [[['bunx vitest run', 1]], COMMAND, 'failed', 'reported', 1],
-        [[[COMMAND, 1]], `${COMMAND} src/other.test.ts`, 'failed', 'verified', 1],
-        // A later failure of one part does not change the claim for both.
+          ([captured, claimed]) => [
+            [[[captured, 0]], claimed, 'succeeded', 'reported', 0] as const,
+            [[[captured, 1]], claimed, 'failed', 'reported', 1] as const,
+          ],
+        ),
+      );
+      cases.push(
+        [[[COMMAND, 0]], COMMAND, 'succeeded', 'verified', 0],
+        [[[COMMAND, 1]], COMMAND, 'failed', 'verified', 1],
+        [[[COMMAND, 1]], COMMAND, 'partial', 'verified', 1],
+        [[['bunx vitest run', 0]], COMMAND, 'partial', 'reported', 0],
+        [[[pair, 0]], `${other} src/session.test.ts`, 'succeeded', 'verified', 0],
+        [[[script('test/e2e'), 0]], script('test/e2e'), 'succeeded', 'verified', 0],
+        // An option that only changes the output.
+        [[[`${COMMAND} --reporter=verbose`, 0]], COMMAND, 'succeeded', 'verified', 0],
         [
-          [
-            [`${COMMAND} src/other.test.ts`, 0],
-            [COMMAND, 1],
-          ],
-          `${COMMAND} src/other.test.ts`,
+          [['bazel test //test/e2e:manual', 0]],
+          'bazel test --test_output=all //test/e2e:manual',
           'succeeded',
           'verified',
           0,
         ],
-      ];
+        // A later related run is passed over, unless it contradicts the claim.
+        [
+          [
+            [COMMAND, 0],
+            ['bunx vitest run', 0],
+          ],
+          COMMAND,
+          'succeeded',
+          'verified',
+          0,
+        ],
+        [
+          [
+            [COMMAND, 0],
+            ['bunx vitest run', 1],
+          ],
+          COMMAND,
+          'succeeded',
+          'reported',
+          1,
+        ],
+        [
+          [
+            [COMMAND, 0],
+            [other, 1],
+          ],
+          COMMAND,
+          'succeeded',
+          'verified',
+          0,
+        ],
+        [
+          [
+            [COMMAND, 1],
+            [other, 0],
+          ],
+          COMMAND,
+          'failed',
+          'verified',
+          1,
+        ],
+        [
+          [
+            [COMMAND, 1],
+            ['bunx vitest run', 0],
+          ],
+          COMMAND,
+          'failed',
+          'reported',
+          0,
+        ],
+        [
+          [
+            [pair, 0],
+            [COMMAND, 1],
+          ],
+          pair,
+          'succeeded',
+          'reported',
+          1,
+        ],
+        [
+          [
+            ['bunx vitest run', 1],
+            [COMMAND, 0],
+          ],
+          COMMAND,
+          'succeeded',
+          'verified',
+          0,
+        ],
+        [
+          [
+            ['cargo test --workspace', 0],
+            ['cargo test', 1],
+          ],
+          'cargo test --workspace',
+          'succeeded',
+          'reported',
+          1,
+        ],
+        [
+          [
+            ['npm test', 0],
+            ['npm test -- --coverage', 1],
+          ],
+          'npm test',
+          'succeeded',
+          'reported',
+          1,
+        ],
+        [
+          [
+            ['pytest tests/test_a.py::test_one', 0],
+            ['pytest tests', 1],
+          ],
+          'pytest tests/test_a.py::test_one',
+          'succeeded',
+          'reported',
+          1,
+        ],
+        [
+          [
+            ['bazel test //test/e2e:manual', 0],
+            ['bazel test //test/...', 1],
+          ],
+          'bazel test //test/e2e:manual',
+          'succeeded',
+          'reported',
+          1,
+        ],
+      );
       for (const [index, [captured, verification, result, status, exitStatus]] of cases.entries()) {
         const sessionId = `session-${index}`;
         yield* start(sessionId);
-        for (const [command, exit, directory] of captured) yield* run(sessionId, exit, command, directory);
+        for (const [command, exit] of captured) yield* run(sessionId, exit, command);
         const saved = yield* remember({outcome: {attempted: 'Retry', result, verification}}, {sessionId});
-        const label = `${index}: ${verification}`;
+        const label = `${JSON.stringify(captured)} -> ${result}: ${verification}`;
         expect(saved.structuredContent, label).toMatchObject({outcome: {status}});
+        if (status === 'reported')
+          expect(saved.structuredContent, label).toMatchObject({
+            outcome: {reason: expect.stringMatching(/does not prove exactly this command|ended with exit status/u)},
+          });
         expect((yield* stored(saved.structuredContent)).outcome?.verification, label).toMatchObject({
           status,
           run: {exitStatus},
@@ -453,16 +509,15 @@ describe('outcome memory verification', () => {
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
-  effectIt.effect('remember_context stores a verified outcome without the environment values', () =>
+  effectIt.effect('remember_context stores a verified outcome and clears it with a replacement', () =>
     Effect.gen(function* () {
       const {remember, run, start, stored} = yield* fixture;
-      const command = `NPM_AUTH='${FAKE} with spaces' API_TOKEN=${FAKE} ${COMMAND}`;
       yield* start('session-a');
-      yield* run('session-a', 0, command);
+      yield* run('session-a', 0);
 
       const result = yield* remember({
         topic: 'session-lease',
-        outcome: {attempted: `Retry\nstatus: archived password=${FAKE}`, result: 'succeeded', verification: command},
+        outcome: {attempted: `Retry\nstatus: archived password=${FAKE}`, result: 'succeeded', verification: COMMAND},
       });
       expect(result.isError).not.toBe(true);
       expect(result.structuredContent).toMatchObject({outcome: {status: 'verified'}});
@@ -520,27 +575,33 @@ describe('outcome memory verification', () => {
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
-  effectIt.effect('remember_context does not read another session through a symbolic link', () =>
+  effectIt.effect('remember_context verifies nothing when a part of the store that decides is a symbolic link', () =>
     Effect.gen(function* () {
       const {fs, home, path, run, start, statusAs} = yield* fixture;
       yield* start('session-a');
       yield* run('session-a', 0);
       const store = path.join(home, 'test-runs');
       const worktree = path.join(store, yield* onlyPartition(store));
-      const linked = path.join(worktree, EffectString.repeat(32)('a'));
+      const session = path.join(worktree, yield* onlyPartition(worktree));
+      const sibling = path.join(worktree, EffectString.repeat(32)('a'));
       const elsewhere = path.join(home, 'elsewhere');
       yield* fs.makeDirectory(elsewhere);
-      expect(yield* statusAs({})).toBe('verified');
-      yield* fs.symlink(elsewhere, linked);
-      expect(yield* statusAs({})).toBe('reported');
-      yield* fs.remove(linked);
-
-      yield* fs.makeDirectory(linked);
       yield* fs.writeFileString(
         path.join(elsewhere, 'boundary.json'),
         JSON.stringify({lastSeenAt: '2026-12-15T09:59:00.000Z'}),
       );
-      yield* fs.symlink(path.join(elsewhere, 'boundary.json'), path.join(linked, 'boundary.json'));
+      for (const [target, link] of [
+        [elsewhere, sibling],
+        [elsewhere, path.join(worktree, 'unknown')],
+        [path.join(elsewhere, 'missing'), path.join(session, '999999999999999-a.run.json')],
+      ]) {
+        expect(yield* statusAs({}), link).toBe('verified');
+        yield* fs.symlink(target, link);
+        expect(yield* statusAs({}), link).toBe('reported');
+        yield* fs.remove(link);
+      }
+      yield* fs.makeDirectory(sibling);
+      yield* fs.symlink(path.join(elsewhere, 'boundary.json'), path.join(sibling, 'boundary.json'));
       expect(yield* statusAs({})).toBe('reported');
     }).pipe(provideTestLayer(ApplicationLayer)),
   );

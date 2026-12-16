@@ -8,26 +8,15 @@ import {
   type MemoryOutcome,
   type MemoryOutcomeResult,
 } from '@threadnote/memory/outcome';
-import {hasGlob} from '@threadnote/platform/glob';
 import {redactSensitiveText} from '@threadnote/platform/scrubber';
 import type {McpRequestContext} from '../effect/ai/mcp.js';
 import {resolveTestRunLocation} from './hook.js';
 import {recognizeTestRun, splitLeadingDirectory, type RecognizedTestRun} from './recognizer.js';
-import {
-  readRunnerPatterns,
-  runnerCollects,
-  targetIncludes,
-  targetMayInclude,
-  testRunProofGap,
-  type RunnerScope,
-} from './runner_patterns.js';
 import {listCurrentSessionTestRuns, type TestRunRecord} from './store.js';
 
 /**
- * Decides whether the outcome that an agent reports is verified by a test run captured in its own session. The newest
- * run that may have run every target of the command decides. A later run of only some targets does not change that: after
- * `a b` passes and `a` fails, a claim that `a b` succeeded stays verified. A missed run is acceptable, a false pass is
- * not, so only an exact host session id can tie a run to the agent.
+ * Decides whether the outcome that an agent reports is verified by a test run captured in its own session. Only the same
+ * test command is proof: what another command ran is never guessed. A missed run is acceptable, a false pass is not.
  */
 
 /** The name that Claude Code sends in `clientInfo` of the MCP `initialize` request. */
@@ -71,46 +60,53 @@ export function memoryOutcomeInputError(input: MemoryOutcomeInput): string | und
 }
 
 /**
- * What a captured run says about the command of an outcome: `proof` that the command ended like the run, a `candidate`
- * that may have run the same tests, or undefined. A candidate proves nothing, but a newer one still hides older proof.
+ * The captured run that decides an outcome, from runs in oldest-first order, and whether it verifies the claim.
  *
- * - The same targets are proof for every runner, and so is a whole-suite run for a whole-suite command.
- * - A broader run is proof of success only for existing files that a JavaScript runner is known to collect.
- * - A broader failing run does not show which target failed. A failed claim needs the same targets or some of them.
+ * - `proof`: an exact run of the same runner, targets and whole-suite state as an exact command.
+ * - Candidate: another run of the runner that may have run some of the same tests. It proves nothing, but a newer one
+ *   that contradicts the claim decides against it. One that does not contradict the claim is passed over.
  */
-export function matchOutcomeRun(
-  run: Pick<TestRunRecord, 'exitStatus' | 'inexact' | 'runner' | 'targets' | 'wholeSuite'>,
+export function decideOutcomeRun(
+  runs: readonly TestRunRecord[],
   command: RecognizedTestRun,
   result: MemoryOutcomeResult,
-  scope: RunnerScope,
-  existingTargets: ReadonlySet<string>,
-): 'candidate' | 'proof' | undefined {
-  if (run.runner !== command.runner) return undefined;
-  const exact = run.inexact !== true && command.inexact !== true;
-  if (command.targets.length === 0)
-    return command.wholeSuite && run.wholeSuite ? (exact ? 'proof' : 'candidate') : undefined;
-  const same = (target: string) => EffectArray.contains(run.targets, target);
-  const claimed = (target: string) => EffectArray.contains(command.targets, target);
-  const subset = run.targets.length > 0 && EffectArray.every(run.targets, claimed);
-  if (result === 'failed' && subset && run.exitStatus !== 0) return exact ? 'proof' : 'candidate';
-  const mayCover = EffectArray.every(
-    command.targets,
-    target =>
-      run.targets.length === 0 ||
-      EffectArray.some(run.targets, captured => targetMayInclude(run.runner, captured, target)),
-  );
-  if (!mayCover) return undefined;
-  const proves = (target: string) => {
-    if (same(target)) return true;
-    if (!existingTargets.has(target) || hasGlob(target)) return false;
-    const collects = runnerCollects(run.runner, target, scope);
-    const matched = run.wholeSuite
-      ? [undefined]
-      : EffectArray.filter(run.targets, captured => targetIncludes(run.runner, captured, target, collects));
-    return matched.length > 0 && testRunProofGap(run.runner, matched, collects, scope) === undefined;
-  };
-  return exact && result !== 'failed' && EffectArray.every(command.targets, proves) ? 'proof' : 'candidate';
+): {readonly run: TestRunRecord; readonly verified: boolean; readonly contradicts: boolean} | undefined {
+  let newest: TestRunRecord | undefined;
+  for (const run of EffectArray.reverse(runs)) {
+    if (!mayOverlap(run, command)) continue;
+    const contradicts = !memoryOutcomeRunSupports(result, run.exitStatus);
+    const proof = isSameCommand(run, command);
+    if (proof || contradicts) return {run, verified: proof && !contradicts, contradicts};
+    newest ??= run;
+  }
+  return newest === undefined ? undefined : {run: newest, verified: false, contradicts: false};
 }
+
+const isSameCommand = (run: RecognizedTestRun, command: RecognizedTestRun) =>
+  run.inexact !== true &&
+  command.inexact !== true &&
+  run.wholeSuite === command.wholeSuite &&
+  run.targets.length === command.targets.length &&
+  EffectArray.every(run.targets, target => EffectArray.contains(command.targets, target));
+
+/** It errs towards true: an inexact run can hide a target, and the text of one target can select another. */
+const mayOverlap = (run: RecognizedTestRun, command: RecognizedTestRun) =>
+  run.runner === command.runner &&
+  (run.inexact === true ||
+    run.targets.length === 0 ||
+    command.targets.length === 0 ||
+    EffectArray.some(run.targets, left =>
+      EffectArray.some(command.targets, right => {
+        const [first, second] = [targetScope(left), targetScope(right)];
+        return EffectString.includes(first)(second) || EffectString.includes(second)(first);
+      }),
+    ));
+
+/** The fixed start of a target: without a Go or Bazel wildcard and before a glob or regular-expression character. */
+const targetScope = (target: string) =>
+  EffectString.toLowerCase(
+    EffectString.split(/.?[*?{]|[[+]/u)(EffectString.replace(/(?:\/?\.\.\.|:(?:all|all-targets|\*))$/u, '')(target))[0],
+  );
 
 /**
  * The outcome to store. `callerCwd` is the local checkout of the agent; it is omitted when this process does not run
@@ -136,9 +132,8 @@ export const resolveMemoryOutcome = Effect.fn('testRuns.resolveOutcome')(functio
     Effect.catchCause(() => Effect.succeed('the captured test runs could not be read')),
   );
   if (typeof observed !== 'string') {
+    const {contradicts, verified} = observed;
     const {runner, exitStatus, observedAt} = observed.run;
-    const supported = memoryOutcomeRunSupports(input.result, exitStatus);
-    const verified = supported && observed.match === 'proof';
     const outcome = validMemoryOutcome({
       ...claim,
       verification: {
@@ -153,9 +148,9 @@ export const resolveMemoryOutcome = Effect.fn('testRuns.resolveOutcome')(functio
         ...(verified
           ? {}
           : {
-              reason: supported
-                ? 'the newest matching run does not prove the result of exactly this command'
-                : `the newest matching run ended with exit status ${exitStatus}`,
+              reason: !contradicts
+                ? 'the newest related run does not prove exactly this command: claim the same test command that you ran'
+                : `the newest related run ended with exit status ${exitStatus}`,
             }),
       } satisfies ResolvedMemoryOutcome;
   }
@@ -166,8 +161,6 @@ export const resolveMemoryOutcome = Effect.fn('testRuns.resolveOutcome')(functio
 });
 
 interface OutcomeCommand {
-  /** The targets that exist in the worktree. */
-  readonly existingTargets: ReadonlySet<string>;
   readonly run: RecognizedTestRun;
   /** The command to store, built only from the recognized run. */
   readonly text: string;
@@ -191,7 +184,6 @@ const readOutcomeCommand = Effect.fn('testRuns.readOutcomeCommand')(function* (
   if (run === undefined) return 'the command is not a recognized test run, so it is not stored';
   const existing = yield* Effect.filter(run.targets, target => targetExists(run.runner, target, location.worktreeRoot));
   return {
-    existingTargets: new Set(existing),
     run,
     text: outcomeCommandText(run, existing),
     worktreeRoot: location.worktreeRoot,
@@ -203,12 +195,12 @@ const PYTEST_NODE_NAMES = /^(?:::[A-Za-z_][A-Za-z0-9_]*)+$/u;
 const BAZEL_TARGET_NAME = /^:[A-Za-z_][A-Za-z0-9_]*$/u;
 
 /**
- * The runner name and the targets that exist in the worktree, so a secret in an option, an assignment, a URL or a word
- * that names no file is never stored. The marker keeps a shortened command from looking like a whole-suite run.
+ * The runner name and the targets whose path exists in the worktree, so no option, assignment, URL or word that names no
+ * file is stored. The name part of a pytest node or a Bazel label is not compared with the disk: it is kept when it is a
+ * plain identifier. The marker keeps a shortened command from looking like a complete one.
  */
 function outcomeCommandText(run: RecognizedTestRun, existing: readonly string[]): string {
-  const omitted =
-    run.inexact === true || existing.length < run.targets.length || (run.targets.length === 0 && !run.wholeSuite);
+  const omitted = run.inexact === true || existing.length < run.targets.length;
   const text = `${EffectArray.join([run.runner, ...existing], ' ')}${omitted ? ARGUMENTS_OMITTED : ''}`;
   return text.length <= MAX_MEMORY_OUTCOME_COMMAND_LENGTH ? text : `${run.runner}${ARGUMENTS_OMITTED}`;
 }
@@ -250,12 +242,7 @@ const observeOutcomeRun = Effect.fn('testRuns.observeOutcomeRun')(function* (
   const runs = yield* listCurrentSessionTestRuns(home, command.worktreeRoot, hostSessionId);
   if (runs === undefined)
     return 'this session has no current capture in this worktree: capture may not be installed, or another session was active later';
-  const scope = command.run.targets.length === 0 ? {} : (yield* readRunnerPatterns(command.worktreeRoot)).patterns;
-  for (const run of EffectArray.reverse(runs)) {
-    const match = matchOutcomeRun(run, command.run, result, scope, command.existingTargets);
-    if (match !== undefined) return {match, run};
-  }
-  return 'no matching test run was captured in this session';
+  return decideOutcomeRun(runs, command.run, result) ?? 'no related test run was captured in this session';
 });
 
 /** One bounded line of text: control characters and line separators become spaces. */

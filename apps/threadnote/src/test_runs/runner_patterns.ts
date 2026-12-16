@@ -10,7 +10,6 @@ import {
   Record as EffectRecord,
 } from 'effect';
 import * as EffectString from 'effect/String';
-import {hasGlob} from '@threadnote/platform/glob';
 import {isTestSourcePath} from '@threadnote/graph/test_source_path';
 import type {TestRunner} from './recognizer.js';
 
@@ -135,85 +134,6 @@ export function runnerCollects(runner: TestRunner, file: string, scope: RunnerSc
       return isTestSourcePath(file);
   }
 }
-
-const MAXIMUM_TARGET_LENGTH = 1_024;
-
-export const directoryOf = (file: string) =>
-  Option.match(EffectString.lastIndexOf('/')(file), {
-    onNone: () => '.',
-    onSome: index => EffectString.slice(0, index)(file),
-  });
-
-/**
- * Whether a recorded target runs the whole file. An exact path matches. A directory at a path-segment boundary and a
- * glob match only when `collects`, that is when the runner collects the file as a test. Go package targets match their
- * `_test.go` files. A pytest node id runs part of a file and a Bazel label names no file, so neither matches.
- */
-export function targetIncludes(runner: TestRunner, target: string, file: string, collects: boolean): boolean {
-  if (target.length === 0 || target.length > MAXIMUM_TARGET_LENGTH || runner === 'bazel-test') return false;
-  if (EffectString.includes('::')(target)) return false;
-  if (target === file) return true;
-  if (!collects) return false;
-  if (runner === 'go-test') {
-    const directory = directoryOf(file);
-    if (!EffectString.endsWith('/...')(target)) return directory === target;
-    const root = EffectString.slice(0, -4)(target);
-    return directory === root || EffectString.startsWith(`${root}/`)(directory);
-  }
-  if (hasGlob(target)) return globMatches(target, file);
-  return EffectString.startsWith(`${target}/`)(file);
-}
-
-export const JEST_PATTERN_SYNTAX = /[[\]()+?*{}|^$\\]/u;
-
-/** Whether the runner reads the target as a glob or a regular expression, so that it can select other files. */
-const isPatternTarget = (runner: TestRunner, target: string) =>
-  hasGlob(target) || (runner === 'jest' && JEST_PATTERN_SYNTAX.test(target));
-
-/**
- * Why a run that matched the file does not prove that it ran it, or undefined when it does. Only a JavaScript runner
- * with read or default patterns that collect the file can prove it, and only for a path, a directory or the whole
- * suite (an undefined target): the runner filters even a named file through its patterns.
- */
-export function testRunProofGap(
-  runner: TestRunner,
-  matched: readonly (string | undefined)[],
-  collects: boolean,
-  scope: RunnerScope,
-): 'collect' | 'config' | 'runner' | 'target' | undefined {
-  if (runner !== 'vitest' && runner !== 'jest' && runner !== 'bun-test') return 'runner';
-  if (runnerPatterns(scope, runner).source === 'inferred') return 'config';
-  if (!collects) return 'collect';
-  return EffectArray.some(matched, target => target === undefined || !isPatternTarget(runner, target))
-    ? undefined
-    : 'target';
-}
-
-/**
- * Whether a captured target may select a claimed target. It errs towards true: a pattern counts by the text
- * before its first special character, and a JavaScript runner matches a filter anywhere in the path.
- */
-export function targetMayInclude(runner: TestRunner, captured: string, claimed: string): boolean {
-  if (runner === 'bazel-test') {
-    const scope = EffectString.replace(/(?:\/?\.\.\.|:(?:all|\*|all-targets))$/u, '')(bazelLabel(captured));
-    return EffectString.startsWith(scope)(bazelLabel(claimed));
-  }
-  if (runner === 'go-test') {
-    if (!EffectString.endsWith('/...')(captured)) return captured === claimed;
-    return EffectString.startsWith(EffectString.slice(0, -3)(captured))(`${claimed}/`);
-  }
-  // A jest pattern without other syntax holds only `.`, so this expression cannot backtrack.
-  if (runner === 'jest') return JEST_PATTERN_SYNTAX.test(captured) || new RegExp(captured, 'iu').test(claimed);
-  const literal = EffectString.split(/[*?[{]/u)(captured)[0];
-  const anywhere = runner === 'vitest' || runner === 'bun-test';
-  return (anywhere ? EffectString.includes(literal) : EffectString.startsWith(literal))(claimed);
-}
-
-/** `//a/b` is short for `//a/b:b`. */
-const bazelLabel = (label: string) =>
-  EffectString.includes(':')(label) || EffectString.endsWith('...')(label)
-    ? label
-    : `${label}:${EffectArray.lastNonEmpty(EffectString.split('/')(label))}`;
 
 type ConfigToken =
   | {readonly kind: 'string'; readonly value: string}

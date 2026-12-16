@@ -2,7 +2,7 @@ import {Array as EffectArray} from 'effect';
 import * as EffectString from 'effect/String';
 import type {MemoryKind} from './types.js';
 
-export const MEMORY_OUTCOME_HEADER = 'outcome';
+const MEMORY_OUTCOME_HEADER = 'outcome';
 export const MEMORY_OUTCOME_RESULTS = ['succeeded', 'failed', 'partial'] as const;
 export const MAX_MEMORY_OUTCOME_ATTEMPTED_LENGTH = 500;
 export const MAX_MEMORY_OUTCOME_COMMAND_LENGTH = 1_000;

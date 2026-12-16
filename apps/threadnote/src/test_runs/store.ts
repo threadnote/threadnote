@@ -24,7 +24,7 @@ export interface TestRunRecord {
   readonly runner: TestRunner;
   readonly targets: readonly string[];
   readonly wholeSuite: boolean;
-  /** See `RecognizedTestRun`: the record does not identify the command, so it proves no command. */
+  /** See `RecognizedTestRun`: the record does not show the whole command, so it is never proof. */
   readonly inexact?: true;
   readonly exitStatus: TestRunExitStatus;
   readonly observedAt: string;
@@ -204,10 +204,17 @@ export const listCurrentSessionTestRuns = Effect.fn('testRuns.listCurrentSession
   for (const name of yield* fs.readDirectory(worktree)) {
     if (name === session || !PARTITION_NAME.test(name)) continue;
     const marker = path.join(worktree, name, BOUNDARY_FILE);
-    // A link is never read, so the time of that session is unknown.
+    // A link is never read, here and below, so what it stands for is unknown.
     if ((yield* isSymbolicLink(path.join(worktree, name))) || (yield* isSymbolicLink(marker))) return undefined;
     const otherSeenAt = yield* boundaryTime(marker);
     if (otherSeenAt !== undefined && otherSeenAt >= lastSeenAt) return undefined;
+  }
+  for (const partition of [path.join(worktree, session), path.join(worktree, UNKNOWN_SESSION)]) {
+    if (yield* isSymbolicLink(partition)) return undefined;
+    if (!(yield* fs.exists(partition))) continue;
+    for (const entry of yield* fs.readDirectory(partition))
+      if (EffectString.endsWith(RECORD_SUFFIX)(entry) && (yield* isSymbolicLink(path.join(partition, entry))))
+        return undefined;
   }
   const captures = yield* listTestRuns(home, worktreeRoot, hostSessionId);
   const lastActivity = isoTime(lastSeenAt);

@@ -10,6 +10,7 @@ import {
 import {isTestSourcePath} from '@threadnote/graph/test_source_path';
 import type {CodeGraphQueryNode, RepositoryIdentity} from '@threadnote/graph/types';
 import {CommandExecutor} from '@threadnote/platform/command';
+import {hasGlob} from '@threadnote/platform/glob';
 import {AGENT_RESPONSE_ESTIMATED_BYTES_PER_TOKEN} from '@threadnote/protocol/agent-response';
 import type {MemoryRecord} from '@threadnote/memory/document';
 import {memoryOutcomeRank, memoryOutcomeStatus, type MemoryOutcomeStatus} from '@threadnote/memory/outcome';
@@ -20,12 +21,10 @@ import {resolveWorktreeRoot} from '../semantic/worktree_root.js';
 import {listTestRuns, testRunCaptureVerifies, testRunSessionActive, type TestRunCapture} from '../test_runs/store.js';
 import type {TestRunner} from '../test_runs/recognizer.js';
 import {
-  directoryOf,
+  globMatches,
   readRunnerPatterns,
-  JEST_PATTERN_SYNTAX,
   runnerCollects,
-  targetIncludes,
-  testRunProofGap,
+  runnerPatterns,
   type RunnerScope,
 } from '../test_runs/runner_patterns.js';
 import {resolveWorkspaceRepoName} from '../utils.js';
@@ -45,6 +44,7 @@ const MEMORY_LIMIT = 5;
 /** Changed files whose graph declarations and indexed hashes are read. */
 const GRAPH_PATH_LIMIT = 256;
 const FILE_DECLARATION_LIMIT = 500;
+const MAXIMUM_TARGET_LENGTH = 1_024;
 const GIT_OUTPUT_BYTES = 8 * 1_048_576;
 const GIT_TIMEOUT_MILLISECONDS = 30_000;
 
@@ -301,6 +301,56 @@ export function selectChangedSymbols(
   );
 }
 
+const directoryOf = (file: string) =>
+  Option.match(EffectString.lastIndexOf('/')(file), {
+    onNone: () => '.',
+    onSome: index => EffectString.slice(0, index)(file),
+  });
+
+/**
+ * Whether a recorded target runs the whole file. An exact path matches. A directory at a path-segment boundary and a
+ * glob match only when `collects`, that is when the runner collects the file as a test. Go package targets match their
+ * `_test.go` files. A pytest node id runs part of a file and a Bazel label names no file, so neither matches.
+ */
+export function targetIncludes(runner: TestRunner, target: string, file: string, collects: boolean): boolean {
+  if (target.length === 0 || target.length > MAXIMUM_TARGET_LENGTH || runner === 'bazel-test') return false;
+  if (EffectString.includes('::')(target)) return false;
+  if (target === file) return true;
+  if (!collects) return false;
+  if (runner === 'go-test') {
+    const directory = directoryOf(file);
+    if (!EffectString.endsWith('/...')(target)) return directory === target;
+    const root = EffectString.slice(0, -4)(target);
+    return directory === root || EffectString.startsWith(`${root}/`)(directory);
+  }
+  if (hasGlob(target)) return globMatches(target, file);
+  return EffectString.startsWith(`${target}/`)(file);
+}
+
+const JEST_PATTERN_SYNTAX = /[[\]()+?*{}|^$\\]/u;
+
+/**
+ * Why a run that matched the file does not prove that it ran it, or undefined when it does. Only a JavaScript runner
+ * with read or default patterns that collect the file can prove it, and only for a path, a directory or the whole
+ * suite: the runner filters even a named file through its patterns.
+ */
+function unprovenReason(
+  runner: TestRunner,
+  matched: readonly (string | undefined)[],
+  collects: boolean,
+  scope: RunnerScope,
+): PrefinishUnproven | undefined {
+  if (runner !== 'vitest' && runner !== 'jest' && runner !== 'bun-test') return 'runner';
+  if (runnerPatterns(scope, runner).source === 'inferred') return 'config';
+  if (!collects) return 'collect';
+  return EffectArray.some(
+    matched,
+    target => target === undefined || !(hasGlob(target) || (runner === 'jest' && JEST_PATTERN_SYNTAX.test(target))),
+  )
+    ? undefined
+    : 'target';
+}
+
 /**
  * The run status of one test file from the captures, oldest first. Only session-matched captures count. A test
  * passes only when its latest matching run is verified, proves that it collected the file, and finished after the last
@@ -333,7 +383,7 @@ export function prefinishTestStatus(
         : []
       : EffectArray.filter(record.targets, target => targetIncludes(record.runner, target, file, collects));
     if (matched.length === 0) continue;
-    const unproven = testRunProofGap(record.runner, matched, collects, scope);
+    const unproven = unprovenReason(record.runner, matched, collects, scope);
     const beforeLastChange = lastChangeAt !== undefined && !(Date.parse(record.observedAt) >= lastChangeAt);
     return {
       status: record.wholeSuite ? 'run-in-suite' : 'run',

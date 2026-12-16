@@ -18,6 +18,8 @@
  * - Every stored target must consist of conservative path, pattern, pytest node or Bazel label characters, or the run
  *   yields no recognition.
  * - A run is whole-suite only from the worktree root, without targets or scope-changing flags.
+ * - A run is `inexact` unless every word of the command is known to leave the executed tests and their result alone, so a
+ *   new option, launcher or wrapper is inexact until a `neutral` list names it.
  */
 
 import {Array as EffectArray, Option} from 'effect';
@@ -48,8 +50,8 @@ export interface RecognizedTestRun {
   readonly targets: readonly string[];
   readonly wholeSuite: boolean;
   /**
-   * The runner, targets and whole-suite flag do not identify the run: another command with other tests can give the
-   * same values. Such a run proves nothing about a command, and such a command is proved by no run.
+   * The command has a part that the other fields do not show and that can change which tests run or whether they pass.
+   * Two such commands with equal fields can be different, so an inexact run or command is never proof.
    */
   readonly inexact?: true;
 }
@@ -118,9 +120,66 @@ export function recognizeTestRun(command: string, cwd: string, worktreeRoot: str
       return undefined;
     }
   }
-  const recognized = recognizeInvocation(stripPrefix(nonEmpty[nonEmpty.length - 1]));
+  const segment = nonEmpty[nonEmpty.length - 1];
+  const invocation = stripPrefix(segment);
+  const recognized = recognizeInvocation(invocation);
   if (recognized === undefined || EffectArray.some(recognized.words, word => word.dynamic)) return undefined;
-  return finish(recognized, directory, root);
+  const run = finish(recognized, directory, root);
+  if (run === undefined) return undefined;
+  const exact =
+    nonEmpty.length === 1 &&
+    !EffectArray.some(segment, word => word.dynamic) &&
+    isNeutralLauncher(segment, invocation) &&
+    isExactInvocation(recognized, run, directory, root);
+  return exact ? run : {...run, inexact: true};
+}
+
+/** Launchers that run the project's own binary. Any other prefix can change the package, directory or environment. */
+const NEUTRAL_LAUNCHERS = new Set([
+  '',
+  'npx',
+  'bunx',
+  'bun x',
+  'npm exec',
+  'npm exec --',
+  'npm x',
+  'pnpm exec',
+  'yarn exec',
+]);
+
+function isNeutralLauncher(segment: readonly Word[], invocation: readonly Word[]): boolean {
+  const launcher = segment.slice(0, segment.length - invocation.length);
+  return (
+    // A binary named by its path is not the one that the runner name finds.
+    segment[launcher.length] === invocation[0] &&
+    NEUTRAL_LAUNCHERS.has(
+      EffectArray.join(
+        EffectArray.map(launcher, word => word.value),
+        ' ',
+      ),
+    )
+  );
+}
+
+/** Whether the recorded fields say everything that the options, targets and directory say. */
+function isExactInvocation(
+  invocation: RecognizedInvocation,
+  run: RecognizedTestRun,
+  cwd: string,
+  root: string,
+): boolean {
+  if (!invocation.neutral || invocation.narrowed) return false;
+  if (endsWith(invocation.runner, '-test-script')) return true;
+  // A subdirectory can have its own configuration, module or workspace.
+  if (cwd !== root) return false;
+  return EffectArray.every(invocation.words, ({value}) => {
+    // The shell or the runner expands a pattern, and the record does not say which.
+    if (/[*?[{]/u.test(value)) return false;
+    const target = normalizeTarget(invocation.targetKind, value, cwd, root);
+    if (invocation.targetKind === 'go-package')
+      return target === WHOLE_WORKTREE ? run.wholeSuite : target !== undefined;
+    return target === value || (value === '//...' && run.wholeSuite);
+  });
 }
 
 interface RecognizedInvocation {
@@ -132,6 +191,8 @@ interface RecognizedInvocation {
    * run, so no target-free run is the whole suite.
    */
   readonly narrowed: boolean;
+  /** Every option is in the `neutral` list of its runner. */
+  readonly neutral: boolean;
   readonly targetKind: 'bazel-label' | 'go-package' | 'path';
 }
 
@@ -162,33 +223,17 @@ function shapeRun(invocation: RecognizedInvocation, cwd: string, root: string): 
   if (directory !== '' && JAVASCRIPT_RUNNERS.has(invocation.runner)) return undefined;
   const targets: string[] = [];
   let whole = false;
-  let dropped = false;
   for (const word of invocation.words) {
     const target = normalizeTarget(invocation.targetKind, word.value, cwd, root);
     if (target === WHOLE_WORKTREE) whole = true;
-    else if (target === undefined) dropped = true;
-    else if (!EffectArray.contains(targets, target)) targets.push(target);
+    else if (target !== undefined && !EffectArray.contains(targets, target)) targets.push(target);
   }
   if (invocation.words.length > 0) {
     // Every candidate was dropped: the run is about something this record cannot name.
     if (targets.length === 0 && !whole) return undefined;
     // A scope flag may change which files the targets collect, so a target cannot prove that a file ran.
     if (targets.length > 0 && invocation.narrowed) return undefined;
-    const inexact =
-      dropped ||
-      (whole && targets.length > 0) ||
-      // `pytest .` ignores the `testpaths` that limit a plain `pytest`.
-      (whole && invocation.runner === 'pytest') ||
-      // A subdirectory can be another Bazel workspace, where `//` has another meaning.
-      (directory !== '' &&
-        invocation.targetKind === 'bazel-label' &&
-        EffectArray.some(invocation.words, word => startsWith(word.value, '//')));
-    return {
-      runner: invocation.runner,
-      targets,
-      wholeSuite: targets.length === 0 && !invocation.narrowed,
-      ...(inexact ? {inexact} : {}),
-    };
+    return {runner: invocation.runner, targets, wholeSuite: targets.length === 0 && !invocation.narrowed};
   }
   if (invocation.targetKind === 'bazel-label') return undefined;
   if ((directory !== '' || invocation.targetKind === 'go-package') && invocation.narrowed) return undefined;
@@ -196,14 +241,7 @@ function shapeRun(invocation: RecognizedInvocation, cwd: string, root: string): 
     // `go test` without packages tests only the package in the current directory.
     return {runner: invocation.runner, targets: [directory === '' ? '.' : directory], wholeSuite: false};
   }
-  if (directory !== '')
-    return {
-      runner: invocation.runner,
-      targets: [directory],
-      wholeSuite: false,
-      // The configuration of the subdirectory can limit the run, but not `pytest <directory>` from the root.
-      ...(invocation.runner === 'pytest' ? {inexact: true} : {}),
-    };
+  if (directory !== '') return {runner: invocation.runner, targets: [directory], wholeSuite: false};
   return {runner: invocation.runner, targets: [], wholeSuite: !invocation.narrowed};
 }
 
@@ -416,6 +454,8 @@ interface FlagGrammar extends WrapperOptions {
   readonly filters: readonly string[];
   /** Flags that change the root, configuration, project or package. */
   readonly scopes: readonly string[];
+  /** Options that change neither which tests run nor whether they pass. Leave an option out when in doubt. */
+  readonly neutral: readonly string[];
 }
 
 const VITEST_FLAGS: FlagGrammar = {
@@ -463,6 +503,7 @@ const VITEST_FLAGS: FlagGrammar = {
   ],
   filters: ['-t', '--testNamePattern', '--shard', '--changed', '--related', '--exclude'],
   scopes: ['-c', '--config', '-r', '--root', '--dir', '--project', '--workspace', '--mode'],
+  neutral: ['--run', '--reporter', '--no-color', '--hideSkippedTests'],
 };
 const JEST_FLAGS: FlagGrammar = {
   valued: [
@@ -475,8 +516,6 @@ const JEST_FLAGS: FlagGrammar = {
     '--rootDir',
     '--roots',
     '--testTimeout',
-    '--bail',
-    '-b',
     '--coverageDirectory',
     '--coverageReporters',
     '--outputFile',
@@ -484,6 +523,8 @@ const JEST_FLAGS: FlagGrammar = {
     '--seed',
   ],
   booleans: [
+    '--bail',
+    '-b',
     '--ci',
     '--coverage',
     '--collectCoverage',
@@ -517,6 +558,7 @@ const JEST_FLAGS: FlagGrammar = {
     '-f',
   ],
   scopes: ['-c', '--config', '--selectProjects', '--rootDir', '--roots', '--projects'],
+  neutral: ['--silent', '--verbose', '--colors'],
 };
 const BUN_TEST_FLAGS: FlagGrammar = {
   valued: [
@@ -534,6 +576,7 @@ const BUN_TEST_FLAGS: FlagGrammar = {
   booleans: ['--coverage', '--bail', '--todo', '--update-snapshots', '-u', '--silent', '--concurrent'],
   filters: ['-t', '--test-name-pattern', '--only'],
   scopes: ['--cwd', '--config', '-c'],
+  neutral: ['--reporter'],
 };
 const PYTEST_FLAGS: FlagGrammar = {
   valued: [
@@ -591,6 +634,7 @@ const PYTEST_FLAGS: FlagGrammar = {
     '--collect-only',
   ],
   scopes: ['-c', '-o', '--override-ini', '--rootdir', '--confcutdir', '--pyargs'],
+  neutral: ['-q', '-qq', '-v', '-vv', '-vvv', '-ra', '-rA', '--tb', '--no-header'],
 };
 const GO_TEST_FLAGS: FlagGrammar = {
   valued: [
@@ -616,6 +660,7 @@ const GO_TEST_FLAGS: FlagGrammar = {
   booleans: ['-v', '-race', '-cover', '-short', '-json', '-failfast', '-x', '-benchmem', '-trimpath'],
   filters: ['-run', '-skip', '-bench', '-list'],
   scopes: ['-C'],
+  neutral: ['-v'],
 };
 const CARGO_TEST_FLAGS: FlagGrammar = {
   valued: [
@@ -651,6 +696,7 @@ const CARGO_TEST_FLAGS: FlagGrammar = {
   ],
   filters: ['--test', '--bin', '--example', '--bench', '--lib', '--doc', '--bins', '--tests', '--exclude'],
   scopes: ['-p', '--package', '--manifest-path'],
+  neutral: ['--workspace', '--all', '-q', '--quiet', '-v', '--verbose', '--color'],
 };
 const BAZEL_TEST_FLAGS: FlagGrammar = {
   valued: [
@@ -684,6 +730,7 @@ const BAZEL_TEST_FLAGS: FlagGrammar = {
   ],
   filters: ['--test_filter', '--test_tag_filters', '--test_size_filters', '--test_lang_filters', '--test_arg'],
   scopes: ['--config', '--define', '--platforms', '--bazelrc'],
+  neutral: ['--test_output', '--verbose_failures'],
 };
 
 const VITEST_OTHER_COMMANDS = new Set(['bench', 'dev', 'init', 'list', 'related', 'typecheck', 'watch']);
@@ -716,7 +763,9 @@ function recognizeInvocation(words: readonly Word[]): RecognizedInvocation | und
       if (second === 'test') return positional('bun-test', words.slice(2), BUN_TEST_FLAGS, 'path');
       if (second === 'run' && words[2]?.value === 'bazel') {
         const rest = words[3]?.value === '--' ? words.slice(4) : words.slice(3);
-        return bazelTest(rest);
+        const run = bazelTest(rest);
+        // The package script can add options.
+        return run === undefined ? undefined : {...run, neutral: false};
       }
       return packageScript('bun', words.slice(1));
     case 'npm':
@@ -737,6 +786,7 @@ function positional(
   const flags = flagSets(runner, grammar);
   const targets: Word[] = [];
   let narrowed = false;
+  let neutral = true;
   let index = 0;
   let optionsEnded = false;
   while (index < words.length) {
@@ -758,6 +808,7 @@ function positional(
     const name = flagKey(runner, equals >= 0 ? sliceText(value, 0, equals) : value);
     if (flags.filters.has(name)) return undefined;
     if (flags.scopes.has(name)) narrowed = true;
+    if (!flags.neutral.has(name)) neutral = false;
     if (flags.booleans.has(name)) continue;
     if (flags.valued.has(name)) {
       if (equals < 0) index += 1;
@@ -770,7 +821,7 @@ function positional(
     if (group.scoped) narrowed = true;
     if (group.valueFollows) index += 1;
   }
-  return {runner, words: targets, narrowed, targetKind};
+  return {runner, words: targets, narrowed, neutral, targetKind};
 }
 
 /**
@@ -796,6 +847,7 @@ interface FlagSets {
   readonly booleans: ReadonlySet<string>;
   readonly filters: ReadonlySet<string>;
   readonly scopes: ReadonlySet<string>;
+  readonly neutral: ReadonlySet<string>;
 }
 
 const FLAG_SETS = new Map<FlagGrammar, FlagSets>();
@@ -809,6 +861,7 @@ function flagSets(runner: TestRunner, grammar: FlagGrammar): FlagSets {
     booleans: normalize(grammar.booleans),
     filters: normalize(grammar.filters),
     scopes: normalize(grammar.scopes),
+    neutral: normalize(grammar.neutral),
   };
   FLAG_SETS.set(grammar, sets);
   return sets;
@@ -845,7 +898,7 @@ function cargoTest(words: readonly Word[]): RecognizedInvocation | undefined {
       EffectArray.contains(CARGO_HARNESS_FILTERS, EffectString.split('=')(word.value)[0]),
   );
   if (parsed.words.length > 0 || harnessFilter) return undefined;
-  return {...parsed, narrowed: parsed.narrowed || !workspace};
+  return {...parsed, narrowed: parsed.narrowed || !workspace, neutral: parsed.neutral && separator < 0};
 }
 
 function bazelTest(words: readonly Word[]): RecognizedInvocation | undefined {
@@ -879,6 +932,7 @@ function packageScript(
     runner: `${manager}-test-script`,
     words: [],
     narrowed: scoped || extra.length > 0,
+    neutral: true,
     targetKind: 'path',
   };
 }
