@@ -1,0 +1,32 @@
+{
+  "conversation_id": "cursor-session-1",
+  "generation_id": "cursor-generation-1",
+  "model": "grok-4.7-high-fast",
+  "model_id": "grok-4.7",
+  "model_params": [
+    {
+      "id": "context",
+      "value": "500k"
+    },
+    {
+      "id": "reasoning_effort",
+      "value": "xhigh"
+    },
+    {
+      "id": "fast",
+      "value": "false"
+    }
+  ],
+  "status": "completed",
+  "loop_count": 1,
+  "input_tokens": 20503,
+  "output_tokens": 33,
+  "cache_read_tokens": 6656,
+  "cache_write_tokens": 0,
+  "session_id": "cursor-session-1",
+  "hook_event_name": "stop",
+  "cursor_version": "3.32.25",
+  "workspace_roots": ["/workspace/repo"],
+  "user_email": "user@example.invalid",
+  "transcript_path": "/workspace/transcript.jsonl"
+}

@@ -1,9 +1,10 @@
 import {SecureRandom} from 'effect/crypto';
 import {Array as EffectArray} from 'effect';
-import {Clock, Console, DateTime, Effect, FileSystem, Option, Path, Result} from 'effect';
+import {Clock, Console, DateTime, Duration, Effect, FileSystem, Option, Path, Result} from 'effect';
 import {compileContextBriefRuntimeProjection} from '../context_brief/index.js';
 import {CODEX_RESUME_ADDITIONAL_CONTEXT_LIMIT} from './hooks.js';
 import {THREADNOTE_CODEX_RESUME_PRELOAD_ENV} from '../constants.js';
+import {markSessionBaseline} from '../context_check/session_baseline.js';
 import {readHookPayload} from '../hooks.js';
 import {resolveRepositoryIdentity} from '@threadnote/graph/repository';
 import {worktreeBuildRequestState} from '@threadnote/graph/inventory';
@@ -285,6 +286,11 @@ export function runCodexResumeHook(config: RuntimeConfig, options: {readonly dia
     const startedAt = yield* Clock.currentTimeMillis;
     const system = yield* SystemInfo;
     const payload = yield* readHookPayload();
+    // The pre-finish baseline needs every first prompt, also one that the preload rejects or when it is disabled.
+    const [baselineDuration] =
+      payload?.hookEventName === 'UserPromptSubmit'
+        ? yield* Effect.timed(markSessionBaseline(config.agentContextHome, payload))
+        : [Duration.zero];
     const event = parseCodexResumeHookEvent(payload);
     let result: CodexResumeHookResult;
 
@@ -306,7 +312,8 @@ export function runCodexResumeHook(config: RuntimeConfig, options: {readonly dia
 
     const completedAt = yield* Clock.currentTimeMillis;
     yield* recordCodexResumePreloadValueEvent(config.agentContextHome, {
-      durationMilliseconds: Math.max(0, completedAt - startedAt),
+      // The preload only, without the baseline step.
+      durationMilliseconds: Math.max(0, Math.round(completedAt - startedAt - Duration.toMillis(baselineDuration))),
       estimatedTokens: result.estimatedTokens,
       ...(result.continuationEvidenceState === undefined
         ? {}
