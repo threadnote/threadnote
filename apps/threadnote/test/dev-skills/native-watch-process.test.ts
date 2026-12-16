@@ -554,8 +554,9 @@ process.stdout.write('Queued message bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb for th
     await rm(root, {recursive: true, force: true});
   }
 }
-// The crash/restart scenarios run up to 30 CLI processes: about 25 s on macOS arm64 and 48-59 s on hosted Windows.
-const realCollectorTimeout = slowPlatformTimeout(60_000);
+// The crash/restart scenarios run up to 30 CLI processes: about 25 s on macOS arm64 and 48-59 s on hosted Windows. A
+// hosted Linux shard runs four targets at once; there one CLI process took 2.2 s, and 60 s ended before the last calls.
+const realCollectorTimeout = Math.max(120_000, slowPlatformTimeout(60_000));
 it(
   'recovers a real collector after a crash and preserves delivery and durable work',
   () => realCollectorScenario(false),
