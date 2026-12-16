@@ -287,9 +287,10 @@ JSON keeps them and also states whether symbol vectors are present. The check no
 `threadnote install-hooks claude --apply` also installs a `Stop` hook. When Claude ends a turn, the hook reads what
 changed in the worktree since the session started. It can give Claude one short message: unchanged files use an
 unchanged declaration that [shares a literal](#declarations-that-share-a-literal) with a changed one. The message has the
-places, the shared text and both declarations, at most 1,000 bytes and no source lines. It asks Claude to check the
-places or to say why they need no change. It is not a full check: for the changed symbols, the tests and the memories,
-use one of the routes above.
+places, the shared text and both declarations, at most 1,000 bytes and no source lines. It asks Claude if the problem
+that Claude fixed also exists at these places, or if the change breaks them. If so, Claude must fix them now and not only
+report it. If not, Claude must leave them unchanged. It is not a full check: for the changed symbols, the tests and the
+memories, use one of the routes above.
 
 The hook reads only TypeScript and JavaScript sources that are not tests, up to 256 KB each and 1 MB in total. It speaks
 for a shared literal only when all of these are true:
