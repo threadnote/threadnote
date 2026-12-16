@@ -36,7 +36,7 @@ import {
   type ContextBriefV1,
   type ProjectedContextBriefV1,
 } from './types.js';
-import {legacyEvidenceState, renderContextBriefAgentViewText, renderContextBriefText} from './agent_view_text.js';
+import {legacyEvidenceState, measureContextBriefResponse, renderContextBriefForFormat} from './agent_view_text.js';
 import {parseVerifiedProcedureEvidenceList} from './procedure/selection.js';
 import {
   agentViewVersionError,
@@ -61,11 +61,13 @@ import {
 import {
   CONTEXT_BRIEF_SOURCE_EXCERPT_BUDGET_GAP,
   contextBriefSourceExcerptOmissionCount,
+  cutContextBriefSourceExcerpt,
   contextBriefSourceProjectionItems,
   requiredContextBriefSourceProjectionItems,
   selectContextBriefProjectedSources,
   validateContextBriefSourceExcerpt,
   withAdjustedContextBriefSourceExcerpt,
+  withContextBriefCardSources,
 } from './source_projection.js';
 import {jsonStringPrefix} from './projection_text.js';
 import {
@@ -78,7 +80,6 @@ import {
   compactContextBriefScope,
   compactMinimumContextBriefScope,
   preservesBaselineEvidence,
-  projectContextBriefAgentView,
 } from './projection_view.js';
 import {preservesResumeBaselineEvidence} from './projection_view.js';
 import {
@@ -97,7 +98,6 @@ import {
   selectedProjectionIds,
   selectProjectionDictionary,
   projectionOmissionCount,
-  renderProjectionChannels,
   selectFiniteProjection,
 } from './projector/selection.js';
 import * as EffectRecord from 'effect/Record';
@@ -163,6 +163,32 @@ export function projectContextBrief(
   logical: ContextBriefLogicalResultV1,
   maximumEstimatedTokens: number = CONTEXT_BRIEF_DEFAULT_ESTIMATED_TOKENS,
   responseFormat: ContextBriefResponseFormat = 'dual',
+): ProjectedContextBriefV1 {
+  const projected = projectContextBriefEvidence(logical, maximumEstimatedTokens, responseFormat);
+  const {maximumBytes, structuredContent} = projected;
+  const brief = withContextBriefCardSources(
+    structuredContent,
+    logical.graph,
+    candidate => measureContextBriefResponse(candidate, responseFormat).totalBytes <= maximumBytes,
+  );
+  return brief === structuredContent ? projected : projectedContextBrief(brief, maximumBytes, responseFormat);
+}
+
+function projectedContextBrief(
+  brief: ContextBriefV1,
+  maximumBytes: number,
+  responseFormat: ContextBriefResponseFormat,
+): ProjectedContextBriefV1 {
+  const structuredContent = parseContextBriefV1(brief);
+  const measurement = measureContextBriefResponse(structuredContent, responseFormat);
+  const text = renderContextBriefForFormat(structuredContent, responseFormat);
+  return {maximumBytes, measurement, structuredContent, text};
+}
+
+function projectContextBriefEvidence(
+  logical: ContextBriefLogicalResultV1,
+  maximumEstimatedTokens: number,
+  responseFormat: ContextBriefResponseFormat,
 ): ProjectedContextBriefV1 {
   const resumeFocusUri = contextBriefResumeFocusUri(logical);
   if (
@@ -297,17 +323,12 @@ function projectContextBriefCore(
   const projectCodeLinkedFallback = (): ProjectedContextBriefV1 | undefined => {
     if (codeLinkedFallbackItem === undefined) return undefined;
     const fallbackItems = uniqueProjectionItems([...baseRequiredItems, codeLinkedFallbackItem]);
-    const structuredContent = parseContextBriefV1(
+    const fallback = projectedContextBrief(
       renderProjection(logical, fallbackItems, undefined, new Set([codeLinkedFallbackItem.id]), resumeFocusUri),
-    );
-    const measurement = measureContextBriefResponse(structuredContent, responseFormat);
-    if (measurement.totalBytes > maximumBytes) return undefined;
-    return {
       maximumBytes,
-      measurement,
-      structuredContent,
-      text: renderContextBriefForFormat(structuredContent, responseFormat),
-    };
+      responseFormat,
+    );
+    return fallback.measurement.totalBytes > maximumBytes ? undefined : fallback;
   };
   if (selectedCount === undefined) {
     const sourceAdjusted = fitRequiredSourceProjection({
@@ -323,12 +344,14 @@ function projectContextBriefCore(
     }
     const codeLinkedFallback = projectCodeLinkedFallback();
     if (codeLinkedFallback !== undefined) return codeLinkedFallback;
-    const structuredContent = parseContextBriefV1(renderMinimumProjection(logical, baseRequiredItems));
-    const text = renderContextBriefForFormat(structuredContent, responseFormat);
-    const measurement = measureContextBriefResponse(structuredContent, responseFormat);
-    if (measurement.totalBytes > maximumBytes)
-      throw AgentResponseBudgetTooSmallError.of(maximumBytes, measurement.totalBytes);
-    return {maximumBytes, measurement, structuredContent, text};
+    const minimum = projectedContextBrief(
+      renderMinimumProjection(logical, baseRequiredItems),
+      maximumBytes,
+      responseFormat,
+    );
+    if (minimum.measurement.totalBytes > maximumBytes)
+      throw AgentResponseBudgetTooSmallError.of(maximumBytes, minimum.measurement.totalBytes);
+    return minimum;
   }
   if (
     codeLinkedFallbackItem !== undefined &&
@@ -340,10 +363,7 @@ function projectContextBriefCore(
     const codeLinkedFallback = projectCodeLinkedFallback();
     if (codeLinkedFallback !== undefined) return codeLinkedFallback;
   }
-  const structuredContent = parseContextBriefV1(render(selectItems(selectedCount)));
-  const text = renderContextBriefForFormat(structuredContent, responseFormat);
-  const measurement = measureContextBriefResponse(structuredContent, responseFormat);
-  return {maximumBytes, measurement, structuredContent, text};
+  return projectedContextBrief(render(selectItems(selectedCount)), maximumBytes, responseFormat);
 }
 
 function fitRequiredSourceProjection(input: {
@@ -358,21 +378,14 @@ function fitRequiredSourceProjection(input: {
     EffectArray.findFirst(input.requiredItems, item => item.lane === 'source-excerpt'),
   )?.id;
   const source = EffectOption.getOrUndefined(
-    EffectOption.map(EffectOption.fromNullishOr(input.logical.graph.sourceExcerpts), __effectArrayReceiver =>
-      EffectOption.getOrUndefined(
-        EffectArray.findFirst(__effectArrayReceiver, candidate => candidate.id === requiredSourceId),
-      ),
-    ),
+    EffectArray.findFirst(input.logical.graph.sourceExcerpts ?? [], candidate => candidate.id === requiredSourceId),
   );
   if (source === undefined) return input.logical;
-  const lines = Effect.pipe(source.content, EffectString.split('\n'));
-  for (let lineCount = lines.length - 1; lineCount >= 1; lineCount -= 1) {
-    const adjusted = withAdjustedContextBriefSourceExcerpt(input.logical, source.id, {
-      ...source,
-      content: EffectArray.join(lines.slice(0, lineCount), '\n'),
-      endLine: Math.min(source.endLine, source.startLine + lineCount - 1),
-      truncated: true,
-    });
+  for (let lineCount = EffectString.split('\n')(source.content).length - 1; lineCount >= 1; lineCount -= 1) {
+    const adjusted = withAdjustedContextBriefSourceExcerpt(
+      input.logical,
+      cutContextBriefSourceExcerpt(source, lineCount),
+    );
     const projection = renderProjection(
       adjusted,
       input.requiredItems,
@@ -392,17 +405,6 @@ function fitRequiredSourceProjection(input: {
     },
     graph: {...input.logical.graph, sourceExcerpts: []},
   };
-}
-
-function renderContextBriefForFormat(brief: ContextBriefV1, responseFormat: ContextBriefResponseFormat): string {
-  return responseFormat === 'agent'
-    ? renderContextBriefAgentViewText(projectContextBriefAgentView(brief, true))
-    : renderContextBriefText(brief);
-}
-
-function measureContextBriefResponse(brief: ContextBriefV1, responseFormat: ContextBriefResponseFormat) {
-  return renderProjectionChannels(brief, responseFormat, value => renderContextBriefForFormat(value, responseFormat))
-    .measurement;
 }
 
 export function parseContextBriefJsonText(text: string): ContextBriefAgentViewV1 {

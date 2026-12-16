@@ -21,7 +21,7 @@ import {
   CONTEXT_BRIEF_TOPIC_AGENT_VIEW_VERSION,
   CONTEXT_BRIEF_TOPIC_VERSION,
 } from './types.js';
-import {contextBriefAnswerWithSourceReadSignal} from './source_projection.js';
+import {contextBriefAnswerWithSourceReadSignal, contextBriefLocationList} from './source_projection.js';
 import {codeGraphProjectWidenHint} from '@threadnote/graph/query/scope';
 import {isContextBriefExactCurrentContinuation} from './memory_projection.js';
 import {CONTEXT_BRIEF_PATH_BYTES, jsonStringPrefix, utf8Prefix} from './projection_text.js';
@@ -376,7 +376,7 @@ const SCOPE_ANSWER_BYTES = 480;
 
 function projectAgentAnswer(
   brief: ContextBriefV1,
-  cards: readonly {readonly line: number; readonly path: string; readonly qualifiedName: string}[],
+  cards: readonly {readonly line: number; readonly path: string; readonly repositoryKey: string}[],
 ): string {
   const exactContinuation = EffectOption.getOrUndefined(
     EffectArray.findFirst(brief.activeHandoffs, isContextBriefExactCurrentContinuation),
@@ -410,11 +410,12 @@ function projectAgentAnswer(
     if (rationale !== undefined) {
       const label =
         rationale.freshness === 'fresh' ? 'Rationale' : `Candidate rationale (${rationale.freshness} memory)`;
-      return contextBriefAnswerWithSourceReadSignal(brief, utf8Prefix(`${label}: ${rationale.excerpt}`, 128));
+      return utf8Prefix(`${label}: ${rationale.excerpt}`, 128);
     }
     return contextBriefAnswerWithSourceReadSignal(
       brief,
       projectMissingAgentAnswer(brief, 'No rationale memory retained', cards[0]),
+      cards.slice(0, 1),
     );
   }
   if (brief.mode === 'trace' || brief.mode === 'impact') {
@@ -427,6 +428,7 @@ function projectAgentAnswer(
           brief.mode === 'impact' ? 'No incoming dependent retained' : 'No direct relationship retained',
           cards[0],
         ),
+        cards.slice(0, 1),
       );
     }
     const label =
@@ -434,13 +436,12 @@ function projectAgentAnswer(
     return contextBriefAnswerWithSourceReadSignal(
       brief,
       `${utf8Prefix(`${label}: ${contract.relation}`, 72)} at ${utf8Prefix(contract.evidence.path, CONTEXT_BRIEF_PATH_BYTES)}:${contract.evidence.line}.`,
+      [contract.evidence],
     );
   }
   if (brief.coverage.gaps.includes(CONTEXT_BRIEF_GRAPH_WEAK_MATCH_GAP)) {
-    const leads = EffectArray.join(
-      EffectArray.map(cards.slice(0, 2), card => `${card.path}:${card.line}`),
-      '; ',
-    );
+    const leadCards = cards.slice(0, 2);
+    const leads = contextBriefLocationList(leadCards);
     if (scope !== undefined)
       return contextBriefAnswerWithSourceReadSignal(
         brief,
@@ -448,19 +449,19 @@ function projectAgentAnswer(
           `No strong match in graph scope ${scope.project}${leads === '' ? '' : `; weak path leads: ${leads}`}. Search the source for exact task terms; if the target is outside the scope, ${widen}.`,
           SCOPE_ANSWER_BYTES,
         ),
+        leadCards,
       );
     return contextBriefAnswerWithSourceReadSignal(
       brief,
       `No strong match${leads === '' ? '' : `; weak path leads: ${leads}`}. Search the source for exact task terms.`,
+      leadCards,
     );
   }
   if (cards.length > 0) {
     // Paths stay whole: a cut path cannot be opened. A second location is added only while the line stays short.
-    const [first = '', second] = EffectArray.map(cards.slice(0, 2), card => `${card.path}:${card.line}`);
-    const locations =
-      second === undefined || Buffer.byteLength(`${first}; ${second}`, 'utf8') > ANSWER_LOCATIONS_BYTES
-        ? first
-        : `${first}; ${second}`;
+    const two = cards.slice(0, 2);
+    const named =
+      Buffer.byteLength(contextBriefLocationList(two), 'utf8') <= ANSWER_LOCATIONS_BYTES ? two : cards.slice(0, 1);
     const label =
       brief.scope.freshness === 'fresh'
         ? brief.mode === 'locate'
@@ -469,18 +470,15 @@ function projectAgentAnswer(
         : brief.mode === 'locate'
           ? `Candidate locations (${brief.scope.freshness} graph)`
           : `Candidate source evidence (${brief.scope.freshness} graph)`;
-    return contextBriefAnswerWithSourceReadSignal(brief, `${label}: ${locations}.`);
+    return contextBriefAnswerWithSourceReadSignal(brief, `${label}: ${contextBriefLocationList(named)}.`, named);
   }
-  return contextBriefAnswerWithSourceReadSignal(
+  return projectMissingAgentAnswer(
     brief,
-    projectMissingAgentAnswer(
-      brief,
-      brief.coverage.gaps.includes(CONTEXT_BRIEF_GRAPH_GIT_TIMEOUT_GAP)
-        ? 'Git timed out before the graph read; retry'
-        : EffectArray.some(brief.coverage.gaps, gap => CONTEXT_BRIEF_GRAPH_READ_INCOMPLETE_GAPS.includes(gap))
-          ? 'The graph read ended before it found evidence; retry'
-          : 'No direct source evidence retained',
-    ),
+    brief.coverage.gaps.includes(CONTEXT_BRIEF_GRAPH_GIT_TIMEOUT_GAP)
+      ? 'Git timed out before the graph read; retry'
+      : EffectArray.some(brief.coverage.gaps, gap => CONTEXT_BRIEF_GRAPH_READ_INCOMPLETE_GAPS.includes(gap))
+        ? 'The graph read ended before it found evidence; retry'
+        : 'No direct source evidence retained',
   );
 }
 

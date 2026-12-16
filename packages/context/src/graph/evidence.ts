@@ -625,6 +625,7 @@ const repositoryEvidenceWithSources = Effect.fn('contextBrief.repositoryEvidence
           identity: status.identity,
           maximumContentBytes: plan.sourceMaximumBytes,
           observedStatus: status,
+          plan,
           repositoryKey: result.repository.displayName,
           result,
         });
