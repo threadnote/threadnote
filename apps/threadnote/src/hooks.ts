@@ -5,6 +5,8 @@ import {
   HOOK_CODE_BRIEF_COMMAND,
   HOOK_AUTO_PRECOMPACT_TOPIC,
   HOOK_PRE_COMPACT_COMMAND,
+  HOOK_PREFINISH_COMMAND,
+  HOOK_PREFINISH_HOST_TIMEOUT_SECONDS,
   HOOK_CLAUDE_SESSION_START_COMMAND,
   HOOK_TEST_RUN_COMMAND,
   THREADNOTE_HOOK_MARKER,
@@ -29,18 +31,21 @@ import {exists, isJsonObject, parseJsonConfigObject, resolveRepoName} from './ut
 import {getThreadnoteVersion} from '@threadnote/workspace/runtime-version';
 import {withSetupMutationLock} from './setup/lock.js';
 import {readAutoUpdateStatus, triggerAutoUpdateIfEnabled} from './release/auto_update.js';
+import {markSessionBaseline} from './context_check/session_baseline.js';
 import {markTestRunSessionBoundary} from './test_runs/hook.js';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
 
-type HookEvent = 'PostToolUse' | 'PostToolUseFailure' | 'PreCompact' | 'PreToolUse' | 'SessionStart';
+type HookEvent = 'PostToolUse' | 'PostToolUseFailure' | 'PreCompact' | 'PreToolUse' | 'SessionStart' | 'Stop';
 
 interface ManagedHookEntry {
   readonly event: HookEvent;
   readonly command: string;
   readonly description: string;
   readonly matcher?: string;
+  /** Host limit in seconds; without it the host default applies. */
+  readonly timeout?: number;
 }
 
 const MANAGED_HOOKS: readonly ManagedHookEntry[] = [
@@ -71,6 +76,12 @@ const MANAGED_HOOKS: readonly ManagedHookEntry[] = [
     command: HOOK_TEST_RUN_COMMAND,
     description: 'Record a failed recognized test run locally; prints nothing.',
     matcher: 'Bash',
+  },
+  {
+    event: 'Stop',
+    command: HOOK_PREFINISH_COMMAND,
+    description: 'Name unchanged code that the changes of this session can affect, at most once per session.',
+    timeout: HOOK_PREFINISH_HOST_TIMEOUT_SECONDS,
   },
 ];
 
@@ -144,7 +155,13 @@ export function withThreadnoteHooks(input: JsonObject): JsonObject {
     list.push({
       [THREADNOTE_HOOK_MARKER]: THREADNOTE_HOOK_MARKER_VALUE,
       matcher: entry.matcher ?? '',
-      hooks: [{type: 'command', command: entry.command}],
+      hooks: [
+        {
+          type: 'command',
+          command: entry.command,
+          ...(entry.timeout === undefined ? {} : {timeout: entry.timeout}),
+        },
+      ],
     });
     hooks[entry.event] = list;
   }
@@ -279,13 +296,16 @@ export function runPreCompactHook(
 
 /**
  * The Claude-installed SessionStart entry: it reads Claude's stdin payload within the hook read bounds, writes the
- * test-run session boundary silently, then prints exactly the shared SessionStart output.
+ * test-run session boundary and the pre-finish baseline silently, then prints exactly the shared SessionStart output.
  */
 export function runClaudeSessionStartHook(config: RuntimeConfig, options: HookRunnerOptions = {}) {
   return Effect.gen(function* () {
     if (options.dryRun !== true) {
       const payload = yield* readHookPayload().pipe(Effect.orElseSucceed(() => undefined));
-      if (payload !== undefined) yield* markTestRunSessionBoundary(config.agentContextHome, payload);
+      if (payload !== undefined) {
+        yield* markTestRunSessionBoundary(config.agentContextHome, payload);
+        yield* markSessionBaseline(config.agentContextHome, payload);
+      }
     }
     yield* runSessionStartHook(config, options);
   });

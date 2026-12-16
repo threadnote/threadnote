@@ -1,6 +1,6 @@
 import * as BunServices from '@effect/platform-bun/BunServices';
 import {it as effectIt} from '@effect/vitest';
-import {Array as EffectArray, Effect, FileSystem, Layer, Order, Path} from 'effect';
+import {Array as EffectArray, Clock, Effect, FileSystem, Layer, Order, Path} from 'effect';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import {TestClock} from 'effect/testing';
@@ -10,6 +10,7 @@ import {isJsonObject} from '@threadnote/platform/json';
 import {captureTestRunFromPayload, markTestRunSessionBoundary} from '../../src/test_runs/hook.js';
 import {
   listTestRuns,
+  openTestRunSessionFiles,
   TEST_RUN_RETENTION_MILLISECONDS,
   TEST_RUN_STORE_DIRECTORY,
   testRunCaptureVerifies,
@@ -347,6 +348,26 @@ effectIt.layer(layer)(it => {
       expect(yield* listTestRuns(home, repo)).toEqual([]);
       const remaining = yield* listFiles(store);
       expect(EffectArray.map(remaining, file => path.relative(store, file))).toEqual(['salt']);
+    }),
+  );
+
+  it.effect('keeps the Stop-hook files of a session until seven days after its last activity', () =>
+    Effect.gen(function* () {
+      const {fs, home, repo, store} = yield* workspace;
+      const open = openTestRunSessionFiles(home, repo, 'session-1', 'read');
+      yield* markTestRunSessionBoundary(home, {cwd: repo, sessionId: 'session-1'});
+      yield* (yield* open).write('baseline', {version: 1});
+      yield* (yield* open).writeOnce('spoken', {version: 1});
+      expect(yield* (yield* open).writeOnce('spoken', {version: 1}).pipe(Effect.isFailure)).toBe(true);
+
+      // The tests of this layer share one clock.
+      const tomorrow = (yield* Clock.currentTimeMillis) / 1_000 + 24 * 60 * 60;
+      for (const file of yield* listFiles(store))
+        if (EffectString.includes('/prefinish-')(file)) yield* fs.utimes(file, tomorrow, tomorrow);
+      yield* TestClock.adjust(TEST_RUN_RETENTION_MILLISECONDS + 1);
+      expect(yield* (yield* open).read('baseline')).toEqual({version: 1});
+      yield* TestClock.adjust('1 day');
+      expect(yield* open.pipe(Effect.isFailure)).toBe(true);
     }),
   );
 

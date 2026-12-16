@@ -1,8 +1,10 @@
 import {SecureRandom} from 'effect/crypto';
 import {Hex} from 'effect/encoding';
 import {Array as EffectArray, Clock, DateTime, Effect, FileSystem, Option, Order, Path, Schema} from 'effect';
+import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import {hmacSha256Hex} from '@threadnote/platform/hmac';
+import type {JsonObject} from '@threadnote/platform/json';
 import {runtimeNativeDescriptorOperations} from '@threadnote/platform/system';
 import {parseJsonConfigObject} from '../utils.js';
 import {isTestRunner, type RecognizedTestRun, type TestRunner} from './recognizer.js';
@@ -12,7 +14,7 @@ import type {TestRunOutput} from './runner_summary.js';
  * Local, disposable store of recognized test runs. Records live under `<home>/test-runs/<worktree>/<session>/`, where
  * both partition names are HMAC-SHA256 digests keyed by a random per-home salt, or the literal `unknown` session. A
  * record holds only the recognized fields; no command line, environment value or output is stored. Records,
- * session boundary markers and leftover temporary files in partitions older than seven days are pruned on every write
+ * session boundary markers, stop-check session files and leftover temporary files in partitions older than seven days are pruned on every write
  * and read; directories are removed only by a non-recursive rmdir, which keeps any directory that is not empty. The
  * store refuses a symbolic link at the root, the salt and each partition directory, and reads a linked partition as
  * empty.
@@ -50,6 +52,13 @@ export const TEST_RUN_STORE_DIRECTORY = 'test-runs';
 const UNKNOWN_SESSION = 'unknown';
 const SALT_FILE = 'salt';
 const BOUNDARY_FILE = 'boundary.json';
+/** Files of the pre-finish stop check in a session partition; see `context_check/session_baseline.ts`. */
+const SESSION_FILES = {
+  baseline: 'prefinish-baseline.json',
+  checked: 'prefinish-checked.json',
+  spoken: 'prefinish-spoken.json',
+} as const;
+const SESSION_FILE_NAMES: ReadonlySet<string> = new Set(EffectRecord.values(SESSION_FILES));
 const RECORD_SUFFIX = '.run.json';
 const TEMPORARY_SUFFIX = '.tmp';
 const PARTITION_NAME = /^[0-9a-f]{32}$/;
@@ -233,6 +242,56 @@ export const listCurrentSessionTestRuns = Effect.fn('testRuns.listCurrentSession
   );
 });
 
+type SessionFile = keyof typeof SESSION_FILES;
+
+export interface TestRunSessionFiles {
+  /** A digest keyed by the store salt, so a file can name a path or a state without clear text. */
+  readonly digest: (kind: 'path' | 'state', value: string) => string;
+  readonly has: (file: SessionFile) => Effect.Effect<boolean, unknown>;
+  /** The JSON object of the file; `undefined` when it is absent, a symbolic link or invalid. */
+  readonly read: (file: SessionFile) => Effect.Effect<JsonObject | undefined, unknown>;
+  readonly write: (file: SessionFile, value: JsonObject) => Effect.Effect<void, unknown>;
+  /** Fails when the file exists, so only one of several concurrent writers succeeds. */
+  readonly writeOnce: (file: SessionFile, value: JsonObject) => Effect.Effect<void, unknown>;
+}
+
+/** The stop-check files of one session partition. `read` creates nothing and fails without a partition. */
+export const openTestRunSessionFiles = Effect.fn('testRuns.openSessionFiles')(function* (
+  home: string,
+  worktreeRoot: string,
+  hostSessionId: string,
+  mode: 'create' | 'read',
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const context = yield* Effect.context<FileSystem.FileSystem | Path.Path | SecureRandom.SecureRandom>();
+  const {root, salt} = yield* openStore(home, mode);
+  yield* pruneStore(root, yield* Clock.currentTimeMillis);
+  const worktree = partitionName(salt, 'worktree', worktreeRoot);
+  const session = partitionName(salt, 'session', hostSessionId);
+  const directory = path.join(root, worktree, session);
+  if (mode === 'create') yield* ensurePartition(root, worktree, session);
+  else {
+    yield* refuseSymbolicLink(path.join(root, worktree));
+    yield* refuseSymbolicLink(directory);
+    if (!(yield* fs.exists(directory))) return yield* unavailable('missing session');
+  }
+  const fileOf = (file: SessionFile) => path.join(directory, SESSION_FILES[file]);
+  const content = (value: JsonObject) => `${JSON.stringify(value)}\n`;
+  const files: TestRunSessionFiles = {
+    digest: (kind, value) => partitionName(salt, kind, value),
+    has: file => fs.exists(fileOf(file)),
+    read: file =>
+      Effect.gen(function* () {
+        if (!(yield* fs.exists(fileOf(file))) || (yield* isSymbolicLink(fileOf(file)))) return undefined;
+        return parseJsonConfigObject(yield* fs.readFileString(fileOf(file)));
+      }).pipe(Effect.provideContext(context)),
+    write: (file, value) => writeAtomically(fileOf(file), content(value)).pipe(Effect.provideContext(context)),
+    writeOnce: (file, value) => writeExclusive(fileOf(file), content(value)).pipe(Effect.provideContext(context)),
+  };
+  return files;
+});
+
 /**
  * The store root and its salt. The store refuses a symbolic-link root or salt. `read` never creates anything; `create`
  * creates the root and salt on first use and atomically replaces an invalid salt.
@@ -292,7 +351,7 @@ const readSalt = Effect.fn('testRuns.readSalt')(function* (saltPath: string) {
   return SALT.test(salt) ? salt : undefined;
 });
 
-function partitionName(salt: string, kind: 'session' | 'worktree', value: string): string {
+function partitionName(salt: string, kind: 'path' | 'session' | 'state' | 'worktree', value: string): string {
   return EffectString.slice(0, 32)(hmacSha256Hex(salt, `${kind}\n${value}`));
 }
 
@@ -340,16 +399,28 @@ const pruneStore = Effect.fn('testRuns.prune')(function* (root: string, now: num
     for (const session of yield* fs.readDirectoryEntries(worktreeDirectory).pipe(Effect.orElseSucceed(() => []))) {
       if (session.type !== 'Directory') continue;
       const directory = path.join(worktreeDirectory, session.name);
-      for (const file of yield* fs.readDirectory(directory).pipe(Effect.orElseSucceed(() => []))) {
+      const files = yield* fs.readDirectory(directory).pipe(Effect.orElseSucceed(() => []));
+      const sessionFiles = EffectArray.filter(files, file => SESSION_FILE_NAMES.has(file));
+      // The files of one session expire together, seven days after its last activity.
+      const lastActivity =
+        sessionFiles.length === 0
+          ? undefined
+          : latestTime([
+              yield* boundaryTime(path.join(directory, BOUNDARY_FILE)),
+              ...(yield* Effect.forEach(sessionFiles, file => modifiedTime(path.join(directory, file)))),
+            ]);
+      for (const file of files) {
         const filePath = path.join(directory, file);
         const observed =
           file === BOUNDARY_FILE
             ? yield* boundaryTime(filePath)
             : EffectString.endsWith(RECORD_SUFFIX)(file)
               ? recordTime(file)
-              : EffectString.endsWith(TEMPORARY_SUFFIX)(file)
-                ? yield* modifiedTime(filePath)
-                : now;
+              : SESSION_FILE_NAMES.has(file)
+                ? lastActivity
+                : EffectString.endsWith(TEMPORARY_SUFFIX)(file)
+                  ? yield* modifiedTime(filePath)
+                  : now;
         if (observed === undefined || observed < cutoff) yield* fs.remove(filePath, {force: true}).pipe(Effect.ignore);
       }
       yield* removeEmptyDirectory(directory);
@@ -364,6 +435,11 @@ function removeEmptyDirectory(directory: string) {
     Effect.ignore,
   );
 }
+
+const latestTime = (times: readonly (number | undefined)[]) =>
+  EffectArray.reduce(times, undefined as number | undefined, (latest, time) =>
+    time !== undefined && (latest === undefined || time > latest) ? time : latest,
+  );
 
 function recordTime(name: string): number | undefined {
   const match = /^(\d{15})-[0-9a-f]+\.run\.json$/.exec(name);

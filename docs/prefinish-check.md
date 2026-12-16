@@ -264,3 +264,34 @@ and 5 memories, with at most 8 call sites and 6 value uses, and 4 of each for ev
 the output fits `budgetTokens`. The text leaves out empty parts, such as the run status when no test is listed; the
 JSON keeps them and also states whether symbol vectors are present. The check notes a graph snapshot that is not
 `HEAD` or is stale, and marks repository text as untrusted evidence.
+
+## Claude Code Stop hook
+
+`threadnote install-hooks claude --apply` also installs a `Stop` hook. When Claude ends a turn, the hook reads what the
+session changed. When an unchanged file uses a declaration that
+[shares a literal](#declarations-that-share-a-literal) with a changed one, the hook gives Claude one short message with
+the places, the shared text and both declarations, and asks it to check them or to say why they need no change. The
+message has at most 1,000 bytes and no source lines. It is not a full check: for the changed symbols, the tests and the
+memories, use one of the routes above.
+
+The hook speaks at most once per session and worktree. It prints nothing when there is nothing to report, when a Stop
+hook already continued the turn, when no compatible ready graph exists, after an error, and after its time limit of 8
+seconds. It never starts indexing or a model. Silence is therefore no proof that no other code uses the change. When the
+state is the same as at the last check, it reads Git only.
+
+At `SessionStart`, Threadnote stores the HEAD commit, the time and a keyed digest of each dirty or untracked path in the
+session partition of the [test-run store](test-run-capture.md). The hook uses them to find the changes of the session:
+
+- It compares with the start commit, or with the merge base of `HEAD` and the default branch when that is newer, for
+  example after a pull. It is silent when neither is certain: after a merge of the default branch into a feature branch,
+  after a switch to another branch, and when a compared commit is older than the session.
+- A commit that another person made after the start, and that a pull adds to a feature branch, counts as a change of the
+  session.
+- A file that was dirty at the start is never a source of changed symbols, also when the session edits it again. It is
+  also never named as an unchanged place, and neither is a file that the branch changed before the session.
+- Without a baseline the hook is silent. This is so in a worktree where the session did not start, with more than 2,000
+  dirty paths at the start, and when Git needs more than two seconds.
+- After a new index run, an unchanged state is not checked again.
+
+`threadnote install-hooks claude --remove --apply` removes the hook together with the other managed Claude hooks. Your
+own `Stop` hooks stay.

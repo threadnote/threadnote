@@ -58,13 +58,13 @@ export const PREFINISH_DEFAULT_TOKENS = 1_500;
 const CALL_LIMIT = 8;
 const USE_LIMIT = 6;
 const LINKED_LIMIT = 4;
-const LINK_LIMIT = 3;
+export const LINK_LIMIT = 3;
 const SYMBOL_LIMIT = 20;
 const TEST_FILE_LIMIT = 20;
 const PATH_LIMIT = 20;
 const MEMORY_LIMIT = 5;
 /** Changed files that are compared with the base. */
-const COMPARED_PATH_LIMIT = 256;
+export const COMPARED_PATH_LIMIT = 256;
 const MAXIMUM_TARGET_LENGTH = 1_024;
 const GIT_TIMEOUT_MILLISECONDS = 30_000;
 
@@ -401,7 +401,7 @@ const UNSAFE_TEXT = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
  * Repository text with a control, format or line-separator character, which could forge or hide a report line, is
  * shown as a JSON string with each such character as a `\u` escape.
  */
-const shown = (value: string) =>
+export const shown = (value: string) =>
   UNSAFE_TEXT.test(value)
     ? EffectArray.join(
         EffectArray.map(EffectArray.fromIterable(JSON.stringify(value)), character =>
@@ -754,7 +754,7 @@ const lastChangeTime = Effect.fn('contextPrefinish.lastChange')(function* (repoR
 type GraphSymbolStore = Pick<CodeGraphStoreShape, 'findSymbolsByPathAndName' | 'searchSymbolsByPaths'>;
 
 /** The graph symbols of the changed files, only to find the ids of declarations that were read from Git. */
-const readGraphSymbols = Effect.fn('contextPrefinish.graphSymbols')(function* (
+export const readGraphSymbols = Effect.fn('contextPrefinish.graphSymbols')(function* (
   store: GraphSymbolStore,
   databasePath: string,
   snapshotId: string,
@@ -895,7 +895,7 @@ const readChangedSymbols = Effect.fn('contextPrefinish.changedSymbols')(function
   };
 });
 
-const readLiteralLinks = Effect.fn('contextPrefinish.literalLinks')(function* (
+export const readLiteralLinks = Effect.fn('contextPrefinish.literalLinks')(function* (
   files: ReadonlyMap<string, ChangedFile>,
 ) {
   const links: SharedLiteralLink[] = [];
