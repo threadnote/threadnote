@@ -393,11 +393,14 @@ describe('native authoring documents', () => {
       [
         {
           ...input,
-          decisions: [{...decision, alternatives: [{id: 'a', design: marker, tradeoffs: marker, [marker]: marker}]}],
+          decisions: [
+            {...decision, alternatives: [{id: 'a', design: marker, tradeoffs: marker, [`${marker} text`]: marker}]},
+          ],
         },
         'decisions[0].alternatives[0]',
         'unsupported field',
       ],
+      [{...input, decisions: [{...decision, summary: marker}]}, 'decisions[0].summary', 'Unexpected key'],
     ];
     for (const [invalid, location, constraint] of cases) {
       const before = JSON.stringify(invalid);
