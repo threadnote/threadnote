@@ -78,23 +78,3 @@ The report digest covers only the sanitized report, never input records or corre
 Reset preview and apply identify the selected managed pilot artifacts by a deterministic selection digest and count. Apply requires `--selection-digest` from the preview and rejects any changed selection before deleting anything. Reset removes those artifacts only and reports zero stored correlation records. Existing `value report delete --exports --apply` also removes pilot exports; local feedback/events require their existing explicit selections. Caller-owned input files, temporary mappings, downloaded copies, and backups are outside this scope and must be deleted by their owners. Nothing silently claims remote or backup erasure.
 
 Synthetic tests verify contracts, privacy boundaries, ordering, idempotence, and cleanup. They do not establish setup success, real second-user reuse, four-week retention, zero production incidents, buyer value, willingness to pay, or pilot completion. Every report keeps `pilotSuccess: "not-assessed"`.
-
-## Matched evaluation value report
-
-The matched evaluation is separate from the pilot report above. It is a local, maintainer-run study that compares arms on the same tasks. Its `token-efficiency-report.json` and `article-evidence.md` show three values for each arm. They add no pass or fail threshold, and the comparison gates do not use them.
-
-| Value                                                | Meaning                                                                                                                                                                                                             |
-| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `verifiedCompletionRate`, `verifiedCompletionRate95` | Share of recorded trials with a verified completion. The 95% interval resamples the study's repository clusters.                                                                                                    |
-| `verifiedCompletionValue`                            | Tokens and cost for each verified completion, split into input, cache read, cache write, and output. Input excludes cache reads and cache writes. Failed trials stay in the numerator. Setup usage is not included. |
-| `standingCostPerTurn.installed`                      | Estimated tokens that a default Codex install of this checkout adds to each turn, priced as cache read. It is zero for `files`. It is not what a trial paid.                                                        |
-| `standingCostPerTurn.observedFirstTurnCachedInput`   | Mean cached input of the first model call. It includes the host's own prompt, so only the difference between arms is informative.                                                                                   |
-
-Costs are in micro-USD and use the list prices in `apps/threadnote/src/evaluation/price-tables.ts`. They are not invoices. The report records the table id, version, source, retrieval date, and rates. A published table version never changes; a price change adds a new version. A run with a study uses the newest table for the model's provider. It stops before the first trial if the table does not list the exact model.
-
-A value that cannot be established is null, never zero or a partial sum:
-
-- `verifiedCompletionRate95` is null when the arm has no recorded trials.
-- `verifiedCompletionValue` is null when no completion is verified or when `unpricedTrials` is above zero. A completed trial is unpriced when its provider usage or cache writes are unknown, or when one model call is larger than the prompt size that the listed rate covers. Cost needs Codex 0.145.0 or later: older versions do not report cache writes, so every trial is unpriced.
-- `standingCostPerTurn.installed` is null for `reference-scope`, because the measurement covers only Threadnote.
-- `standingCostPerTurn.observedFirstTurnCachedInput` is null when no completed trial has usage for each model call.
