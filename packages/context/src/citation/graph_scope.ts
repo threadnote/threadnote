@@ -120,7 +120,6 @@ const projectsOfSnapshots = Effect.fn('contextHealth.projectsOfSnapshots')(funct
   for (const snapshotId of new Set(snapshotIds)) {
     const snapshot = yield* store.readySnapshotById(graphs.databasePath, snapshotId);
     if (snapshot === undefined) continue;
-    // Full-repository projects share one graph, so each of them is correct.
     const match = EffectArray.findFirst(graphs.scopes, ({scopeId}) => scopeId === snapshot.scopeId);
     if (Option.isSome(match)) recorded.set(snapshotId, match.value.project);
   }

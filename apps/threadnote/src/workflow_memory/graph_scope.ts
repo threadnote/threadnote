@@ -102,12 +102,18 @@ export const resolveWorkflowGraphScope = Effect.fn('workflowGraph.resolveScope')
   );
 });
 
+/** The graph project for the citations of a run. A label never widens the route of the run to another project. */
 export const workflowGraphProjectHint = Effect.fn('workflowGraph.projectHint')(function* (
   config: RuntimeConfig,
-  binding: WorkflowBinding,
+  binding: Pick<WorkflowBinding, 'repo' | 'project' | 'graphProject'>,
 ) {
-  if (binding.graphProject === undefined) return binding.project;
+  if (binding.graphProject === undefined) {
+    if (config.manifestSource === 'bundled-example') return binding.project;
+    const named = yield* resolveMemoryGraphProject(config.manifestPath, binding.repo, binding.project);
+    if (named.project !== undefined) return binding.project;
+  }
   const route = yield* resolveWorkflowGraphScope(config, binding);
+  if (route.state !== 'selected' && binding.graphProject === undefined) return binding.project;
   if (route.state !== 'selected')
     return yield* workflowError('graph-scope-unavailable', 'The bound graph project is unavailable.');
   return route.project.name;

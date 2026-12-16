@@ -7,6 +7,7 @@ import {CommandExecutor, runCommandEffect} from '@threadnote/platform/command';
 import {
   callerRepositoryProjects,
   resolveCodeGraphScopeRoute,
+  memoryProjectLabelNote,
   resolveMemoryGraphProject,
 } from '@threadnote/graph/scope/routing';
 import {
@@ -171,7 +172,9 @@ describe('fresh scope routing identity observations', () => {
                 path: f.root,
                 seed: [],
                 uri: `threadnote://resources/repos/${name}`,
-                ...(name === 'whole' ? {} : {graph: {roots: [`services/${name}`], closure: 'dependencies'}}),
+                ...(EffectString.startsWith('whole')(name)
+                  ? {}
+                  : {graph: {roots: [`services/${name}`], closure: 'dependencies'}}),
               })),
             }),
           );
@@ -261,6 +264,39 @@ describe('fresh scope routing identity observations', () => {
         expect(yield* resolveMemoryGraphProject(f.manifest, f.root, 'whole')).toEqual({project: 'whole'});
         expect(yield* resolveMemoryGraphProject(f.manifest, f.path.join(f.root, 'services/alpha'))).toEqual({});
         expect(yield* resolveCodeGraphScopeRoute(f.manifest, f.root)).toMatchObject({project: {name: 'alpha'}});
+        // All full-repository projects share one graph, so only the first is a choice.
+        yield* configure(['alpha', 'whole', 'whole-again']);
+        expect(yield* resolveMemoryGraphProject(f.manifest, f.root)).toEqual({
+          choices: [
+            {name: 'alpha', roots: ['services/alpha']},
+            {name: 'whole', roots: []},
+          ],
+        });
+
+        const note = (name: string) => memoryProjectLabelNote(f.manifest, f.root, name);
+        expect(yield* note('whloe')).toContain('memory label');
+        expect(yield* note('whole')).toBeUndefined();
+        const other = f.path.join(f.home, 'other');
+        yield* f.repository(other);
+        const configureAt = (paths: Readonly<Record<string, string>>) =>
+          f.fs.writeFileString(
+            f.manifest,
+            JSON.stringify({
+              version: 1,
+              projects: EffectArray.map(EffectRecord.toEntries(paths), ([name, path]) => ({
+                name,
+                path,
+                seed: [],
+                uri: `threadnote://resources/repos/${name}`,
+              })),
+            }),
+          );
+        yield* configureAt({whole: f.root, elsewhere: other});
+        expect(yield* note('elsewhere')).toContain('another repository');
+        // Without a configured project here, each name is a label and a note is noise.
+        yield* configureAt({elsewhere: other});
+        expect(yield* note('whloe')).toBeUndefined();
+
         for (const only of ['alpha', 'whole']) {
           yield* configure([only]);
           expect(yield* resolveMemoryGraphProject(f.manifest, f.root, 'repo-label')).toEqual({});

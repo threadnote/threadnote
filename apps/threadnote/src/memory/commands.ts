@@ -397,7 +397,7 @@ const captureMemoryCodeCitationsForWrite = Effect.fn('memory.captureCodeCitation
         callerCwd: input.callerCwd,
         codeRefs: input.refs ?? [],
         ...(input.project === undefined ? {} : {project: input.project}),
-        ...(captured.failure.label === undefined ? {} : {label: captured.failure.label}),
+        ...(captured.failure.labelNote === undefined ? {} : {labelNote: captured.failure.labelNote}),
         recovery: captured.failure.recovery,
       } satisfies DeferredCodeAnchorWriteRequest,
     };

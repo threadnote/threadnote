@@ -4,7 +4,6 @@ import {CodeGraphQueryService} from '@threadnote/graph/query';
 import {
   memoryCodeCitationProjectScopeMatches,
   MemoryCodeCitationCaptureError,
-  routeMemoryCodeRefs,
 } from '@threadnote/context/citation/capture';
 import type {ProjectManifest, RuntimeConfig} from '@threadnote/workspace/config';
 import type {DeferredCodeAnchorProjectScopeExpectationV1} from './code_anchor_scope.js';
@@ -61,32 +60,19 @@ export const scheduleDeferredCodeAnchorWorkspaceRefresh = Effect.fn('memoryCodeA
   },
 );
 
-/** A record without a project, in a folder that selects none, needs the graph project of its code refs. */
-export const deferredCodeAnchorGraphProject = Effect.fn('memoryCodeAnchor.graphProject')(function* (
-  config: RuntimeConfig,
-  intent: {readonly callerCwd: string; readonly codeRefs: readonly string[]; readonly project?: string},
-) {
-  if (intent.project !== undefined) return intent.project;
-  const {byRef} = yield* routeMemoryCodeRefs(config, {callerCwd: intent.callerCwd, refs: intent.codeRefs});
-  const projects = [...new Set(byRef.values())];
-  return projects.length === 1 ? projects[0] : undefined;
-});
-
 export const scheduleDeferredCodeAnchorIntentRefresh = Effect.fn('memoryCodeAnchor.scheduleIntentRefresh')(function* (
-  config: RuntimeConfig,
+  config: Pick<RuntimeConfig, 'agentContextHome' | 'manifestPath'>,
   intent: {
     readonly callerCwd: string;
-    readonly codeRefs: readonly string[];
     readonly worktreeId: string;
     readonly project?: string;
     readonly projectScope?: DeferredCodeAnchorProjectScopeExpectationV1;
   },
 ) {
-  const project = yield* deferredCodeAnchorGraphProject(config, intent);
   yield* scheduleDeferredCodeAnchorWorkspaceRefresh(config, {
     cwd: intent.callerCwd,
     worktreeId: intent.worktreeId,
-    ...(project === undefined ? {} : {project}),
+    ...(intent.project === undefined ? {} : {project: intent.project}),
     ...(intent.projectScope === undefined ? {} : {projectScope: intent.projectScope}),
   });
 });

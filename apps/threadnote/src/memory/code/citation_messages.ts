@@ -1,9 +1,5 @@
 import {Array as EffectArray, Console, Effect} from 'effect';
-import {
-  type MemoryCodeCitationOrigin,
-  memoryLabelNote,
-  renderMemoryCodeCitationOrigin,
-} from '@threadnote/context/citation/capture';
+import {type MemoryCodeCitationOrigin, renderMemoryCodeCitationOrigin} from '@threadnote/context/citation/capture';
 import type {DeferredCodeAnchorWriteRequest} from '../deferred/code_anchor.js';
 
 export function deferredCodeAnchorStoredMessage(memoryUri: string, request: DeferredCodeAnchorWriteRequest): string {
@@ -38,8 +34,8 @@ export function deferredCodeAnchorStoredMessage(memoryUri: string, request: Defe
 }
 
 /** Also says that the project name of the write is no graph project. */
-const pendingCodeRefs = ({codeRefs, label}: DeferredCodeAnchorWriteRequest) =>
-  `${codeRefs.length} code reference(s) are pending in the private local outbox${label === undefined ? '' : ` (${memoryLabelNote(label)})`}.`;
+const pendingCodeRefs = ({codeRefs, labelNote}: DeferredCodeAnchorWriteRequest) =>
+  `${codeRefs.length} code reference(s) are pending in the private local outbox${labelNote === undefined ? '' : ` (${labelNote})`}.`;
 
 export const logCitationOrigin = (origin: MemoryCodeCitationOrigin) => {
   const line = renderMemoryCodeCitationOrigin(origin);

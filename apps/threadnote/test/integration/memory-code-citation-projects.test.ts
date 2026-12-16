@@ -26,11 +26,8 @@ import {
   listDeferredCodeAnchorIntents,
   stageDeferredCodeAnchorIntent,
 } from '../../src/memory/deferred/code_anchor.js';
-import {
-  DeferredCodeAnchorRefreshScheduler,
-  refreshPendingDeferredCodeAnchorWorkspaces,
-} from '../../src/memory/deferred/code_anchor_refresh.js';
-import {deferredCodeAnchorGraphProject} from '../../src/memory/deferred/code_anchor_scheduler.js';
+import {previewTopicEnrollment} from '../../src/memory/maintenance/topic_enrollment.js';
+import {workflowGraphProjectHint} from '../../src/workflow_memory/graph_scope.js';
 import {ApplicationLayer} from '../../src/effect/runtime.js';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 
@@ -192,7 +189,7 @@ describe('citations in a repository with several graph projects', () => {
         // A real project name is used for each file that its graph has, and is no label.
         const whole = yield* capture([A, 'tools/x.ts'], 'whole');
         expect(whole.projects).toEqual([{paths: [A, 'tools/x.ts'], project: 'whole'}]);
-        expect(whole.label).toBeUndefined();
+        expect(whole.labelNote).toBeUndefined();
         expect(yield* capture(['tools/x.ts'], 'a').pipe(Effect.flip)).toMatchObject({
           failureCode: 'outside-project-graph',
         });
@@ -224,6 +221,62 @@ describe('citations in a repository with several graph projects', () => {
   );
 
   effectIt.effect(
+    'enrolls a topic only with the project of the request or the folder, not of the cited files',
+    () =>
+      Effect.gen(function* () {
+        const {config, folder, index, root} = yield* makeFixture();
+        yield* index;
+        const store = yield* ResourceStore;
+        const preview = Effect.fn('test.previewEnrollment')(function* (topic: string, refs: readonly string[]) {
+          const codeCitations = yield* captureMemoryCodeCitations(config, {callerCwd: root, project: LABEL, refs});
+          const uri = `threadnote://user/test/memories/durable/projects/${LABEL}/${topic}.md`;
+          const content = formatMemoryDocument(
+            'MEMORY',
+            {
+              authority: 'user_approved',
+              codeCitations,
+              kind: 'durable',
+              memoryId: `tn_${topic}`,
+              owner: 'reviewer',
+              project: LABEL,
+              schemaVersion: MEMORY_SCHEMA_VERSION,
+              sourceAgentClient: 'test',
+              status: 'active',
+              timestamp: '2026-01-01T00:00:00.000Z',
+              topic,
+              trust: 'approved',
+              workspaceScope: '.',
+            },
+            'Both applications export one value.',
+          );
+          yield* store.write({account: 'test', home: config.agentContextHome, user: 'test'}, uri, content, {
+            mode: 'create',
+          });
+          const citationIds = EffectArray.map(codeCitations, citation => citation.id);
+          return yield* Effect.forEach([{}, {project: LABEL}, {project: 'b'}, {project: 'a'}], selection =>
+            previewTopicEnrollment(config, {
+              callerCwd: folder('b'),
+              input: {additionalDependencies: [], paragraphs: [{citationIds, role: 'descriptive', support: 'direct'}]},
+              uri,
+              ...selection,
+            }).pipe(Effect.map(result => result.status)),
+          );
+        });
+        expect(yield* preview('both', [A, B])).toEqual(['conflict', 'conflict', 'conflict', 'conflict']);
+        expect(yield* preview('single', [B])).toEqual(['preview', 'preview', 'preview', 'conflict']);
+      }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
+    {timeout: 120_000},
+  );
+
+  effectIt.effect('keeps the citations of a labelled run in the project of its route', () =>
+    Effect.gen(function* () {
+      const {config, root} = yield* makeFixture(['a', 'whole']);
+      expect(yield* workflowGraphProjectHint(config, {project: LABEL, repo: root})).toBe('a');
+      expect(yield* workflowGraphProjectHint(config, {project: 'whole', repo: root})).toBe('whole');
+    }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
+  );
+
+  effectIt.effect(
     'defers the citations of one project, and refuses several projects that are not ready',
     () =>
       Effect.gen(function* () {
@@ -232,10 +285,12 @@ describe('citations in a repository with several graph projects', () => {
           captureMemoryCodeCitations(config, {callerCwd: root, project: LABEL, refs}).pipe(Effect.flip);
         const several = yield* block([A, B]);
         expect(several.recovery).toBeUndefined();
+        expect(several.labelNote).toContain(LABEL);
+        expect(several.message).toContain(several.labelNote);
         expect(several.message).toContain(`${graphIndexCommand('a')}\n${graphIndexCommand('b')}`);
 
         const blocked = yield* block([B]);
-        expect(blocked).toMatchObject({label: LABEL, recovery: {preparation: {command: graphIndexCommand('b')}}});
+        expect(blocked).toMatchObject({recovery: {preparation: {command: graphIndexCommand('b')}}});
         const store = yield* ResourceStore;
         const metadata = {
           kind: 'durable' as const,
@@ -261,22 +316,6 @@ describe('citations in a repository with several graph projects', () => {
         });
         const [stored] = yield* listDeferredCodeAnchorIntents(config);
         expect(stored).toMatchObject({kind: 'valid', intent: {project: 'b'}});
-        if (stored?.kind !== 'valid') return;
-
-        // A record without a project refreshes the project of its code refs, at the write and at the next start.
-        const {project: _project, projectScope: _scope, ...unnamed} = stored.intent;
-        expect(yield* deferredCodeAnchorGraphProject(config, unnamed)).toBe('b');
-        expect(yield* deferredCodeAnchorGraphProject(config, {...unnamed, codeRefs: [A, B]})).toBeUndefined();
-        const scheduled: unknown[] = [];
-        yield* refreshPendingDeferredCodeAnchorWorkspaces(config).pipe(
-          Effect.provideService(
-            DeferredCodeAnchorRefreshScheduler,
-            DeferredCodeAnchorRefreshScheduler.of({
-              schedule: ({graphProject}) => Effect.sync(() => void scheduled.push(graphProject?.name)),
-            }),
-          ),
-        );
-        expect(scheduled).toEqual(['b']);
 
         yield* index;
         expect((yield* finalizeDeferredCodeAnchors(config, {})).items).toMatchObject([

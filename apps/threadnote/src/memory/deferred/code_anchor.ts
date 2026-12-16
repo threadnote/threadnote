@@ -123,8 +123,8 @@ export interface DeferredCodeAnchorWriteRequest {
   readonly codeRefs: readonly string[];
   /** Omitted preserves the canonical full/unselected compatibility path. */
   readonly project?: string;
-  /** `project`, if it is no graph project. Only for the output of the write. */
-  readonly label?: string;
+  /** Says that `project` is no graph project. Only for the output of the write. */
+  readonly labelNote?: string;
   readonly recovery: MemoryCodeCitationCaptureRecoveryV1;
 }
 

@@ -14,7 +14,7 @@ import {codeGraphInventoryExclusionReason, isCodeGraphHiddenDirectory} from '@th
 import {CodeGraphQueryService, observationFromCodeGraphStatus} from '@threadnote/graph/query';
 import {codeGraphScopeAdmitsPath} from '@threadnote/graph/scope/applicability';
 import {BUILTIN_LANGUAGE_PACK_REGISTRY} from '@threadnote/graph/languages/registry';
-import {resolveMemoryGraphProject} from '@threadnote/graph/scope/routing';
+import {memoryProjectLabelNote, resolveMemoryGraphProject} from '@threadnote/graph/scope/routing';
 import {assignCodeGraphScopeProjects} from '@threadnote/graph/scope/selection';
 import {CodeGraphStore} from '@threadnote/graph/store';
 import {
@@ -176,8 +176,8 @@ export class MemoryCodeCitationCaptureError extends Schema.TaggedError<
   }
 >()('MemoryCodeCitationCaptureError', {
   failureCode: Schema.optionalKey(Schema.Literals(['code-reference-unresolved', 'outside-project-graph'])),
-  /** The requested project name, if it is no graph project. */
-  label: Schema.optionalKey(Schema.String),
+  /** See `MemoryCodeCitationOrigin`. `message` has the same note. */
+  labelNote: Schema.optionalKey(Schema.String),
   message: Schema.String,
   recovery: Schema.optionalKey(Schema.Any),
   retryable: Schema.Boolean,
@@ -201,17 +201,18 @@ export interface MemoryCodeCitationGraphProject {
   readonly project: string;
   readonly paths: readonly string[];
 }
-/** The graphs that gave citations, and the requested project name if it is no graph project. */
+/** The graphs that gave citations. */
 export interface MemoryCodeCitationOrigin {
-  readonly label?: string;
+  /** Says that the requested project name selected no graph. See `memoryProjectLabelNote`. */
+  readonly labelNote?: string;
   readonly projects: readonly MemoryCodeCitationGraphProject[];
 }
 export interface CapturedMemoryCodeCitations extends MemoryCodeCitationOrigin {
   readonly citations: readonly MemoryCodeCitationV1[];
 }
 /** One line that names the graph of the citations. Undefined for a graph without a project that no name asked for. */
-export function renderMemoryCodeCitationOrigin({label, projects}: MemoryCodeCitationOrigin): string | undefined {
-  if (projects.length === 0 && label === undefined) return undefined;
+export function renderMemoryCodeCitationOrigin({labelNote, projects}: MemoryCodeCitationOrigin): string | undefined {
+  if (projects.length === 0 && labelNote === undefined) return undefined;
   const graph =
     projects.length === 0
       ? 'full-repository graph'
@@ -221,13 +222,9 @@ export function renderMemoryCodeCitationOrigin({label, projects}: MemoryCodeCita
           ),
           ', ',
         )}`;
-  return `Code citations: ${graph}${label === undefined ? '' : ` (${memoryLabelNote(label)})`}.`;
+  return `Code citations: ${graph}${labelNote === undefined ? '' : ` (${labelNote})`}.`;
 }
-/** Makes a misspelled graph project visible. */
-export const memoryLabelNote = (label: string) => `${JSON.stringify(label)} is only a memory label`;
 export interface MemoryCodeRefRoute {
-  /** The requested project name, if it is no graph project. */
-  readonly label?: string;
   /** The graph project that the request names. Absent when the directory decides, or when each ref has its own. */
   readonly project?: string;
   /** The project of each local ref, when neither the request nor the directory selects one. */
@@ -247,10 +244,7 @@ export const routeMemoryCodeRefs = Effect.fn('memoryCodeCitation.routeRefs')(fun
     config.manifestSource === 'bundled-example'
       ? {}
       : yield* resolveMemoryGraphProject(config.manifestPath, input.callerCwd, input.project);
-  const unrouted: MemoryCodeRefRoute = {
-    ...(project !== undefined ? {project} : input.project !== undefined ? {label: input.project} : {}),
-    byRef: new Map(),
-  };
+  const unrouted: MemoryCodeRefRoute = {...(project === undefined ? {} : {project}), byRef: new Map()};
   if (projects === undefined) return unrouted;
   const refs = EffectArray.filter(input.refs, ref => !QUALIFIED_SYMBOL_REF.test(ref));
   const symbolIds = EffectArray.filter(refs, ref => LOCAL_SYMBOL_REF.test(ref));
@@ -313,8 +307,33 @@ export const captureMemoryCodeCitations = (
   config: RuntimeConfig,
   input: Parameters<typeof captureMemoryCodeCitationsWithProjects>[1],
 ) => captureMemoryCodeCitationsWithProjects(config, input).pipe(Effect.map(captured => captured.citations));
-/** As `captureMemoryCodeCitations`, with the graph projects that gave the citations. */
-export const captureMemoryCodeCitationsWithProjects = Effect.fn('memoryCodeCitation.capture')(function* (
+/** As `captureMemoryCodeCitations`, with the origin of the citations. A failure also says that the name is a label. */
+export const captureMemoryCodeCitationsWithProjects = Effect.fn('memoryCodeCitation.captureWithOrigin')(function* (
+  config: RuntimeConfig,
+  input: Parameters<typeof captureRoutedCitations>[1],
+) {
+  const captured = yield* captureRoutedCitations(config, input).pipe(Effect.result);
+  const labelNote =
+    input.project === undefined ||
+    config.manifestSource === 'bundled-example' ||
+    (Result.isSuccess(captured) &&
+      (captured.success.citations.length === 0 ||
+        EffectArray.some(captured.success.projects, ({project}) => project === input.project)))
+      ? undefined
+      : yield* memoryProjectLabelNote(config.manifestPath, input.callerCwd, input.project);
+  if (Result.isFailure(captured)) {
+    const error = captured.failure;
+    return yield* labelNote === undefined
+      ? error
+      : MemoryCodeCitationCaptureError.make({...error, labelNote, message: `${error.message}\n${labelNote}.`});
+  }
+  const noted: CapturedMemoryCodeCitations = {
+    ...captured.success,
+    ...(labelNote === undefined ? {} : {labelNote}),
+  };
+  return noted;
+});
+const captureRoutedCitations = Effect.fn('memoryCodeCitation.capture')(function* (
   config: RuntimeConfig,
   input: {
     readonly callerCwd: string;
@@ -350,8 +369,7 @@ export const captureMemoryCodeCitationsWithProjects = Effect.fn('memoryCodeCitat
     try: () => normalizeMemoryCodeRefs(input.refs ?? []),
     catch: cause => captureError('code references', cause),
   });
-  const empty: CapturedMemoryCodeCitations = {citations: [], projects: []};
-  if (refs.length === 0) return empty;
+  if (refs.length === 0) return {citations: [], projects: []};
   const path = yield* Path.Path;
   if (!path.isAbsolute(input.callerCwd)) {
     return yield* MemoryCodeCitationCaptureError.of('Code citation callerCwd must be absolute.');
@@ -423,13 +441,7 @@ export const captureMemoryCodeCitationsWithProjects = Effect.fn('memoryCodeCitat
   );
   const failures = EffectArray.flatMap(groupResults, result => (Result.isFailure(result) ? [result.failure] : []));
   if (EffectArray.isReadonlyArrayNonEmpty(failures))
-    return yield* new Set(route.byRef.values()).size > 1
-      ? severalProjectsFailure(failures)
-      : MemoryCodeCitationCaptureError.make({
-          ...failures[0],
-          message: failures[0].message,
-          ...(route.label === undefined ? {} : {label: route.label}),
-        });
+    return yield* new Set(route.byRef.values()).size > 1 ? severalProjectsFailure(failures) : failures[0];
   const capturedGroups = EffectArray.flatMap(groupResults, result =>
     Result.isSuccess(result) ? [result.success] : [],
   );
@@ -446,12 +458,7 @@ export const captureMemoryCodeCitationsWithProjects = Effect.fn('memoryCodeCitat
     if (input.expectedProjectScope) yield* requireExpectedProjectScope(callerAfter, input.expectedProjectScope);
   }
   const captured = capturedGroups.flat();
-  const result: CapturedMemoryCodeCitations = {
-    citations: orderedCitations(captured),
-    ...(captured.length === 0 || route.label === undefined ? {} : {label: route.label}),
-    projects: citedGraphProjects(captured),
-  };
-  return result;
+  return {citations: orderedCitations(captured), projects: citedGraphProjects(captured)};
 });
 /** An expected scope already selects one graph, so a fenced capture never selects a project from the refs. */
 const routeCaptureRefs = (

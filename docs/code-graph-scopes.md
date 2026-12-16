@@ -96,7 +96,8 @@ The project of a memory can be a graph project or only a name for memories. For 
   the project that covers the file. No reference is dropped.
 - The output names the graph project: `Code citations: graph project <name>.` If the memory project is no graph project,
   the same line says so, for example `Code citations: graph project alpha ("mono" is only a memory label).` Use this to
-  find a misspelled name.
+  find a misspelled name. A failed save gives the same note. There is no note in a repository without a configured
+  project.
 - Later reads validate a citation with the project that captured it, from each folder of the repository.
 
 ## Change or remove a scope

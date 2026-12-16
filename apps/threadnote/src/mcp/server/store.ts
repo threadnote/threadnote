@@ -10,7 +10,6 @@ import {isInSharedNamespace, sharedTeamNameForUri} from '../../share/index.js';
 import {
   MemoryCodeCitationCaptureError,
   type MemoryCodeCitationOrigin,
-  memoryLabelNote,
   renderMemoryCodeCitationOrigin,
 } from '@threadnote/context/citation/capture';
 import {MAX_MEMORY_CODE_CITATIONS, MEMORY_SCHEMA_VERSION} from '@threadnote/memory/code/citation';
@@ -418,7 +417,7 @@ export function registerStoreTool(
                 callerCwd: callerCwd!,
                 codeRefs: requestedCodeRefs,
                 ...(project === undefined ? {} : {project}),
-                ...(captured.failure.label === undefined ? {} : {label: captured.failure.label}),
+                ...(captured.failure.labelNote === undefined ? {} : {labelNote: captured.failure.labelNote}),
                 recovery: captured.failure.recovery,
               }
             : undefined;
@@ -719,7 +718,11 @@ function withCitationOriginReceipt(
   return {
     ...result,
     content: [...result.content, {type: 'text', text}],
-    structuredContent: {...(result.structuredContent ?? {}), citationGraphProjects: origin.projects},
+    structuredContent: {
+      ...(result.structuredContent ?? {}),
+      citationGraphProjects: origin.projects,
+      ...(origin.labelNote === undefined ? {} : {citationProjectNote: origin.labelNote}),
+    },
   };
 }
 
@@ -817,7 +820,7 @@ function withDeferredCodeAnchorWriteReceipt(
 ): CallToolResult {
   if (result.isError === true) return result;
   const memoryUri = (result.structuredContent as {readonly memoryUri?: unknown} | undefined)?.memoryUri;
-  const labelNote = request.label === undefined ? '' : ` (${memoryLabelNote(request.label)})`;
+  const labelNote = request.labelNote === undefined ? '' : ` (${request.labelNote})`;
   if (request.recovery.recovery === 'retry-capture') {
     const recovery = {
       action: 'retry-capture',
