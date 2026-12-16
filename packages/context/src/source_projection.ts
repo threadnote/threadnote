@@ -249,7 +249,6 @@ export function selectContextBriefProjectedSources(
 
 export function withAdjustedContextBriefSourceExcerpt(
   logical: ContextBriefLogicalResultV1,
-  sourceId: string,
   source: ContextBriefSourceExcerptV1,
 ): ContextBriefLogicalResultV1 {
   return {
@@ -257,7 +256,7 @@ export function withAdjustedContextBriefSourceExcerpt(
     graph: {
       ...logical.graph,
       sourceExcerpts: EffectArray.map(logical.graph.sourceExcerpts ?? [], candidate =>
-        candidate.id === sourceId ? source : candidate,
+        candidate.id === source.id ? source : candidate,
       ),
     },
   };

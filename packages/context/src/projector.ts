@@ -381,11 +381,9 @@ function fitRequiredSourceProjection(input: {
     EffectArray.findFirst(input.logical.graph.sourceExcerpts ?? [], candidate => candidate.id === requiredSourceId),
   );
   if (source === undefined) return input.logical;
-  const lines = EffectString.split('\n')(source.content).length;
-  for (let lineCount = lines - 1; lineCount >= 1; lineCount -= 1) {
+  for (let lineCount = EffectString.split('\n')(source.content).length - 1; lineCount >= 1; lineCount -= 1) {
     const adjusted = withAdjustedContextBriefSourceExcerpt(
       input.logical,
-      source.id,
       cutContextBriefSourceExcerpt(source, lineCount),
     );
     const projection = renderProjection(
