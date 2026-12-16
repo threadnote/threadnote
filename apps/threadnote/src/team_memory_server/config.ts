@@ -260,7 +260,12 @@ const warnUnknownKeys = (record: Readonly<Record<string, unknown>>, known: Reado
     }
   });
 
-const warnUnknownConfigKeys = (text: string) =>
+/**
+ * Unknown keys of the root and of a share only warn: a misspelled `remoteWrites` leaves the share read-only. An unknown
+ * key of a bearer token fails the config, because a misspelled `writes: false` would leave the token writable. The
+ * message names the token by its label, or by its position when the label is not valid, and never a value.
+ */
+const checkUnknownConfigKeys = (text: string) =>
   Effect.gen(function* () {
     const parsed = Option.getOrUndefined(
       yield* Effect.option(Effect.try({catch: () => undefined, try: (): unknown => JSON.parse(text)})),
@@ -283,8 +288,11 @@ const warnUnknownConfigKeys = (text: string) =>
       tokenIndex += 1;
       const record = configRecord(token);
       if (record === undefined) continue;
-      const label = typeof record.label === 'string' ? record.label : String(tokenIndex);
-      yield* warnUnknownKeys(record, KNOWN_TOKEN_KEYS, `bearer token ${label}`);
+      const label =
+        typeof record.label === 'string' && TOKEN_LABEL.test(record.label) ? record.label : String(tokenIndex);
+      for (const key of EffectRecord.keys(record))
+        if (!KNOWN_TOKEN_KEYS.has(key))
+          return yield* invalidConfig(`Invalid team memory config: bearer token ${label} has unknown key ${key}.`);
     }
   });
 
@@ -305,7 +313,7 @@ export const configuredBearerTokens = (config: TeamMemoryServerConfig): readonly
     : [{label: TEAM_MEMORY_LEGACY_TOKEN_LABEL, tokenFile: config.bearerTokenFile, writes: true}]);
 
 export const parseTeamMemoryServerConfig = (text: string, configDirectory: string, path: Path.Path) =>
-  warnUnknownConfigKeys(text).pipe(
+  checkUnknownConfigKeys(text).pipe(
     Effect.andThen(
       decodeConfigFile(text).pipe(
         Effect.mapError(error => TeamMemoryConfigError.make({message: `Invalid team memory config: ${error.message}`})),

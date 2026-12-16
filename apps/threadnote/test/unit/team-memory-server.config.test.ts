@@ -85,12 +85,12 @@ describe('team memory server config', () => {
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
-  effectIt.effect('warns about an unknown share key and an unknown token key', () =>
+  effectIt.effect('warns about an unknown root key and an unknown share key', () =>
     Effect.gen(function* () {
       const lines: string[] = [];
       const console = yield* Console.Console;
       const parsed = yield* parse({
-        bearerTokens: [{label: 'portal', tokenFile: 'token', write: false}],
+        bearerTokenFile: 'token',
         remoteWrite: true,
         shares: [{id: 'docs', remoteWrite: true}],
       }).pipe(
@@ -100,11 +100,29 @@ describe('team memory server config', () => {
         }),
       );
       expect(parsed.shares).toEqual([{id: 'docs', remoteWrites: false}]);
-      expect(parsed.bearerTokens?.[0]).toMatchObject({label: 'portal', writes: true});
       const text = EffectArray.join(lines, '\n');
       expect(text).toContain('share docs has unknown key remoteWrite');
-      expect(text).toContain('bearer token portal has unknown key write');
       expect(text).toContain('config has unknown key remoteWrite');
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('rejects an unknown bearer token key and names the token and the key, never a value', () =>
+    Effect.gen(function* () {
+      const rejected = (token: Readonly<Record<string, unknown>>) =>
+        parse({bearerTokens: [{label: 'portal', tokenFile: 'portal'}, token], shares: baseShares}).pipe(
+          Effect.flip,
+          Effect.map(error => error.message),
+        );
+      const misspelled = yield* rejected({label: 'common-portal', tokenFile: 'token', write: false});
+      expect(misspelled).toContain('common-portal');
+      expect(misspelled).toMatch(/\bwrite\b/u);
+      // Without a valid label, the message names the position of the token.
+      for (const label of [{}, {label: 'Bad_Label'}]) {
+        const unnamed = yield* rejected({...label, token: 'inline-secret-value', tokenFile: 'token'});
+        expect(unnamed).toContain('bearer token 2');
+        expect(unnamed).toMatch(/key token\b/u);
+        expect(unnamed).not.toContain('inline-secret-value');
+      }
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 });
