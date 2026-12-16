@@ -280,6 +280,25 @@ describe('hybrid recall ranker', () => {
     }).results;
     expect(EffectArray.map(plain, result => result.candidate.uri)).toEqual(['contract', 'workflow-handoff']);
     expect(EffectArray.map(plain[1]?.reasons ?? [], entry => entry.code)).toContain('workflow_process');
+    const isWorkflowProcess = (topic: string) =>
+      EffectArray.map(
+        rankRecallCandidates('does mcp-install accept dry-run', [{...handoff, fields: {...handoff.fields, topic}}], {
+          project: 'threadnote',
+        }).results[0]?.reasons ?? [],
+        entry => entry.code,
+      ).includes('workflow_process');
+    const demoted = [
+      'source-v2',
+      'plan-overview-v2',
+      'history-v12',
+      'decisions-0',
+      'decisions-12-v2',
+      'handoff-1',
+      'lineage-v1',
+    ];
+    const kept = ['architecture', 'arch', 'arch-target-v2', 'decision-3', 'behavior-1'];
+    expect(EffectArray.filter(demoted, role => !isWorkflowProcess('workflow-x-' + role))).toEqual([]);
+    expect(EffectArray.filter(kept, role => isWorkflowProcess('workflow-x-' + role))).toEqual([]);
     const blended = rankRecallCandidates('install dry run flag', [handoff, contract], {
       closingDenseScores: new Map([
         ['workflow-handoff', 0.9],
