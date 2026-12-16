@@ -1,0 +1,23 @@
+name: Cancel closed pull request CI
+
+# A closed pull request needs no CI result.
+# This workflow joins the CI concurrency group of that pull request, so GitHub cancels its CI run.
+# The push to main tests the merged change.
+# The group name must match the pull request group in ci.yml.
+on:
+  pull_request:
+    types: [closed]
+
+permissions: {}
+
+concurrency:
+  group: ci-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  cancel:
+    name: Cancel CI for closed pull request
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: echo "Pull request ${{ github.event.pull_request.number }} is closed; its CI run is cancelled."
