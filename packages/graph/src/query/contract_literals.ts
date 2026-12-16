@@ -1,11 +1,13 @@
 import {Array as EffectArray, Effect, Option} from 'effect';
 import * as EffectString from 'effect/String';
 import type * as ts from 'typescript/ast';
+import type {Node as TreeSitterNode} from 'web-tree-sitter';
 import {GO_GRAMMAR, PYTHON_GRAMMAR, RUST_GRAMMAR} from '../languages/tree_sitter_assets.js';
 import {createSourceLineIndex, sourcePositionAt} from '../languages/source_line_index.js';
 import {TreeSitterRuntime} from '../tree_sitter/runtime.js';
 import {isTypeScriptSource, readBundledTypeScriptSource} from '../typescript_runtime.js';
 import type {CodeGraphSymbol} from '../types.js';
+import {isTopLevelDeclaration} from './value_uses.js';
 
 /** A distinctive literal in more top-level declarations than this is a convention of the file, not one contract. */
 const DECLARATION_LIMIT = 3;
@@ -20,31 +22,47 @@ const TREE_SITTER_STRINGS = {
   rust: {asset: RUST_GRAMMAR, types: ['raw_string_literal', 'string_literal']},
 } as const;
 
+/** Calls that read their string argument as a pattern: `re.compile`, `regexp.MustCompile`, `Regex::new`. */
+const TREE_SITTER_PATTERN_CALL = /^(?:re\.\w+|regexp\.\w+|(?:\w+::)*Regex(?:Builder|Set)?::new)$/u;
+
+interface Literal {
+  readonly start: number;
+  readonly end: number;
+  /** The literal is a regular expression, so it matches text instead of producing it. */
+  readonly pattern: boolean;
+}
+
 interface LiteralToken {
+  readonly pattern: boolean;
   readonly line: number;
   readonly text: string;
 }
 
-/** A changed and an unchanged exported declaration of one file that hold the same distinctive literal. */
+/**
+ * A changed and an unchanged exported declaration of one file that hold the same distinctive literal, one of them in a
+ * regular expression and the other in a string.
+ */
 export interface SharedLiteralLink {
   readonly literal: string;
   readonly changed: CodeGraphSymbol;
   readonly linked: CodeGraphSymbol;
 }
 
-function distinctiveTokens(source: string): readonly string[] {
+function distinctiveTokens(source: string, pattern: boolean): readonly string[] {
   // An escape such as `\b` would join its letter to the next word.
-  const text = EffectString.replace(/\\./gu, ' ')(source);
+  const unescaped = EffectString.replace(/\\./gu, ' ')(source);
+  // A character class such as `[A-Za-z]` names no text.
+  const text = pattern ? EffectString.replace(/\[[^\]]*\]/gu, ' ')(unescaped) : unescaped;
   return EffectArray.filter(
-    EffectArray.map([...text.matchAll(TOKEN)], match => match[0]),
+    EffectArray.map([...EffectString.matchAll(TOKEN)(text)], match => match[0]),
     token => DISTINCTIVE.test(token),
   );
 }
 
-function typeScriptLiterals(path: string, content: string): readonly {readonly start: number; readonly end: number}[] {
+function typeScriptLiterals(path: string, content: string): readonly Literal[] {
   const {file, ast} = readBundledTypeScriptSource(path, content);
-  const literals: {readonly start: number; readonly end: number}[] = [];
-  const visit = (node: ts.Node): void => {
+  const literals: Literal[] = [];
+  const visit = (node: ts.Node, inPattern: boolean): void => {
     // A literal type names a value but does not produce or match one.
     if (ast.isLiteralTypeNode(node)) return;
     if (
@@ -55,11 +73,28 @@ function typeScriptLiterals(path: string, content: string): readonly {readonly s
       ast.isTemplateTail(node) ||
       ast.isRegularExpressionLiteral(node)
     )
-      literals.push({start: node.getStart(file, false), end: node.end});
-    node.forEachChild(visit);
+      literals.push({
+        start: node.getStart(file, false),
+        end: node.end,
+        pattern: inPattern || ast.isRegularExpressionLiteral(node),
+      });
+    const pattern =
+      inPattern ||
+      ((ast.isNewExpression(node) || ast.isCallExpression(node)) &&
+        ast.isIdentifier(node.expression) &&
+        node.expression.text === 'RegExp');
+    node.forEachChild(child => visit(child, pattern));
   };
-  visit(file);
+  visit(file, false);
   return literals;
+}
+
+function inPatternCall(node: TreeSitterNode): boolean {
+  for (let current = node.parent; current !== null; current = current.parent) {
+    if (current.type !== 'call' && current.type !== 'call_expression') continue;
+    return TREE_SITTER_PATTERN_CALL.test(current.childForFieldName('function')?.text ?? '');
+  }
+  return false;
 }
 
 const literalTokens = Effect.fn('codeGraph.contractLiterals.tokens')(function* (
@@ -67,10 +102,11 @@ const literalTokens = Effect.fn('codeGraph.contractLiterals.tokens')(function* (
   language: string,
   content: string,
 ) {
-  const tokens = (literals: readonly {readonly start: number; readonly end: number}[]): readonly LiteralToken[] => {
+  const tokens = (literals: readonly Literal[]): readonly LiteralToken[] => {
     const index = createSourceLineIndex(content);
-    return EffectArray.flatMap(literals, ({start, end}) =>
-      EffectArray.map(distinctiveTokens(EffectString.slice(start, end)(content)), text => ({
+    return EffectArray.flatMap(literals, ({start, end, pattern}) =>
+      EffectArray.map(distinctiveTokens(EffectString.slice(start, end)(content), pattern), text => ({
+        pattern,
         line: sourcePositionAt(index, start).line,
         text,
       })),
@@ -86,18 +122,17 @@ const literalTokens = Effect.fn('codeGraph.contractLiterals.tokens')(function* (
         // A docstring is prose.
         node === null || (node.type === 'string_content' && node.parent?.parent?.type === 'expression_statement')
           ? []
-          : [{start: node.startIndex, end: node.endIndex}],
+          : [{start: node.startIndex, end: node.endIndex, pattern: inPatternCall(node)}],
       ),
     ),
   );
 });
 
-const isTopLevel = (symbol: CodeGraphSymbol) => !/[.#:]/u.test(symbol.qualifiedName);
-
 /**
  * Unchanged exported declarations that share a distinctive literal with a changed declaration of the same file, for
- * example a pattern that matches the text a changed function writes. The equal literal is the whole evidence: it does
- * not prove that one declaration reads what the other writes.
+ * example a pattern that matches the text a changed function writes. One side must be a regular expression and the other
+ * a string: two equal strings are most often a shared tag or error code. The equal literal is the whole evidence: it
+ * does not prove that one declaration reads what the other writes.
  */
 export const readSharedLiteralLinks = Effect.fn('codeGraph.contractLiterals.links')(function* (input: {
   readonly changedIds: ReadonlySet<string>;
@@ -108,7 +143,7 @@ export const readSharedLiteralLinks = Effect.fn('codeGraph.contractLiterals.link
 }) {
   const declarations = EffectArray.filter(
     input.declarations,
-    symbol => isTopLevel(symbol) && !['module', 'rationale'].includes(symbol.kind),
+    symbol => isTopLevelDeclaration(symbol) && !['module', 'rationale'].includes(symbol.kind),
   );
   const spans = (symbol: CodeGraphSymbol, line: number) => symbol.span.line <= line && symbol.span.endLine >= line;
   const changedLines = EffectArray.filter(input.declarations, symbol => input.changedIds.has(symbol.id));
@@ -121,22 +156,25 @@ export const readSharedLiteralLinks = Effect.fn('codeGraph.contractLiterals.link
     Effect.option,
     Effect.map(Option.getOrElse((): readonly LiteralToken[] => [])),
   );
-  const holders = new Map<string, Set<CodeGraphSymbol>>();
-  for (const {line, text} of tokens)
+  // For each literal, its declarations with how each holds it: in a pattern, in a string, or both.
+  const holders = new Map<string, Map<CodeGraphSymbol, Set<boolean>>>();
+  for (const {line, pattern, text} of tokens)
     for (const symbol of declarations)
       if (spans(symbol, line)) {
-        const known = holders.get(text);
-        if (known === undefined) holders.set(text, new Set([symbol]));
-        else known.add(symbol);
+        const known = holders.get(text) ?? new Map<CodeGraphSymbol, Set<boolean>>();
+        holders.set(text, known.set(symbol, (known.get(symbol) ?? new Set()).add(pattern)));
       }
   const links: SharedLiteralLink[] = [];
-  for (const [literal, symbols] of holders) {
-    if (symbols.size < 2 || symbols.size > DECLARATION_LIMIT) continue;
-    const source = EffectArray.findFirst(changed, symbol => symbols.has(symbol));
-    if (Option.isNone(source)) continue;
-    for (const linked of unchanged)
-      if (symbols.has(linked) && !EffectArray.some(links, link => link.linked === linked))
-        links.push({changed: source.value, linked, literal});
+  for (const [literal, held] of holders) {
+    if (held.size < 2 || held.size > DECLARATION_LIMIT) continue;
+    for (const linked of unchanged) {
+      const linkedForms = held.get(linked);
+      if (linkedForms === undefined || EffectArray.some(links, link => link.linked === linked)) continue;
+      const source = EffectArray.findFirst(changed, symbol =>
+        EffectArray.some([...(held.get(symbol) ?? [])], pattern => linkedForms.has(!pattern)),
+      );
+      if (Option.isSome(source)) links.push({changed: source.value, linked, literal});
+    }
   }
   return EffectArray.take(links, LINK_LIMIT);
 });

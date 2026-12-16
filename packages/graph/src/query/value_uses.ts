@@ -3,6 +3,7 @@ import * as EffectString from 'effect/String';
 import {escapeRegExp} from '@threadnote/platform/glob';
 import type * as ts from 'typescript/ast';
 import type {Node as TreeSitterNode} from 'web-tree-sitter';
+import type {CodeGraphSymbol} from '../types.js';
 
 /** One place where a file uses a target name as a value: an argument, a receiver, a stored or returned reference. */
 export interface CodeValueUse {
@@ -210,7 +211,7 @@ const isTypeScriptScope = (ast: typeof ts, node: ts.Node) =>
   ast.isForOfStatement(node) ||
   ast.isModuleBlock(node) ||
   ast.isSourceFile(node) ||
-  // Every function-like node, and no other scope-free node, has a parameter list.
+  // Function-like nodes are the nodes with a parameter list.
   'parameters' in node;
 
 /** True for a name that is declared, named in a type, or a member, label or attribute name, and not used as a value. */
@@ -314,3 +315,9 @@ export function valueUseRange(
 
 /** The last name segment, so that a qualified member such as `Store.restore` matches its call text `restore`. */
 export const simpleName = (name: string) => EffectArray.lastNonEmpty(EffectString.split(/[.:#]/u)(name)) ?? name;
+
+/** A declaration that other code names without an owner. A Go name starts with its package, which is not an owner. */
+export function isTopLevelDeclaration(symbol: Pick<CodeGraphSymbol, 'language' | 'qualifiedName'>): boolean {
+  const separators = EffectString.split(/[.:#]+/u)(symbol.qualifiedName).length - 1;
+  return separators === (symbol.language === 'go' ? 1 : 0);
+}

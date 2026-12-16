@@ -28,6 +28,7 @@ import {
   parseCodeGraphEndpointSelector,
 } from './selector.js';
 import {
+  isTopLevelDeclaration,
   simpleName,
   TREE_SITTER_CALL_TYPES,
   treeSitterValueUses,
@@ -651,9 +652,7 @@ export const readCodeGraphContractEvidence = Effect.fn('codeGraph.contract.read'
   };
   // Nested declarations and members are never spelled as a bare name outside their owner.
   const spelledTargets = new Map(
-    EffectArray.flatMap(targets, target =>
-      simpleName(target.qualifiedName) === target.qualifiedName ? [[target.id, target.name] as const] : [],
-    ),
+    EffectArray.flatMap(targets, target => (isTopLevelDeclaration(target) ? [[target.id, target.name] as const] : [])),
   );
   for (const target of targets) if (spelledTargets.has(target.id)) link(target.path, target.name);
   for (const edge of incoming) {

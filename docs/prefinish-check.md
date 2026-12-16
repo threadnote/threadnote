@@ -1,7 +1,7 @@
 # Pre-finish check
 
 The pre-finish check shows what a change in the worktree touches before you finish it. It compares the worktree with
-a base and lists the changed symbols, their call sites, the test files that cover them with the run status that
+a base and lists the unchanged files that use the changed symbols, the changed symbols, the test files that cover them with the run status that
 [test-run capture](test-run-capture.md) recorded, and the memories cited to the changed files.
 
 ## How to request it
@@ -27,11 +27,16 @@ that Git does not ignore. Rename detection is off, so a renamed file is a delete
 
 ## Changed symbols
 
-A changed symbol is a graph declaration in a changed file whose span overlaps a changed line. A whole file counts as
-changed, so all its declarations are changed symbols, when one of these is true:
+A changed symbol is a declaration in a changed file whose span overlaps a changed line. When the current file differs
+from the indexed file, the check reads the current file and takes its declarations from there, with the extractor that
+the index uses. It writes nothing to the graph. Kind and qualified name connect a current declaration with the indexed
+one and its callers. A declaration that only the index has was removed or renamed and counts as changed.
+
+A whole file counts as changed, so all its declarations are changed symbols, when one of these is true:
 
 - The file is untracked, deleted or binary, or Git quotes its path in the diff.
-- The current file content differs from the indexed content, so the indexed lines no longer match.
+- The file differs from the index and could not be read again: it is larger than 1 MiB, is past the first 64 changed
+  files or the first 4 MiB, or has no extractor in this process. A note gives the count.
 - The diff could not be read in full.
 
 Locals inside a changed function or value are not listed. Class and namespace members are listed. A file that is not
@@ -39,11 +44,41 @@ in the graph has no changed symbols. The check reads the first 256 changed files
 and tests for the first 200 changed symbols. It reads at most 500 declarations of one file. It says so when it reaches
 any of these limits.
 
-## Call sites and covering tests
+## Users in unchanged files
 
-Call sites and covering tests come from contract evidence for the changed symbols. Covering tests are structural: a
-test file covers a symbol when it calls or references it. A changed test file is also listed. Covering test files are
-grouped by path.
+The output starts with the files that the diff does not change but that call or use a changed symbol, because these are
+the easiest to miss. Each line gives the place, the symbol and the source text. The first place of each file comes
+before the second place of any file. Calls in the changed files are only counted. The places come from
+[contract evidence](contract-evidence.md) for the changed symbols, with its limits. When none is found, the output says
+that this does not prove that there is none.
+
+### Declarations that share a literal
+
+A changed function can write text that an unchanged pattern in the same file reads, with no reference between them. For
+example, a function writes `__APP_ASSET__` into code, and `assetMarkerRE` matches it. The check links a changed
+declaration with an unchanged, exported, top-level declaration of the same file when all of these are true:
+
+- Both hold the same distinctive text: at least 6 letters, digits, `_` or `-`, with a separator or an inner capital.
+- One holds it in a regular expression and the other in a string. Equal strings on both sides are most often a shared
+  tag or error code, so they are no link.
+- At most 3 top-level declarations of the file hold the text.
+- An unchanged file calls or uses the linked declaration.
+
+The output then names these users first, with the text and both declarations. The equal text is the whole evidence: it
+does not prove that one declaration reads what the other writes. The linked declaration is not a changed symbol. The
+check shows at most 3 links. It reads regular expressions in TypeScript and JavaScript literals and `RegExp` calls, and
+in the pattern calls of Python `re`, Go `regexp` and Rust `Regex`.
+
+## Covering tests
+
+Covering tests come from contract evidence for the changed symbols. They are structural: a test file covers a symbol
+when it calls or references it. A changed test file is also listed. Covering test files are grouped by path.
+
+When no test references a changed symbol, the output names at most 3 test files that reach a changed file through
+imports, with the file that each imports. It stops at the first distance that has tests, up to 3 import steps, and
+prefers tests of the unchanged users. These tests are `indirect`: they may not run the changed code, and they have no
+run status. A relative import without a file extension counts even when the graph did not resolve it, for example
+across a nested `package.json`.
 
 ## Run status
 
@@ -201,6 +236,7 @@ project is `project`, else the repository name. The list shows at most 5 memorie
 ## Bounds
 
 The output keeps totals and counts what it omits. It shows at most 20 changed files, 20 changed symbols, 20 test files
-and 5 memories, and the call sites that contract evidence shows. Then it removes entries from the longest list until
-the output fits `budgetTokens`. It states whether symbol vectors are present, notes a graph snapshot that is not
+and 5 memories, with at most 8 call sites and 6 value uses, and 4 of each for linked declarations. Then it removes entries from the longest list until
+the output fits `budgetTokens`. The text leaves out empty parts, such as the run status when no test is listed; the
+JSON keeps them and also states whether symbol vectors are present. The check notes a graph snapshot that is not
 `HEAD` or is stale, and marks repository text as untrusted evidence.

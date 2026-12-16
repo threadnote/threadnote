@@ -27,9 +27,15 @@ failure: the read exits 0 and returns a warning.
 - **Targets**: the declarations that the selector matched.
 - **Callers**: resolved or declared `calls` and `constructs` relationships from non-test sources. Each site has the
   path, the start and end lines, the calling declaration, and the exact text of the whole call, with its arguments.
+- **Value uses**: places in non-test sources that use a target name as a value and do not call it, for example
+  `text.replace(markerRE, '')` or `markerRE.lastIndex = 0`. Each has the path, the line, the name and the source text:
+  the line, from the start of the call that takes the name as an argument when that is at most three lines. Uses
+  outside the declaring file come first. They are counted apart from the callers.
+- **Importers**: the files that import a target, only when there is no call site and no value use. The text then says
+  that this does not prove that nothing uses the target.
 - **Tests**: sites in test sources that call or reference a target, with the line, the enclosing test declaration when
   known, and the line text.
-- **Totals**: the total and the omitted count of call sites and test sites.
+- **Totals**: the total and the omitted count of call sites, value uses and test sites.
 - **mayHaveUnresolvedCalls**: true when callers that the graph did not link may exist. The reasons are:
   - `unresolved-edge`: an incoming call is syntactic or heuristic, not resolved, or an unresolved call in the
     snapshot names a target. The second case covers a method call through an unknown receiver, for example
@@ -52,8 +58,13 @@ failure: the read exits 0 and returns a warning.
 
 ## Limits
 
-- At most 12 call sites and 8 test sites, within the token cap for text and structured output together. A call shows
+- At most 12 call sites, 8 value uses, 3 importers and 8 test sites, within the token cap for text and structured output together. A call shows
   at most 6 lines; longer text ends with `…[truncated]`.
+- A value use counts only in a file that declares the target or has a resolved relationship to it, so a file whose
+  import the graph did not resolve is missing. This includes a Go name used through its package, such as `pkg.Name`.
+  Only top-level targets are listed; a use of a class member is not. Type positions, closing JSX tags and names that a
+  parameter or an inner variable shadows are left out. A TypeScript import alias counts as its target; a Python or
+  Rust alias does not.
 - The unresolved-call check has no row bound. An index on the simple callee name of unresolved edges serves it for the
   snapshot and its base, so a miss means that no unresolved call in the graph names a target.
 - The value-use scan reads at most 32 files. A warning gives the count when it reads fewer. In a Go, Python or Rust
