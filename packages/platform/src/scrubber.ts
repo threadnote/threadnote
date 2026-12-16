@@ -154,13 +154,23 @@ export function redactCredentialText(content: string): string {
   return redacted;
 }
 
+function indexOrEnd(content: string, character: string, start: number): number {
+  // oxlint-disable-next-line effecttsgo/prefer-effect-string -- The native search position argument changes the search origin; Effect String has no position parameter.
+  const index = content.indexOf(character, start);
+  return index < 0 ? content.length : index;
+}
+
 function redactCredentialAssignments(content: string): string {
   const output: string[] = [];
   let cursor = 0;
   let search = 0;
+  // Keep both positions: searching again at each separator is quadratic when the other one is absent or far away.
+  let colon = -1;
+  let equals = -1;
   while (search < content.length) {
-    let separator = search;
-    while (separator < content.length && content[separator] !== ':' && content[separator] !== '=') separator += 1;
+    if (colon < search) colon = indexOrEnd(content, ':', search);
+    if (equals < search) equals = indexOrEnd(content, '=', search);
+    const separator = Math.min(colon, equals);
     if (separator === content.length) break;
     let keyEnd = separator;
     while (keyEnd > cursor && isAssignmentWhitespace(content[keyEnd - 1])) keyEnd -= 1;

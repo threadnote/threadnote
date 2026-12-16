@@ -129,7 +129,8 @@ describe('private scrubber matching clones', () => {
     }
   });
 
-  it('redacts a trailing assignment after colon-dense text without rescanning for separators', () => {
+  it('redacts a trailing assignment after megabytes of colon-dense text', () => {
+    // The size makes a quadratic scan exceed the 30 s test timeout.
     const prefix = Effect.pipe('"k": 1,', EffectString.repeat(860_000));
     expect(redactCredentialText(`${prefix}password: "made-up-value"`)).toBe(`${prefix}password: [REDACTED]`);
   });
