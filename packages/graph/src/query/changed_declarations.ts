@@ -126,7 +126,7 @@ function outsideCode({imports, text}: FileSide, declarations: readonly CodeGraph
       outside.push(EffectString.trim(EffectString.slice(lineStarts[next - 1], lineStarts[next])(text)));
   };
   const covered = EffectArray.sort(
-    [...EffectArray.map(declarations, symbol => symbol.span), ...imports],
+    [...EffectArray.map(declarations, symbol => symbol.span), ...(imports ?? [])],
     Order.mapInput(Order.Number, (span: CodeGraphSymbol['span']) => span.line),
   );
   for (const span of covered) {
@@ -147,21 +147,28 @@ function outsideCode({imports, text}: FileSide, declarations: readonly CodeGraph
     }),
     line => line !== '' && !/^(?:\/\/|#(?:[\s#!]|$))/u.test(line),
   );
-  const code = EffectString.replace(LISTED_IMPORT, '')(EffectArray.join(kept, '\n'));
-  return EffectArray.join(EffectArray.filter(EffectString.split('\n')(code), EffectString.isNonEmpty), '\n');
+  const code = EffectArray.join(kept, '\n');
+  if (imports === undefined) return code;
+  return EffectArray.join(
+    EffectArray.filter(
+      EffectString.split('\n')(EffectString.replace(LISTED_IMPORT, '')(code)),
+      EffectString.isNonEmpty,
+    ),
+    '\n',
+  );
 }
 
 /** The names that a package file `__init__.py` imports are the names of the package, so its imports count as code. */
 const importSpans = (path: string, facts: CodeGraphFileFacts) =>
   EffectString.endsWith('__init__.py')(path)
-    ? []
+    ? undefined
     : EffectArray.flatMap(facts.edges, edge => (edge.relation === 'imports' ? [edge.evidenceSpan] : []));
 
 /** One side of a changed file. `complete` is false when the extractor reported a limit or an error. */
 interface FileSide {
   readonly complete: boolean;
-  /** Spans of the import statements; a re-export is none. */
-  readonly imports: readonly CodeGraphSymbol['span'][];
+  /** Spans of the import statements; a re-export is none. Undefined when the imports count as code. */
+  readonly imports: readonly CodeGraphSymbol['span'][] | undefined;
   readonly symbols: readonly CodeGraphSymbol[];
   readonly text: string;
 }

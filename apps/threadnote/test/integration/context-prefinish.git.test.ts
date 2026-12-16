@@ -351,6 +351,7 @@ describe('context prefinish over a real Git worktree and graph', () => {
             `export {${names}};`,
           );
         yield* write('src/listed.ts', listed('old', 'inner, other'));
+        yield* write('src/pack/__init__.py', 'from .x import y\n');
         yield* write('src/uncached.ts', fn('uncached'));
         yield* write('src/nul.ts', "export const nul = '\0';\n");
         yield* write('src/image.png', 'PNG\0');
@@ -467,6 +468,11 @@ describe('context prefinish over a real Git worktree and graph', () => {
         yield* write('src/listed.ts', `${listed('old', 'inner, other')}export {alpha} from './order';\n`);
         const reexported = yield* check;
         expect(reexported.warnings).toContainEqual(expect.stringContaining('outside the listed declarations'));
+        yield* git(['reset', '-q', '--hard']);
+        yield* write('src/pack/__init__.py', 'from .x import y, z\n');
+        const packaged = yield* check;
+        expect(packaged.warnings).toContainEqual(expect.stringContaining('outside the listed declarations'));
+        yield* git(['reset', '-q', '--hard']);
         yield* write('src/listed.ts', listed('old', 'inner'));
         const exported = yield* readPrefinishCheck(config, {cwd: repo});
         expect(report(exported).symbols.total).toBe(0);
