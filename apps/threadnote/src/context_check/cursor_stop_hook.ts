@@ -5,8 +5,6 @@ import {writeFinalCliOutput} from '../effect/cli/output.js';
 import {markSessionBaseline} from './session_baseline.js';
 import {readSessionStopMessage} from './stop_check.js';
 
-const text = (value: unknown) => (typeof value === 'string' ? value : undefined);
-
 /**
  * `threadnote prefinish-hook --host cursor`: the managed Cursor `beforeSubmitPrompt` and `stop` hooks. The first prompt
  * stores the session baseline, because `sessionStart` does not fire for the first chat of a newly opened desktop folder.
@@ -17,7 +15,7 @@ export const runCursorStopHook = <E, R>(config: RuntimeConfig, readPayload: Effe
     const payload = yield* readPayload;
     if (!isJsonObject(payload)) return;
     const roots = payload.workspace_roots;
-    const session = {cwd: EffectArray.isArray(roots) ? text(roots[0]) : undefined, sessionId: text(payload.session_id)};
+    const session = {cwd: EffectArray.isArray(roots) ? roots[0] : undefined, sessionId: payload.session_id};
     if (payload.hook_event_name === 'beforeSubmitPrompt')
       return yield* markSessionBaseline(config.agentContextHome, session);
     // A `loop_count` above zero means that a follow-up message already continued this turn.

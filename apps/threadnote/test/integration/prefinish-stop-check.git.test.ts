@@ -18,6 +18,11 @@ const asset = (suffix: string, pattern = '__FIX_ASSET__') =>
 const user = (name: string, comment = '') =>
   `import {assetUrlRE} from './asset';\n${comment}export const ${name} = (code: string) => code.replace(assetUrlRE, 'x');\n`;
 
+const manyPaths = EffectArray.join(
+  EffectArray.makeBy(2_001, index => `file-${index}`),
+  '\0',
+);
+
 /** A committed repository on `main` where `css.ts` and `html.ts` in the folder use the pattern of `asset.ts`. */
 const fixtureRepository = (folder: string) =>
   Effect.gen(function* () {
@@ -93,6 +98,8 @@ describe('stop check over a real Git worktree and graph', () => {
         expect(yield* fs.exists(marker)).toBe(false);
         yield* write('src/asset.ts', asset('__'));
         yield* write('README.md', '# Changed\n');
+        // Codex and Cursor call this at every prompt. The edit is not older work.
+        yield* start('documents');
         const message = yield* stop('documents').pipe(
           Effect.provideService(CodeGraphLanguagePackRegistry, {
             ...registry,
@@ -185,6 +192,37 @@ describe('stop check over a real Git worktree and graph', () => {
         expect(yield* stop('slow')).toBeUndefined();
       }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
     120_000,
+  );
+
+  it.effect.each([
+    ['a Git timeout', CommandTimedOut.make({args: [], executable: 'git', message: 'timed out', timeoutMs: 2_000})],
+    ['the total time limit', Effect.never],
+    ['too many dirty paths', Effect.succeed({exitCode: 0, stderr: '', stdout: manyPaths})],
+  ] as const)(
+    'runs Git for a baseline only once: %s',
+    ([, answer]) =>
+      Effect.gen(function* () {
+        const {commit, start, stop} = yield* fixtureRepository('src');
+        yield* commit;
+        const executor = yield* CommandExecutor;
+        const commands: string[] = [];
+        const prompt = start('session').pipe(
+          Effect.provideService(CommandExecutor, {
+            ...executor,
+            execute: (executable, args, options) => {
+              commands.push(EffectArray.join(args, ' '));
+              return args.includes('diff') ? answer : executor.execute(executable, args, options);
+            },
+          }),
+        );
+        yield* prompt;
+        const first = commands.length;
+        expect(first).toBeGreaterThan(0);
+        yield* prompt;
+        expect(commands).toHaveLength(first);
+        expect(yield* stop('session')).toBeUndefined();
+      }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
+    30_000,
   );
 
   it.effect(

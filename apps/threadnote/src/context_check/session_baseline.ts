@@ -1,4 +1,4 @@
-import {Array as EffectArray, Clock, Effect} from 'effect';
+import {Array as EffectArray, Clock, Effect, Option} from 'effect';
 import * as EffectString from 'effect/String';
 import {CommandExecutor} from '@threadnote/platform/command';
 import {SystemInfo} from '@threadnote/platform/system';
@@ -34,7 +34,7 @@ const GREP = [
 const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u;
 const DIGEST = /^[0-9a-f]{32}$/u;
 
-/** Records a timeout in the session files, or does nothing at the session start. */
+/** Records a timeout in the session files, or does nothing while the baseline is made. */
 type TimeoutMark = ReturnType<TestRunSessionFiles['write']> | Effect.Effect<void>;
 
 /**
@@ -73,29 +73,37 @@ const headCommit = Effect.fn('sessionBaseline.head')(function* (git: HookGit) {
 const changedPathsSince = (git: HookGit, commit: string) =>
   readChangedPaths(git, commit, ['--ignore-submodules=dirty']);
 
-/** Store the baseline of a session once. Resume and compact keep the existing one. */
+/**
+ * Store the baseline of a session once. Codex and Cursor call this at every prompt, so it is tried once: a later
+ * baseline would count the edits of the session as old work, and slow Git would delay each prompt. After a failure the
+ * session stays silent, also when the total time limit interrupts the work.
+ */
 const storeSessionBaseline = Effect.fn('sessionBaseline.store')(function* (
   home: string,
-  input: {readonly cwd?: string; readonly sessionId?: string},
+  input: {readonly cwd?: unknown; readonly sessionId?: unknown},
 ) {
   const session = yield* resolveHookSession(input);
   if (session === undefined) return;
   const files = yield* openTestRunSessionFiles(home, session.worktreeRoot, session.sessionId, 'create');
-  if (yield* files.has('baseline')) return;
+  if ((yield* files.has('baseline')) || (yield* files.has('silent'))) return;
   const git = makeHookGit(session.worktreeRoot, Effect.void);
-  const startedAt = yield* Clock.currentTimeMillis;
-  const head = yield* headCommit(git);
-  const dirty = yield* changedPathsSince(git, head);
-  if (dirty.length > DIRTY_PATH_LIMIT) return;
-  yield* files.write('baseline', {
-    head,
-    startedAt,
-    dirty: EffectArray.map(dirty, path => files.digest('path', path)),
-  });
+  yield* Effect.gen(function* () {
+    const startedAt = yield* Clock.currentTimeMillis;
+    // A new repository has no commit yet. That read is cheap, so the next prompt tries again.
+    const head = yield* Effect.option(headCommit(git));
+    if (Option.isNone(head)) return;
+    const dirty = yield* changedPathsSince(git, head.value);
+    if (dirty.length > DIRTY_PATH_LIMIT) return yield* Effect.fail('too-many-dirty-paths');
+    yield* files.write('baseline', {
+      head: head.value,
+      startedAt,
+      dirty: EffectArray.map(dirty, path => files.digest('path', path)),
+    });
+  }).pipe(Effect.onError(() => Effect.ignore(files.write('silent', {}))));
 });
 
-/** The step at session start: bounded, prints nothing and never fails. */
-export const markSessionBaseline = (home: string, input: {readonly cwd?: string; readonly sessionId?: string}) =>
+/** The step at the session start or at a prompt: bounded, prints nothing and never fails. */
+export const markSessionBaseline = (home: string, input: {readonly cwd?: unknown; readonly sessionId?: unknown}) =>
   storeSessionBaseline(home, input).pipe(
     Effect.timeoutOrElse({duration: BASELINE_TIMEOUT, orElse: () => Effect.void}),
     Effect.ignoreCause,
