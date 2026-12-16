@@ -822,7 +822,6 @@ export const contextBriefNativeReadResponseSchema = Schema.Union([
       Schema.Struct({
         message: text,
         projects: optional(Schema.Array(Schema.Struct({name: shortText, roots: strings}))),
-        reason: optional(Schema.Literal('ambiguous')),
       }),
     ),
   }),

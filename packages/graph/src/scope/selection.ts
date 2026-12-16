@@ -202,7 +202,7 @@ export const selectCodeGraphScopeProject = Effect.fn('codeGraph.selectScopeProje
             ...EffectArray.map(alternatives, name => `- ${name}: full repository`),
           ],
           '\n',
-        )}`,
+        )}${outside.length === 0 ? '' : `\n${alternatives.length === 0 ? 'Outside the roots of these projects' : 'Only in the full repository'}: ${shownPaths(outside)}`}`,
         [...EffectArray.map(matched, project => project.name), ...alternatives],
       );
     }

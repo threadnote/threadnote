@@ -13,7 +13,7 @@ import {healAnchorsAfterWorksetPrepare} from '../memory/deferred/code_anchor_rec
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {CodeGraphIndexer} from '@threadnote/graph/indexer';
 import {configuredScopeNames} from './commands/scope_names.js';
-import {renderEachScopeStatus} from './commands/scope_status.js';
+import {readStatusOrRenderEachScope} from './commands/scope_status.js';
 import {
   codeGraphIndexVectorOutcome,
   codeGraphIndexVectorRequest,
@@ -59,7 +59,6 @@ import {
   CODE_GRAPH_EXPECTED_MANIFEST_REVISION_ENV,
   CODE_GRAPH_REFRESH_SCOPE_ROUTE_ENV,
   resolveCodeGraphScopeRoute,
-  isAmbiguousCodeGraphScope,
 } from '@threadnote/graph/scope/routing';
 import {
   findCodeGraphWorksetPath,
@@ -362,15 +361,7 @@ export const runCodeGraphStatus = Effect.fn('codeGraph.command.status')(function
   }
   const cwd = yield* commandCwd(options.cwd);
   const path = yield* Path.Path;
-  const query = yield* CodeGraphQueryService;
-  const ready = yield* query
-    .status(config.agentContextHome, cwd, {manifestPath: config.manifestPath, project: options.project})
-    .pipe(
-      // The JSON schema describes one project, so JSON output keeps the error.
-      Effect.catchIf(isAmbiguousCodeGraphScope, error =>
-        options.json ? error : renderEachScopeStatus(config, cwd, error),
-      ),
-    );
+  const ready = yield* readStatusOrRenderEachScope(config, cwd, options);
   if (ready === undefined) return;
   const identity = ready.identity;
   const statusScopeKey = observationFromCodeGraphStatus(ready)?.projectScope?.scope?.scopeKey;

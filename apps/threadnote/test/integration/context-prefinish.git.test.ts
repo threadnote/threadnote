@@ -211,7 +211,7 @@ describe('context prefinish over a real Git worktree and graph', () => {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
         const indexer = yield* CodeGraphIndexer;
-        const {commit, config, home, repo, write} = yield* fixtureRepository;
+        const {commit, config, git, home, repo, write} = yield* fixtureRepository;
         for (const name of ['alpha', 'beta']) {
           yield* write(`services/${name}/package.json`, JSON.stringify({name: `@fixture/${name}`}));
           yield* write(`services/${name}/index.ts`, `export const ${name} = 1;\n`);
@@ -241,6 +241,8 @@ describe('context prefinish over a real Git worktree and graph', () => {
           }),
         );
         const check = readPrefinishCheck(config, {cwd: repo});
+        const unknown = yield* readPrefinishCheck(config, {cwd: repo, project: 'nosuch'}).pipe(Effect.flip);
+        expect(String(unknown)).toContain('No configured graph project named "nosuch"');
 
         // No graph exists yet, and none is needed.
         const clean = yield* check;
@@ -279,13 +281,8 @@ describe('context prefinish over a real Git worktree and graph', () => {
           changedPaths: {total: 4},
           // The deleted text file is in the scope, so only the tool is not covered.
           notCovered: {total: 1, omitted: 0, paths: ['tools/x.ts']},
-          // Beta can use the shared file too, so the check names the command for it.
           dependencies: {total: 1, omitted: 0, paths: ['packages/shared/index.ts']},
-          otherProjects: {
-            total: 1,
-            omitted: 0,
-            commands: [`threadnote context prefinish --cwd ${repo} --project beta`],
-          },
+          otherProjects: {total: 1, omitted: 0, names: ['beta']},
           // Three values, and the document and section of the deleted text file.
           symbols: {total: 5},
           // Only the text file: the mark of the uncovered file already says that its users were not checked.
@@ -297,6 +294,14 @@ describe('context prefinish over a real Git worktree and graph', () => {
         const nested = report(yield* readPrefinishCheck(config, {cwd: path.join(repo, 'services/alpha')}));
         expect(nested).toMatchObject({project: 'alpha', notCovered: {total: 1}});
         expect(nested.projectSelection).toBeUndefined();
+
+        // A change inside the project's own roots can still have users in another project.
+        for (const file of ['tools/x.ts', 'packages/shared/index.ts']) yield* git(['checkout', '-q', '--', file]);
+        const inside = yield* check;
+        expect(report(inside)).toMatchObject({notCovered: {total: 0}, dependencies: {total: 0}});
+        const insideText = 'text' in inside ? inside.text : '';
+        expect(insideText).toContain('was found in an unchanged file in project alpha;');
+        expect(insideText).toContain('Not checked: project beta can also use these files;');
 
         yield* write('services/beta/index.ts', 'export const beta = 2;\n');
         const several = yield* check.pipe(Effect.flip);

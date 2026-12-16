@@ -54,17 +54,18 @@ describe('graph project of a context brief at a monorepo root', () => {
           } = {},
         ) =>
           Effect.gen(function* () {
+            const readDeadline = yield* makeReadDeadline(options.milliseconds ?? 30_000);
             return yield* selectContextBriefProject(
               {manifestPath},
               {scope: {kind: 'repository', callerCwd: repo}, codeRefs: options.codeRefs ?? [], task},
               {
-                readDeadline: yield* makeReadDeadline(options.milliseconds ?? 30_000),
+                deadlines: {readDeadline, maximumDeadline: readDeadline},
                 textMatches: options.textMatches ?? true,
               },
             );
           });
 
-        expect(yield* select('compare with client/a.ts', {codeRefs: ['server/b.ts#b']})).toEqual({
+        expect(yield* select('compare with client/a.ts', {codeRefs: ['server/b.ts#b']})).toMatchObject({
           selection: {project: 'server', selectedFrom: 'code-ref', path: 'server/b.ts'},
           lexical: undefined,
         });

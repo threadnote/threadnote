@@ -52,7 +52,7 @@ const emptyReport = (): PrefinishReport => ({
   changedPaths: {total: 1, omitted: 1, paths: []},
   notCovered: {total: 0, omitted: 0, paths: []},
   dependencies: {total: 0, omitted: 0, paths: []},
-  otherProjects: {total: 0, omitted: 0, commands: []},
+  otherProjects: {total: 0, omitted: 0, names: []},
   symbols: {total: 0, omitted: 0, entries: []},
   sourceFiles: 0,
   callers: {total: 0, omitted: 0, sites: []},

@@ -1,13 +1,13 @@
 import {Array as EffectArray, Console, Effect} from 'effect';
 import {CodeGraphQueryService} from '@threadnote/graph/query';
 import {codeGraphIndexCommand, codeGraphStaleCause} from '@threadnote/graph/query/render';
-import type {CodeGraphScopeRoutingError} from '@threadnote/graph/scope/routing';
+import {isAmbiguousCodeGraphScope, type CodeGraphScopeRoutingError} from '@threadnote/graph/scope/routing';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 
 const SHOWN_PROJECT_LIMIT = 10;
 
 /** One short section for each project of a directory that selects none of them. */
-export const renderEachScopeStatus = Effect.fn('codeGraph.command.eachScopeStatus')(function* (
+const renderEachScopeStatus = Effect.fn('codeGraph.command.eachScopeStatus')(function* (
   config: RuntimeConfig,
   cwd: string,
   error: CodeGraphScopeRoutingError,
@@ -36,5 +36,22 @@ export const renderEachScopeStatus = Effect.fn('codeGraph.command.eachScopeStatu
   if (projects.length > SHOWN_PROJECT_LIMIT)
     yield* Console.log(
       `\nand ${projects.length - SHOWN_PROJECT_LIMIT} more. Run \`threadnote project list\` for all names, then \`threadnote graph status --project <name>\`.`,
+    );
+});
+
+/** The status of the selected graph, or undefined after a section for each project of a directory that selects none. */
+export const readStatusOrRenderEachScope = Effect.fn('codeGraph.command.statusOrEachScope')(function* (
+  config: RuntimeConfig,
+  cwd: string,
+  options: {readonly json?: boolean; readonly project?: string},
+) {
+  const query = yield* CodeGraphQueryService;
+  return yield* query
+    .status(config.agentContextHome, cwd, {manifestPath: config.manifestPath, project: options.project})
+    .pipe(
+      // The JSON schema describes one project, so JSON output keeps the error.
+      Effect.catchIf(isAmbiguousCodeGraphScope, error =>
+        options.json === true ? error : renderEachScopeStatus(config, cwd, error),
+      ),
     );
 });

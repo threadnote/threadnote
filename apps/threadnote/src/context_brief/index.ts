@@ -361,18 +361,18 @@ const compileContextBriefRuntime = Effect.fn('contextBrief.compileRuntime')(func
   let request = plan;
   const symbolBound = options.codeLinkedMemoryOnly === true || options.semanticMemoryTarget !== undefined;
   return yield* Effect.gen(function* () {
-    const deadlines = yield* makeContextBriefDeadlines;
+    const started = yield* makeContextBriefDeadlines;
     // A private projection has no place to name a project that it did not ask for, so it keeps the ambiguity error.
-    const {lexical, selection} =
+    const {deadlines, lexical, selection} =
       options.projection !== undefined
-        ? {}
+        ? {deadlines: started}
         : yield* selectContextBriefProject(
             config,
             {scope: plan.scope, codeRefs: plan.codeAnchors.codeRefs, task: plan.task},
-            {readDeadline: deadlines.readDeadline, textMatches: !symbolBound && plan.mode !== 'resume'},
+            {deadlines: started, textMatches: !symbolBound && plan.mode !== 'resume'},
           );
     if (selection !== undefined) request = {...plan, scope: {...plan.scope, project: selection.project}};
-    return yield* compileSelectedContextBrief(config, request, options, {deadlines, lexical, selection});
+    return yield* compileSelectedContextBrief(config, request, options, {deadlines, lexical, selection, symbolBound});
   }).pipe(
     Effect.onExit(exit =>
       Clock.currentTimeMillis.pipe(
@@ -402,9 +402,10 @@ const compileSelectedContextBrief = Effect.fn('contextBrief.compileSelected')(fu
     readonly deadlines: ContextBriefDeadlines;
     readonly lexical?: ContextBriefLexicalEvidenceV1;
     readonly selection?: CodeGraphScopeSelection;
+    readonly symbolBound: boolean;
   },
 ) {
-  const {deadlines, lexical, selection} = prepared;
+  const {deadlines, lexical, selection, symbolBound} = prepared;
   const requestedRepositories = request.scope.kind === 'repository' ? 1 : 0;
   const reporter = makeContextBriefAnonymousTelemetryReporter(request.scope.kind === 'workset' ? 'workset' : 'local', {
     contract: request.codeAnchors.codeRefs.length === 0 ? 'task-only-v2' : 'code-anchored-v3',
@@ -500,7 +501,7 @@ const compileSelectedContextBrief = Effect.fn('contextBrief.compileSelected')(fu
         ...dependencies,
         deadlines,
         ...(selection === undefined ? {} : {projectSelection: selection}),
-        ...(options.codeLinkedMemoryOnly === true || options.semanticMemoryTarget !== undefined
+        ...(symbolBound
           ? {}
           : {lexicalEvidence: lexical === undefined ? readContextBriefLexicalEvidence : () => Effect.succeed(lexical)}),
       },
@@ -538,9 +539,8 @@ export const compileContextBriefNavigation = Effect.fn('contextBrief.compileNavi
   input: unknown,
 ) {
   const request = parseContextBriefNavigationRequestV1(input);
-  const deadlines = yield* makeContextBriefDeadlines;
-  const {selection} = yield* selectContextBriefProject(config, request, {
-    readDeadline: deadlines.readDeadline,
+  const {deadlines, selection} = yield* selectContextBriefProject(config, request, {
+    deadlines: yield* makeContextBriefDeadlines,
     textMatches: true,
   });
   const compilation = Effect.gen(function* () {

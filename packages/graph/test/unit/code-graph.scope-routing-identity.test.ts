@@ -4,7 +4,7 @@ import {TestClock} from 'effect/testing';
 import {describe, expect, it} from 'vitest';
 import {symlinkSync} from 'node:fs';
 import {CommandExecutor, runCommandEffect} from '@threadnote/platform/command';
-import {resolveCodeGraphScopeRoute} from '@threadnote/graph/scope/routing';
+import {callerRepositoryProjects, resolveCodeGraphScopeRoute} from '@threadnote/graph/scope/routing';
 import {
   codeGraphScopeOwners,
   resolveCodeGraphScopeRepository,
@@ -60,7 +60,9 @@ const fixture = Effect.gen(function* () {
   return {fs, path, home, root, git, repository, manifest, configure};
 });
 
-const observe = (manifest: string, cwd: string) =>
+const observe = (manifest: string, cwd: string) => observeGit(resolveCodeGraphScopeRoute(manifest, cwd, 'fixture'));
+
+const observeGit = <A, E, R>(read: Effect.Effect<A, E, R>) =>
   Effect.gen(function* () {
     const command = yield* CommandExecutor;
     const discoveries: string[] = [];
@@ -83,10 +85,7 @@ const observe = (manifest: string, cwd: string) =>
               return command.executeBytes!(executable, args, options);
             },
     });
-    const result = yield* resolveCodeGraphScopeRoute(manifest, cwd, 'fixture').pipe(
-      Effect.provideService(CommandExecutor, counted),
-      Effect.result,
-    );
+    const result = yield* read.pipe(Effect.provideService(CommandExecutor, counted), Effect.result);
     return {result, discoveries, commands};
   });
 
@@ -220,6 +219,12 @@ describe('fresh scope routing identity observations', () => {
         const unfinished = yield* select({'text-match': {incomplete: 'It did not finish.'}}).pipe(Effect.flip);
         expect(unfinished).toMatchObject({message: `${String(plain.message)}\nIt did not finish.`});
 
+        // A file outside every root stays visible next to the projects to choose from.
+        const mixed = {'task-path': {paths: [alpha, 'services/beta/b.ts', 'packages/shared/index.ts', 'tools/new.ts']}};
+        expect((yield* select(mixed).pipe(Effect.flip)).message).toContain(
+          '- beta: services/beta/b.ts\nOutside the roots of these projects: packages/shared/index.ts, tools/new.ts',
+        );
+
         yield* configure(['alpha', 'beta', 'whole']);
         const several = yield* select({
           'task-path': {
@@ -233,6 +238,45 @@ describe('fresh scope routing identity observations', () => {
         // The full-repository project is the choice only when no narrower root contains a path.
         expect(yield* select({'code-ref': {paths: ['tools/x.ts', alpha]}})).toMatchObject({project: 'alpha'});
         expect(yield* select({'code-ref': {paths: ['tools/x.ts']}})).toMatchObject({project: 'whole'});
+      }).pipe(TestClock.withLive),
+    );
+
+    test.effect('lists the projects of one repository with one Git call, whatever else the manifest holds', () =>
+      Effect.gen(function* () {
+        const f = yield* fixture;
+        const linked = f.path.join(f.home, 'linked');
+        yield* f.git(f.root, ['worktree', 'add', '--quiet', '--detach', linked]);
+        const link = f.path.join(f.home, 'link');
+        symlinkSync(f.root, link);
+        const nested = f.path.join(f.root, 'vendor/nested');
+        const elsewhere = f.path.join(f.home, 'elsewhere');
+        for (const repository of [nested, elsewhere]) yield* f.repository(repository);
+        const projects = {
+          main: f.root,
+          link,
+          linked,
+          folder: f.path.join(f.root, 'vendor'),
+          nested,
+          elsewhere,
+          missing: f.path.join(f.root, 'missing'),
+        };
+        yield* f.fs.writeFileString(
+          f.manifest,
+          JSON.stringify({
+            version: 1,
+            projects: EffectArray.map(EffectRecord.toEntries(projects), ([name, path]) => ({
+              name,
+              path,
+              seed: [],
+              uri: `threadnote://resources/repos/${name}`,
+            })),
+          }),
+        );
+        for (const root of [f.root, linked])
+          expect(yield* observeGit(callerRepositoryProjects(f.manifest, root))).toMatchObject({
+            commands: 1,
+            result: {success: EffectArray.map(['main', 'link', 'linked', 'folder'], name => ({name, roots: []}))},
+          });
       }).pipe(TestClock.withLive),
     );
 

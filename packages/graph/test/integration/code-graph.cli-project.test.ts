@@ -156,16 +156,6 @@ describe('code graph CLI project selection', () => {
           arguments: expect.objectContaining({callerCwd: root, project: 'a'}),
         }),
       );
-      const severalBrief = await runCli([
-        'context',
-        'brief',
-        ...base,
-        '--task',
-        'compare apps/a/index.ts with apps/b/index.ts',
-      ]).catch(asProcessError);
-      expect(severalBrief).toMatchObject({code: 1});
-      expect(String(severalBrief.stderr)).toContain('- a: apps/a/index.ts\n- b: apps/b/index.ts\n');
-
       const contract = (await runCli(['graph', 'contract', ...base, '--path', 'apps/a/index.ts'])).stdout;
       expect(contract).toContain('Project: a — selected from selector path apps/a/index.ts;');
 

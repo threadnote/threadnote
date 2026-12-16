@@ -269,16 +269,37 @@ export const ambiguousCodeGraphScope = Effect.fn('codeGraph.ambiguousScope')(fun
   }).pipe(Effect.catch(error => Effect.succeed(isAmbiguousCodeGraphScope(error) ? error : undefined)));
 });
 
-/** The configured projects of the caller's repository, with no roots for a full-repository project. */
+/**
+ * The configured projects of the repository whose worktree root is `worktreeRoot`, with no roots for a full-repository
+ * project. One Git call lists the worktrees; each project then costs only file system reads, also for a project of
+ * another repository.
+ */
 export const callerRepositoryProjects = Effect.fn('codeGraph.callerRepositoryProjects')(function* (
   manifestPath: string,
-  cwd: string,
+  worktreeRoot: string,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const raw = yield* fs.readFileString(manifestPath);
   const manifest = yield* Effect.try(() => parseSeedManifest(raw, manifestPath));
-  const projects = yield* projectsInCallerRepository(manifest.projects, path.resolve(cwd));
+  if (manifest.projects.length < 2) return [];
+  const worktrees = yield* resolveCheckoutWorktreeRoots(worktreeRoot);
+  const real = (folder: string) => fs.realPath(folder).pipe(Effect.option);
+  const roots = new Set(EffectArray.getSomes(yield* Effect.forEach([worktreeRoot, ...worktrees], real)));
+  const projects = yield* Effect.filter(manifest.projects, project =>
+    Effect.gen(function* () {
+      const start = yield* Effect.flatMap(expandPath(project.path), real);
+      if (Option.isNone(start) || !EffectArray.some([...roots], root => pathContains(path, root, start.value)))
+        return false;
+      // The nearest folder with `.git` owns the project, so a repository inside this one does not count.
+      let folder = start.value;
+      while (!roots.has(folder)) {
+        if (yield* fs.exists(path.join(folder, '.git'))) return false;
+        folder = path.dirname(folder);
+      }
+      return true;
+    }),
+  );
   return EffectArray.map(projects, project => ({name: project.name, roots: project.graph?.roots ?? []}));
 });
 

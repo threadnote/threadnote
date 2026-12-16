@@ -1,5 +1,6 @@
-import {Array as EffectArray, Effect, FileSystem, Path} from 'effect';
+import {Array as EffectArray, Clock, Effect, FileSystem, Path, Schema} from 'effect';
 import * as EffectString from 'effect/String';
+import {extendContextBriefDeadlines, type ContextBriefDeadlines} from '@threadnote/context/compiler';
 import {contextBriefTaskPaths, readContextBriefLexicalEvidence} from '@threadnote/context/lexical_evidence';
 import type {ContextBriefLexicalEvidenceV1, ContextBriefScopeV1} from '@threadnote/context/types';
 import {
@@ -11,13 +12,14 @@ import {
 import {CommandExecutor} from '@threadnote/platform/command';
 import {
   isReadCleanupUnconfirmed,
+  ReadDeadlineExceeded,
   withinReadDeadline,
   type ReadDeadline,
-  type ReadDeadlineExceeded,
 } from '@threadnote/platform/read_deadline';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {resolvePrefinishBase} from '../context_check/prefinish.js';
 
+const TASK_PATHS_INCOMPLETE = 'The check of the paths in the task against your changes did not finish.';
 const TEXT_SEARCH_INCOMPLETE = 'The text search for the task did not finish, so it could not select a project.';
 
 /** A code ref names a path, with or without a symbol. A graph node id names no path before a project is open. */
@@ -38,6 +40,7 @@ const codeRefEvidence = (repository: CodeGraphScopeRepository, codeRefs: readonl
 const taskPathEvidence = Effect.fn('contextBrief.taskPathEvidence')(function* (
   repository: CodeGraphScopeRepository,
   task: string,
+  readDeadline: ReadDeadline,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -52,9 +55,20 @@ const taskPathEvidence = Effect.fn('contextBrief.taskPathEvidence')(function* (
   );
   const missing = EffectArray.filter(written, candidate => !existing.includes(candidate));
   if (missing.length === 0) return {paths: existing};
-  const base = yield* resolvePrefinishBase(repository.root, undefined);
+  const changed = yield* withinReadDeadline(readDeadline, changedTaskPaths(repository.root, missing)).pipe(
+    Effect.catchIf(Schema.is(ReadDeadlineExceeded), () => Effect.void),
+  );
+  if (changed === undefined) return {paths: existing, incomplete: TASK_PATHS_INCOMPLETE};
+  const inDiff = (candidate: string) =>
+    EffectArray.some(changed, file => file === candidate || EffectString.startsWith(`${candidate}/`)(file));
+  return {paths: [...existing, ...EffectArray.filter(missing, inDiff)]};
+});
+
+/** The changed files of the checkout at or below the paths. */
+const changedTaskPaths = Effect.fn('contextBrief.changedTaskPaths')(function* (root: string, paths: readonly string[]) {
+  const base = yield* resolvePrefinishBase(root, undefined);
   const command = yield* CommandExecutor;
-  const changed = yield* command
+  return yield* command
     .execute(
       'git',
       [
@@ -66,9 +80,9 @@ const taskPathEvidence = Effect.fn('contextBrief.taskPathEvidence')(function* (
         '-z',
         'unavailable' in base ? 'HEAD' : base.commit,
         '--',
-        ...missing,
+        ...paths,
       ],
-      {cwd: repository.root, maxOutputBytes: 1_048_576, timeoutMs: 2_000},
+      {cwd: root, maxOutputBytes: 1_048_576, timeoutMs: 2_000},
     )
     .pipe(
       Effect.map(result => EffectString.split('\0')(result.stdout)),
@@ -77,9 +91,6 @@ const taskPathEvidence = Effect.fn('contextBrief.taskPathEvidence')(function* (
         () => Effect.succeed<readonly string[]>([]),
       ),
     );
-  const inDiff = (candidate: string) =>
-    EffectArray.some(changed, file => file === candidate || EffectString.startsWith(`${candidate}/`)(file));
-  return {paths: [...existing, ...EffectArray.filter(missing, inDiff)]};
 });
 
 type EvidenceRead = ReturnType<typeof taskPathEvidence> | ReturnType<typeof readContextBriefLexicalEvidence>;
@@ -91,14 +102,18 @@ type ContextBriefEvidenceTier = CodeGraphScopeEvidenceTier<
 /**
  * Select the graph project of a brief before its reads start, strongest evidence first: code refs, then paths in the
  * task, then live text matches. `lexical` is the finished text search, so the brief does not repeat it. A text match
- * is a weak reason: a brief that binds one symbol or resumes a handoff sets `textMatches` to false.
+ * is a weak reason: a brief that binds one symbol or resumes a handoff sets `textMatches` to false. The returned
+ * deadlines give the reads that wait for the selection the time that it took.
  */
 export const selectContextBriefProject = Effect.fn('contextBrief.selectProject')(function* (
   config: Pick<RuntimeConfig, 'manifestPath'>,
   request: {readonly scope: ContextBriefScopeV1; readonly codeRefs: readonly string[]; readonly task: string},
-  options: {readonly readDeadline: ReadDeadline; readonly textMatches: boolean},
+  options: {readonly deadlines: ContextBriefDeadlines; readonly textMatches: boolean},
 ) {
-  if (request.scope.kind !== 'repository') return {selection: undefined, lexical: undefined};
+  const {deadlines} = options;
+  if (request.scope.kind !== 'repository') return {deadlines, selection: undefined, lexical: undefined};
+  const {readDeadline} = deadlines;
+  const startedAt = yield* Clock.monotonicTimeNanos;
   let lexical: ContextBriefLexicalEvidenceV1 | undefined;
   const codeRef: ContextBriefEvidenceTier = {
     selectedFrom: 'code-ref',
@@ -106,15 +121,12 @@ export const selectContextBriefProject = Effect.fn('contextBrief.selectProject')
   };
   const taskPath: ContextBriefEvidenceTier = {
     selectedFrom: 'task-path',
-    read: repository => taskPathEvidence(repository, request.task),
+    read: repository => taskPathEvidence(repository, request.task, readDeadline),
   };
   const textMatch: ContextBriefEvidenceTier = {
     selectedFrom: 'text-match',
     read: ({root}) =>
-      withinReadDeadline(
-        options.readDeadline,
-        readContextBriefLexicalEvidence(root, request.task, options.readDeadline),
-      ).pipe(
+      withinReadDeadline(readDeadline, readContextBriefLexicalEvidence(root, request.task, readDeadline)).pipe(
         Effect.catchIf(
           error => !isReadCleanupUnconfirmed(error),
           () => Effect.succeed<ContextBriefLexicalEvidenceV1>({gaps: ['lexical-scan-deadline'], hits: []}),
@@ -134,5 +146,6 @@ export const selectContextBriefProject = Effect.fn('contextBrief.selectProject')
     project: request.scope.project,
     tiers: options.textMatches ? [codeRef, taskPath, textMatch] : [codeRef, taskPath],
   });
-  return {selection, lexical};
+  const finishedAt = yield* Clock.monotonicTimeNanos;
+  return {deadlines: extendContextBriefDeadlines(deadlines, finishedAt - startedAt), selection, lexical};
 });

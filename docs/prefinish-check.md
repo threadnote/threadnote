@@ -29,7 +29,8 @@ that Git does not ignore. Rename detection is off, so a renamed file is a delete
 
 At the root of a repository with several scopes, the changed files select the project. The
 [selection rules](code-graph-scopes.md#select-from-the-request) apply. The output names the project and, when the
-changed files selected it, the file that decided. Without changed files the check succeeds and reads no graph.
+changed files selected it, the file that decided. When they are in several projects, the error lists the projects and
+the changed files outside their roots. Without changed files the check succeeds and reads no graph.
 
 The check always lists every changed file of the worktree and marks the files outside the roots of the project:
 
@@ -37,7 +38,9 @@ The check always lists every changed file of the worktree and marks the files ou
   symbols from Git, but finds no users, linked declarations or tests for them.
 - `[dependency]` (`dependencies`): the project graph holds the file, but shows only its users and tests in this project.
 
-Other projects can use these files too. The output gives the command that checks each other project (`otherProjects`).
+When the repository has other configured projects, one line names them (`otherProjects` in the JSON). The check does not
+read them, and they can use any of the changed files, also a file inside the roots of the selected project. Run the
+check again for each one. A project for the whole repository covers the others, so the line is absent.
 
 ## Changed symbols
 
@@ -274,7 +277,7 @@ limits the list to that project. The list shows at most 5 memories and the total
 ## Bounds
 
 The output keeps totals and counts what it omits. It shows at most 20 changed files, 20 changed symbols, 20 test files,
-5 commands for other projects and 5 memories, with at most 8 call sites and 6 value uses, and 4 of each for every linked declaration. Then it removes entries from the longest list until
+5 other project names and 5 memories, with at most 8 call sites and 6 value uses, and 4 of each for every linked declaration. Then it removes entries from the longest list until
 the output fits `budgetTokens`. The text leaves out empty parts, such as the run status when no test is listed; the
 JSON keeps them and also states whether symbol vectors are present. The check notes a graph snapshot that is not
 `HEAD` or is stale, and marks repository text as untrusted evidence.

@@ -143,6 +143,19 @@ export const makeContextBriefDeadlines: Effect.Effect<ContextBriefDeadlines> = E
   maximumDeadline: makeReadDeadline(CONTEXT_BRIEF_MAXIMUM_READ_MILLISECONDS),
 });
 
+/** Move the shared deadline by the time that the lanes waited before they could start, inside the maximum. */
+export const extendContextBriefDeadlines = (
+  {maximumDeadline, readDeadline}: ContextBriefDeadlines,
+  waitedNanos: bigint,
+): ContextBriefDeadlines => {
+  const extended = readDeadline.expiresAtNanos + waitedNanos;
+  return {
+    readDeadline:
+      extended < maximumDeadline.expiresAtNanos ? Object.freeze({expiresAtNanos: extended}) : maximumDeadline,
+    maximumDeadline,
+  };
+};
+
 /** Deterministic compiler core with injected read boundaries for focused tests and alternate clients. */
 export const compileContextBriefWith = Effect.fn('contextBrief.compileWith')(function* <
   GraphR = never,
