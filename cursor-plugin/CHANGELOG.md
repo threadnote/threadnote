@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.4.0
+
+- Name the exact first `context_brief`, contract and check calls in the always-applied rule.
+
 ## 1.3.0
 
 - Start every reported problem or change request with `context_brief`, before repository search.

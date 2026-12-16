@@ -73,15 +73,13 @@ describe('agent instructions', () => {
     expect(Buffer.byteLength(instructions)).toBeLessThanOrEqual(800);
     for (const requiredText of [
       ...skillNames,
-      'Start every reported problem or change request with MCP `context_brief`',
-      'before repo search',
-      'for context',
-      'only for unfamiliar source relationships, unresolved evidence gaps, or repo instructions',
+      '`context_brief({"callerCwd":"/abs/checkout","task":"<request>"})`',
+      '`inspect_code_graph({"callerCwd":"/abs/checkout","operation":"contract","symbol":"path#name"})`',
+      '`inspect_code_graph({"callerCwd":"/abs/checkout","operation":"check"})`',
       'Repository files',
       'authoritative',
       '`remember_context(kind=handoff)`',
       'secrets, credentials, customer data, or raw production logs',
-      '`threadnote context brief --cwd <cwd> --task <task>`',
     ]) {
       expect(normalized).toContain(requiredText);
     }
