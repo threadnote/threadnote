@@ -193,7 +193,8 @@ scripts use any test source. Helpers and fixtures in a test directory are not co
 ## Cited memories
 
 The check lists active memories of the project whose code citations name a changed file of this repository. The
-project is `project`, else the repository name. The list shows at most 5 memories and the total.
+project is `project`, else the repository name. The list shows at most 5 memories and the total. Memories with a
+[verified outcome](memory-code-citations.md#recorded-outcomes) come first, then reported outcomes, then other memories.
 
 ## Bounds
 

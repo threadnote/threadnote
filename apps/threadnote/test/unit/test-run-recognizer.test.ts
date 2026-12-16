@@ -2,7 +2,13 @@ import {describe, expect, it} from 'vitest';
 import {recognizeTestRun, splitLeadingDirectory, type RecognizedTestRun} from '../../src/test_runs/recognizer.js';
 
 const ROOT = '/repo';
-const recognize = (command: string, cwd = ROOT) => recognizeTestRun(command, cwd, ROOT);
+/** The recorded fields. `inexact` has its own tests. */
+const recognize = (command: string, cwd = ROOT) => {
+  const recognized = recognizeTestRun(command, cwd, ROOT);
+  if (recognized === undefined) return undefined;
+  const {runner, targets, wholeSuite} = recognized;
+  return {runner, targets, wholeSuite};
+};
 const run = (
   runner: RecognizedTestRun['runner'],
   targets: readonly string[] = [],
@@ -25,6 +31,8 @@ describe('test-run recognizer', () => {
     ],
     ['bun --bun jest src/x.test.js', run('jest', ['src/x.test.js'])],
     ['jest src/x.test.js', run('jest', ['src/x.test.js'])],
+    ['npx jest --bail src/x.test.js', run('jest', ['src/x.test.js'])],
+    ['jest -b src/x.test.js', run('jest', ['src/x.test.js'])],
     ['yarn jest --selectProjects web', run('jest', [], false)],
     ['bun test test/c.test.ts', run('bun-test', ['test/c.test.ts'])],
     ['pytest tests/test_a.py::test_one -q', run('pytest', ['tests/test_a.py::test_one'])],
@@ -52,6 +60,80 @@ describe('test-run recognizer', () => {
     ['bunx vitest run test/a.test.ts 2>&1 > /dev/null', run('vitest', ['test/a.test.ts'])],
   ])('recognizes %s', (command, expected) => {
     expect(recognize(command)).toEqual(expected);
+  });
+
+  it.each([
+    'bunx vitest run test/a.test.ts > /dev/null 2>&1',
+    'npx vitest --run --reporter verbose --no-color test/a.test.ts',
+    'pnpm exec vitest run --reporter=dot test',
+    'npm exec -- vitest run',
+    'jest --verbose --silent --colors src/x.test.js',
+    'bun test test/c.test.ts',
+    'pytest -q -vv -ra --tb=short --no-header tests/test_a.py::test_one',
+    'go test -v ./pkg/... ./cmd',
+    'go test ./pkg ./cmd -v',
+    'cargo test --workspace --quiet --color never',
+    'bazel test --test_output=errors --verbose_failures //a:b //c/...',
+    'npm test',
+  ])('is exact: %s', command => {
+    expect(recognizeTestRun(command, ROOT, ROOT)).not.toHaveProperty('inexact');
+  });
+
+  it.each([
+    ...['CI=1 vitest run', 'export CI=1; vitest run', 'env CI=1 vitest run', 'bunx CI=1 vitest run'],
+    ...[
+      'vitest run --coverage',
+      'vitest run --silent',
+      'vitest run --config ci.ts',
+      'vitest run --reporter $ARGS a.ts',
+    ],
+    ...['jest --bail', 'jest --ci', 'bun test --concurrent', 'pytest -x', 'pytest -vs', 'pytest -p no:x'],
+    ...[
+      'go test -tags integration ./...',
+      'go test -short ./...',
+      'go test -count=0 ./...',
+      'go test -exec true ./...',
+    ],
+    ...['cargo test', 'cargo test --workspace --all-features', 'cargo test --workspace -- --nocapture'],
+    ...['bazel test --test_env=SUITE=smoke //a:t', 'bazel --output_base=/tmp/b test //...', 'bun run bazel test //a:t'],
+    ...['npm test -- --coverage', 'npm --silent test'],
+    ...['npx --yes vitest run', 'npx --package=vitest@1 vitest run', 'bun --bun vitest run', 'pnpm dlx vitest run'],
+    ...['uv run pytest', 'python3 -m pytest', 'timeout 5 pytest', '/opt/venv/bin/pytest', 'yarn jest'],
+    ...['pytest .', 'vitest run . a.test.ts', 'vitest run a.test.ts /elsewhere/b.test.ts', 'vitest run src/'],
+    ...['vitest run src/*.test.ts', "vitest run 'src/**/*.test.ts'", 'pytest tests/a.py::test_a[x]'],
+    ...['npx vitest run -- a.test.ts', 'jest -- a.test.js', 'pytest -- tests/a.py', 'bazel test -- //a:t'],
+    ...['go test ./a -v ./b', 'go test --v ./a', 'go test -v=true ./a'],
+    ...['yarn exec vitest run a.test.ts', 'npm exec vitest run a.test.ts', 'npm x vitest run a.test.ts'],
+    ...["vitest run '2'>out", 'vitest run \\2>out', 'vitest run "a.test.ts"', 'vitest run < input', 'vitest run > out'],
+    ...['vitest run;', 'vitest run # all', 'vitest run ~/a.test.ts ./b.test.ts', 'vitest run a.test.ts -'],
+    ...['vitest --reporter verbose list a.test.ts', 'vitest --run doctor', 'jest --verbose false'],
+    ...[
+      'vitest run --reporter ./custom.ts',
+      'vitest run --reporter --coverage a.test.ts',
+      'vitest run a.ts --reporter',
+    ],
+    ...['pytest --tb=wrong', 'pytest --TB=short', 'pytest --noheader', 'jest --verbose=false'],
+    ...[
+      'bazel test --test_output=streamed //a:t',
+      'bazelisk test //a:t',
+      'bun test --reporter=dots',
+      'yarn run-script test',
+    ],
+    ...['bazel test //... @other//x', 'bazel test //... //a:t', 'bazel test a'],
+  ])('is inexact: %s', command => {
+    expect(recognizeTestRun(command, ROOT, ROOT)).toHaveProperty('inexact', true);
+  });
+
+  it('is exact in a subdirectory only for a package script', () => {
+    expect(recognizeTestRun('npm test', '/repo/apps/web', ROOT)).not.toHaveProperty('inexact');
+    for (const command of [
+      'pytest',
+      'pytest tests/a.py',
+      'go test ./...',
+      'bazel test //...',
+      'cargo test --workspace',
+    ])
+      expect(recognizeTestRun(command, '/repo/apps/web', ROOT), command).toHaveProperty('inexact', true);
   });
 
   it('discards a leading environment assignment with a token-like value', () => {

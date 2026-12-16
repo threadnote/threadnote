@@ -175,6 +175,8 @@ export interface McpRequestContext {
   readonly identity?: unknown;
   readonly policy?: unknown;
   readonly transport: 'http' | 'stdio';
+  /** The client name from the `initialize` request. The client states it, so it is no proof of identity. */
+  readonly clientName?: string;
   readonly liveTransport?: true;
 }
 
@@ -494,7 +496,11 @@ export class EffectMcpServerRegistry {
                                   () =>
                                     registration.handle(parsed, {
                                       progress,
-                                      requestContext: {...requestContext, liveTransport: true},
+                                      requestContext: {
+                                        ...requestContext,
+                                        clientName: client.clientInfo?.name,
+                                        liveTransport: true,
+                                      },
                                     }),
                                   applicationServices,
                                 ),

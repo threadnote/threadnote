@@ -5,12 +5,12 @@ import * as EffectString from 'effect/String';
 import {hmacSha256Hex} from '@threadnote/platform/hmac';
 import {runtimeNativeDescriptorOperations} from '@threadnote/platform/system';
 import {parseJsonConfigObject} from '../utils.js';
-import {isTestRunner, type TestRunner} from './recognizer.js';
+import {isTestRunner, type RecognizedTestRun, type TestRunner} from './recognizer.js';
 
 /**
  * Local, disposable store of recognized test runs. Records live under `<home>/test-runs/<worktree>/<session>/`, where
  * both partition names are HMAC-SHA256 digests keyed by a random per-home salt, or the literal `unknown` session. A
- * record holds exactly the five recognized fields; no command line, environment value or output is stored. Records,
+ * record holds only the recognized fields; no command line, environment value or output is stored. Records,
  * session boundary markers and leftover temporary files in partitions older than seven days are pruned on every write
  * and read; directories are removed only by a non-recursive rmdir, which keeps any directory that is not empty. The
  * store refuses a symbolic link at the root, the salt and each partition directory, and reads a linked partition as
@@ -24,6 +24,8 @@ export interface TestRunRecord {
   readonly runner: TestRunner;
   readonly targets: readonly string[];
   readonly wholeSuite: boolean;
+  /** See `RecognizedTestRun`: the record does not show the whole command, so it is never proof. */
+  readonly inexact: boolean;
   readonly exitStatus: TestRunExitStatus;
   readonly observedAt: string;
 }
@@ -84,7 +86,7 @@ export const recordTestRun = Effect.fn('testRuns.record')(function* (
   home: string,
   worktreeRoot: string,
   hostSessionId: string | undefined,
-  run: Omit<TestRunRecord, 'observedAt'>,
+  run: RecognizedTestRun & Pick<TestRunRecord, 'exitStatus'>,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -101,6 +103,7 @@ export const recordTestRun = Effect.fn('testRuns.record')(function* (
     runner: run.runner,
     targets: [...run.targets],
     wholeSuite: run.wholeSuite,
+    inexact: run.inexact === true,
     exitStatus: run.exitStatus,
     observedAt: isoTime(now),
   };
@@ -178,6 +181,49 @@ export const testRunSessionActive = Effect.fn('testRuns.sessionActive')(function
   if (!(yield* fs.exists(marker)) || (yield* isSymbolicLink(marker))) return false;
   const seen = yield* boundaryTime(marker);
   return seen !== undefined && seen >= now - TEST_RUN_RETENTION_MILLISECONDS;
+});
+
+/**
+ * The unexpired runs of exactly this host session in a worktree, oldest first. `undefined` means that the session
+ * cannot be trusted as the current one: it has no active marker, or another session was seen, or a run without a
+ * session was stored, at or after its last activity. An MCP process can keep the id of a session that has ended.
+ */
+export const listCurrentSessionTestRuns = Effect.fn('testRuns.listCurrentSession')(function* (
+  home: string,
+  worktreeRoot: string,
+  hostSessionId: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  if (!(yield* testRunSessionActive(home, worktreeRoot, hostSessionId))) return undefined;
+  const {root, salt} = yield* openStore(home, 'read');
+  const worktree = path.join(root, partitionName(salt, 'worktree', worktreeRoot));
+  const session = partitionName(salt, 'session', hostSessionId);
+  const lastSeenAt = yield* boundaryTime(path.join(worktree, session, BOUNDARY_FILE));
+  if (lastSeenAt === undefined) return undefined;
+  for (const name of yield* fs.readDirectory(worktree)) {
+    if (name === session || !PARTITION_NAME.test(name)) continue;
+    const marker = path.join(worktree, name, BOUNDARY_FILE);
+    // A link is never read, here and below, so what it stands for is unknown.
+    if ((yield* isSymbolicLink(path.join(worktree, name))) || (yield* isSymbolicLink(marker))) return undefined;
+    const otherSeenAt = yield* boundaryTime(marker);
+    if (otherSeenAt !== undefined && otherSeenAt >= lastSeenAt) return undefined;
+  }
+  for (const partition of [path.join(worktree, session), path.join(worktree, UNKNOWN_SESSION)]) {
+    if (yield* isSymbolicLink(partition)) return undefined;
+    if (!(yield* fs.exists(partition))) continue;
+    for (const entry of yield* fs.readDirectory(partition))
+      if (EffectString.endsWith(RECORD_SUFFIX)(entry) && (yield* isSymbolicLink(path.join(partition, entry))))
+        return undefined;
+  }
+  const captures = yield* listTestRuns(home, worktreeRoot, hostSessionId);
+  const lastActivity = isoTime(lastSeenAt);
+  if (EffectArray.some(captures, ({record, session}) => session === 'unknown' && record.observedAt >= lastActivity))
+    return undefined;
+  return EffectArray.map(
+    EffectArray.filter(captures, capture => capture.session === 'matched'),
+    capture => capture.record,
+  );
 });
 
 /**
@@ -369,6 +415,8 @@ function parseRecord(raw: string): TestRunRecord | undefined {
     runner: value.runner,
     targets: value.targets,
     wholeSuite: value.wholeSuite,
+    // A record of a version without the field shows less than it seems to.
+    inexact: value.inexact !== false,
     exitStatus,
     observedAt: value.observedAt,
   };

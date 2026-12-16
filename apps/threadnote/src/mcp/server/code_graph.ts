@@ -133,7 +133,7 @@ const MCP_CODE_GRAPH_MAXIMUM_EDGE_LIMIT = 500;
 const MCP_CODE_GRAPH_STRUCTURED_CONTENT_BYTES = 24 * 1_024;
 const MCP_CODE_GRAPH_STRUCTURED_CONTENT_RESERVE_BYTES = 768;
 const MCP_CODE_GRAPH_ANALYSIS_MAXIMUM_COMMUNITY_MEMBERS = 5_000;
-const MCP_CODE_GRAPH_PROJECT_SELECTOR_DESCRIPTION = 'Graph project name/root; reuse the context_brief project';
+const MCP_CODE_GRAPH_PROJECT_SELECTOR_DESCRIPTION = 'Graph name/root; reuse the context_brief project';
 export function registerContextBriefTool(server: EffectMcpServerAdapter, config: RuntimeConfig): void {
   server.registerTool(
     'context_brief',
@@ -152,14 +152,14 @@ export function registerContextBriefTool(server: EffectMcpServerAdapter, config:
           maximum: CONTEXT_BRIEF_MAXIMUM_ESTIMATED_TOKENS,
         }),
         callerCwd: McpInput.string('Absolute cwd'),
-        codeRefs: McpInput.stringOrStrings('Repo-relative paths or cgs_ ids', {
+        codeRefs: McpInput.stringOrStrings('Repo paths/cgs_', {
           maximumItems: CONTEXT_BRIEF_MAXIMUM_CODE_REFS,
         }),
         detail: McpInput.literals(['compact', 'source'], 'source adds excerpts'),
         mode: McpInput.literals(['brief', 'locate', 'explain', 'trace', 'impact', 'resume', 'navigate']),
         continuation: McpInput.string('From a prior navigate answer'),
         project: McpInput.string('Graph project, not a memory tag'),
-        responseFormat: McpInput.literals(['dual', 'agent'], 'dual adds structured content'),
+        responseFormat: McpInput.literals(['dual', 'agent'], 'dual adds structure'),
         surface: McpInput.string(),
         task: McpInput.string(),
         workset: McpInput.string('Prepared workset; replaces callerCwd'),
@@ -290,7 +290,7 @@ export function registerCodeGraphTool(
         cursor: McpInput.string('Workset cgwc_ cursor'),
         includeHeuristic: McpInput.boolean(),
         includeModelAssociations: McpInput.boolean(),
-        nodeId: McpInput.string('cgs_ or cgr_ node'),
+        nodeId: McpInput.string('cgs_/cgr_'),
         nodeLimit: McpInput.integer('Local query searches 8, agent shows 3; others 20', {
           minimum: 1,
           maximum: MCP_CODE_GRAPH_MAXIMUM_NODE_LIMIT,
@@ -1021,7 +1021,7 @@ export function registerCodeGraphTool(
           'confidence',
           'full',
         ]),
-        responseFormat: McpInput.literals(['dual', 'agent'], 'dual adds structured content'),
+        responseFormat: McpInput.literals(['dual', 'agent'], 'dual adds structure'),
       },
     },
     ({

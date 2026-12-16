@@ -306,6 +306,9 @@ const ContextBriefMemorySchema: Schema.Schema<ContextBriefMemoryEvidenceV1> = Sc
   excerpt: Schema.String,
   kind: Schema.Literals(['durable', 'handoff']),
   memoryId: Schema.optionalKey(Schema.String),
+  outcome: Schema.optionalKey(
+    Schema.Struct({status: Schema.Literals(['verified', 'reported']), summary: Schema.String}),
+  ),
   project: Schema.optionalKey(Schema.String),
   rank: NonNegative,
   sourceCommit: Schema.optionalKey(Schema.String),

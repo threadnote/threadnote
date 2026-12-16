@@ -579,6 +579,7 @@ function topicsWithEquivalentEvidence(a: MemoryRecord, b: MemoryRecord): boolean
       reviewedSupport: metadata.reviewedSupport,
       consolidation: metadata.consolidation,
       corpusProvenance: metadata.corpusProvenance,
+      outcome: metadata.outcome,
       topicMaintenance: metadata.topicMaintenance,
       owner: metadata.owner,
       reviewAfter: metadata.reviewAfter,
@@ -753,6 +754,7 @@ function buildRewrite(
     topicMaintenance: undefined,
     reviewedSupport: undefined,
     consolidation: undefined,
+    outcome: body === target.record.body ? target.record.metadata.outcome : undefined,
     corpusProvenance: {
       version: 1,
       bodyHash,

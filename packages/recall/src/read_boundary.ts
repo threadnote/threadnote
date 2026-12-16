@@ -49,6 +49,13 @@ const citation = Schema.declare<MemoryCodeCitationV1>((value): value is MemoryCo
     return false;
   }
 });
+const pathAnchor = Schema.Struct({
+  id: text,
+  path: text,
+  repositoryId: text,
+  repositoryIdentityKind: Schema.Literals(['local', 'remote']),
+  target: Schema.Struct({kind: Schema.Literal('path')}),
+});
 const config = Schema.Struct({
   account: pathText,
   agentContextHome: pathText,
@@ -125,6 +132,7 @@ const sectionsFields = {
   allowExactRescue: Schema.Boolean,
   allowSemanticRescue: optional(Schema.Boolean),
   allowedUriScopes: optional(strings),
+  codeLinkedUris: optional(Schema.Array(text).check(Schema.isMaxLength(24))),
   eligibility: optional(eligibility),
   feedbackProjects: optional(strings),
   feedbackQuery: text,
@@ -241,7 +249,7 @@ export const recallReadyReadRequestSchema = Schema.Union([
     options: Schema.Struct({
       ...shared,
       allowedUriScopes: optional(strings),
-      anchors: Schema.Array(citation).check(Schema.isMaxLength(8)),
+      anchors: Schema.Array(Schema.Union([citation, pathAnchor])).check(Schema.isMaxLength(8)),
       eligibility: optional(eligibility),
       limit: optional(count),
       project: optional(text),
