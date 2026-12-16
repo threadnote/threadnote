@@ -85,7 +85,7 @@ case "$EXPECTED_HOST:$(uname -m)" in
   *) printf 'The musl runner must have the target architecture.\n' >&2; exit 1 ;;
 esac
 test "$(git rev-parse HEAD)" = "$THREADNOTE_COMMIT"
-docker pull "$MUSL_IMAGE"
+source tools/ci/pull-musl-image.sh
 rootfs="$(mktemp -d "$RUNNER_TEMP/threadnote-typescript-musl.XXXXXX")"
 seed=''
 cleanup() {

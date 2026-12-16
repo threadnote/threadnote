@@ -1647,7 +1647,7 @@ jobs:
           esac
           export THREADNOTE_BUILD_TARGET
           mkdir -p .context/semantic-platform
-          docker pull "$MUSL_IMAGE"
+          source tools/ci/pull-musl-image.sh
           docker image inspect "$MUSL_IMAGE" > .context/semantic-platform/image.json
           # A /tmp mount cannot repair an OverlayFS process root: native ownership
           # proof starts at literal /. Use the runner filesystem only after admission,
