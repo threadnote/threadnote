@@ -22,7 +22,7 @@ export interface CodeGraphStoragePressureClassification {
 
 export interface CodeGraphStorageAccounting {
   readonly availableBytes?: number;
-  /** Exact DB, rollback journal, WAL, and SHM bytes visible on the durable filesystem. */
+  /** Exact DB, rollback journal, WAL, SHM, and scope basis cache bytes visible on the durable filesystem. */
   readonly filesystemBytes: number;
   /** Logical rows deleted by the maintenance unit; this is not a filesystem-byte claim. */
   readonly logicalRowsDeleted: number;

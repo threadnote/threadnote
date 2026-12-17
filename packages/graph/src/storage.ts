@@ -5,7 +5,12 @@ import * as EffectString from 'effect/String';
 import {isFileLockTimeout, withExclusiveFileLock} from '@threadnote/platform/file/lock';
 import {SystemInfo, type SystemInfoShape} from '@threadnote/platform/system';
 import {recordCodeGraphAutomaticCompactionAttempt} from './automatic/compaction_receipt.js';
-import {codeGraphMaintenanceLockPath, codeGraphRepositoryLockPath, codeGraphRepositoryRoot} from './layout.js';
+import {
+  codeGraphMaintenanceLockPath,
+  codeGraphRepositoryLockPath,
+  codeGraphRepositoryRoot,
+  codeGraphScopeBasisRoot,
+} from './layout.js';
 import {
   awaitCodeGraphWorktreeBuilds,
   codeGraphRepositoryLockActive,
@@ -210,10 +215,12 @@ export interface CodeGraphActiveStorage {
   readonly checkoutId: string;
   readonly databaseBytes: number;
   readonly databasePath: string;
-  /** Exact DB, rollback journal, WAL, and SHM bytes visible on the durable filesystem. */
+  /** Exact DB, rollback journal, WAL, SHM, and scope basis cache bytes visible on the durable filesystem. */
   readonly filesystemBytes: number;
   readonly journalBytes: number;
   readonly pageStorage: CodeGraphDeferredPageStorage | CodeGraphPageStorage | CodeGraphUnavailablePageStorage;
+  /** Files of the scope basis cache of every worktree of this checkout. */
+  readonly scopeBasisBytes: number;
   readonly shmBytes: number;
   readonly state: 'available';
   /** Filesystem bytes plus currently reported SQLite TEMP database bytes. */
@@ -268,7 +275,7 @@ const STORAGE_LOCK_OPTIONS = {
 } as const;
 
 /**
- * Reads exact DB/WAL/SHM bytes from filesystem metadata. Page statistics require
+ * Reads exact DB/WAL/SHM and scope basis cache bytes from filesystem metadata. Page statistics require
  * a tiny read-only PRAGMA connection, which is deliberately skipped whenever an
  * active repository lock is present.
  */
@@ -293,11 +300,12 @@ export const inspectCodeGraphStorage = Effect.fn('codeGraph.inspectStorage')(fun
   if (database.state === 'missing') {
     return {checkoutId, databasePath, state: 'missing'} satisfies CodeGraphMissingStorage;
   }
-  const [wal, shm, journal, availableBytes] = yield* Effect.all(
+  const [wal, shm, journal, scopeBasisBytes, availableBytes] = yield* Effect.all(
     [
       regularFileBytes(fs, `${databasePath}-wal`),
       regularFileBytes(fs, `${databasePath}-shm`),
       regularFileBytes(fs, `${databasePath}-journal`),
+      directoryFileBytes(fs, path, codeGraphScopeBasisRoot(path, threadnoteHome, checkoutId)),
       system.availableDiskBytes(repositoryRoot).pipe(Effect.orElseSucceed(() => undefined)),
     ],
     {concurrency: 4},
@@ -330,7 +338,7 @@ export const inspectCodeGraphStorage = Effect.fn('codeGraph.inspectStorage')(fun
   const shmBytes = shm.state === 'available' ? shm.bytes : 0;
   const journalBytes = journal.state === 'available' ? journal.bytes : 0;
   const temporaryBytes = nonNegativeSafeBytes(options.temporaryBytes) ? options.temporaryBytes : 0;
-  const filesystemBytes = database.bytes + walBytes + shmBytes + journalBytes;
+  const filesystemBytes = database.bytes + walBytes + shmBytes + journalBytes + scopeBasisBytes;
   return {
     ...(nonNegativeSafeBytes(availableBytes) ? {availableBytes} : {}),
     checkoutId,
@@ -339,6 +347,7 @@ export const inspectCodeGraphStorage = Effect.fn('codeGraph.inspectStorage')(fun
     filesystemBytes,
     journalBytes,
     pageStorage,
+    scopeBasisBytes,
     shmBytes,
     state: 'available',
     temporaryBytes,
@@ -693,6 +702,19 @@ const verifyCompactionDiskHeadroom = Effect.fn('codeGraph.verifyCompactionDiskHe
       volume: check.volume,
     });
   }
+});
+
+/** Bytes of a derived cache directory. A missing directory or a file that its writer removes counts as zero. */
+const directoryFileBytes = Effect.fn('codeGraph.directoryFileBytes')(function* (
+  fs: FileSystem.FileSystem,
+  path: Path.Path,
+  directory: string,
+) {
+  const names = yield* fs.readDirectory(directory).pipe(Effect.orElseSucceed((): string[] => []));
+  const files = yield* Effect.forEach(names, name =>
+    regularFileBytes(fs, path.join(directory, name)).pipe(Effect.orElseSucceed(() => ({state: 'missing'}) as const)),
+  );
+  return EffectArray.reduce(files, 0, (total, file) => total + (file.state === 'available' ? file.bytes : 0));
 });
 
 function regularFileBytes(

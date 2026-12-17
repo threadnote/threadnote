@@ -12,7 +12,7 @@ import {
 } from '../index_scope.js';
 import {codeGraphLanguagePackProvenance, type CodeGraphLanguagePackRegistryShape} from '../languages/registry.js';
 import {ensurePrivateCacheDirectory} from '../git/status_cache.js';
-import {codeGraphRepositoryRoot} from '../layout.js';
+import {codeGraphScopeBasisRoot} from '../layout.js';
 import {codeGraphMaintenanceIntentActive} from '../maintenance/gate.js';
 import {codeGraphScopeAdmitsPath} from '../scope/applicability.js';
 import {readBoundedPrivateBytes, writePrivateBytesFile} from '../sharing/atomic.js';
@@ -203,8 +203,10 @@ const storedBasisFile = Effect.fn('codeGraph.storedScopeBasisFile')(function* (
   const {scopeKey} = codeGraphProjectScopeIdentity(location.project);
   // A worktree keeps one basis for each scope: a new commit replaces the file.
   const name = sha256HexSync(JSON.stringify([location.identity.worktreeId, scopeKey]));
-  const repositoryRoot = codeGraphRepositoryRoot(path, path.resolve(threadnoteHome), location.identity.checkoutId);
-  return path.join(repositoryRoot, 'scope-basis', `${name}.json`);
+  return path.join(
+    codeGraphScopeBasisRoot(path, path.resolve(threadnoteHome), location.identity.checkoutId),
+    `${name}.json`,
+  );
 });
 
 const readStoredBasis = Effect.fn('codeGraph.readStoredScopeBasis')(function* (

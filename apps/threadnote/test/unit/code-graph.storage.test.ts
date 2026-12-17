@@ -5,7 +5,7 @@ import {Database} from 'bun:sqlite';
 import {Deferred, Effect, Fiber, FileSystem, Path} from 'effect';
 import fc from 'fast-check';
 import {afterEach, describe, expect, it} from 'vitest';
-import {codeGraphWorktreeLockPath} from '@threadnote/graph/layout';
+import {codeGraphScopeBasisRoot, codeGraphWorktreeLockPath} from '@threadnote/graph/layout';
 import {codeGraphAutomaticCompactionCandidateAllowed} from '@threadnote/graph/automatic/compaction';
 import {
   codeGraphCompactionRecommendation,
@@ -78,11 +78,18 @@ describe('active code graph storage', () => {
     }
     expect(ordinary.pageStorage.attribution).toBeUndefined();
 
+    const scopeBasis = codeGraphScopeBasisRoot(pathService, fixture.home, fixture.checkoutId);
+    await mkdir(scopeBasis);
+    await writeFile(join(scopeBasis, 'alpha.json'), Effect2.pipe('a', EffectString.repeat(100)));
+    await writeFile(join(scopeBasis, 'beta.json'), Effect2.pipe('b', EffectString.repeat(200)));
     const before = await runEffect(inspectCodeGraphStorage(fixture.home, fixture.checkoutId, {attributeObjects: true}));
     expect(before).toMatchObject({state: 'available'});
     if (before.state !== 'available' || before.pageStorage.state !== 'available')
       throw TestError.make({message: 'missing storage'});
-    expect(before.filesystemBytes).toBe(before.databaseBytes + before.walBytes + before.journalBytes + before.shmBytes);
+    expect(before.scopeBasisBytes).toBe(300);
+    expect(before.filesystemBytes).toBe(
+      before.databaseBytes + before.walBytes + before.journalBytes + before.shmBytes + before.scopeBasisBytes,
+    );
     expect(before.totalBytes).toBe(before.filesystemBytes + before.temporaryBytes);
     expect(before.pageStorage.freelistPages).toBeGreaterThan(0);
     expect(before.pageStorage.reclaimableBytes).toBe(before.pageStorage.pageSize * before.pageStorage.freelistPages);
