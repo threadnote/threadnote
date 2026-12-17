@@ -77,7 +77,7 @@ Threadnote installs `threadnote test-run-hook` for three Cursor-family surfaces.
 
 The managed entries are `postToolUse` and `postToolUseFailure`. Each runs
 `sh -c 'threadnote test-run-hook >/dev/null 2>&1 || true'` with matcher `Shell` and a 5-second timeout. They sit beside
-the managed `preCompact`, `beforeSubmitPrompt` and `stop` entries, and on desktop also beside `sessionStart`.
+the managed `beforeSubmitPrompt` and `stop` entries, and on desktop also beside `sessionStart`.
 `threadnote install-hooks cursor --remove --apply` removes them with the other managed entries. A re-run of the install
 changes nothing. An entry without the `sh -c` wrapper stores no run in Cursor: `threadnote repair` updates the user
 file, and you must install the committed project file again. A cloud VM needs `threadnote` on its `PATH` to store
