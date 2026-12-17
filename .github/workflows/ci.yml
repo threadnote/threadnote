@@ -16,9 +16,12 @@ on:
 permissions:
   contents: read
 
-# A newer push to a pull request supersedes its older run; main and manual runs always finish.
+# A newer push to a pull request cancels its older run. Pushes to main share one group and never cancel:
+# the running run finishes and only the newest waiting push stays pending. A dropped push loses no check,
+# because "Choose the selection base" compares a main push with the last green main commit.
+# Re-runs of main pushes and manual runs get their own group by run id. A pull request re-run stays in its PR group.
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && github.run_attempt == 1 && 'main' || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -76,15 +79,18 @@ jobs:
 
       # A main push compares with the last main commit whose CI succeeded, not only the previous push. A cancelled,
       # failed or unfinished run would otherwise drop its affected targets from every later selection.
+      # Without a usable green commit, a main push selects the full inventory with the all-zero base,
+      # because `github.event.before` can itself be a dropped push, whose changes the diff would then miss.
       - id: base
         name: Choose the selection base
         env:
-          # A manual qualification run on 6.0.0 selects the full inventory.
-          EVENT_BASE: ${{ github.event.pull_request.base.sha || github.event.before || (github.ref_name == '6.0.0' && '0000000000000000000000000000000000000000' || 'origin/main') }}
+          # A manual run on main or 6.0.0 selects the full inventory.
+          EVENT_BASE: ${{ github.event.pull_request.base.sha || github.event.before || ((github.ref_name == 'main' || github.ref_name == '6.0.0') && '0000000000000000000000000000000000000000' || 'origin/main') }}
           GH_TOKEN: ${{ github.token }}
         run: |
           base="$EVENT_BASE"
           if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then
+            base=0000000000000000000000000000000000000000
             green=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=1" \
               --jq '.workflow_runs[0].head_sha // empty' || true)
             if [ -n "$green" ] && git merge-base --is-ancestor "$green" "$GITHUB_SHA" 2>/dev/null; then base="$green"; fi
@@ -100,6 +106,9 @@ jobs:
 
       - id: shards
         name: Plan parallel Bazel shards
+        env:
+          # Graph tests run only when this repository variable is `true`; the graph is off by default in the product.
+          CODE_GRAPH_CI: ${{ vars.CODE_GRAPH_CI }}
         run: bun tools/ci/bazel-plan-shards.mjs
 
       - name: Record authoritative selection
@@ -141,7 +150,8 @@ jobs:
 
       - name: Validate GitHub Actions workflows
         if: needs.bazel-plan.outputs.workflow_validation == 'true'
-        uses: docker://rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+        # Docker Hub refuses pulls from hosted runners at times. The digest makes the mirror serve the same image.
+        uses: docker://mirror.gcr.io/rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
         with:
           args: -color
 
@@ -326,7 +336,7 @@ jobs:
       matrix: ${{ fromJSON(needs.bazel-plan.outputs.shard_matrix) }}
     services:
       postgres:
-        image: ${{ matrix.postgres && 'postgres:17.6-alpine' || '' }}
+        image: ${{ matrix.postgres && 'public.ecr.aws/docker/library/postgres:17.6-alpine@sha256:ef257d85f76e48da1c64832459b59fcaba1a4dac97bf5d7450c77753542eee94' || '' }}
         env:
           POSTGRES_DB: threadnote_ci
           POSTGRES_PASSWORD: postgres
@@ -486,8 +496,10 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
       - name: Frozen native code graph quality gate
+        if: vars.CODE_GRAPH_CI == 'true'
         run: bun run eval:code-graph
       - name: Bounded cross-repository workset quality smoke
+        if: vars.CODE_GRAPH_CI == 'true'
         run: bun run eval:code-graph-workset -- --sizes 1,8
       - name: Actual-runtime memory citation and Context Brief gate
         run: bun run eval:context-brief-citations:runtime
@@ -543,7 +555,7 @@ jobs:
           packages/recall/test/unit/recall-read-policy.test.ts
           packages/platform/test/unit/command-session.test.ts
       - name: Graph repair quarantine smoke
-        if: matrix.shard == '1/4'
+        if: matrix.shard == '1/4' && vars.CODE_GRAPH_CI == 'true'
         run: >-
           bun --bun vitest run
           apps/threadnote/test/unit/code-graph.maintenance-bounded.test.ts

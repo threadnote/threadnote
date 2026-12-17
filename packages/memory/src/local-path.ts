@@ -15,7 +15,10 @@ export const localUserMemoriesRoot = Effect.fn('memory.localUserMemoriesRoot')(f
     .userMemoriesRoot;
 });
 
-/** Match canonical storage's segment validation, including valid names such as topic..md. */
+/**
+ * Match canonical storage's segment validation, including valid names such as topic..md. A workflow record keeps its
+ * memory URI, so a memory file that does not exist resolves to its record file when there is one.
+ */
 export const localMemoryPathForUri = Effect.fn('memory.localMemoryPathForUri')(function* (
   config: LocalMemoryConfig,
   uri: string,
@@ -25,7 +28,17 @@ export const localMemoryPathForUri = Effect.fn('memory.localMemoryPathForUri')(f
   const parsed = yield* Effect.try(() => parseResourceId(uri)).pipe(Effect.option);
   if (Option.isNone(parsed) || parsed.value.anchor !== undefined) return undefined;
   const path = yield* Path.Path;
-  return path.join(yield* localUserMemoriesRoot(config), ...parsed.value.segments.slice(2));
+  const segments = parsed.value.segments.slice(2);
+  const file = path.join(yield* localUserMemoriesRoot(config), ...segments);
+  if (segments[0] === 'shared' || !EffectString.endsWith('.md')(file)) return file;
+  const fs = yield* FileSystem.FileSystem;
+  if (yield* fs.exists(file).pipe(Effect.orElseSucceed(() => true))) return file;
+  const record = path.join(
+    threadnoteStorageLayout(path, config.agentContextHome, config.account, uriSegment(config.user))
+      .userWorkflowRecordsRoot,
+    ...segments,
+  );
+  return (yield* fs.exists(record).pipe(Effect.orElseSucceed(() => false))) ? record : file;
 });
 
 /** Canonical personal hydration shared by recall composition and its owned reader. */

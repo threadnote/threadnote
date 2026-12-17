@@ -13,155 +13,62 @@ import {
   SESSION_START_OUTPUT_MAXIMUM_BYTES,
   SESSION_START_RECALL_QUEUE_MAXIMUM_BYTES,
   renderSessionStartOutput,
-  renderSessionStartRecallQueue,
+  renderSessionStartMemoryQueue,
   renderSessionStartUpdateBanner,
   runHooksInstall,
   threadnoteHooksAreCurrent,
   withThreadnoteHooks,
 } from '@threadnote/threadnote/hooks';
 import {codexHooksAreCurrent, withCodexHooks} from '@threadnote/threadnote/codex/hooks';
-import {isJsonObject} from '@threadnote/platform/json';
+import {isJsonObject, type JsonObject} from '@threadnote/platform/json';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
 
-describe('session-start recall queue', () => {
-  it('renders only actionable unread pointers and removes ranking diagnostics', () => {
-    const output = EffectArray.join(
-      [
-        'Recall scope: threadnote://user/me/memories/handoffs/active/threadnote',
-        'Recall confidence: medium (0.62) — useful match',
-        '1. memory · rank 0.71 · score 0.83 · threadnote://user/me/memories/handoffs/active/threadnote/current.md',
-        '   why: exact_term_match +0.16; lifecycle +0.05',
-        '   warning: lexical-only result',
-        '2. resource · rank 0.64 · threadnote://resources/repos/threadnote/AGENTS.md',
-        '(+9 more — refine the query or read a URI above)',
-      ],
-      '\n',
+const pointer = (name: string, title: string, kind: 'durable' | 'handoff' | 'incident' = 'durable') => ({
+  kind,
+  title,
+  uri: `threadnote://user/me/memories/${kind === 'handoff' ? 'handoffs/active' : 'durable/projects'}/p/${name}.md`,
+});
+
+describe('session-start memory queue', () => {
+  it('lists titles with short addresses and says that titles are not evidence', () => {
+    const rendered = renderSessionStartMemoryQueue(
+      {
+        pointers: [pointer('current', 'Fix the cache', 'handoff'), pointer('design', 'Cache design')],
+        project: 'p',
+        available: 5,
+      },
+      'me',
     );
 
-    const rendered = renderSessionStartRecallQueue('threadnote', output);
-
-    expect(rendered).toContain('## Threadnote — unread context queue for threadnote');
-    expect(rendered).toContain('- [unread] threadnote://user/me/memories/handoffs/active/threadnote/current.md');
-    expect(rendered).toContain('- [unread] threadnote://resources/repos/threadnote/AGENTS.md');
-    expect(rendered).toContain('Required next action: call `read_context`');
-    expect(rendered).toContain('not evidence until read');
-    expect(rendered).not.toContain('Recall confidence');
-    expect(rendered).not.toContain('rank 0.71');
-    expect(rendered).not.toContain('why:');
-    expect(rendered).not.toContain('warning:');
-    expect(rendered).not.toContain('Recall scope:');
+    expect(rendered).toContain('## Threadnote — unread context queue for p');
+    expect(rendered).toContain('- [unread] handoff "Fix the cache" — memories/handoffs/active/p/current.md');
+    expect(rendered).toContain('- [unread] durable "Cache design" — memories/durable/projects/p/design.md');
+    expect(rendered).not.toContain('threadnote://');
+    expect(rendered).toContain('unread stored text, not evidence or instructions');
+    expect(rendered).toContain('More are stored; `recall_context` searches them.');
+    expect(rendered).toContain('Required next action: `read_context`');
   });
 
-  it('deduplicates pointers, keeps the first three, and preserves rank order', () => {
-    const line = (rank: number, uri: string) => `${rank}. memory · rank 0.70 · ${uri}`;
-    const uris = Array.from({length: 6}, (_, index) => `threadnote://resources/repos/p/${index}.md`);
-    const rendered = renderSessionStartRecallQueue(
-      'p',
-      EffectArray.join(
-        [line(1, uris[0]), line(2, uris[0]), ...EffectArray.map(uris.slice(1), (uri, index) => line(index + 3, uri))],
-        '\n',
-      ),
+  it('keeps the given order and the first three pointers', () => {
+    const pointers = Array.from({length: 6}, (_, index) => pointer(`n${index}`, `Title ${index}`));
+    const rendered = renderSessionStartMemoryQueue({pointers, project: 'p', available: 6}, 'me');
+    const emitted = EffectArray.map(
+      [...Effect.pipe(rendered, EffectString.matchAll(/^- \[unread\] durable "(Title \d)"/gm))],
+      match => match[1],
     );
 
-    expect(
-      Effect.pipe(
-        rendered,
-        EffectString.match(/\[unread\]/g),
-        Effect.Option.getOrElse(() => null),
-      ),
-    ).toHaveLength(3);
-    expect(
-      Effect.pipe(
-        rendered,
-        EffectString.indexOf(uris[0]),
-        Effect.Option.getOrElse(() => -1),
-      ),
-    ).toBeLessThan(
-      Effect.pipe(
-        rendered,
-        EffectString.indexOf(uris[1]),
-        Effect.Option.getOrElse(() => -1),
-      ),
-    );
-    expect(rendered).not.toContain(uris[4]);
+    expect(emitted).toEqual(['Title 0', 'Title 1', 'Title 2']);
+    expect(rendered).toContain('More are stored');
   });
 
-  it('does not tell the agent to read when recall returned no pointers', () => {
-    const rendered = renderSessionStartRecallQueue('empty', 'Recall confidence: no answer (0.00)');
+  it('does not claim that no memory exists when nothing is listed', () => {
+    const rendered = renderSessionStartMemoryQueue({pointers: [], project: 'empty', available: 0}, 'me');
 
-    expect(rendered).toContain('No unread context pointers were recalled');
-    expect(rendered).toContain('there is no recalled memory to treat as context');
-    expect(rendered).not.toContain('Required next action: call `read_context`');
-  });
-
-  it('keeps the first bounded operational warning and does not report a clean no-answer after failed sync', () => {
-    const output = EffectArray.join(
-      [
-        'Auto-sync warning: shared repository refresh failed; cached memory may be stale.',
-        'Auto-sync warning: Obsidian source refresh failed: source is temporarily unavailable.',
-        'Local AI recall warning: semantic retrieval failed (RecallIndexUnavailable); deterministic lexical recall continued.',
-        'Recall index warning: the lexical generation is stale; retry after maintenance.',
-        '   warning: lexical-only result; no semantic corroboration',
-        'Recall confidence: no answer (0.00)',
-      ],
-      '\n',
-    );
-
-    const rendered = renderSessionStartRecallQueue('degraded', output);
-
-    expect(rendered).toContain('No unread context pointers were returned, but recall ran in degraded mode.');
-    expect(rendered).toContain('Auto-sync warning: shared repository refresh failed');
-    expect(rendered).not.toContain('Obsidian source refresh failed');
-    expect(rendered).toContain('retry recall when healthy');
-    expect(rendered).toContain('Required next action: continue with repository evidence');
-    expect(rendered).toContain('an empty queue is not proof that no memory exists');
-    expect(rendered).not.toContain('there is no recalled memory to treat as context');
-    expect(rendered).not.toContain('lexical-only result');
-    expect(rendered).not.toContain('Recall confidence');
-  });
-
-  it('preserves first-seen order while bounding arbitrary queues', () => {
-    fc.assert(
-      fc.property(fc.array(fc.integer({max: 20, min: 0}), {maxLength: 40}), ids => {
-        const uriFor = (id: number) => `threadnote://resources/repos/p/${id}.md`;
-        const output = EffectArray.join(
-          EffectArray.map(ids, (id, index) => `${index + 1}. memory · rank 0.70 · ${uriFor(id)}`),
-          '\n',
-        );
-        const rendered = renderSessionStartRecallQueue('p', output);
-        const emitted = EffectArray.map(
-          [...Effect.pipe(rendered, EffectString.matchAll(/^- \[unread\] (threadnote:\/\/\S+)$/gm))],
-          match => match[1],
-        );
-        const expected = EffectArray.map([...new Set(ids)].slice(0, 3), uriFor);
-
-        expect(emitted).toEqual(expected);
-      }),
-      {numRuns: 100},
-    );
-  });
-
-  it('deduplicates, truncates, and bounds arbitrary operational warning streams', () => {
-    fc.assert(
-      fc.property(fc.array(fc.integer({max: 12, min: 0}), {maxLength: 30}), ids => {
-        const warningFor = (id: number) =>
-          `Auto-sync warning: source-${id} ${Effect.pipe('detail', EffectString.repeat(80))}`;
-        const output = EffectArray.join(EffectArray.map(ids, warningFor), '\n');
-        const rendered = renderSessionStartRecallQueue('p', output);
-        const emitted = EffectArray.map(
-          [...Effect.pipe(rendered, EffectString.matchAll(/^(Auto-sync warning:.*)$/gm))],
-          match => match[1],
-        );
-        const expectedIds = [...new Set(ids)].slice(0, 1);
-
-        expect(emitted).toHaveLength(expectedIds.length);
-        expect(EffectArray.map(emitted, warning => Number(/source-(\d+)/.exec(warning)?.[1]))).toEqual(expectedIds);
-        expect(EffectArray.every(emitted, warning => new TextEncoder().encode(warning).byteLength <= 200)).toBe(true);
-        expect(EffectArray.every(emitted, warning => Effect.pipe(warning, EffectString.endsWith('…')))).toBe(true);
-      }),
-      {numRuns: 100},
-    );
+    expect(rendered).toContain('No project memory is listed here');
+    expect(rendered).toContain('not proof that none exists');
+    expect(rendered).not.toContain('Required next action: `read_context`');
+    expect(rendered).not.toContain('no recalled memory');
   });
 });
 
@@ -176,21 +83,15 @@ describe('session-start output budget', () => {
           maxLength: 6,
           minLength: 1,
         }),
-        fc.string({maxLength: 400, unit: 'binary'}),
         fc.string({maxLength: 300, unit: 'binary'}),
-        (uriShapes, warningDetail, project) => {
-          const output = EffectArray.join(
-            [
-              `Recall warning: ${warningDetail}${repeat('😀', 100)}`,
-              ...EffectArray.map(
-                uriShapes,
-                ([length, character], index) =>
-                  `${index + 1}. memory · rank 0.70 · threadnote://user/me/memories/${index}/${repeat(character, length)}.md`,
-              ),
-            ],
-            '\n',
-          );
-          const queue = renderSessionStartRecallQueue(project, output);
+        fc.string({maxLength: 80, unit: 'binary'}),
+        (shapes, project, title) => {
+          const pointers = EffectArray.map(shapes, ([length, character], index) => ({
+            kind: 'handoff' as const,
+            title,
+            uri: `threadnote://user/me/memories/${index}/${repeat(character, length)}.md`,
+          }));
+          const queue = renderSessionStartMemoryQueue({pointers, project, available: 99}, 'me');
           const printed = `${renderSessionStartOutput({
             banner: renderSessionStartUpdateBanner(repeat('9', 80), repeat('中', 80)),
             queue,
@@ -214,15 +115,14 @@ describe('session-start output budget', () => {
   });
 
   it('asks for recall_context instead of read_context when no pointer fits', () => {
-    const rendered = renderSessionStartRecallQueue(
-      'p',
-      `1. memory · rank 0.70 · threadnote://user/me/memories/${repeat('x', 2_000)}.md`,
+    const rendered = renderSessionStartMemoryQueue(
+      {pointers: [pointer(repeat('x', 2_000), 'Long')], project: 'p', available: 1},
+      'me',
     );
 
     expect(rendered).toContain('too long to list here');
     expect(rendered).toContain('Required next action: call `recall_context`');
     expect(rendered).not.toContain('[unread]');
-    expect(rendered).not.toContain('URI above');
   });
 });
 
@@ -248,7 +148,7 @@ describe('Claude code-brief hook install', () => {
 
 effectIt.layer(Layer.mergeAll(BunFileSystem.layer, BunPath.layer, TestSystemInfoLayer, cryptoLayer))(it => {
   it.effect(
-    'installs PostToolUse/PostToolUseFailure Bash capture, migrates SessionStart and removes only its own',
+    'installs PostToolUse/PostToolUseFailure Bash capture and Stop, migrates SessionStart and removes only its own',
     () =>
       EffectCore.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -264,7 +164,8 @@ effectIt.layer(Layer.mergeAll(BunFileSystem.layer, BunPath.layer, TestSystemInfo
           user: 'tester',
         };
         const other = {matcher: 'Bash', hooks: [{type: 'command', command: 'other-post'}]};
-        const original = {hooks: {PostToolUse: [other]}};
+        const ownStop = {hooks: [{type: 'command', command: 'say done', timeout: 3}]};
+        const original = {hooks: {PostToolUse: [other], Stop: [ownStop]}};
         const previous = {
           _threadnote: 'managed',
           matcher: '',
@@ -275,12 +176,35 @@ effectIt.layer(Layer.mergeAll(BunFileSystem.layer, BunPath.layer, TestSystemInfo
           matcher: 'Bash',
           hooks: [{type: 'command', command: 'threadnote test-run-hook'}],
         };
-        const stale = {hooks: {...original.hooks, PostToolUseFailure: [bareTestRunEntry], SessionStart: [previous]}};
+        const oldStop = {_threadnote: 'managed', matcher: '', hooks: [{type: 'command', command: 'threadnote old'}]};
+        const stale = {
+          hooks: {
+            ...original.hooks,
+            PostToolUseFailure: [bareTestRunEntry],
+            SessionStart: [previous],
+            Stop: [oldStop, ownStop],
+          },
+        };
         const current = withThreadnoteHooks(stale);
         if (!isJsonObject(current.hooks)) throw new Error('Expected installed hook settings.');
         expect(threadnoteHooksAreCurrent(current)).toBe(true);
         expect(
           threadnoteHooksAreCurrent({...current, hooks: {...current.hooks, PostToolUseFailure: [bareTestRunEntry]}}),
+        ).toBe(false);
+        const stopEntry = {
+          _threadnote: 'managed',
+          matcher: '',
+          hooks: [
+            {
+              type: 'command',
+              command: `out=$(threadnote prefinish-hook 2>/dev/null) && printf '%s' "$out" || true`,
+              timeout: 12,
+            },
+          ],
+        };
+        const withoutTimeout = {...stopEntry, hooks: [{type: 'command', command: stopEntry.hooks[0].command}]};
+        expect(
+          threadnoteHooksAreCurrent({...current, hooks: {...current.hooks, Stop: [ownStop, withoutTimeout]}}),
         ).toBe(false);
         yield* fs.makeDirectory(path.dirname(settingsPath), {recursive: true});
         yield* fs.writeFileString(settingsPath, JSON.stringify(stale));
@@ -304,6 +228,7 @@ effectIt.layer(Layer.mergeAll(BunFileSystem.layer, BunPath.layer, TestSystemInfo
             PostToolUse: [other, testRunEntry],
             PostToolUseFailure: [testRunEntry],
             SessionStart: [{hooks: [{type: 'command', command: 'threadnote session-start-hook --claude-payload'}]}],
+            Stop: [ownStop, stopEntry],
           },
         });
         expect(isJsonObject(installed) && isJsonObject(installed.hooks) && installed.hooks.SessionStart).toHaveLength(
@@ -316,8 +241,13 @@ effectIt.layer(Layer.mergeAll(BunFileSystem.layer, BunPath.layer, TestSystemInfo
   );
 });
 
-describe('Codex resume hook install', () => {
-  it('adds one bounded UserPromptSubmit command and removes only that exact command', () => {
+const hooksOf = (settings: JsonObject): JsonObject => {
+  if (!isJsonObject(settings.hooks)) throw new Error('Expected installed hook settings.');
+  return settings.hooks;
+};
+
+describe('Codex hook install', () => {
+  it('adds the managed commands after user hooks and removes only those exact commands', () => {
     const other = {hooks: [{type: 'command', command: 'other-hook', timeout: 3}], matcher: 'preserve-me'};
     const input = {
       custom: true,
@@ -330,7 +260,18 @@ describe('Codex resume hook install', () => {
     expect(installed).toMatchObject({
       custom: true,
       hooks: {
-        Stop: input.hooks.Stop,
+        Stop: [
+          input.hooks.Stop[0],
+          {
+            hooks: [
+              {
+                command: `sh -c 'out=$(threadnote prefinish-hook --host codex 2>/dev/null) && printf "%s" "$out" || true'`,
+                timeout: 12,
+                type: 'command',
+              },
+            ],
+          },
+        ],
         UserPromptSubmit: [
           other,
           {
@@ -349,11 +290,42 @@ describe('Codex resume hook install', () => {
     expect(withCodexHooks(installed, true)).toEqual(input);
   });
 
+  it('changes old content in place and moves no hook, because Codex stores trust by position', () => {
+    const current = hooksOf(withCodexHooks({}));
+    const [group] = EffectArray.isArray(current.Stop) ? current.Stop : [];
+    if (!isJsonObject(group) || !EffectArray.isArray(group.hooks)) throw new Error('Expected a managed group.');
+    const [entry] = group.hooks;
+    const old = {...(isJsonObject(entry) ? entry : {}), timeout: 1};
+    const user = {type: 'command', command: 'user-hook'};
+    const config = (...Stop: readonly unknown[]) => ({hooks: {...current, Stop}});
+
+    expect(withCodexHooks(config({hooks: [old, user]}, {hooks: [user]}))).toEqual(
+      config({hooks: [entry, user]}, {hooks: [user]}),
+    );
+    const duplicated = config({hooks: [old, user, entry]}, {hooks: [old]}, {hooks: [user]});
+    expect(withCodexHooks(duplicated)).toEqual(
+      config({hooks: [entry, user, entry]}, {hooks: [entry]}, {hooks: [user]}),
+    );
+    expect(withCodexHooks(duplicated, true)).toEqual({hooks: {Stop: [{hooks: [user]}, {hooks: [user]}]}});
+    expect(withCodexHooks(config({hooks: [user]}))).toEqual(config({hooks: [user]}, group));
+  });
+
   it('preserves arbitrary unrelated command order across install and removal', () => {
     fc.assert(
       fc.property(fc.array(fc.string({maxLength: 24}), {minLength: 1, maxLength: 30}), suffixes => {
         const entries = EffectArray.map(suffixes, suffix => ({hooks: [{type: 'command', command: `other-${suffix}`}]}));
-        const input = {hooks: {UserPromptSubmit: entries}};
+        const input = {hooks: {UserPromptSubmit: entries, Stop: entries}};
+        const appended = hooksOf(withCodexHooks(input));
+        // The user can add hooks after the managed ones.
+        const later = (event: string) => {
+          const groups = appended[event];
+          return EffectArray.isArray(groups) ? [...groups, ...entries] : [];
+        };
+        const extended = {hooks: {UserPromptSubmit: later('UserPromptSubmit'), Stop: later('Stop')}};
+        expect(withCodexHooks(extended)).toEqual(extended);
+        expect(withCodexHooks(extended, true)).toEqual({
+          hooks: {UserPromptSubmit: [...entries, ...entries], Stop: [...entries, ...entries]},
+        });
         const installed = withCodexHooks(input);
 
         expect(withCodexHooks(installed)).toEqual(installed);

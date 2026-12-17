@@ -4,6 +4,7 @@ import {Array as EffectArray} from 'effect';
 import {fileURLToPath} from 'node:url';
 import {existsSync, statSync} from 'node:fs';
 import {join, resolve} from 'node:path';
+import {isGraphTest} from '../ci/graph-lane.mjs';
 import {ciLongRunningTestGroups, ciRequiredLongRunningTestGroupNames} from '../ci/vitest-plan.ts';
 import {groupApplicationTests} from './application-test-groups.mjs';
 import {allowedRepositoryPath, listRepositoryFiles, sourceRepositoryPathCandidates} from './repository-inputs.mjs';
@@ -127,13 +128,6 @@ const createTargetSpecsWithSession = async (root, session) => {
     'scripts/evaluate-context-brief-citations-runtime.ts',
     'scripts/evaluate-code-memory-link-bench.ts',
     'scripts/evaluate-recall-v2.ts',
-    'scripts/run-matched-evaluation.ts',
-    'scripts/matched-evaluation-codex-adapter.ts',
-    'scripts/matched-evaluation-context-proxy.ts',
-    'scripts/matched-continuation-runtime-integrity.ts',
-    'scripts/prepare-matched-continuation-study.ts',
-    'scripts/finalize-matched-continuation-study.ts',
-    'scripts/prepare-matched-token-efficiency-study.ts',
   ];
   const windowsSmokeEntries = [
     'apps/threadnote/test/dev-skills/bundle.test.ts',
@@ -334,12 +328,14 @@ const createTargetSpecsWithSession = async (root, session) => {
     ...testFilesBelow('tools/workspace/test'),
   ];
 
-  const platformBenchmarkPreflightTests = [
+  const codeGraphBenchmarkPreflightTests = [
     'apps/threadnote/test/integration/code-graph.benchmark-failure.test.ts',
     'apps/threadnote/test/integration/code-graph.benchmark-preflight.test.ts',
     'apps/threadnote/test/unit/code-graph.benchmark-harness.test.ts',
-    'apps/threadnote/test/unit/evaluation.recall-benchmark-runners.test.ts',
     'packages/graph/test/unit/code-graph.benchmark-sampler.test.ts',
+  ];
+  const platformBenchmarkPreflightTests = [
+    'apps/threadnote/test/unit/evaluation.recall-benchmark-runners.test.ts',
     'tools/ci/test/benchmark-workflow.test.ts',
     'tools/ci/test/platform-benchmark-scope.test.ts',
   ];
@@ -453,10 +449,12 @@ const createTargetSpecsWithSession = async (root, session) => {
               EffectArray.filter(integrationPackages, name => dependencies.has(name)),
               name => Effect.pipe(name, EffectString.slice('integration-'.length)),
             );
-    applicationTestAffinityEntries.push([
-      path,
-      dependencyNames.length === 0 ? '' : `integration_${EffectArray.join(dependencyNames, '_')}`,
-    ]);
+    // Graph tests get their own targets, so CI can leave them out without losing another test.
+    const affinity = [
+      ...(isGraphTest(path) ? ['graph'] : []),
+      ...(dependencyNames.length === 0 ? [] : [`integration_${EffectArray.join(dependencyNames, '_')}`]),
+    ];
+    applicationTestAffinityEntries.push([path, EffectArray.join(affinity, '_')]);
   }
   const applicationTestAffinities = EffectRecord.fromEntries(applicationTestAffinityEntries);
   const applicationTestGroups = groupApplicationTests(applicationStandardTests, {
@@ -626,16 +624,28 @@ const createTargetSpecsWithSession = async (root, session) => {
     },
     {
       package: '',
+      name: 'code_graph_benchmark_preflight',
+      kind: 'test',
+      workspace: true,
+      timeout: 'long',
+      entries: codeGraphBenchmarkPreflightTests,
+      closureEntries: ['apps/threadnote/src/standalone.ts'],
+      // The preflight benchmark indexes TypeScript fixtures through the native asset.
+      nativeTypeScript: true,
+      data: ['bun.lock', 'package.json'],
+      dataRoots: ['.github/workflows', 'apps/threadnote/test/evaluation/baselines/code-graph-v1'],
+      npm: packageTestNpm['packages/graph'],
+    },
+    {
+      package: '',
       name: 'platform_benchmark_preflight',
       kind: 'test',
       workspace: true,
       timeout: 'long',
       entries: platformBenchmarkPreflightTests,
       closureEntries: ['apps/threadnote/src/standalone.ts'],
-      // The preflight benchmark indexes TypeScript fixtures through the native asset.
-      nativeTypeScript: true,
       data: ['bun.lock', 'package.json'],
-      dataRoots: ['.github/workflows', 'apps/threadnote/test/evaluation/baselines/code-graph-v1'],
+      dataRoots: ['.github/workflows'],
       npm: packageTestNpm['packages/graph'],
     },
     {
@@ -798,6 +808,7 @@ const createTargetSpecsWithSession = async (root, session) => {
         'apps/website/vite.config.ts',
         'apps/website/index.html',
         'config/agent-instructions.md',
+        'config/agent-instructions-code-graph.md',
         'packages/manager/src/navigation.tsx',
         'packages/manager/src/server.ts',
         'scripts/build.ts',

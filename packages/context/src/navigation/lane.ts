@@ -10,7 +10,9 @@ import {
   withinReadDeadline,
   type ReadDeadline,
 } from '@threadnote/platform/read_deadline';
-import {CONTEXT_BRIEF_MAXIMUM_READ_MILLISECONDS, CONTEXT_BRIEF_READ_MILLISECONDS} from '../compiler.js';
+import {makeContextBriefDeadlines, type ContextBriefDeadlines} from '../compiler.js';
+import {codeGraphIndexCommand} from '@threadnote/graph/query/render';
+import {renderCodeGraphScopeSelection, type CodeGraphScopeSelection} from '@threadnote/graph/scope/selection';
 import {renderProjectionChannels} from '../projector/selection.js';
 import {assembleNavigationAnswer} from './assemble.js';
 import {
@@ -54,7 +56,17 @@ export interface NavigationLaneDependencies<NavigationR = never, SemanticR = nev
   ) => Effect.Effect<NavigationReadResultV1, unknown, NavigationR>;
   /** Optional; absent means a structural-only answer. Implemented by the application. */
   readonly navigationSemantic?: NavigationSemanticDependency<SemanticR>;
+  /** Set when the application already spent time of this request, so the lane does not start the budget again. */
+  readonly deadlines?: ContextBriefDeadlines;
+  /** Set when the application chose the graph project from request evidence; the answer names the choice. */
+  readonly projectSelection?: CodeGraphScopeSelection;
 }
+
+type NavigationLaneRequest = ContextBriefNavigationRequestV1 & {
+  /** The project of the graph that the read opened; absent for a graph without a selected project. */
+  readonly graphProject?: string;
+  readonly projectSelection?: CodeGraphScopeSelection;
+};
 
 /** The read returned no memory step at all, for example a structural-only dependency. */
 const MEMORY_GAP = 'navigation-memory-not-read';
@@ -65,6 +77,8 @@ export interface ContextBriefNavigationV1 {
   readonly type: typeof CONTEXT_BRIEF_NAVIGATION_TYPE;
   readonly version: 1;
   readonly outcome: NavigationAnswerV1['outcome'] | 'unavailable' | 'follow-up';
+  /** Only when the working directory did not decide the graph project and request evidence did. */
+  readonly projectSelection?: CodeGraphScopeSelection;
   /** Lane-level limitations; the answer's own gaps stay in `navigation`. */
   readonly gaps: readonly string[];
   readonly navigation?: NavigationProjection;
@@ -116,15 +130,18 @@ export type NavigationCutFamily =
   | 'memory-budget';
 
 export interface NavigationNextStep {
-  readonly action: 'graph-status' | 'locate' | 'raise-budget';
+  readonly action: 'graph-index' | 'locate' | 'raise-budget';
   readonly instruction: string;
 }
 
-/** No ready graph snapshot: navigation and locate both need one, so the graph state comes first. */
-const GRAPH_STATUS_NEXT_STEP: NavigationNextStep = {
-  action: 'graph-status',
-  instruction: 'Run `threadnote graph status` for this checkout, then retry when a snapshot is ready.',
-};
+const refreshGraphInstruction = ({graphProject}: NavigationLaneRequest) =>
+  `Run \`${codeGraphIndexCommand(graphProject)}\` for this checkout, then retry.`;
+
+/** No ready graph snapshot: navigation and locate both need one, so the index comes first. */
+const graphMissingNextStep = (request: NavigationLaneRequest): NavigationNextStep => ({
+  action: 'graph-index',
+  instruction: refreshGraphInstruction(request),
+});
 /** The answer exists but cannot fit: a larger budget, not another mode, returns it. */
 const BUDGET_NEXT_STEP: NavigationNextStep = {
   action: 'raise-budget',
@@ -165,10 +182,12 @@ const NARROW_TASK_STEP: NavigationCutStep = {
 const SEMANTIC_READINESS_INSTRUCTION = 'with semantic_readiness (`threadnote semantic readiness`), then retry.';
 
 /** One line per family; the key order is the output order. */
-const CUT_FAMILIES: Readonly<Record<NavigationCutFamily, Omit<NavigationCut, 'family' | 'gaps'>>> = {
+const cutFamilies = (
+  request: NavigationLaneRequest,
+): Readonly<Record<NavigationCutFamily, Omit<NavigationCut, 'family' | 'gaps'>>> => ({
   'graph-stale': {
     reason: 'The graph snapshot is older than the checkout; nodes and effects may miss recent edits.',
-    nextStep: {action: 'graph-index', instruction: 'Run `threadnote graph index` for this checkout, then retry.'},
+    nextStep: {action: 'graph-index', instruction: refreshGraphInstruction(request)},
   },
   'graph-freshness-unknown': {
     reason: 'Graph freshness against the checkout was not verified; nodes and effects may miss recent edits.',
@@ -207,10 +226,10 @@ const CUT_FAMILIES: Readonly<Record<NavigationCutFamily, Omit<NavigationCut, 'fa
     reason: 'The memory step ran out of time; the answer has no memory.',
     nextStep: {action: 'recall-context', instruction: 'Call recall_context with this task.'},
   },
-};
+});
 
 /** The cut steps behind the known gaps, one per family in a fixed order; empty when no gap is known. */
-function navigationCuts(gaps: Iterable<string>): readonly NavigationCut[] {
+function navigationCuts(request: NavigationLaneRequest, gaps: Iterable<string>): readonly NavigationCut[] {
   const byFamily = new Map<NavigationCutFamily, Set<string>>();
   for (const gap of gaps) {
     const family = CUT_FAMILY_BY_GAP[gap];
@@ -219,9 +238,10 @@ function navigationCuts(gaps: Iterable<string>): readonly NavigationCut[] {
     known.add(gap);
     byFamily.set(family, known);
   }
-  return EffectArray.flatMap(EffectRecord.keys(CUT_FAMILIES), family => {
+  const families = cutFamilies(request);
+  return EffectArray.flatMap(EffectRecord.keys(families), family => {
     const known = byFamily.get(family);
-    return known === undefined ? [] : [{family, gaps: [...known].sort(), ...CUT_FAMILIES[family]}];
+    return known === undefined ? [] : [{family, gaps: [...known].sort(), ...families[family]}];
   });
 }
 
@@ -246,10 +266,12 @@ export const compileContextBriefNavigationWith = Effect.fn('contextBrief.navigat
   NavigationR = never,
   SemanticR = never,
 >(dependencies: NavigationLaneDependencies<NavigationR, SemanticR>, input: unknown) {
-  const request = parseContextBriefNavigationRequestV1(input);
-  const readDeadline = yield* makeReadDeadline(CONTEXT_BRIEF_READ_MILLISECONDS);
+  let request: NavigationLaneRequest = {
+    ...parseContextBriefNavigationRequestV1(input),
+    ...(dependencies.projectSelection === undefined ? {} : {projectSelection: dependencies.projectSelection}),
+  };
   // As in a brief: only a large ready graph earns time after the base deadline, up to the brief maximum.
-  const maximumDeadline = yield* makeReadDeadline(CONTEXT_BRIEF_MAXIMUM_READ_MILLISECONDS);
+  const {readDeadline, maximumDeadline} = dependencies.deadlines ?? (yield* makeContextBriefDeadlines);
   const continuation =
     request.continuation === undefined ? undefined : decodeNavigationContinuation(request.continuation.token);
   const invalid = (reason: string) => finish(request, {gaps: [], followUp: invalidatedNavigationEffects(reason)});
@@ -274,6 +296,7 @@ export const compileContextBriefNavigationWith = Effect.fn('contextBrief.navigat
       Effect.succeed<NavigationReadResultV1>({status: 'unavailable', gaps: ['navigation-read-deadline-exhausted']}),
     ),
   );
+  if (evidence.project !== undefined) request = {...request, graphProject: evidence.project};
   if (evidence.status !== 'ok')
     return continuation === undefined
       ? finish(request, {gaps: evidence.gaps})
@@ -347,7 +370,7 @@ function keeps(after: readonly {readonly id: string}[], before: readonly {readon
  * answer is, and an answer that cannot fit at all is reported as a gap.
  */
 function project(
-  request: ContextBriefNavigationRequestV1,
+  request: NavigationLaneRequest,
   answer: NavigationAnswerV1,
   evidence: NavigationReadEvidenceV1,
 ): ProjectedContextBriefNavigationV1 {
@@ -359,7 +382,9 @@ function project(
   // likely bytes up front; an ok answer that becomes partial by omission pays for them in the measured second pass,
   // and every other outcome carries no reasons, so it projects exactly as without them.
   const cuts =
-    routed.outcome === 'ok' || routed.outcome === 'partial' ? navigationCuts([...routed.gaps, ...memory.gaps]) : [];
+    routed.outcome === 'ok' || routed.outcome === 'partial'
+      ? navigationCuts(request, [...routed.gaps, ...memory.gaps])
+      : [];
   const cutBytes =
     routed.outcome !== 'partial' || cuts.length === 0
       ? 0
@@ -444,7 +469,7 @@ function navigationMemory(
 }
 
 function finish(
-  request: ContextBriefNavigationRequestV1,
+  request: NavigationLaneRequest,
   parts: {
     readonly gaps: readonly string[];
     readonly navigation?: NavigationProjection;
@@ -460,12 +485,13 @@ function finish(
     followUp !== undefined ? 'follow-up' : parts.navigation === undefined ? 'unavailable' : parts.navigation.outcome;
   const cuts =
     outcome === 'partial' && parts.explainCuts !== false
-      ? navigationCuts([...parts.gaps, ...(parts.navigation?.gaps ?? [])])
+      ? navigationCuts(request, [...parts.gaps, ...(parts.navigation?.gaps ?? [])])
       : [];
   const value: ContextBriefNavigationV1 = {
     type: CONTEXT_BRIEF_NAVIGATION_TYPE,
     version: 1,
     outcome,
+    ...(request.projectSelection === undefined ? {} : {projectSelection: request.projectSelection}),
     gaps: [...new Set(parts.gaps)].sort(),
     ...(parts.navigation === undefined ? {} : {navigation: parts.navigation}),
     ...(followUp === undefined ? {} : {followUp}),
@@ -474,7 +500,7 @@ function finish(
     ...(outcome === 'unavailable'
       ? {
           nextStep: parts.gaps.includes('navigation-graph-ready-snapshot-missing')
-            ? GRAPH_STATUS_NEXT_STEP
+            ? graphMissingNextStep(request)
             : parts.gaps.includes('navigation-budget-too-small')
               ? BUDGET_NEXT_STEP
               : LOCATE_NEXT_STEP,
@@ -509,6 +535,7 @@ function renderFollowUp(delta: NavigationEffectsDelta): NonNullable<ContextBrief
 /** The projection's own text, then the lane lines it does not carry. Agent and dual share this frame. */
 function renderText(value: ContextBriefNavigationV1, navigationText: string | undefined): string {
   const lines = [`NAVIGATE/1 ${value.outcome}`];
+  if (value.projectSelection !== undefined) lines.push(renderCodeGraphScopeSelection(value.projectSelection));
   if (value.gaps.length > 0) lines.push(`gaps: ${EffectArray.join(value.gaps, ', ')}`);
   for (const cut of value.cuts ?? []) lines.push(renderCut(cut));
   if (navigationText !== undefined) lines.push(navigationText);

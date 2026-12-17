@@ -5,7 +5,7 @@ import {Effect, FileSystem, Option, Path, Result} from 'effect';
 import {readCanonicalMutationGeneration} from '@threadnote/store/resource/mutation_generation';
 import {resourceIdIsWithin} from '@threadnote/store/resource-id';
 import {sha256HexSync} from '@threadnote/platform/sha256';
-import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
 import {
   resolveAutomaticSharedMemorySource,
   authorizeAutomaticSharedMemorySource,
@@ -44,6 +44,7 @@ import {
   validateConsolidationProvenanceV2,
 } from '@threadnote/memory/consolidation';
 import {prepareMemoryMaintenanceBasis, memoryMaintenanceFragmentSource} from '@threadnote/context/memory_maintenance';
+import {citationGraphScopes} from '@threadnote/context/citation/graph_scope';
 import {readContextHealthCitationEvidence} from '@threadnote/context/citation_validation';
 import {captureMemoryCodeCitations, memoryCodeCitationProjectScopeReceipt} from '@threadnote/context/citation/capture';
 import {CodeGraphQueryService} from '@threadnote/graph/query';
@@ -515,6 +516,7 @@ export const readAutomaticCodeEvidence = Effect.fn('automaticPreparation.readCod
   const ignoredRootIds = new Set<string>();
   const readOmissions = new Map<string, string[]>();
   if (
+    codeGraphEnabled(config) &&
     citations.length === 0 &&
     configuredRoot &&
     record.metadata.project &&
@@ -599,13 +601,19 @@ export const readAutomaticCodeEvidence = Effect.fn('automaticPreparation.readCod
   // Reviewed records may retain eight immutable roots and eight distinct active pins.
   const codeBudget = record.metadata.reviewedSupport ? MAX_MEMORY_CODE_CITATIONS * 2 : 4;
   if (citations.length > codeBudget) omissions.push('code-source-budget');
-  for (const citation of citations.slice(0, codeBudget)) {
-    const result = yield* readContextHealthCitationEvidence(
-      config,
-      {kind: 'repository', callerCwd: configuredRoot ?? config.agentContextHome},
-      citation,
-      {maximumBytes: 4096, maximumLines: 24, symbolSpanOnly: true},
-    ).pipe(Effect.result);
+  const read = citations.slice(0, codeBudget);
+  const codeScope = {kind: 'repository' as const, callerCwd: configuredRoot ?? config.agentContextHome};
+  const scopeOf =
+    read.length === 0
+      ? undefined
+      : yield* citationGraphScopes(config, codeScope, read).pipe(Effect.orElseSucceed(() => undefined));
+  for (const citation of read) {
+    const result = yield* readContextHealthCitationEvidence(config, codeScope, citation, {
+      maximumBytes: 4096,
+      maximumLines: 24,
+      symbolSpanOnly: true,
+      scopeOf,
+    }).pipe(Effect.result);
     const id = automaticMaintenanceEvidenceId({kind: 'code', citation});
     const recorded = recordedIds.has(citation.id);
     const current = Result.isSuccess(result)

@@ -10,10 +10,11 @@ import {
 import {mcpServerInstructions, registerTools} from '../mcp/server/index.js';
 import {DEFAULT_MCP_TOOLSET} from '../mcp/toolset.js';
 import {CODEX_RESUME_ADDITIONAL_CONTEXT_LIMIT} from '../codex/hooks.js';
-import {composeSessionStartOutput, renderSessionStartRecallQueue, renderSessionStartUpdateBanner} from '../hooks.js';
+import {composeSessionStartOutput, renderSessionStartMemoryQueue, renderSessionStartUpdateBanner} from '../hooks.js';
 import {encodedMcpBytes} from '../text/utf8.js';
 import {decode} from '../dev_skills/files.js';
 import {parseDevSkillsInventory} from '../dev_skills/manifest.js';
+import {agentInstructions} from './instructions.js';
 import {AGENT_SKILLS, CODEX_CLOUD_PERSONAL_AGENT_SKILLS, CURSOR_CLOUD_PERSONAL_AGENT_SKILLS} from './skills.js';
 
 /**
@@ -27,7 +28,7 @@ export const STANDING_COST_BUDGETS = {
   toolsetSchemaTargetBytes: 11_264,
   /** Claude Code loads tools with the always-load meta up front; every other tool stays behind ToolSearch. */
   upfrontToolBytes: 0,
-  instructionBlockCharacters: 600,
+  instructionBlockCharacters: 750,
   /**
    * SessionStart-class output, measured before the hook's final byte guard. A literal on purpose, so queue growth or a
    * raised `SESSION_START_OUTPUT_MAXIMUM_BYTES` fails here instead of being hidden by the guard.
@@ -216,24 +217,21 @@ const repeat = (text: string, count: number) => EffectString.repeat(count)(text)
 
 /**
  * Worst-case SessionStart inputs, composed by the production function before its final byte guard: the update banner
- * with oversized versions, then the queue with an oversized project, an oversized multi-byte warning, and pointers of
- * many lengths. Claude prints the output with a console newline; Cursor injects it as `additional_context`.
+ * with oversized versions, then the queue with an oversized project, the longest titles, and addresses of many
+ * lengths. Claude prints the output with a console newline; Cursor injects it as `additional_context`.
  */
 export function worstCaseSessionStartOutputs(): {readonly claude: string; readonly cursor: string} {
   const banner = renderSessionStartUpdateBanner(repeat('9', 80), repeat('9', 80));
   const outputs = EffectArray.map(EffectArray.range(1, 60), step => {
-    const uris = EffectArray.map(
-      EffectArray.range(1, 6),
-      index => `threadnote://user/me/memories/handoffs/${index}/${repeat('x', step * 10)}.md`,
-    );
-    const recall = EffectArray.join(
-      [
-        `Recall warning: ${repeat('é', 400)}`,
-        ...EffectArray.map(uris, (uri, index) => `${index + 1}. memory · rank 0.70 · ${uri}`),
-      ],
-      '\n',
-    );
-    return composeSessionStartOutput({banner, queue: renderSessionStartRecallQueue(repeat('p', 200), recall)});
+    const pointers = EffectArray.map(EffectArray.range(1, 6), index => ({
+      kind: 'handoff' as const,
+      title: repeat('é', 40),
+      uri: `threadnote://user/me/memories/handoffs/active/${index}/${repeat('x', step * 10)}.md`,
+    }));
+    return composeSessionStartOutput({
+      banner,
+      queue: renderSessionStartMemoryQueue({pointers, project: repeat('p', 200), available: 9_999}, 'me'),
+    });
   });
   const largest = EffectArray.reduce(outputs, '', (current, output) =>
     encodedMcpBytes(output) > encodedMcpBytes(current) ? output : current,
@@ -289,7 +287,8 @@ export const gatherStandingCostPieces = Effect.fn('standingCost.gather')(functio
   });
   const defaultSkills = yield* skills(['config'], AGENT_SKILLS);
   const defaultProfile: StandingCostProfile = {
-    instructionBlock: yield* read('config', 'agent-instructions.md'),
+    // The largest form: the code graph is on.
+    instructionBlock: yield* agentInstructions({}, path.join(root, 'config')),
     profile: 'default',
     serverInstructions: mcpServerInstructions(DEFAULT_MCP_TOOLSET),
     skills: defaultSkills,
@@ -302,7 +301,7 @@ export const gatherStandingCostPieces = Effect.fn('standingCost.gather')(functio
   ];
   // Personal Codex Cloud uses the CLI, so it installs no MCP server instructions.
   const codexCloud: StandingCostProfile = {
-    instructionBlock: yield* read(...codexCloudRoot, 'agent-instructions.md'),
+    instructionBlock: yield* agentInstructions({}, path.join(root, ...codexCloudRoot)),
     profile: 'codex-cloud-personal',
     skills: codexCloudSkills,
   };

@@ -1,4 +1,5 @@
 import {completedLegacyCheckpointBase} from './incremental.js';
+import {readRelativeImporters} from './relative_importers.js';
 import {isLexicalV2Snapshot, lexicalPhysicalSnapshotIdentity} from '../store/lexical_projection.js';
 import {pipe as EffectArrayPipe} from 'effect';
 import {Array as EffectArray} from 'effect';
@@ -626,6 +627,19 @@ const assessSparseProjectClosure = Effect.fn('codeGraph.assessSparseProjectClosu
     workspaceDiagnostics: input.admission.workspace.diagnostics,
   });
   if (selection.mode === 'fallback') return selection satisfies IncrementalOverlayPreassessment;
+  // This path has only the closure inventory. The dense path adds importers outside the closure.
+  const importers = yield* readRelativeImporters({
+    addedPaths: [],
+    closurePaths: selection.affectedPaths,
+    databasePath: input.layout.databasePath,
+    deletedPaths: [],
+    maximumFiles: limits.closureFiles,
+    snapshotId: base.snapshot.id,
+    store: input.store,
+  });
+  if (importers.mode !== 'complete' || importers.paths.length > 0) {
+    return {mode: 'fallback', reason: 'project-closure-incomplete'} satisfies IncrementalOverlayPreassessment;
+  }
   const currentByPath = new Map(EffectArray.map(currentFiles, file => [file.path, file]));
   const affectedFiles = EffectArray.map(selection.affectedPaths, path => currentByPath.get(path)!);
   const metadata = yield* cachedFactsMetadata(

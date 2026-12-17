@@ -35,13 +35,25 @@ import {
   CONTEXT_BRIEF_GRAPH_BASE_SYMBOLS,
   unavailableContextBriefGraphEvidence,
 } from './graph/evidence.js';
+import {contextBriefContractUses} from './card_uses.js';
+import {contextBriefTestScan, contextBriefTextTests} from './card_tests.js';
+import {
+  CONTEXT_BRIEF_LEXICAL_TEST_SCAN_GAP,
+  contextBriefLexicalTaskWords,
+  type ContextBriefLexicalMatch,
+} from './lexical_evidence.js';
 import {
   contextBriefLexicalAnchorPaths,
   contextBriefLiteralOwnerCard,
+  contextBriefUseSiteRefs,
+  withContextBriefUseSites,
   fuseContextBriefLexicalGraphCards,
+  withContextBriefExampleMatchesLast,
+  withContextBriefModuleCardsReplaced,
   withContextBriefLiteralCallers,
   withContextBriefWeakMatch,
 } from './lexical_fusion.js';
+import {CONTEXT_BRIEF_DEFAULT_ESTIMATED_TOKENS, CONTEXT_BRIEF_GRAPH_STATUS_DEADLINE_GAP} from './types.js';
 import type {
   ContextBriefGraphEvidenceV1,
   ContextBriefLexicalEvidenceV1,
@@ -78,6 +90,16 @@ export interface ContextBriefCompilerDependencies<
     task: string,
     deadline: ReadDeadline,
   ) => Effect.Effect<ContextBriefLexicalEvidenceV1, unknown, GraphR>;
+  /** Places in test files and in `paths` that hold one of the exact names. */
+  readonly testNames?: (
+    callerCwd: string,
+    scan: {readonly names: readonly string[]; readonly paths: readonly string[]},
+    deadline: ReadDeadline,
+  ) => Effect.Effect<
+    {readonly gaps: readonly string[]; readonly matches: readonly ContextBriefLexicalMatch[]},
+    unknown,
+    GraphR
+  >;
   readonly procedureEvidence?: (
     plan: ContextBriefPlanV1,
     deadline?: ReadDeadline,
@@ -106,6 +128,12 @@ export interface ContextBriefCompilerDependencies<
     fence: ContextBriefCitationValidationFenceV2 | undefined,
     deadline?: ReadDeadline,
   ) => Effect.Effect<NonNullable<ContextBriefMemoryRetrievalV1['citationValidations']>, unknown, CitationR>;
+  /** Set when the application already spent time of this request, so the compiler does not start the budget again. */
+  readonly deadlines?: ContextBriefDeadlines;
+  /** The graph project that the application chose from request evidence. `scope.project` of the request names it too. */
+  readonly projectSelection?: ContextBriefPlanV1['projectSelection'];
+  /** The configured graph project that `scope.project` selects. Read only when the graph evidence has no project. */
+  readonly graphProject?: (requested: string) => Effect.Effect<string | undefined, never, GraphR>;
   readonly projection?: (
     logical: ContextBriefLogicalResultV1,
     maximumEstimatedTokens: number,
@@ -128,6 +156,30 @@ export const CONTEXT_BRIEF_MAXIMUM_READ_MILLISECONDS = 15_000;
  */
 export const CONTEXT_BRIEF_CITATION_VALIDATION_RESERVE_MILLISECONDS = 2_100;
 
+export interface ContextBriefDeadlines {
+  readonly readDeadline: ReadDeadline;
+  readonly maximumDeadline: ReadDeadline;
+}
+
+/** The two deadlines of one request. The caller that starts the request makes them once and passes them on. */
+export const makeContextBriefDeadlines: Effect.Effect<ContextBriefDeadlines> = Effect.all({
+  readDeadline: makeReadDeadline(CONTEXT_BRIEF_READ_MILLISECONDS),
+  maximumDeadline: makeReadDeadline(CONTEXT_BRIEF_MAXIMUM_READ_MILLISECONDS),
+});
+
+/** Move the shared deadline by the time that the lanes waited before they could start, inside the maximum. */
+export const extendContextBriefDeadlines = (
+  {maximumDeadline, readDeadline}: ContextBriefDeadlines,
+  waitedNanos: bigint,
+): ContextBriefDeadlines => {
+  const extended = readDeadline.expiresAtNanos + waitedNanos;
+  return {
+    readDeadline:
+      extended < maximumDeadline.expiresAtNanos ? Object.freeze({expiresAtNanos: extended}) : maximumDeadline,
+    maximumDeadline,
+  };
+};
+
 /** Deterministic compiler core with injected read boundaries for focused tests and alternate clients. */
 export const compileContextBriefWith = Effect.fn('contextBrief.compileWith')(function* <
   GraphR = never,
@@ -138,17 +190,19 @@ export const compileContextBriefWith = Effect.fn('contextBrief.compileWith')(fun
   dependencies: ContextBriefCompilerDependencies<GraphR, MemoryR, CitationR, ProjectR>,
   input: ContextBriefRequestV1 | unknown,
 ) {
-  const plan = planContextBrief(input);
+  const plan: ContextBriefPlanV1 = {
+    ...planContextBrief(input),
+    ...(dependencies.projectSelection === undefined ? {} : {projectSelection: dependencies.projectSelection}),
+  };
   const ordinaryTaskAnchors =
     plan.scope.kind === 'repository' &&
     (plan.mode === 'brief' || plan.mode === 'explain') &&
     plan.graph.codeRefs.length === 0;
-  const readDeadline = yield* makeReadDeadline(CONTEXT_BRIEF_READ_MILLISECONDS);
+  const {readDeadline, maximumDeadline} = dependencies.deadlines ?? (yield* makeContextBriefDeadlines);
   const memoryReadDeadline: ReadDeadline = Object.freeze({
     expiresAtNanos:
       readDeadline.expiresAtNanos - BigInt(CONTEXT_BRIEF_CITATION_VALIDATION_RESERVE_MILLISECONDS) * 1_000_000n,
   });
-  const maximumDeadline = yield* makeReadDeadline(CONTEXT_BRIEF_MAXIMUM_READ_MILLISECONDS);
   const scaledGraph = dependencies.scaledGraphDeadline === true;
   const graphDeadline: ReadDeadline = scaledGraph
     ? Object.freeze({
@@ -178,8 +232,11 @@ export const compileContextBriefWith = Effect.fn('contextBrief.compileWith')(fun
             plan.scope.kind !== 'repository'
               ? unavailableContextBriefGraphEvidence('graph-read-budget-exhausted', 0)
               : readBudget.statusObserved === true
-                ? budgetExhaustedContextBriefGraphEvidence(readBudget.statusReady === true)
-                : unavailableContextBriefGraphEvidence('graph-status-deadline-exceeded', 1),
+                ? budgetExhaustedContextBriefGraphEvidence(
+                    readBudget.statusReady === true,
+                    readBudget.statusStale === true,
+                  )
+                : unavailableContextBriefGraphEvidence(CONTEXT_BRIEF_GRAPH_STATUS_DEADLINE_GAP, 1),
           ),
         ),
       ),
@@ -330,7 +387,8 @@ export const compileContextBriefWith = Effect.fn('contextBrief.compileWith')(fun
   let graph = initialGraph;
   let validatedMemory =
     initialValidations === undefined ? memory : {...memory, citationValidations: initialValidations};
-  if (ordinaryTaskAnchors) {
+  const codeGraphOff = initialGraph.codeGraphOff === true;
+  if (ordinaryTaskAnchors && !codeGraphOff) {
     const codeRefs = contextBriefTaskGraphAnchors(plan.graph.query, lexicalMemory, initialGraph, 8);
     if (codeRefs.length > 0) {
       const anchored = (yield* followUpGraphRead) ? yield* readGraph({...plan.graph, codeRefs}) : undefined;
@@ -366,7 +424,7 @@ export const compileContextBriefWith = Effect.fn('contextBrief.compileWith')(fun
       graph = {...initialGraph, gaps: [...new Set([...initialGraph.gaps, 'task-anchor-locators-unavailable'])]};
     }
   }
-  if (plan.mode === 'resume' && plan.graph.codeRefs.length === 0) {
+  if (plan.mode === 'resume' && plan.graph.codeRefs.length === 0 && !codeGraphOff) {
     const initialLogical = assembleContextBriefLogicalResult({
       graph,
       memory: withCitationBudgetGap(validatedMemory),
@@ -433,36 +491,83 @@ export const compileContextBriefWith = Effect.fn('contextBrief.compileWith')(fun
   ) {
     // Fuse the text scan into the graph lane: resolve the best text matches to indexed files, then order cards
     // by both lanes. A failed or foreign follow-up read only leaves the task read's cards in fused order.
+    const {named, terms} = contextBriefLexicalTaskWords(plan.task);
     const anchorPaths = contextBriefLexicalAnchorPaths(graph, lexical.hits);
     const taskGraph = graph;
     const anchored =
       anchorPaths.length > 0 && (yield* followUpGraphRead)
         ? yield* readGraph({...plan.graph, codeRefs: anchorPaths, detail: 'compact', mode: 'locate'})
         : undefined;
-    graph = fuseContextBriefLexicalGraphCards(
-      taskGraph,
-      anchored !== undefined && sameGraphValidationFence(taskGraph, anchored) ? anchored : undefined,
-      lexical.hits,
-    );
-    // A card that encloses a text match owns the literal; its direct callers are the likely change sites.
-    const owner = contextBriefLiteralOwnerCard(graph, lexical.hits);
-    if (owner !== undefined && (yield* followUpGraphRead)) {
-      const fused = graph;
-      const impact = yield* readGraph({...plan.graph, codeRefs: [owner.ref], detail: 'compact', mode: 'impact'});
-      graph = withContextBriefLiteralCallers(
-        fused,
-        owner,
-        sameGraphValidationFence(fused, impact) ? impact : undefined,
-      );
-    }
+    const resolved = anchored !== undefined && sameGraphValidationFence(taskGraph, anchored) ? anchored : undefined;
+    graph = fuseContextBriefLexicalGraphCards(taskGraph, resolved, lexical.hits, terms);
+    const fused = graph;
+    const impactOf = Effect.fnUntraced(function* (codeRefs: readonly string[]) {
+      if (codeRefs.length === 0 || !(yield* followUpGraphRead)) return undefined;
+      const impact = yield* readGraph({...plan.graph, codeRefs, detail: 'compact', mode: 'impact'});
+      return sameGraphValidationFence(fused, impact) ? impact : undefined;
+    });
+    // The callables around the uses of a named identifier are the likely change sites, with the files that call them.
+    const useSites = contextBriefUseSiteRefs(fused, lexical.hits, named);
+    const uses = yield* impactOf(useSites);
+    if (uses !== undefined) graph = withContextBriefUseSites(fused, useSites, uses, terms);
+    // Without such a callable, a card that encloses a text match owns the literal; its direct callers are the sites.
+    const owner = graph === fused ? contextBriefLiteralOwnerCard(fused, lexical.hits) : undefined;
+    const calls = owner === undefined ? undefined : yield* impactOf([owner.ref]);
+    if (owner !== undefined) graph = withContextBriefLiteralCallers(fused, owner, calls);
+    graph = {
+      ...graph,
+      incomingUses: EffectArray.flatMap([uses, calls], read => read?.incomingUses ?? []),
+      followUpExcerpts: EffectArray.flatMap([resolved, uses, calls], read => read?.sourceExcerpts ?? []),
+    };
   }
+  // A weak match drops its relationships below; the uses that they show stay with the cards. A workset has no such
+  // line: it names no repository, and a relationship can come from another one than the card.
+  if (plan.graph.scope.kind === 'repository')
+    graph = {...graph, incomingUses: [...(graph.incomingUses ?? []), ...contextBriefContractUses(graph.contracts)]};
   graph = withContextBriefWeakMatch(graph, plan.mode === 'brief' || plan.mode === 'locate' ? lexical : undefined);
   if (lexical !== undefined) graph = withLexicalEvidence(graph, lexical);
+  const taskBrief = scope.kind === 'repository' && (plan.mode === 'brief' || plan.mode === 'locate');
+  if (taskBrief) {
+    const {terms} = contextBriefLexicalTaskWords(plan.task);
+    graph = withContextBriefExampleMatchesLast(graph, terms);
+    // In a smaller budget fewer cards fit, and a longer card in the place of a module card takes a `used in` line.
+    if (plan.outputBudgetTokens >= CONTEXT_BRIEF_DEFAULT_ESTIMATED_TOKENS)
+      graph = withContextBriefModuleCardsReplaced(graph, terms);
+  }
+  // A text scan with a match and no gap proves a usable checkout that is not too large for a scan of its test files.
+  const testScan =
+    taskBrief && lexical !== undefined && lexical.hits.length > 0 && lexical.gaps.length === 0
+      ? contextBriefTestScan(graph, plan.task)
+      : undefined;
+  if (dependencies.testNames !== undefined && scope.kind === 'repository' && (testScan?.names.length ?? 0) > 0) {
+    const {gaps, matches} = yield* withinReadDeadline(
+      readDeadline,
+      Effect.suspend(() => dependencies.testNames!(scope.callerCwd, testScan!, readDeadline)),
+    ).pipe(
+      Effect.catchIf(
+        error => !isReadCleanupUnconfirmed(error),
+        () => Effect.succeed({gaps: [CONTEXT_BRIEF_LEXICAL_TEST_SCAN_GAP], matches: []}),
+      ),
+    );
+    graph = {
+      ...graph,
+      gaps: [...graph.gaps, ...gaps],
+      textTests: contextBriefTextTests(graph, plan.task, matches),
+    };
+  }
+  const unresolvedProject =
+    plan.projectSelection === undefined && graph.projectCoverage === undefined && !codeGraphOff
+      ? plan.scope.project
+      : undefined;
+  const graphProject =
+    unresolvedProject === undefined
+      ? undefined
+      : yield* dependencies.graphProject?.(unresolvedProject) ?? succeedUndefined;
   const logical = assembleContextBriefLogicalResult({
-    graph,
+    graph: {...graph, cards: EffectArray.map(graph.cards, ({endLine: _endLine, ...card}) => card)},
     memory: withCitationBudgetGap(validatedMemory),
     observedAt,
-    plan,
+    plan: graphProject === undefined ? plan : {...plan, graphProject},
     verifiedProcedureGaps: procedureEvidence.gaps,
     verifiedProcedures: procedureEvidence.procedures,
   });

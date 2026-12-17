@@ -17,9 +17,11 @@ import {
 } from '@threadnote/platform/system';
 import {uriSegment} from '@threadnote/workspace/manifest';
 import {parseResourceId, validatePortableSegment} from '@threadnote/store/resource-id';
-import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
 import {
-  captureMemoryCodeCitations,
+  captureMemoryCodeCitationsWithProjects,
+  isCodeGraphSymbolRef,
+  routeMemoryCodeRefs,
   memoryCodeCitationProjectScopeReceipt,
   MemoryCodeCitationCaptureError,
   type MemoryCodeCitationCaptureRecoveryV1,
@@ -122,6 +124,8 @@ export interface DeferredCodeAnchorWriteRequest {
   readonly codeRefs: readonly string[];
   /** Omitted preserves the canonical full/unselected compatibility path. */
   readonly project?: string;
+  /** Says that `project` is no graph project. Only for the output of the write. */
+  readonly labelNote?: string;
   readonly recovery: MemoryCodeCitationCaptureRecoveryV1;
 }
 
@@ -151,6 +155,8 @@ export type DeferredCodeAnchorEligibility =
 export interface DeferredCodeAnchorFinalizeItemV1 {
   readonly citationCount?: number;
   readonly code?: string;
+  /** The graph projects that gave the citations. */
+  readonly graphProjects?: readonly string[];
   readonly memoryUri?: string;
   readonly reason?: string;
   readonly recoveryAction?: 'prepare-current-graph' | 'retry-capture' | 'replace-memory-code-refs';
@@ -267,20 +273,25 @@ export const prepareDeferredCodeAnchorIntent = Effect.fn('memoryCodeAnchor.prepa
   if (!path.isAbsolute(input.request.callerCwd)) {
     return yield* deferredCodeAnchorError('Deferred code-anchor callerCwd must be absolute.');
   }
-  const fs = yield* FileSystem.FileSystem;
   const query = yield* CodeGraphQueryService;
-  const requestedProject =
-    config.manifestSource === 'bundled-example' || !(yield* fs.exists(config.manifestPath))
-      ? undefined
-      : input.request.project;
+  const route = yield* routeMemoryCodeRefs(config, {
+    callerCwd: input.request.callerCwd,
+    project: input.request.project,
+    refs,
+  });
+  const refProjects = [...new Set(route.byRef.values())];
+  if (refProjects.length > 1)
+    return yield* deferredCodeAnchorError('One deferred save can have code references of only one graph project.');
+  const requestedProject = route.project ?? refProjects[0];
   const status = yield* query.status(config.agentContextHome, input.request.callerCwd, {
     project: requestedProject,
     manifestPath: config.manifestPath,
     observeWorktree: true,
     requestMaintenance: false,
   });
-  const project = requestedProject === undefined ? undefined : status.projectCoverage?.project;
-  if (requestedProject !== undefined && project === undefined) {
+  const project =
+    requestedProject === undefined && input.request.project === undefined ? undefined : status.projectCoverage?.project;
+  if (requestedProject !== undefined && status.projectCoverage === undefined) {
     return yield* deferredCodeAnchorError('Deferred code anchors require verified selected project graph evidence.');
   }
   const projectScope =
@@ -810,9 +821,17 @@ const finalizeDeferredCodeAnchor = Effect.fn('memoryCodeAnchor.finalizeOne')(fun
   if (admission.state === 'rejected') return admission.item;
   const entry = admission.entry;
 
+  if (!codeGraphEnabled(config) && EffectArray.every(entry.intent.codeRefs, isCodeGraphSymbolRef))
+    return {
+      memoryUri: entry.intent.memoryUri,
+      reason:
+        'The code references name graph symbols, and the code graph is off. To turn it on, run: threadnote graph enable',
+      state: 'pending',
+    } satisfies DeferredCodeAnchorFinalizeItemV1;
+
   const captured = yield* verifyDeferredCodeAnchorProjectScope(config, entry.intent).pipe(
     Effect.andThen(() =>
-      captureMemoryCodeCitations(config, {
+      captureMemoryCodeCitationsWithProjects(config, {
         callerCwd: entry.intent.callerCwd,
         ...(entry.intent.project === undefined ? {} : {project: entry.intent.project}),
         expectedCallerIdentity: {
@@ -850,7 +869,7 @@ const finalizeDeferredCodeAnchor = Effect.fn('memoryCodeAnchor.finalizeOne')(fun
       state: 'failed',
     } satisfies DeferredCodeAnchorFinalizeItemV1;
   }
-  const citations = captured.success;
+  const {citations, projects} = captured.success;
   return yield* withDeferredCodeAnchorMutationLocks(
     fs,
     config,
@@ -906,6 +925,7 @@ const finalizeDeferredCodeAnchor = Effect.fn('memoryCodeAnchor.finalizeOne')(fun
         yield* discardStoredDeferredCodeAnchorIntent(config, entry);
         return {
           citationCount: citations.length,
+          ...(projects.length === 0 ? {} : {graphProjects: EffectArray.map(projects, ({project}) => project)}),
           memoryUri: entry.intent.memoryUri,
           state: 'finalized',
         } satisfies DeferredCodeAnchorFinalizeItemV1;

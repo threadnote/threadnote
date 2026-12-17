@@ -7,6 +7,8 @@ import {
   CONTEXT_BRIEF_DEFAULT_ESTIMATED_TOKENS,
   CONTEXT_BRIEF_FOLLOW_UP_BUDGET_TOKENS,
   CONTEXT_BRIEF_FOLLOW_UP_EDGE_LIMIT,
+  CONTEXT_BRIEF_GRAPH_READ_INCOMPLETE_GAPS,
+  CONTEXT_BRIEF_GRAPH_READY_SNAPSHOT_MISSING_GAP,
   CONTEXT_BRIEF_GRAPH_STATUS_QUERY_MAXIMUM_BYTES,
   CONTEXT_BRIEF_FOLLOW_UP_NODE_LIMIT,
   CONTEXT_BRIEF_LEGACY_VERSION,
@@ -37,6 +39,7 @@ import {
   contextBriefResumeTaskAlignmentScore,
   reconcileContextBriefMemoryFreshness,
 } from '@threadnote/context/memory-evidence';
+import {codeGraphIndexCommand} from '@threadnote/graph/query/render';
 import {taskSearchQuery} from '@threadnote/graph/query/task_discovery';
 import {isCodeGraphOutsideScopeWarning, isCodeGraphProjectScopeDisclosure} from '@threadnote/graph/query/scope';
 import {utf8Head} from './projection_text.js';
@@ -236,7 +239,7 @@ export function assembleContextBriefLogicalResult(input: {
       ...input.graph.gaps,
       ...contextBriefGraphWarningGaps(input.graph.warnings),
       ...input.memory.gaps,
-      ...(input.graph.cards.length === 0 ? ['no-graph-evidence'] : []),
+      ...(input.graph.cards.length === 0 && input.graph.codeGraphOff !== true ? ['no-graph-evidence'] : []),
       ...memoryGaps,
     ]),
     gap => !procedureGaps.includes(gap),
@@ -273,7 +276,11 @@ export function assembleContextBriefLogicalResult(input: {
     ...(input.plan.detail === 'source' ? {sourceDetail: true as const} : {}),
     scope: {
       ...(input.graph.projectCoverage === undefined ? {} : {projectCoverage: input.graph.projectCoverage}),
+      ...(input.plan.projectSelection === undefined ? {} : {projectSelection: input.plan.projectSelection}),
       freshness,
+      ...(input.graph.codeGraphOff === true
+        ? {codeGraph: 'off' as const, ...headCommitOf(input.graph)}
+        : refreshCommand(input.graph, input.plan)),
       kind: input.plan.scope.kind,
       name: input.plan.scope.kind === 'workset' ? input.plan.scope.name : 'current-repository',
       readyRepositories: input.graph.coverage.readyRepositories,
@@ -360,8 +367,33 @@ function prioritizeHandoffs(
   );
 }
 
+const headCommitOf = ({resolvedSnapshots: [checkout]}: ContextBriefGraphEvidenceV1) =>
+  checkout === undefined ? {} : {headCommit: EffectString.slice(0, 12)(checkout.commit)};
+
+/** The read ended before it could prove more than the gap says. */
+const graphReadIncomplete = (graph: ContextBriefGraphEvidenceV1) =>
+  EffectArray.some(graph.gaps, gap => CONTEXT_BRIEF_GRAPH_READ_INCOMPLETE_GAPS.includes(gap));
+
+/** One command for the project that the read used, only for a graph that is known to be missing or stale. */
+function refreshCommand(
+  graph: ContextBriefGraphEvidenceV1,
+  plan: ContextBriefPlanV1,
+): {readonly indexCommand?: string} {
+  const needed =
+    plan.scope.kind === 'repository' &&
+    (graph.gaps.includes(CONTEXT_BRIEF_GRAPH_READY_SNAPSHOT_MISSING_GAP) ||
+      // A read that expired after the status has no snapshot, only the state that the status found.
+      (graph.coverage.states.stale ?? 0) > 0 ||
+      EffectArray.some(graph.resolvedSnapshots, snapshot => snapshot.freshness === 'stale'));
+  if (!needed) return {};
+  const project = graph.projectCoverage?.project ?? plan.projectSelection?.project ?? plan.graphProject;
+  return {indexCommand: codeGraphIndexCommand(project)};
+}
+
 function scopeFreshness(graph: ContextBriefGraphEvidenceV1): ContextBriefFreshness {
   if (graph.coverage.requestedRepositories === 0 || graph.coverage.readyRepositories === 0) return 'unknown';
+  // An expired read is not a stale graph: only a finished status check can say that.
+  if (graphReadIncomplete(graph)) return (graph.coverage.states.stale ?? 0) > 0 ? 'stale' : 'unknown';
   if (!graph.coverage.complete || graph.coverage.readyRepositories < graph.coverage.requestedRepositories)
     return 'stale';
   if (graph.resolvedSnapshots.length === 1) return graph.resolvedSnapshots[0].freshness;
@@ -492,12 +524,20 @@ function exactFollowUps(
   plan: ContextBriefPlanV1,
 ): readonly ContextBriefFollowUpV1[] {
   const followUps: ContextBriefFollowUpV1[] = [];
+  // callerCwd did not select this graph, so a follow-up without the project could fail or read another graph. Only the
+  // selection, the coverage or, without a coverage, the manifest proves that the requested project is not just a label.
+  const graphProject =
+    plan.projectSelection?.project ??
+    (plan.scope.project === undefined ? undefined : (graph.projectCoverage?.project ?? plan.graphProject));
+  const project = graphProject === undefined ? {} : {project: graphProject};
   const staleReadyRepository =
     plan.scope.kind === 'repository' && graph.coverage.readyRepositories > 0 && scopeFreshness(graph) === 'stale';
   const graphStatusRequired =
-    graph.coverage.readyRepositories === 0 ||
-    graph.gaps.includes('graph-repository-read-failed') ||
-    staleReadyRepository;
+    graph.codeGraphOff !== true &&
+    (graph.coverage.readyRepositories === 0 ||
+      graph.gaps.includes('graph-repository-read-failed') ||
+      graphReadIncomplete(graph) ||
+      staleReadyRepository);
   if (
     graphStatusRequired &&
     (plan.scope.kind === 'workset' || new TextEncoder().encode(plan.scope.callerCwd).byteLength <= 128)
@@ -511,6 +551,7 @@ function exactFollowUps(
               edgeLimit: CONTEXT_BRIEF_FOLLOW_UP_EDGE_LIMIT,
               nodeLimit: CONTEXT_BRIEF_FOLLOW_UP_NODE_LIMIT,
               operation: 'query',
+              ...project,
               query: graphStatusFollowUpQuery(plan.graph.query),
             }
           : {
@@ -555,6 +596,7 @@ function exactFollowUps(
           nodeId: card.ref,
           nodeLimit: CONTEXT_BRIEF_FOLLOW_UP_NODE_LIMIT,
           operation: 'node',
+          ...project,
         },
         id: followUpId('inspect-node', card.ref),
         operation: 'inspect-node',
@@ -572,7 +614,11 @@ function exactFollowUps(
       ),
     ),
   );
-  if (plan.scope.kind === 'repository' && new TextEncoder().encode(plan.scope.callerCwd).byteLength <= 128) {
+  if (
+    graph.codeGraphOff !== true &&
+    plan.scope.kind === 'repository' &&
+    new TextEncoder().encode(plan.scope.callerCwd).byteLength <= 128
+  ) {
     for (const observedNodeId of relocatedNodeIds) {
       if (graphCardRefs.has(observedNodeId)) continue;
       followUps.push({
@@ -583,6 +629,7 @@ function exactFollowUps(
           nodeId: observedNodeId,
           nodeLimit: CONTEXT_BRIEF_FOLLOW_UP_NODE_LIMIT,
           operation: 'node',
+          ...project,
         },
         id: followUpId('inspect-node', observedNodeId),
         operation: 'inspect-node',

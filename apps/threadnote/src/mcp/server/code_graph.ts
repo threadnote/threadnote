@@ -9,7 +9,6 @@ import {Clock, Effect, Option, Path, Schema} from 'effect';
 import {EffectMcpServerAdapter, McpInput} from '../../effect/ai/mcp.js';
 import {
   codeGraphIndexCommand,
-  codeGraphScopedProject,
   CodeGraphQueryService,
   renderCodeGraphResult,
   type CodeGraphQueryTelemetryObserver,
@@ -88,9 +87,11 @@ import {
   codeGraphRefreshBlocksCompletedInspection,
   completeCodeGraphReadyReadRefresh,
 } from './code_graph/ready_read.js';
-import {compactPersonalMemoryReferences} from './common.js';
+import {compactPersonalMemoryReferences, normalizeOptionalMetadata} from './common.js';
 import {codeGraphContractMcpResult} from './code_graph/contract.js';
+import {contextBriefPreflight} from './context_brief_scope.js';
 import {codeGraphCheckMcpResult} from './code_graph/check.js';
+import {codeGraphEnabled} from '@threadnote/workspace/config';
 import {argumentError, mcpErrorResult, requiredText, type RuntimeConfig} from './common.js';
 import {
   anonymousTelemetryDiagnosticFromCodeGraphRefreshFailure,
@@ -135,6 +136,7 @@ const MCP_CODE_GRAPH_STRUCTURED_CONTENT_RESERVE_BYTES = 768;
 const MCP_CODE_GRAPH_ANALYSIS_MAXIMUM_COMMUNITY_MEMBERS = 5_000;
 const MCP_CODE_GRAPH_PROJECT_SELECTOR_DESCRIPTION = 'Graph name/root; reuse the context_brief project';
 export function registerContextBriefTool(server: EffectMcpServerAdapter, config: RuntimeConfig): void {
+  const graph = codeGraphEnabled(config);
   server.registerTool(
     'context_brief',
     {
@@ -143,7 +145,9 @@ export function registerContextBriefTool(server: EffectMcpServerAdapter, config:
         destructiveHint: false,
         idempotentHint: true,
       },
-      description: 'First step for a task: ranked code and memory context. Never starts indexing.',
+      description: graph
+        ? 'First step for a task: ranked code and memory context. Never starts indexing.'
+        : 'First step for a task: related memories, text matches and the Git state of the checkout.',
       // Claude Code loads no Threadnote schema up front (standing-cost budget); keep this schema short anyway, and let
       // the handler enforce the bounds that the descriptions leave out.
       inputSchema: {
@@ -152,13 +156,21 @@ export function registerContextBriefTool(server: EffectMcpServerAdapter, config:
           maximum: CONTEXT_BRIEF_MAXIMUM_ESTIMATED_TOKENS,
         }),
         callerCwd: McpInput.string('Absolute cwd'),
-        codeRefs: McpInput.stringOrStrings('Repo paths/cgs_', {
+        codeRefs: McpInput.stringOrStrings(graph ? 'Repo paths/cgs_' : 'Repo paths', {
           maximumItems: CONTEXT_BRIEF_MAXIMUM_CODE_REFS,
         }),
         detail: McpInput.literals(['compact', 'source'], 'source adds excerpts'),
-        mode: McpInput.literals(['brief', 'locate', 'explain', 'trace', 'impact', 'resume', 'navigate']),
-        continuation: McpInput.string('From a prior navigate answer'),
-        project: McpInput.string('Graph project, not a memory tag'),
+        mode: McpInput.literals([
+          'brief',
+          'locate',
+          'explain',
+          'trace',
+          'impact',
+          'resume',
+          ...(graph ? (['navigate'] as const) : []),
+        ]),
+        ...(graph ? {continuation: McpInput.string('From a prior navigate answer')} : {}),
+        project: McpInput.string(graph ? 'Graph project, not a memory tag' : 'Memory project'),
         responseFormat: McpInput.literals(['dual', 'agent'], 'dual adds structure'),
         surface: McpInput.string(),
         task: McpInput.string(),
@@ -179,24 +191,20 @@ export function registerContextBriefTool(server: EffectMcpServerAdapter, config:
       workset,
     }) => {
       const selectedResponseFormat = responseFormat ?? 'agent';
-      const worksetName = Effect2.pipe(workset, effectOptionalString =>
-        effectOptionalString == null ? undefined : Effect2.pipe(effectOptionalString, EffectString.trim),
-      );
-      const checkedCwd = worksetName
-        ? undefined
-        : requiredText(callerCwd, 'context_brief', 'callerCwd', {
-            callerCwd: '/workspace/project',
-            task: 'trace the checkout contract and current blockers',
-          });
-      if (checkedCwd !== undefined && !checkedCwd.ok) return checkedCwd.error;
-      const checkedTask = requiredText(task, 'context_brief', 'task', {
-        ...(checkedCwd?.ok === true ? {callerCwd: checkedCwd.value} : {workset: worksetName!}),
-        task: 'trace the checkout contract and current blockers',
-      });
-      if (!checkedTask.ok) return checkedTask.error;
+      const worksetName = normalizeOptionalMetadata(workset);
+      const requestedCwd = worksetName ? undefined : normalizeOptionalMetadata(callerCwd);
+      const requestedTask = normalizeOptionalMetadata(task);
       return Effect.gen(function* () {
         const path = yield* Path.Path;
-        const repositoryCwd = checkedCwd?.ok === true ? checkedCwd.value : undefined;
+        const preflight = yield* contextBriefPreflight(config, {
+          callerCwd: requestedCwd,
+          nextCallArguments: {budgetTokens, codeRefs, continuation, detail, mode, project, responseFormat, surface},
+          task: requestedTask,
+          workset: worksetName,
+        });
+        if (preflight.kind === 'answer') return preflight.result;
+        const repositoryCwd = preflight.callerCwd;
+        const notice = preflight.notice === undefined ? [] : [{type: 'text' as const, text: preflight.notice}];
         if (!worksetName && (repositoryCwd === undefined || !path.isAbsolute(repositoryCwd))) {
           return argumentError('context_brief callerCwd must be an absolute workspace path.');
         }
@@ -223,7 +231,7 @@ export function registerContextBriefTool(server: EffectMcpServerAdapter, config:
               },
           // oxlint-disable-next-line effecttsgo/prefer-effect-string -- Preserve optional-chain narrowing for `surface`.
           ...(surface?.trim() ? {surface: surface.trim()} : {}),
-          task: checkedTask.value,
+          task: requestedTask,
         };
         if (continuation !== undefined && mode !== 'navigate')
           return argumentError('context_brief continuation requires mode navigate.');
@@ -244,10 +252,11 @@ export function registerContextBriefTool(server: EffectMcpServerAdapter, config:
                   type: 'text' as const,
                   text: compactPersonalMemoryReferences(response.text, config.user),
                 },
+                ...notice,
               ],
             }
           : {
-              content: [{type: 'text' as const, text: response.text}],
+              content: [{type: 'text' as const, text: response.text}, ...notice],
               structuredContent: response.structuredContent,
             };
       }).pipe(Effect.catch(error => Effect.succeed(mcpErrorResult(error))));
@@ -824,7 +833,7 @@ export function registerCodeGraphTool(
             const status = yield* queryTelemetry.status(codeGraphQueryTimeoutStatusFor(timeoutContext));
             // A deferred (failed) earlier build has no snapshot to serve; the no-snapshot guidance stays accurate.
             if (status?.state === 'indexing') return codeGraphRefreshResult(operation, status);
-            return codeGraphNoReadySnapshotResult(operation);
+            return codeGraphNoReadySnapshotResult(operation, inspectionProject);
           }
           yield* watcher.ensure({
             ...refreshTarget,
@@ -1172,7 +1181,7 @@ export function registerCodeGraphTool(
                 text:
                   selected.state === 'deferred'
                     ? 'Analysis is deferred because the snapshot lease writer gate is busy. Retry shortly.'
-                    : 'No ready snapshot exists for the selected project. No analysis ran; allow-stale starts no indexing. Run graph index or retry with freshness ready/current.',
+                    : `No ready snapshot exists for the selected project. No analysis ran; allow-stale starts no indexing. Run \`${codeGraphIndexCommand(selected.project?.name ?? project)}\` or retry with freshness ready/current.`,
               },
             ],
             structuredContent: {
@@ -1636,7 +1645,7 @@ export function codeGraphResultWithRefreshContinuity(
   if (result.freshness !== 'stale') return result;
   const warning = codeGraphRefreshContinuityWarning(refreshStatus, refresh, {
     reason: result.staleReason,
-    project: codeGraphScopedProject(result),
+    project: result.projectCoverage?.project,
   });
   return result.warnings.includes(warning) ? result : {...result, warnings: [...result.warnings, warning]};
 }
@@ -1646,20 +1655,21 @@ export function codeGraphRefreshContinuityWarning(
   refresh?: CodeGraphRefreshContinuity,
   stale?: {readonly reason?: CodeGraphStaleReason; readonly project?: string},
 ): string {
+  // The command comes before the long tail, so the 320-character bound cuts the tail first.
+  const command = `\`${codeGraphIndexCommand(stale?.project)}\``;
   const warning =
     refreshStatus?.state === 'deferred'
       ? `Serving the existing stale ready snapshot because code graph refresh is deferred ` +
-        `(${refreshStatus.failure.code}). ${codeGraphRefreshRecoveryWarning(refreshStatus.failure)}`
+        `(${refreshStatus.failure.code}); to refresh it, run ${command} after this step: ${codeGraphRefreshRecoveryWarning(refreshStatus.failure)}`
       : refresh?.state === 'deferred'
-        ? 'Serving the existing stale ready snapshot while refresh is deferred; continue bounded discovery and retry only before a current relationship claim.'
+        ? `Serving the existing stale ready snapshot while refresh is deferred; run ${command} to refresh it, or continue bounded discovery and retry only before a current relationship claim.`
         : refresh?.state === 'queued'
           ? 'Serving the existing stale ready snapshot while refresh is queued; continue bounded discovery while it converges.'
           : refresh?.state === 'active'
             ? 'Serving the existing stale ready snapshot while refresh continues in the background.'
             : refreshStatus?.state === 'indexing'
               ? 'Serving the existing stale ready snapshot while code graph refresh continues in the background.'
-              : // The command comes before the long tail, so the 320-character bound cuts the tail first.
-                `Serving the existing stale ready snapshot${stale?.reason === undefined ? '' : ` (${stale.reason})`}; run \`${codeGraphIndexCommand(stale?.project)}\` to refresh it. Background refresh discovery is pending: continue bounded discovery and use \`path\` or \`impact\` when current graph evidence is required.`;
+              : `Serving the existing stale ready snapshot${stale?.reason === undefined ? '' : ` (${stale.reason})`}; run ${command} to refresh it. Background refresh discovery is pending: continue bounded discovery and use \`path\` or \`impact\` when current graph evidence is required.`;
   return compactMcpText(warning, 320);
 }
 

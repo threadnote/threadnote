@@ -1,0 +1,29 @@
+{
+  "conversation_id": "cursor-session-1",
+  "generation_id": "cursor-generation-1",
+  "model": "grok-4.7-high-fast",
+  "model_id": "grok-4.7",
+  "model_params": [
+    {
+      "id": "context",
+      "value": "500k"
+    },
+    {
+      "id": "reasoning_effort",
+      "value": "xhigh"
+    },
+    {
+      "id": "fast",
+      "value": "false"
+    }
+  ],
+  "composer_mode": "agent",
+  "prompt": "Change the asset format.",
+  "attachments": [],
+  "session_id": "cursor-session-1",
+  "hook_event_name": "beforeSubmitPrompt",
+  "cursor_version": "3.32.25",
+  "workspace_roots": ["/workspace/repo"],
+  "user_email": "user@example.invalid",
+  "transcript_path": null
+}

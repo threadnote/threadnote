@@ -297,6 +297,8 @@ const MemoryMetadataSchema = Schema.Struct({
   schemaVersion: Schema.optionalKey(Schema.Finite),
   sourceHash: Schema.optionalKey(Schema.String),
   sourceAgentClient: Schema.String,
+  sourceBranch: Schema.optionalKey(Schema.String),
+  sourceRepository: Schema.optionalKey(Schema.String),
   sourceCommit: Schema.optionalKey(Schema.String),
   sourceObservedAt: Schema.optionalKey(Schema.String),
   sourceSessionId: Schema.optionalKey(Schema.String),

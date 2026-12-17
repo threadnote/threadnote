@@ -63,6 +63,7 @@ import {isCodeGraphCapacityPause} from './disk/capacity.js';
 import {pathQuery, QUERY_TRAVERSAL_TIME_BUDGET_MILLISECONDS} from './query/path.js';
 import {adjacentNodeIds, exactNodeQuery, neighborQueryFromSelector} from './query/neighbors.js';
 import {sanitizeSelection} from './query/selection.js';
+import {codeGraphIndexCommand} from './query/render.js';
 export {exactNodeQuery, neighborQuery} from './query/neighbors.js';
 export {pathQuery, QUERY_TRAVERSAL_TIME_BUDGET_MILLISECONDS} from './query/path.js';
 import {adoptCodeGraphSnapshotAdmission, codeGraphSnapshotAdmissionCurrentForIdentity} from './admission_freshness.js';
@@ -70,6 +71,7 @@ import {
   exactCodeGraphImpactSelectorMatches,
   isStableCodeGraphNodeId,
   parseCodeGraphEndpointSelector,
+  searchCodeGraphSeedPaths,
 } from './query/selector.js';
 import {
   codeGraphLanguagePackStatuses,
@@ -1076,7 +1078,7 @@ export const traversalQuery = Effect.fn('codeGraph.traversalQuery')(function* (
           })),
         ]
       : impact && seedQueries?.length
-        ? yield* store.searchSymbolsByPaths(databasePath, snapshotId, requestedSeedQueries, lexicalCandidateLimit)
+        ? yield* searchCodeGraphSeedPaths(store, databasePath, snapshotId, requestedSeedQueries, lexicalCandidateLimit)
         : yield* store.searchSymbolsMany(databasePath, snapshotId, requestedSeedQueries, lexicalCandidateLimit, docs);
   const wideSearch = (limit: number) => store.searchSymbolsMany(databasePath, snapshotId, requestedSeedQueries, limit);
   const lexicalCandidateGroups = yield* queryFocusPages(searchedCandidateGroups, docs, focusFolder, wideSearch);
@@ -1602,9 +1604,7 @@ const inspectReadyGraph = Effect.fn('codeGraph.inspectReadyGraph')(function* (in
       (input.expectedReadySnapshotId !== undefined && storedSnapshot.id !== input.expectedReadySnapshotId)
     ) {
       return yield* CodeGraphSnapshotUnavailable.make({
-        message: incompatibleSnapshotObserved
-          ? 'The ready graph has a different project definition or dependency closure. Rebuild the selected project graph.'
-          : 'No ready native code graph snapshot exists. Run `threadnote graph index` first.',
+        message: `${incompatibleSnapshotObserved ? 'The ready graph has a different project definition or dependency closure.' : 'No ready native code graph snapshot exists.'} Run \`${codeGraphIndexCommand(input.projectScope?.project.name ?? input.options.project)}\` first.`,
       });
     }
     const snapshot = {...storedSnapshot, worktreeId: identity.worktreeId};
@@ -1949,12 +1949,7 @@ function relationTraversalScore(relation: CodeGraphEdge['relation']): number {
   }
 }
 
-export {
-  codeGraphIndexCommand,
-  codeGraphScopedProject,
-  renderCodeGraphResult,
-  type CodeGraphRenderTarget,
-} from './query/render.js';
+export {codeGraphIndexCommand, renderCodeGraphResult, type CodeGraphRenderTarget} from './query/render.js';
 
 /**
  * Shared-ready attachment has not changed the target view when either of

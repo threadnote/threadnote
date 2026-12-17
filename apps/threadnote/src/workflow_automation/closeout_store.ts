@@ -2,6 +2,7 @@ import {SecureRandom} from 'effect/crypto';
 import {Effect, FileSystem, Option, Schema} from 'effect';
 import {fromPromiseInterruptible} from '@threadnote/platform/errors';
 import {FileLockTimeout, withExclusiveFileLock} from '@threadnote/platform/file/lock';
+import {replaceFileWithReaders} from '@threadnote/platform/file/replace';
 import {WorkflowAutomationError} from '@threadnote/workflow-automations/contracts';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {encodeBoundedWorkflowJson} from '../workflow_memory/journal_codec.js';
@@ -106,7 +107,7 @@ export const writeNativeCloseoutJournal = Effect.fn('workflowAutomation.writeClo
     const immediate = yield* storedBytes(file);
     if ((immediate === undefined ? null : sha256HexSync(immediate)) !== expectedRevision)
       return yield* issue('state-conflict', 'Native closeout receipt changed before commit.');
-    yield* fs.rename(temporary, file);
+    yield* replaceFileWithReaders(temporary, file);
     return {state: validated, revision: sha256HexSync(serialized)};
   }).pipe(Effect.ensuring(fs.remove(temporary, {force: true}).pipe(Effect.ignore)));
 });

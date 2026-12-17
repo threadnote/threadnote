@@ -1,3 +1,4 @@
+import './support/code-graph-on.js';
 import {Array as EffectArray, Option as EffectOption, Predicate, pipe as EffectPipe} from 'effect';
 import {ScriptCommandExecutorLayer} from './effect/system-layer.js';
 import {ScriptSystemInfoLayer} from './effect/system-layer.js';

@@ -14,7 +14,6 @@ import {recallEmbeddingWorkerControlState} from './recall/embedding_worker_proce
 import {Array as EffectArray} from 'effect';
 import {queueAutomaticModelSetup} from './models/setup_lifecycle.js';
 import {stopModelSetup} from './models/setup.js';
-import {hasManagedCursorHooks} from './cursor/hooks.js';
 import {Cause, Clock, Console, Effect, FileSystem, Option, Path, Result, Schema} from 'effect';
 import {
   repairRegisteredAgentAdapters,
@@ -33,10 +32,9 @@ import {type AgentIntegrationRegistry, withAgentIntegrationLock} from './agent_i
 import {startProgress, withProgressLine} from './cli_ui.js';
 import {commandShimCheck, installCommandShim, removeCommandShim} from './command-shim.js';
 import {sha256FileHex} from '@threadnote/platform/digest';
-import {hasManagedClaudeHooks, runHooksInstall} from './hooks.js';
+import {applyHookDefaults, hooksDoctorCheck, removeManagedHooks} from './hook_defaults.js';
 import {removeOwnedDevSkills, withDevSkillsRemovalLease} from './dev_skills/index.js';
 import type {DevSkillsMutationLease} from './dev_skills/index.js';
-import {hasManagedOmpHooks} from './omp_hooks.js';
 import {localAiDoctorCheck} from './effect/local-ai.js';
 import {SystemInfo} from '@threadnote/platform/system';
 import {ensurePrivateHome, privateHomeDirectories, reportPrivateHome} from './home_privacy.js';
@@ -125,7 +123,7 @@ import type {
   StartOptions,
   UninstallOptions,
 } from './types.js';
-import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
 import {assertSafeThreadnoteHomeForErase, formatStatus} from './utils.js';
 import {errorMessage} from '@threadnote/platform/errors';
 import {isSqlError} from 'effect/sql/SqlError';
@@ -570,20 +568,27 @@ export const collectDoctorChecks = Effect.fn('lifecycle.collectDoctorChecks')(fu
     yield* safeDoctorCheck('vector recall index', vectorRecallIndexCheck(config, lexicalStatus, lexicalCatchUp)),
     yield* safeDoctorCheck(
       'native code graph',
-      options.withCodeGraphProgressLine === true && options.codeGraphCheck === undefined
-        ? withProgressLine(formatCodeGraphDoctorProgressLine({current: 0, phase: 'checking', total: 1}), update =>
-            codeGraphDoctorCheck(
-              config.agentContextHome,
-              progress => update(formatCodeGraphDoctorProgressLine(progress)),
-              options.codeGraphCheck,
-            ),
-          )
-        : codeGraphDoctorCheck(config.agentContextHome, options.onCodeGraphProgress, options.codeGraphCheck),
+      !codeGraphEnabled(config)
+        ? Effect.succeed({
+            detail: 'off; run `threadnote graph enable` to turn it on',
+            name: 'native code graph',
+            status: 'ok' as const,
+          })
+        : options.withCodeGraphProgressLine === true && options.codeGraphCheck === undefined
+          ? withProgressLine(formatCodeGraphDoctorProgressLine({current: 0, phase: 'checking', total: 1}), update =>
+              codeGraphDoctorCheck(
+                config.agentContextHome,
+                progress => update(formatCodeGraphDoctorProgressLine(progress)),
+                options.codeGraphCheck,
+              ),
+            )
+          : codeGraphDoctorCheck(config.agentContextHome, options.onCodeGraphProgress, options.codeGraphCheck),
     ),
     yield* safeDoctorCheck('memory project consistency', memoryProjectConsistencyCheck(config)),
     yield* safeDoctorCheck('deferred code anchors', deferredCodeAnchorDoctorCheck(config)),
   );
   checks.push(...(yield* safeDoctorChecks('agent integrations', agentAdapterDoctorChecks(config, inferredMcpClients))));
+  checks.push(yield* hooksDoctorCheck(config));
   if (Effect2.pipe(config.agentContextHome, EffectString.endsWith('.openviking'))) {
     checks.push({
       detail: 'THREADNOTE_HOME still targets a legacy .openviking directory; run `threadnote migrate`',
@@ -849,33 +854,30 @@ export const runRepair = Effect.fn('lifecycle.repair')(function* (config: Runtim
     ) {
       yield* Console.log('No agent integrations are registered; skipping host-specific repair.');
     }
-    if (yield* hasManagedClaudeHooks()) {
-      yield* runHooksInstall(config, 'claude', {apply: !dryRun, dryRun});
-    }
-    const ompHostRoot = registry?.hosts.omp?.mcp.hostRoot;
-    if (yield* hasManagedOmpHooks(ompHostRoot)) {
-      yield* runHooksInstall(config, 'omp', {apply: !dryRun, dryRun, hostRoot: ompHostRoot});
-    }
+    yield* applyHookDefaults(config, {dryRun});
   }
   let completion: CodeGraphRepairCompletion | undefined;
-  yield* withProgressLine(
-    formatCodeGraphRepairProgressLine({current: 0, phase: 'checking', total: 1}, dryRun),
-    update =>
-      repairCodeGraphIndexes(
-        config.agentContextHome,
-        dryRun,
-        progress => update(formatCodeGraphRepairProgressLine(progress, dryRun)),
-        result => Effect.sync(() => void (completion = result)),
-        {migrateSchema: true, mode: options.deep === true ? 'deep' : 'quick'},
+  if (codeGraphEnabled(config))
+    yield* withProgressLine(
+      formatCodeGraphRepairProgressLine({current: 0, phase: 'checking', total: 1}, dryRun),
+      update =>
+        repairCodeGraphIndexes(
+          config.agentContextHome,
+          dryRun,
+          progress => update(formatCodeGraphRepairProgressLine(progress, dryRun)),
+          result => Effect.sync(() => void (completion = result)),
+          {migrateSchema: true, mode: options.deep === true ? 'deep' : 'quick'},
+        ),
+    ).pipe(
+      Effect.mapError(cause =>
+        LifecycleOperationError.make({message: `Native code graph repair failed: ${errorMessage(cause)}`}),
       ),
-  ).pipe(
-    Effect.mapError(cause =>
-      LifecycleOperationError.make({message: `Native code graph repair failed: ${errorMessage(cause)}`}),
-    ),
-  );
+    );
   if (completion !== undefined) {
     yield* Console.log(codeGraphRepairSummaryMessage(completion.summary, dryRun));
     yield* runDoctor(config, {codeGraphCheck: completion.doctorCheck, dryRun, strict: false});
+  } else if (!codeGraphEnabled(config)) {
+    yield* runDoctor(config, {dryRun, strict: false});
   }
   if (options.postUpdate !== false) {
     yield* maybeRunPostUpdateAfterRepair(config, {dryRun});
@@ -1146,22 +1148,7 @@ const runUninstallInTransaction = Effect.fn('lifecycle.uninstallInTransaction')(
     return yield* LifecycleOperationError.make({message: message});
   }
   yield* removeMcpSnippets(config, dryRun);
-  if (yield* hasManagedClaudeHooks()) {
-    yield* runHooksInstall(config, 'claude', {apply: !dryRun, dryRun, remove: true, setupLockHeld: !dryRun});
-  }
-  if (yield* hasManagedCursorHooks()) {
-    yield* runHooksInstall(config, 'cursor', {apply: !dryRun, dryRun, remove: true, setupLockHeld: !dryRun});
-  }
-  const ompHostRoot = registry?.hosts.omp?.mcp.hostRoot;
-  if (yield* hasManagedOmpHooks(ompHostRoot)) {
-    yield* runHooksInstall(config, 'omp', {
-      apply: !dryRun,
-      dryRun,
-      hostRoot: ompHostRoot,
-      remove: true,
-      setupLockHeld: !dryRun,
-    });
-  }
+  yield* removeManagedHooks(config, registry?.hosts.omp?.mcp.hostRoot, dryRun);
   yield* removeRegisteredAgentAdaptersInTransaction(config, dryRun, true);
   const workflows = yield* removeOwnedDevSkills(config, {dryRun, lease});
   for (const workflow of workflows) {
@@ -1328,7 +1315,7 @@ export const usableEmbeddingModel = Effect.fn('lifecycle.usableEmbeddingModel')(
 function embeddingModelCheck(config: RuntimeConfig) {
   return Effect.gen(function* () {
     const selection = yield* readModelSelection(config.agentContextHome);
-    const modelId = selectedEmbeddingModelId(selection, 'graph');
+    const modelId = selectedEmbeddingModelId(selection, codeGraphEnabled(config) ? 'graph' : 'recall');
     if (!modelId) {
       return {
         detail: 'missing; run `threadnote repair` to install the core embedding model',

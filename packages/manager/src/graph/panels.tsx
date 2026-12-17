@@ -759,7 +759,7 @@ export function GraphAdministration(props: {
                       <dt>Storage</dt>
                       <dd>
                         {database.storage.state === 'available'
-                          ? `${formatGraphBytes(database.storage.filesystemBytes)} physical DB + sidecars`
+                          ? `${formatGraphBytes(database.storage.filesystemBytes)} physical DB + sidecars + scope cache`
                           : 'missing'}
                       </dd>
                     </div>
@@ -1298,7 +1298,7 @@ export function GraphBuildProgress(props: {
       {props.storage?.state === 'available' ? (
         props.storage.pageStorage.state === 'available' ? (
           <p className={props.storage.pageStorage.automaticCompaction === 'eligible' ? 'graph-build-attention' : ''}>
-            Storage now: {formatGraphBytes(props.storage.physicalBytes)} physical SQLite file + sidecars ·{' '}
+            Storage now: {formatGraphBytes(props.storage.physicalBytes)} physical SQLite file + sidecars + scope cache ·{' '}
             {formatGraphBytes(props.storage.pageStorage.inUseBytes)} pages in use ·{' '}
             {formatGraphBytes(props.storage.pageStorage.reusableBytes)} reusable inside SQLite
             {props.storage.pageStorage.compactionOpportunityBytes === undefined ||
@@ -1317,8 +1317,9 @@ export function GraphBuildProgress(props: {
           </p>
         ) : (
           <p>
-            Storage now: {formatGraphBytes(props.storage.physicalBytes)} physical SQLite file + sidecars · page usage
-            and automatic compaction decision deferred while an active build or database lock owns this checkout
+            Storage now: {formatGraphBytes(props.storage.physicalBytes)} physical SQLite file + sidecars + scope cache ·
+            page usage and automatic compaction decision deferred while an active build or database lock owns this
+            checkout
           </p>
         )
       ) : null}

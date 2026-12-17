@@ -5,6 +5,7 @@ import {fromPromise, fromPromiseInterruptible} from '@threadnote/platform/errors
 import {runtimeLstat} from '@threadnote/platform/system';
 import {memoryIdFromIdentityAlias} from '@threadnote/memory/identity-alias';
 import {FileLockTimeout, fileLockBusyMessage, withExclusiveFileLock} from '@threadnote/platform/file/lock';
+import {replaceFileWithReaders} from '@threadnote/platform/file/replace';
 import {sha256HexSync} from '../workflow_memory/native_digest.js';
 import {WorkflowAutomationError} from '@threadnote/workflow-automations/contracts';
 import {
@@ -793,54 +794,6 @@ export const readNativeCorpusWorkflowOwners = Effect.fn('workflowAutomation.corp
 /** Native run, authoring, job, worker and binding journal locks share this stale window. */
 const NATIVE_LOCK_STALE_MILLISECONDS = 300_000;
 
-/**
- * Read-only activity evidence of one native run: the newest modification of its state, close-out and job files (each
- * recorded step rewrites one of them), and whether a run, authoring, job, worker or binding journal lock is still
- * heartbeating (a held lock refreshes its file within the stale window). Evidence that cannot be read is `unreadable`.
- */
-export const readNativeRunActivity = Effect.fn('workflowAutomation.runActivity')(function* (
-  config: RuntimeConfig,
-  run: {readonly runId: string; readonly bindingId: string},
-  now: number,
-) {
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const unreadable = {lastProgressAt: undefined, locked: false, unreadable: true} as const;
-  const directory = yield* stateDirectory(config, false).pipe(Effect.option);
-  if (Option.isNone(directory) || directory.value === undefined) return unreadable;
-  const list = (folder: string, optional: boolean) =>
-    Effect.gen(function* () {
-      if (optional && !(yield* fs.exists(folder))) return [];
-      return yield* fs.readDirectory(folder);
-    }).pipe(Effect.option);
-  const jobs = path.join(directory.value, 'jobs', run.runId);
-  const journal = path.join(config.agentContextHome, 'workflow-memory', `${run.bindingId}.json.lock`);
-  const [states, jobFiles, journalLock] = [
-    yield* list(directory.value, false),
-    yield* list(jobs, true),
-    yield* fs.exists(journal).pipe(Effect.option),
-  ];
-  if (Option.isNone(states) || Option.isNone(jobFiles) || Option.isNone(journalLock)) return unreadable;
-  const files = [
-    ...EffectArray.flatMap(states.value, name =>
-      EffectString.startsWith(run.runId + '.json')(name) ? [path.join(directory.value!, name)] : [],
-    ),
-    ...EffectArray.map(jobFiles.value, name => path.join(jobs, name)),
-    ...(journalLock.value ? [journal] : []),
-  ];
-  let lastProgressAt: number | undefined;
-  let locked = false;
-  for (const file of files) {
-    const info = yield* fromPromise('workflowAutomation.runActivityStat', () => runtimeLstat(file)).pipe(Effect.option);
-    if (Option.isNone(info)) return unreadable;
-    if (!info.value.isFile()) continue;
-    const modified = Number(info.value.mtimeNs / 1_000_000n);
-    if (EffectString.endsWith('.lock')(file)) locked ||= now - modified <= NATIVE_LOCK_STALE_MILLISECONDS;
-    else lastProgressAt = Math.max(lastProgressAt ?? modified, modified);
-  }
-  return {lastProgressAt, locked, unreadable: false};
-});
-
 /** Pure storage representation used by mutation-free transaction admission. */
 export const serializeNativeWorkflowState = (state: NativeWorkflowState, stringify = stableJson): string =>
   encodeBoundedWorkflowJson(stringify(state) + '\n', STATE_CODEC);
@@ -891,7 +844,7 @@ export const writePreparedNativeWorkflowState = Effect.fn('workflowAutomation.wr
         'Native run state changed after it was read. Retry from its current receipt.',
       );
     if (beforeCommit) yield* beforeCommit;
-    yield* fs.rename(temporary, file);
+    yield* replaceFileWithReaders(temporary, file);
     const result = {state: validated, revision};
     if (cache) cache.native = {file, bytes: serialized, ...result, state: immutableWorkflowImage(validated)};
     return result;

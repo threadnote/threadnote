@@ -102,7 +102,10 @@ export function makeCliInvocationInspector(registrations: readonly CliCommandReg
       operation !== undefined &&
       operation !== 'telemetry' &&
       operation !== 'memory-archive' &&
+      operation !== 'prefinish-hook' &&
       operation !== 'test-run-hook' &&
+      operation !== 'pre-compact-hook' &&
+      !(operation === 'cursor-hook' && scanned.positionals[1] === 'preCompact') &&
       !scanned.flags.has('--help') &&
       !scanned.flags.has('-h');
     return {

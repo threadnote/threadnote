@@ -23,7 +23,10 @@ export const makeNativeTaskAuthoringCommand = (withRuntime: CliRuntimeRunner) =>
       callerCwd: requiredPath('caller-cwd', 'Original checkout'),
       featureName: optionalString('feature-name', 'Stable feature name; start only'),
       kind: optionalChoice('kind', ['spec', 'plan'], 'Document kind; start only'),
-      contentFile: optionalString('content-file', 'Business JSON artifact, omit native metadata; start and save only'),
+      contentFile: optionalString(
+        'content-file',
+        'Business JSON file; a relative path starts at the checkout root; start without it returns an example; start and save only',
+      ),
       saveMode: optionalChoice(
         'save-mode',
         ['background'],

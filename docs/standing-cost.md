@@ -12,7 +12,7 @@ The budgets are constants in `apps/threadnote/src/agent_integration/standing_cos
 | ----------------------- | ---------------- | --------------------------------- |
 | `upfront-tools`         | claude           | 0 tools, 0 bytes                  |
 | `toolset-schema`        | codex, cursor    | 12,288 bytes (trim target 11,264) |
-| `instruction-block`     | all, per profile | 600 characters                    |
+| `instruction-block`     | all, per profile | 750 characters                    |
 | `server-instructions`   | all, per profile | 600 characters                    |
 | `skill-descriptions`    | all, per profile | 1,536 characters in total         |
 | `skill-description-max` | all, per profile | 300 characters for each skill     |
@@ -27,11 +27,13 @@ The budgets are constants in `apps/threadnote/src/agent_integration/standing_cos
 - A `+dev-skills` profile adds the workflow skills that `--dev-skills` installs (read from `config/dev-skills.json`) to
   the skill-description pieces. `--dev-skills` also selects the `core` toolset, which is much larger than `coding`.
   The `core` toolset is outside this budget: the check measures only the default `coding` toolset.
+- The instruction block names the exact first calls with their arguments because Claude Code defers tool schemas, so an
+  agent cannot read the argument names before its first call. This is why the block budget is 750 characters.
 - Claude Code loads a tool schema up front only when the tool has the `anthropic/alwaysLoad` meta. No Threadnote tool
   has it, so every tool stays behind ToolSearch.
 - The SessionStart worst case is the update banner with oversized versions, followed by the unread-context queue with
-  an oversized project name, the one bounded warning, and pointers of every length. The queue renders at most three
-  pointers and adds a pointer only while it fits.
+  an oversized project name, the longest titles, and addresses of every length. The queue renders at most three
+  pointers, each with a title of at most 80 bytes, and adds a pointer only while it fits.
 - The Codex resume preload runs on `UserPromptSubmit`, once for each evidence generation. Its existing cap is 800
   estimated tokens at 3 bytes per token. It is measured as its own piece.
 

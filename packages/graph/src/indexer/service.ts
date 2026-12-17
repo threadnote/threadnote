@@ -108,9 +108,10 @@ import {
   observeCodeGraphIndexScope,
   worktreeBuildRequestObservation,
 } from '../inventory.js';
+import {inventoryIndexScope} from '../inventory/scope.js';
 import {CodeGraphLanguagePackRegistry} from '../languages/registry.js';
 import {codeGraphLayout} from '../layout.js';
-import {drainCodeGraphAfterBuild, runCodeGraphIndexCompletionOpportunity} from '../lifecycle/opportunity.js';
+import {releaseAndDrainCodeGraphAfterBuild, runCodeGraphIndexCompletionOpportunity} from '../lifecycle/opportunity.js';
 import {resolveAndRecordCodeGraphLocalAssociation} from '../local_provenance.js';
 import {CodeGraphMaintenanceCoordinator} from '../maintenance/coordinator.js';
 import {
@@ -358,12 +359,10 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
             const scopedObservation =
               request.project?.graph === undefined
                 ? undefined
-                : yield* inventoryRepository(initialIdentity, {
-                    project: request.project,
-                    includeOverlay: request.includeOverlay,
+                : yield* inventoryIndexScope(initialIdentity, request.project, {
+                    ...request,
                     includeOpaqueCorpusAssets: ensureVectors,
                     languagePacks,
-                    scopeObservationOnly: true,
                   });
             const scope = scopedObservation?.scope;
             const expectedScopeId = system.environment()[CODE_GRAPH_EXPECTED_SCOPE_ID_ENV];
@@ -1216,6 +1215,7 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
                           workspace,
                         ).pipe(withIncrementalLimits);
                         let preassessment: IncrementalOverlayPreassessment;
+                        let committedReady: CodeGraphSnapshot | undefined;
                         let incrementalBuilding: CodeGraphSnapshot | undefined;
                         if (Option.isSome(reusableDirtyBase)) {
                           committedBase = reusableDirtyBase.value.committedBase;
@@ -1237,7 +1237,7 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
                             extractorSet,
                             inventory.scope?.scopeKey,
                           );
-                          const committedReady =
+                          committedReady =
                             (yield* store.currentLexicalReadySnapshotById(
                               layout.databasePath,
                               lexicalPhysicalSnapshotIdentity(committedLogicalId, 'full'),
@@ -1246,6 +1246,7 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
                             lexicalSnapshotLogicalIdentity(committedCommitReady) === committedLogicalId
                               ? committedCommitReady
                               : undefined);
+                          // Without a ready base, importers outside the closure are unknown: assess again after the build.
                           preassessment = yield* assessIncrementalOverlayCompatibility(
                             {
                               // The assessment rejects a committed extractor set other than this one.
@@ -1349,7 +1350,7 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
                                 store,
                               },
                               workspace,
-                              preassessment,
+                              committedReady || Option.isSome(reusableDirtyBase) ? preassessment : undefined,
                             ).pipe(withIncrementalLimits),
                           );
                         }
@@ -1595,7 +1596,7 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
               requestedOverlay,
               threadnoteHome: options.threadnoteHome,
             });
-            yield* drainCodeGraphAfterBuild(maintenance, layout, request.threadnoteHome).pipe(Effect.ignore);
+            yield* releaseAndDrainCodeGraphAfterBuild(maintenance, layout, initialIdentity, request.threadnoteHome);
             if (!options.sourceOnly && !summary.snapshot.dirty)
               yield* finalizeGraphShareSignedCandidates({
                 databasePath: layout.databasePath,
@@ -1925,7 +1926,7 @@ export class CodeGraphIndexer extends Context.Service<CodeGraphIndexer, CodeGrap
                 ).pipe(Effect.ignore),
               ),
             );
-            yield* drainCodeGraphAfterBuild(maintenance, layout, request.threadnoteHome).pipe(Effect.ignore);
+            yield* releaseAndDrainCodeGraphAfterBuild(maintenance, layout, initialIdentity, request.threadnoteHome);
             if (!options.sourceOnly)
               yield* finalizeGraphShareSignedCandidates({
                 databasePath: layout.databasePath,

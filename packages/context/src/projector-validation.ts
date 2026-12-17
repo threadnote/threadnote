@@ -1,10 +1,13 @@
 import {Schema} from 'effect';
+import type {CodeGraphScopeSelection} from '@threadnote/graph/scope/selection';
 import {CodeGraphProjectCoverageSchema} from '@threadnote/graph/types';
 import type {
   ContextBriefAgentViewV1,
   ContextBriefCodeRelationV3,
   ContextBriefContextIssueV1,
   ContextBriefFollowUpV1,
+  ContextBriefCardTestsV1,
+  ContextBriefCardUsesV1,
   ContextBriefGraphCardV1,
   ContextBriefGraphContractV1,
   ContextBriefGraphCoverageV1,
@@ -73,6 +76,23 @@ const CodeAnchorCoverageSchema = Schema.Struct({
   resolved: NonNegative,
   unresolvedOrdinals: Schema.optionalKey(Schema.Array(NonNegative)),
 });
+const CardUsesSchema: Schema.Schema<ContextBriefCardUsesV1> = Schema.Struct({
+  atLeast: Schema.optionalKey(Schema.Literals([true])),
+  files: Schema.Array(Schema.Struct({lines: Schema.Array(NonNegative), path: Schema.String})),
+  omitted: Schema.optionalKey(NonNegative),
+});
+const Positive = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1));
+const CardTestsSchema: Schema.Schema<ContextBriefCardTestsV1> = Schema.Struct({
+  atLeast: Schema.optionalKey(Schema.Literals([true])),
+  files: Schema.NonEmptyArray(
+    Schema.Struct({
+      lines: Schema.NonEmptyArray(Positive),
+      name: Schema.optionalKey(Schema.String),
+      path: Schema.String,
+    }),
+  ),
+  omitted: Schema.optionalKey(Positive),
+});
 const ContextBriefGraphCardSchema: Schema.Schema<ContextBriefGraphCardV1> = Schema.Struct({
   id: Schema.String,
   rank: NonNegative,
@@ -88,6 +108,8 @@ const ContextBriefGraphCardSchema: Schema.Schema<ContextBriefGraphCardV1> = Sche
     path: Schema.String,
     qualifiedName: Schema.String,
   }),
+  tests: Schema.optionalKey(CardTestsSchema),
+  uses: Schema.optionalKey(CardUsesSchema),
 });
 const ContextBriefGraphContractSchema: Schema.Schema<ContextBriefGraphContractV1> = Schema.Struct({
   authority: Schema.Literals(['authoritative', 'supporting']),
@@ -146,6 +168,7 @@ const FollowUpSchema: Schema.Schema<ContextBriefFollowUpV1> = Schema.Union([
       nodeId: Schema.String,
       nodeLimit: Schema.Literals([CONTEXT_BRIEF_FOLLOW_UP_NODE_LIMIT]),
       operation: Schema.Literals(['node']),
+      project: Schema.optionalKey(Schema.String),
     }),
     id: Schema.String,
     operation: Schema.Literals(['inspect-node']),
@@ -185,6 +208,7 @@ const FollowUpSchema: Schema.Schema<ContextBriefFollowUpV1> = Schema.Union([
         edgeLimit: Schema.Literals([CONTEXT_BRIEF_FOLLOW_UP_EDGE_LIMIT]),
         nodeLimit: Schema.Literals([CONTEXT_BRIEF_FOLLOW_UP_NODE_LIMIT]),
         operation: Schema.Literals(['query']),
+        project: Schema.optionalKey(Schema.String),
         query: Schema.String,
       }),
       id: Schema.String,
@@ -398,6 +422,8 @@ const GraphCardAgentSchema = Schema.Struct({
   qualifiedName: Schema.String,
   ref: Schema.String,
   repositoryKey: Schema.String,
+  tests: Schema.optionalKey(CardTestsSchema),
+  uses: Schema.optionalKey(CardUsesSchema),
 });
 const GraphContractAgentSchema = Schema.Struct({
   authority: Schema.Literals(['authoritative', 'supporting']),
@@ -440,11 +466,20 @@ const AgentOutputSchema = Schema.Struct({
   }),
   truncated: Schema.Literals([true]),
 });
+const ProjectSelectionSchema: Schema.Schema<CodeGraphScopeSelection> = Schema.Struct({
+  path: Schema.String,
+  project: Schema.String,
+  selectedFrom: Schema.Literals(['changed-file', 'code-ref', 'selector', 'task-path', 'text-match']),
+});
 const ScopeAgentSchema = Schema.Struct({
   freshness: Freshness,
   readyRepositories: NonNegative,
   requestedRepositories: NonNegative,
   projectCoverage: Schema.optionalKey(CodeGraphProjectCoverageSchema),
+  projectSelection: Schema.optionalKey(ProjectSelectionSchema),
+  indexCommand: Schema.optionalKey(Schema.String),
+  codeGraph: Schema.optionalKey(Schema.Literal('off')),
+  headCommit: Schema.optionalKey(Schema.String),
   project: Schema.optionalKey(Schema.String),
 });
 const AgentStalenessSchema = Schema.Array(ContextIssueSchema);
@@ -530,6 +565,10 @@ const ContextBriefScopeSchema = Schema.Struct({
   readyRepositories: NonNegative,
   requestedRepositories: NonNegative,
   projectCoverage: Schema.optionalKey(CodeGraphProjectCoverageSchema),
+  projectSelection: Schema.optionalKey(ProjectSelectionSchema),
+  indexCommand: Schema.optionalKey(Schema.String),
+  codeGraph: Schema.optionalKey(Schema.Literal('off')),
+  headCommit: Schema.optionalKey(Schema.String),
 });
 export const ContextBriefV1Schema: Schema.Schema<ContextBriefV1> = Schema.Struct({
   coverage: CoverageSchema,

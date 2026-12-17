@@ -722,7 +722,7 @@ function assertFileChanges(item: Record<string, unknown>, repositoryRoot: string
   }
 }
 
-export function tokenizeCodeMemoryLinkCommandV1(command: string): readonly string[] {
+function tokenizeCodeMemoryLinkCommandV1(command: string): readonly string[] {
   if (command.length > 16_384 || /[\0\r\n]/u.test(command)) throw new Error('Command is not bounded single-line text.');
   const tokens: string[] = [];
   let token = '';

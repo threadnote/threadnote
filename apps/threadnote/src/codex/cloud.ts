@@ -3,7 +3,7 @@ import {composeWorkflowSetup, maintainPersonalWorkflows} from '../setup/workflow
 import {Console, Effect, FileSystem, Path} from 'effect';
 import {CodeGraphQueryService} from '@threadnote/graph/query';
 import {resolveRepositoryIdentity} from '@threadnote/graph/repository';
-import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
 import {SystemInfo} from '@threadnote/platform/system';
 import {getThreadnoteVersion} from '@threadnote/workspace/runtime-version';
 import {
@@ -123,7 +123,7 @@ const codexCloudGraphCwd = Effect.fn('codexCloud.graphCwd')(function* (cwd?: str
 });
 
 const prepareCodexCloudGraph = Effect.fn('codexCloud.prepareGraph')(function* (config: RuntimeConfig, cwd?: string) {
-  if (cwd === undefined) return;
+  if (cwd === undefined || !codeGraphEnabled(config)) return;
   const prepared = yield* captureConsoleWithoutProgress(runCodeGraphIndex(config, {cwd, noVectors: true}));
   if (prepared.output) yield* Console.error(prepared.output);
 });
@@ -152,7 +152,8 @@ export const runCodexCloudBootstrap = Effect.fn('codexCloud.bootstrap')(function
       `Would ${plan.action} Codex Cloud share "${team}"; selected shares: ${EffectArray.join(selected, ', ')}.`,
     );
     if (preview.output) yield* Console.log(preview.output);
-    if (cwd !== undefined) yield* Console.log('Would prepare the checkout code graph without vector materialization.');
+    if (cwd !== undefined && codeGraphEnabled(config))
+      yield* Console.log('Would prepare the checkout code graph without vector materialization.');
     yield* composeWorkflowSetup(
       config,
       {agent: 'codex-cloud', profile: 'codex-cloud-personal'},
@@ -242,7 +243,7 @@ export const runCodexCloudVerify = Effect.fn('codexCloud.verify')(function* (
     }
   }
   const graph =
-    cwd === undefined
+    cwd === undefined || !codeGraphEnabled(config)
       ? undefined
       : yield* (yield* CodeGraphQueryService).status(config.agentContextHome, cwd, {
           manifestPath: config.manifestPath,

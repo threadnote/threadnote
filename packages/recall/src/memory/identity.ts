@@ -1,8 +1,10 @@
 import {Array as EffectArray} from 'effect';
-import {Effect, Schema} from 'effect';
+import {Effect, Predicate, Schema} from 'effect';
+import {isReadCleanupUnconfirmed} from '@threadnote/platform/read_deadline';
 import {parseMemoryDocument} from '@threadnote/memory/document';
 import {isMemoryId, memoryIdFromIdentityAlias} from '@threadnote/memory/identity-alias';
 import {loadMemoryRelocationIdentityWitnesses} from '@threadnote/memory/relocation';
+import {findWorkflowRecordIdentities} from '@threadnote/memory/workflow-record';
 import {resourceIdIsWithin} from '@threadnote/store/resource-id';
 import {loadRecallMemoryIdentities, readRecallMemoryIdentities} from '../index.js';
 
@@ -92,13 +94,35 @@ const resolveMemoryIdentityAliasesInternal = Effect.fn('recall.resolveMemoryIden
     allowedUriScopes,
     memoryIds,
     validateNow: options.validateNow,
-  });
+  }).pipe(
+    // Workflow records need no index, so a home without a ready index still resolves them. Every other identity does.
+    Effect.catchIf(Predicate.not(isReadCleanupUnconfirmed), error =>
+      findWorkflowRecordIdentities(config, memoryIds, allowedUriScopes).pipe(
+        Effect.flatMap(records =>
+          EffectArray.every(memoryIds, memoryId => EffectArray.some(records, record => record.memoryId === memoryId))
+            ? Effect.succeed([])
+            : Effect.fail(error),
+        ),
+      ),
+    ),
+  );
   const indexedResolutions = new Map(
     EffectArray.map(
       memoryIds,
       memoryId => [memoryId, classifyMemoryIdentityCandidates(candidates, memoryId, allowedUriScopes)] as const,
     ),
   );
+  // The index holds memories only. An identity that it does not know can belong to a workflow record.
+  const unindexedMemoryIds = EffectArray.filter(
+    memoryIds,
+    memoryId => indexedResolutions.get(memoryId)?.state === 'not-found',
+  );
+  const workflowRecords =
+    unindexedMemoryIds.length === 0
+      ? []
+      : yield* findWorkflowRecordIdentities(config, unindexedMemoryIds, allowedUriScopes);
+  for (const memoryId of unindexedMemoryIds)
+    indexedResolutions.set(memoryId, classifyMemoryIdentityCandidates(workflowRecords, memoryId, allowedUriScopes));
   // A receipt is a bounded disaster-recovery witness for an identity that the
   // active index cannot find. A live indexed memory_id is stronger evidence and
   // must not pay an O(lifetime relocations) filesystem scan on every read.

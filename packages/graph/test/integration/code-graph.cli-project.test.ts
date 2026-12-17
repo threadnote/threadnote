@@ -103,6 +103,13 @@ describe('code graph CLI project selection', () => {
       expect(String(ambiguousBrief.stderr)).toContain('- a: apps/a');
       expect(String(ambiguousBrief.stderr)).toContain('- b: apps/b');
       expect(String(ambiguousBrief.stderr)).not.toContain('graph-query-unavailable');
+      // `find a` is in no project, so each project gets a command; --json keeps the single-project schema and fails.
+      const quoted = `--cwd ${root} --task 'find a' --project`;
+      expect(String(ambiguousBrief.stderr)).toContain(`${quoted} a\n`);
+      expect(String(ambiguousBrief.stderr)).toContain(`${quoted} b\n`);
+      const statusJson = await runCli(['graph', 'status', ...base, '--json']).catch(asProcessError);
+      expect(statusJson).toMatchObject({code: 1});
+      expect(String(statusJson.stderr)).toContain('--json --project b\n');
       const isolatedEnvironment = {...process.env, [CODE_GRAPH_ISOLATED_BUILDER_ENV]: '1'};
       const child = await runCli(['graph', 'index', ...base, '--no-vectors'], isolatedEnvironment).catch(
         asProcessError,
@@ -130,6 +137,47 @@ describe('code graph CLI project selection', () => {
         (await runCli(['context', 'brief', ...base, '--project', 'a', '--task', 'find a', '--json'])).stdout,
       );
       expect(brief).toMatchObject({scope: {projectCoverage: {project: 'a'}, readyRepositories: 1}});
+
+      // At the root the path in the task selects the project, and the brief names the choice.
+      const selected = ['context', 'brief', ...base, '--task', 'change apps/a/index.ts'];
+      expect((await runCli(selected)).stdout).toMatch(
+        /^State: .*\nProject: a — selected from task path apps\/a\/index\.ts; set project to use another\.$/mu,
+      );
+      const selectedBrief = JSON.parse((await runCli([...selected, '--json'])).stdout);
+      expect(selectedBrief).toMatchObject({
+        scope: {
+          projectCoverage: {project: 'a'},
+          projectSelection: {project: 'a', selectedFrom: 'task-path', path: 'apps/a/index.ts'},
+        },
+      });
+      expect(selectedBrief.recommendedFollowUps).toContainEqual(
+        expect.objectContaining({
+          operation: 'inspect-node',
+          arguments: expect.objectContaining({callerCwd: root, project: 'a'}),
+        }),
+      );
+      const contract = (await runCli(['graph', 'contract', ...base, '--path', 'apps/a/index.ts'])).stdout;
+      expect(contract).toContain('Project: a — selected from selector path apps/a/index.ts;');
+
+      const named = await runCli(['graph', 'contract', ...base, '--project', 'a', '--path', 'apps/a/index.ts']);
+      expect(named.stdout).toContain('\nProject: a.\n');
+      const missing = ['--project', 'b'];
+      for (const args of [
+        ['graph', 'status', ...base, ...missing],
+        ['graph', 'query', ...base, ...missing, '--query', 'b', '--freshness', 'allow-stale'],
+        ['graph', 'analyze', ...base, ...missing, '--freshness', 'allow-stale'],
+        ['context', 'brief', ...base, ...missing, '--task', 'find b'],
+      ])
+        expect((await runCli(args)).stdout).toContain('threadnote graph index --project b');
+
+      const navigate = await runCli([...selected, '--mode', 'navigate']);
+      expect(navigate.stdout).toContain('Project: a — selected from task path apps/a/index.ts;');
+
+      const statusText = (await runCli(['graph', 'status', ...base])).stdout;
+      expect(statusText).toMatch(
+        /^a: apps\/a\n {2}Ready snapshot: cgsn_\S+ · \d+ files · \d+ symbols\n {2}State: current$/mu,
+      );
+      expect(statusText).toContain('b: apps/b\n  Ready snapshot: none\n  Run: threadnote graph index --project b\n');
 
       const nestedBrief = JSON.parse(
         (
@@ -167,7 +215,7 @@ describe('code graph CLI project selection', () => {
     } finally {
       await rm(root, {force: true, recursive: true});
     }
-  }, 60_000);
+  }, 120_000);
 
   it('selects a configured project by checkout identity from a linked worktree', async () => {
     const fixture = await mkdtemp(join(tmpdir(), 'threadnote-graph-cli-linked-project-'));

@@ -1,5 +1,6 @@
 import {Effect} from 'effect';
 import * as EffectString from 'effect/String';
+import {graphIndexCommand} from '@threadnote/context/citation/capture';
 import {graphShareCommitIsAncestor} from '@threadnote/graph/sharing/git';
 import {runCommandEffect} from '@threadnote/platform/command';
 import {WorkflowAutomationError} from '@threadnote/workflow-automations/contracts';
@@ -46,8 +47,6 @@ const gitSucceeds = (repo: string, args: readonly string[]) =>
     maxOutputBytes: 4096,
     allowFailure: true,
   }).pipe(Effect.map(result => result.exitCode === 0));
-export const graphIndexCommand = (project: string | undefined) =>
-  `threadnote graph index --no-vectors${project === undefined ? '' : ` --project ${shellQuote(project)}`}`;
 /**
  * The refusal when no ready snapshot has the cited source of a commit: a delivered closeout at admission, or the
  * admitted source of a job whose capture needs the checkout graph. It is a busy refusal only while a background index

@@ -2532,6 +2532,52 @@ describe('Context Brief compiler', () => {
     }),
   );
 
+  effectIt.effect('keeps the project that the request evidence selected in the follow-ups of a failed graph read', () =>
+    Effect.gen(function* () {
+      const projectSelection = {project: 'alpha', selectedFrom: 'task-path', path: 'services/alpha/a.ts'} as const;
+      const result = yield* compileContextBriefWith(
+        {
+          graphEvidence: () =>
+            Effect.succeed(unavailableContextBriefGraphEvidence('graph-ready-snapshot-missing', 1, {missing: 1})),
+          memoryEvidence: () => Effect.succeed({...memoryEvidence(), candidates: []}),
+          projectSelection,
+        },
+        request(1_250),
+      );
+      expect(result.structuredContent.scope.projectSelection).toEqual(projectSelection);
+      expect(result.structuredContent.recommendedFollowUps).toContainEqual(
+        expect.objectContaining({
+          operation: 'graph-status',
+          arguments: expect.objectContaining({project: 'alpha'}),
+        }),
+      );
+    }),
+  );
+
+  effectIt.effect('calls the scope of a workset with a failed member unknown, not stale', () =>
+    Effect.gen(function* () {
+      const result = yield* compileContextBriefWith(
+        {
+          graphEvidence: () =>
+            Effect.succeed({
+              ...minimalGraphEvidence(),
+              coverage: {
+                complete: false,
+                consideredRepositories: 2,
+                readyRepositories: 1,
+                requestedRepositories: 2,
+                states: {current: 1, failed: 1},
+              },
+              gaps: ['graph-coverage-incomplete', 'graph-repository-read-failed'],
+            }),
+          memoryEvidence: () => Effect.succeed({...memoryEvidence(), candidates: []}),
+        },
+        {...request(1_250), scope: {kind: 'workset', name: 'suite'}},
+      );
+      expect(result.structuredContent.scope).toMatchObject({freshness: 'unknown', readyRepositories: 1});
+    }),
+  );
+
   effectIt.effect('reports a Git timeout as a degraded, retryable graph read instead of a missing match', () =>
     Effect.gen(function* () {
       const result = yield* compileContextBriefWith(

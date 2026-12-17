@@ -4,8 +4,14 @@ import {describe, expect, it} from '@effect/vitest';
 import * as FC from 'fast-check';
 import {MEMORY_RELATION_TYPES} from '@threadnote/memory/document';
 import {
-  applyScrubber,
+  credentialScrubberBlocker,
+  detectSecretMatches,
+  redactCredentialText,
+  redactSensitiveText,
   scrubberBlocker,
+} from '@threadnote/platform/scrubber';
+import {
+  applyScrubber,
   setMemoryVisibility,
   stripPersonalProvenance,
   stripPersonalProvenanceForSharedPublication,
@@ -62,8 +68,8 @@ describe('applyScrubber', () => {
       },
       {name: 'bearer token', value: fixture('Bearer ', 'abcdefghijklmnopqrst')},
       {name: 'basic auth header', value: fixture('Basic ', 'QWxhZGRpbjpvcGVuIHNlc2FtZQ==')},
-      {name: 'database URI', value: fixture('postgres://user:', 'password@db.example.com:5432/app')},
-      {name: 'URL basic auth', value: fixture('https://user:', 'password@example.com/path')},
+      {name: 'URL password', value: fixture('postgres://user:', 'password@db.example.com:5432/app')},
+      {name: 'URL password', value: fixture('https://user:', 'password@example.com/path')},
       {
         name: 'JWT',
         value: fixture('eyJhbGciOiJIUzI1NiJ9.', 'eyJzdWIiOiIxMjMifQ.', 'abcdefghijklmnopqrst'),
@@ -407,5 +413,251 @@ describe('setMemoryVisibility', () => {
       'timestamp: 2026-07-27T00:00:00.000Z\nvisibility: shared\n\nBody.',
     );
     expect(setMemoryVisibility('plain Markdown', 'shared')).toBe('plain Markdown');
+  });
+});
+
+describe('URL password rule', () => {
+  const caught: ReadonlyArray<readonly [string, string, string]> = [
+    ['empty user redis', fixture('redis://:', 'hunter2pw@cache.example.com:6379/0'), 'hunter2pw'],
+    ['rediss scheme', fixture('rediss://app:', 'hunter2pw@cache.example.com:6380/0'), 'hunter2pw'],
+    ['amqp scheme', fixture('amqp://guest:', 'hunter2pw@mq.example.com:5672/vhost'), 'hunter2pw'],
+    ['compound scheme', fixture('postgresql+psycopg2://app:', 'hunter2pw@db.example.com/app'), 'hunter2pw'],
+    ['percent-encoded password', fixture('https://app:', 'p%40ss%2Fw0rd@host.example.com/x'), 'w0rd'],
+    ['double-quoted password with a space', fixture('mysql://app:"', 'hunter2 pw"@db.example.com/app'), 'hunter2'],
+    [
+      'single-quoted password with a space and an at sign',
+      fixture("mysql://app:'", "hunt@r2 pw'@db.example.com/app"),
+      'r2 pw',
+    ],
+    ['password with a raw slash', fixture('redis://:', 'hunt/er2pw@cache.example.com/0'), 'er2pw'],
+    ['all-digit password', fixture('redis://app:', '12345678@cache.example.com/0'), '12345678'],
+    ['password before a quoted host', fixture('postgres://app:', 'hunter2pw@"$HOST"'), 'hunter2pw'],
+    ['IPv6 host with empty user', fixture('redis://:', 'hunter2pw@[::1]:6379/0'), 'hunter2pw'],
+    ['digits then a raw slash with an empty user', fixture('redis://:', '4821/Kx9w@h.example.com/0'), 'Kx9w'],
+    ['password with ://', fixture('redis://app:', 'pa://ssw0rd@h.example.com/0'), 'ssw0rd'],
+    ['host named sha256 with a port', fixture('postgres://app:', 'hunter2pw@sha256:5432/app'), 'hunter2pw'],
+    ['Azure-style user with an at sign', fixture('mysql://admin@srv:', 'hunter2pw@srv.example.com/db'), 'hunter2pw'],
+    [
+      'second URL after a URL with only a port',
+      fixture('http://host.example.com:8080 and redis://:', 'hunter2pw@cache.example.com/0'),
+      'hunter2pw',
+    ],
+  ];
+
+  it.each(caught)('catches %s', (_name, url, password) => {
+    const text = `before ${url} after`;
+    expect(credentialScrubberBlocker(text)).toBe('URL password');
+    expect(scrubberBlocker(text)).toBe('URL password');
+    expect(detectSecretMatches(text)).toContain('URL password');
+    for (const redacted of [redactSensitiveText(text), redactCredentialText(text)]) {
+      expect(redacted).not.toContain(password);
+      expect(redacted).toMatch(/^before .* after$/);
+    }
+  });
+
+  const harmless: readonly string[] = [
+    'http://localhost:8080/@vite/client',
+    'https://host.example.com:8080/p?x=a:b@c',
+    'https://host.example.com:8080?x=@y',
+    'https://host.example.com:8080#@y',
+    'git remote add origin git@github.com:org/repo.git',
+    'ssh://git@host.example.com:22/path@x',
+    'https://user@host.example.com/path',
+    'https://user:@host.example.com/path',
+    'https://host.example.com/a:b@c',
+    'https://host.example.com?x=a:b@c',
+    'http://[::1]:8080/a@b',
+    'docker://registry.example.com:5000/img:tag@sha256:0123456789abcdef',
+    'redis://host.example.com:6379/0',
+    'docker://alpine:3.19@sha256:0123456789abcdef0123456789abcdef',
+    'git+ssh://git@github.com:org/repo.git@main',
+  ];
+
+  it.each(harmless)('leaves %s unchanged', text => {
+    expect(redactSensitiveText(text)).toBe(text);
+    expect(redactCredentialText(text)).toBe(text);
+    expect(credentialScrubberBlocker(text)).toBeUndefined();
+    expect(scrubberBlocker(text)).toBeUndefined();
+    expect(detectSecretMatches(text)).toEqual([]);
+  });
+
+  it('scans long adversarial input in linear time', () => {
+    // The old rules scan quadratically over repeated 'http://b:c,' (seconds to minutes at this size).
+    const inputs = [
+      Effect.pipe('http://b:c,', EffectString.repeat(100_000)),
+      Effect.pipe('a', EffectString.repeat(1_000_000)),
+      Effect.pipe('a+.-', EffectString.repeat(250_000)),
+    ];
+    for (const input of inputs) {
+      expect(credentialScrubberBlocker(input)).toBeUndefined();
+      expect(redactCredentialText(input)).toBe(input);
+    }
+  }, 30_000);
+
+  it('still catches a URL password after a million colons', () => {
+    const text = fixture(
+      'http://b',
+      Effect.pipe(':', EffectString.repeat(1_000_000)),
+      ' redis://:',
+      'hunter2pw@h.example.com/0',
+    );
+    expect(credentialScrubberBlocker(text)).toBe('URL password');
+  });
+});
+
+describe('quoted credential keys', () => {
+  const redacted: ReadonlyArray<readonly [string, string, string]> = [
+    ['spaced JSON', '{"password": "made-up", "a": 1}', '{"password": "[REDACTED]", "a": 1}'],
+    ['single quotes', "{'token': 'made-up'}", "{'token': '[REDACTED]'}"],
+    ['a key with a space', '{"db password": "made-up"}', '{"db password": "[REDACTED]"}'],
+    ['JSON in a JSON string', String.raw`"{\"token\":\"made-up\"}"`, String.raw`"{\"token\":\"[REDACTED]\"}"`],
+    [
+      'JSON in two JSON strings',
+      String.raw`{\\\"token\\\":\\\"a\\\\\\\"b\\\",1}`,
+      String.raw`{\\\"token\\\":\\\"[REDACTED]\\\",1}`,
+    ],
+    ['an escaped quote', String.raw`{"secret": "a\"b", "c": 1}`, '{"secret": "[REDACTED]", "c": 1}'],
+    [
+      'an escaped quote in escaped JSON',
+      String.raw`{\"secret\":\"a\\\"b\",1}`,
+      String.raw`{\"secret\":\"[REDACTED]\",1}`,
+    ],
+    ['a last escaped backslash', String.raw`{"secret": "a\\", "c": "d"}`, '{"secret": "[REDACTED]", "c": "d"}'],
+    [
+      'a last backslash in escaped JSON',
+      String.raw`{\"secret\":\"a\\\\\",\"c\":1}`,
+      String.raw`{\"secret\":\"[REDACTED]\",\"c\":1}`,
+    ],
+    ['a number', '{"password":12345}', '{"password":"[REDACTED]"}'],
+    ['a number in escaped JSON', String.raw`{\"password\": -1.5e3,`, String.raw`{\"password\": \"[REDACTED]\",`],
+    ['a nested object', '{"credentials": {"password": "made-up"}}', '{"credentials": {"password": "[REDACTED]"}}'],
+    ['a cut-off string', '{"password": "made up, a: b\nnext "x"', '{"password": "[REDACTED]\nnext "x"'],
+    ['a cut-off string that ends in a colon', '{"password": "made-up:', '{"password": "[REDACTED]'],
+    ['a cut-off string with padding', '"token": "bWFkZS11cA==\nnext', '"token": "[REDACTED]\nnext'],
+    [
+      'text before a key at the end of a cut-off string',
+      '"token": "made-up client_secret:\n made-up"',
+      '"token": "[REDACTED]client_secret:\n [REDACTED]',
+    ],
+    [
+      'a key at the end of a cut-off string',
+      '"sessionId":"client_secret:\n made-up"',
+      '"sessionId":"client_secret:\n [REDACTED]',
+    ],
+    ['a string on the next line', '"token":\n  "made-up"', '"token":\n  "[REDACTED]"'],
+    ['a nested YAML key', '"credentials":\n  password: made-up', '"credentials":\n  password: [REDACTED]'],
+    [
+      'a nested quoted YAML key',
+      '"credentials":\n  "password": "made-up"',
+      '"credentials":\n  "password": "[REDACTED]"',
+    ],
+    ['a key after a quoted word', 'Invalid "token": password: made-up', 'Invalid "token": password: [REDACTED]'],
+    ['a bare authorization', '"session": Authorization: Bearer opaque12', '"session": Authorization: [REDACTED]'],
+    [
+      'an escaped line break',
+      String.raw`\"token\": abc\npassword: made-up`,
+      String.raw`\"token\": abc\npassword: [REDACTED]`,
+    ],
+    ['a URL with a comma', fixture('"credentials": https://u:', 'made,up@host.test/p'), '"credentials": <secret>'],
+    ['a value before a colon', '"password": "hunter": bad', '"password": "[REDACTED]": bad'],
+    [
+      'a number at the end of a JSON string',
+      String.raw`{"m":"\"token\": 123","b":1}`,
+      String.raw`{"m":"\"token\": \"[REDACTED]\"","b":1}`,
+    ],
+    ['mixed quotes', String.raw`{\'token\': "made-up"}`, String.raw`{\'token\': "[REDACTED]"}`],
+    ['TOML', '"api-key" = "made-up"\nb = "c"', '"api-key" = "[REDACTED]"\nb = "c"'],
+  ];
+  it.each(redacted)('redacts %s', (_name, text, expected) => {
+    expect(redactCredentialText(text)).toBe(expected);
+    expect(redactCredentialText(expected)).toBe(expected);
+  });
+
+  it.each([
+    '{"token": true, "secret": false, "password": null}',
+    String.raw`{\n \"token\": true\n}`,
+    '{"password": "", "token":\'\'}',
+    '{"name": "value", "count": 1}',
+    'if ("token" === kind) return;',
+    String.raw`{"error":"Invalid \"token\":","a":1}`,
+    '"token" = kind',
+  ])('leaves %s unchanged', text => {
+    expect(redactCredentialText(text)).toBe(text);
+  });
+
+  it('redacts a credential on the line after its scheme', () => {
+    const text = fixture('"authorization": "Bearer\n', 'madeupmadeupmadeupmadeup1234"');
+    expect(redactCredentialText(text)).toBe('"authorization": "<secret>"');
+    expect(redactCredentialText('"credentials":"Authorization: Bearer\n made-up"')).toBe(
+      '"credentials":"Authorization: [REDACTED]"',
+    );
+  });
+
+  it('keeps JSON valid', () => {
+    const value = {id: 7, password: 'a"b\\', nested: [{token: 12, note: 'c"d'}], session: null};
+    const expected = {id: 7, password: '[REDACTED]', nested: [{token: '[REDACTED]', note: 'c"d'}], session: null};
+    expect(JSON.parse(redactSensitiveText(JSON.stringify(value)))).toEqual(expected);
+    expect(JSON.parse(JSON.parse(redactSensitiveText(JSON.stringify(JSON.stringify(value, null, 2)))))).toEqual(
+      expected,
+    );
+  });
+});
+
+describe('token counts', () => {
+  it.each([
+    'max_tokens: 4096',
+    'min-tokens = 1',
+    'budgetTokens=123456789',
+    '(maxOutputTokens=4096)',
+    '[min_new_tokens=2]',
+    'Use `input_tokens: 12`; `total-tokens=34`.',
+    'reasoningTokens: 5, then stop',
+    'token_count=1; token-limit=2. tokenBudget: 3',
+    'run --max-tokens=4096 --max-context-tokens=8 \\\n  --token-limit=9',
+    '{"max_tokens": 4096,"completionTokens":7}',
+    "{'prompt_tokens': 12}",
+    String.raw`{\n  \"max_thinking_tokens\": 4096\n}`,
+  ])('leaves %s unchanged', text => {
+    expect(redactSensitiveText(text)).toBe(text);
+  });
+
+  it.each([
+    ['a string', 'max_tokens: "4096"', 'max_tokens: [REDACTED]'],
+    ['a string under a quoted key', '{"max_tokens": "4096"}', '{"max_tokens": "[REDACTED]"}'],
+    ['token', 'token: 4096', 'token: [REDACTED]'],
+    ['tokens', '{"tokens": 4096}', '{"tokens": "[REDACTED]"}'],
+    ['password', 'password=4096', 'password=[REDACTED]'],
+    ['api_key', '{"api_key": 4096}', '{"api_key": "[REDACTED]"}'],
+    ['new_tokens', 'new_tokens: 4096', 'new_tokens: [REDACTED]'],
+    ['a prefixed key', 'session_max_tokens: 4096', 'session_max_tokens: [REDACTED]'],
+    ['a key after other characters', 'secret/max_tokens=4096', 'secret/max_tokens=[REDACTED]'],
+    ['a quoted key with more words', '{"secret max_tokens": 4096}', '{"secret max_tokens": "[REDACTED]"}'],
+    ['a key with an escaped quote', String.raw`{"a\"max_tokens": 1}`, String.raw`{"a\"max_tokens": "[REDACTED]"}`],
+    ['10 digits', 'max_tokens: 1234567890', 'max_tokens: [REDACTED]'],
+    ['10 digits under a quoted key', '{"max_tokens":1234567890}', '{"max_tokens":"[REDACTED]"}'],
+    ['a signed number', '{"max_tokens":-4096}', '{"max_tokens":"[REDACTED]"}'],
+    ['a decimal', 'max_tokens: 1.5', 'max_tokens: [REDACTED]'],
+    ['a separated number', 'max_tokens: 4_096', 'max_tokens: [REDACTED]'],
+    ['a letter tail', 'max_tokens=4096abc', 'max_tokens=[REDACTED]'],
+    ['a slash tail', 'max_tokens=4096/abc', 'max_tokens=[REDACTED]'],
+    ['a query tail', 'max_tokens=4096&token=x', 'max_tokens=[REDACTED]'],
+    ['a comma tail', 'max_tokens=4096,made-up', 'max_tokens=[REDACTED]'],
+    ['a no-break space tail', 'max_tokens=4096 made-up', 'max_tokens=[REDACTED]'],
+    ['text after a redacted string', 'password="made-up"max_tokens=4096', 'password=[REDACTED]max_tokens=[REDACTED]'],
+    [
+      'text after a quote in a redacted string',
+      '"password":"made"max_tokens": 4096',
+      '"password":"[REDACTED]"max_tokens": "[REDACTED]"',
+    ],
+    ['the end of a cut-off string', '"token": "a max_tokens:\n 12"', '"token": "[REDACTED]max_tokens:\n [REDACTED]'],
+    [
+      'a number on a later line',
+      'token_limit:\n12 max_tokens\n= 3',
+      'token_limit:\n[REDACTED] max_tokens\n= [REDACTED]',
+    ],
+    ['a later secret', 'max_tokens=4096, password=made-up', 'max_tokens=4096, password=[REDACTED]'],
+    ['a later JSON secret', '{"max_tokens":4096,"token":"made-up"}', '{"max_tokens":4096,"token":"[REDACTED]"}'],
+  ])('redacts %s', (_name, text, expected) => {
+    expect(redactCredentialText(text)).toBe(expected);
   });
 });

@@ -2,12 +2,13 @@ import {Array as EffectArray} from 'effect';
 import {Effect, Predicate} from 'effect';
 import {CodeGraphQueryService} from '@threadnote/graph/query';
 import {sha256Hex} from '@threadnote/platform/digest';
-import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
 import type {
   MemoryCodeCitationCaptureRecoveryV1,
   MemoryCodeCitationProjectScopeExpectationV1,
 } from '@threadnote/context/citation/capture';
 import {
+  isMemoryCodeCitationGraphPreparationCommand,
   memoryCodeCitationProjectScopeMatches,
   MemoryCodeCitationCaptureError,
 } from '@threadnote/context/citation/capture';
@@ -46,7 +47,7 @@ export const verifyDeferredCodeAnchorProjectScope = Effect.fn('memoryCodeAnchor.
   config: RuntimeConfig,
   intent: DeferredCodeAnchorIntentV1,
 ) {
-  if (intent.projectScope === undefined) return;
+  if (intent.projectScope === undefined || !codeGraphEnabled(config)) return;
   const query = yield* CodeGraphQueryService;
   const status = yield* query.status(config.agentContextHome, intent.callerCwd, {
     project: intent.project,
@@ -204,7 +205,7 @@ export function isMemoryCodeCitationRecovery(value: unknown): value is MemoryCod
     return (
       hasExactKeys(value.preparation, ['action', 'arguments', 'command', 'target']) &&
       value.preparation.action === 'index-current-graph' &&
-      value.preparation.command === 'threadnote graph index --no-vectors' &&
+      isMemoryCodeCitationGraphPreparationCommand(value.preparation.command) &&
       EffectArray.isArray(value.preparation.arguments) &&
       value.preparation.arguments.length === 0
     );

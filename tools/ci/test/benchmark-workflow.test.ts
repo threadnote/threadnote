@@ -402,6 +402,10 @@ describe('platform benchmark workflow', () => {
     ).toEqual([
       {jobName: 'benchmark-preflight', run: 'bun tools/bazel/prepare.mjs'},
       {jobName: 'benchmark-preflight', run: preflightRun},
+      {
+        jobName: 'benchmark-preflight',
+        run: 'bun run bazel -- test //:code_graph_benchmark_preflight --test_output=errors --cache_test_results=no',
+      },
     ]);
 
     const captures = [...captureSteps(workflow), ...captureSteps(productionLarge)];
@@ -622,7 +626,7 @@ describe('platform benchmark workflow', () => {
     });
     expect(pullRequestJob.needs).toEqual(['classify-platform-benchmark', 'native-typescript-asset']);
     expect(pullRequestJob.if).toBe(
-      "${{ always() && github.event_name == 'pull_request' && (needs.classify-platform-benchmark.result != 'success' || needs.classify-platform-benchmark.outputs.run_code_graph_pr != 'false') }}",
+      "${{ always() && vars.CODE_GRAPH_CI == 'true' && github.event_name == 'pull_request' && (needs.classify-platform-benchmark.result != 'success' || needs.classify-platform-benchmark.outputs.run_code_graph_pr != 'false') }}",
     );
     // Asset consumers run on the asset producer's exact image.
     expect(pullRequestJob['runs-on']).toBe('ubuntu-24.04');
@@ -828,7 +832,7 @@ describe('platform benchmark workflow', () => {
       expect(retry.steps).toEqual(job.steps);
       expect(retry.needs).toEqual(['native-typescript-asset', `ratchet-attempt-${attempt - 1}`]);
       expect(retry.if).toBe(
-        `\${{ !cancelled() && github.event_name == 'pull_request' && needs.ratchet-attempt-${attempt - 1}.outputs.runner_class == 'uncalibrated' }}`,
+        `\${{ !cancelled() && vars.CODE_GRAPH_CI == 'true' && github.event_name == 'pull_request' && needs.ratchet-attempt-${attempt - 1}.outputs.runner_class == 'uncalibrated' }}`,
       );
     }
     const aggregate = ratchetWorkflow.jobs.ratchet;
@@ -839,7 +843,9 @@ describe('platform benchmark workflow', () => {
       'ratchet-attempt-4',
       'ratchet-attempt-5',
     ]);
-    expect(aggregate.if).toBe("${{ !cancelled() && github.event_name == 'pull_request' }}");
+    expect(aggregate.if).toBe(
+      "${{ !cancelled() && vars.CODE_GRAPH_CI == 'true' && github.event_name == 'pull_request' }}",
+    );
     // A run where no attempt got the calibrated CPU measured nothing; it passes with a visible notice.
     const aggregateRun = aggregate.steps?.[0]?.run ?? '';
     expect(aggregateRun).toContain('[ "$class" = uncalibrated ] && continue');
@@ -849,7 +855,7 @@ describe('platform benchmark workflow', () => {
     // The shared asset job owns any cold construction; the ratchet only restores and still fails visibly on a miss.
     expect(job.needs).toBe('native-typescript-asset');
     expect(ratchetWorkflow.jobs['native-typescript-asset']?.['timeout-minutes']).toBe(90);
-    expect(job.if).toBe("${{ !cancelled() && github.event_name == 'pull_request' }}");
+    expect(job.if).toBe("${{ !cancelled() && vars.CODE_GRAPH_CI == 'true' && github.event_name == 'pull_request' }}");
     expect(
       Option.getOrUndefined(
         Option.map(Option.fromNullishOr(job.steps), findArray =>

@@ -38,7 +38,7 @@ describe('agent instructions', () => {
       agentInstructions(),
       readFile(join(process.cwd(), 'docs', 'agent-instructions.md'), 'utf8'),
     ]);
-    expect(runtime).toBe(documentation);
+    expect(documentation).toContain(EffectString.trim(runtime));
   });
 
   it('ships Personal Cursor Cloud skills that match its one-MCP multi-share capabilities', async () => {
@@ -72,16 +72,13 @@ describe('agent instructions', () => {
     const normalized = Effect.pipe(instructions, EffectString.replace(/\s+/g, ' '));
     expect(Buffer.byteLength(instructions)).toBeLessThanOrEqual(800);
     for (const requiredText of [
-      ...skillNames,
-      'Start every reported problem or change request with MCP `context_brief`',
-      'before repo search',
-      'for context',
-      'only for unfamiliar source relationships, unresolved evidence gaps, or repo instructions',
+      'threadnote-context',
+      'threadnote-memory',
+      '`context_brief({"callerCwd":"/abs/checkout","task":"<request>"})`',
       'Repository files',
       'authoritative',
       '`remember_context(kind=handoff)`',
       'secrets, credentials, customer data, or raw production logs',
-      '`threadnote context brief --cwd <cwd> --task <task>`',
     ]) {
       expect(normalized).toContain(requiredText);
     }
@@ -106,7 +103,7 @@ describe('agent instructions', () => {
     expect(EffectArray.filter(Effect.pipe(context, EffectString.split(/\s+/)), Boolean).length).toBeLessThanOrEqual(
       400,
     );
-    expect(EffectArray.filter(Effect.pipe(graph, EffectString.split(/\s+/)), Boolean).length).toBeLessThanOrEqual(425);
+    expect(EffectArray.filter(Effect.pipe(graph, EffectString.split(/\s+/)), Boolean).length).toBeLessThanOrEqual(445);
     expect(EffectArray.filter(Effect.pipe(memory, EffectString.split(/\s+/)), Boolean).length).toBeLessThanOrEqual(500);
     for (const requiredText of [
       '`context_brief`',
@@ -150,10 +147,8 @@ describe('agent instructions', () => {
       'Only when the session produced reusable durable knowledge',
       'Treat the Knowledge Delta and returned candidates as one optional review lifecycle',
       'without a user decision leave candidates unapplied',
-      '`citationPolicy: "defer"`',
       '`--defer-code-refs`',
-      '`citationPolicy: "require-current"`',
-      '1-4 key changed paths or graph handles',
+      '1-4 key changed paths',
       'compact exact-current resume cannot activate',
       '`finalize_code_refs`',
       'private pending anchor',
@@ -247,8 +242,6 @@ describe('agent instructions', () => {
       '`context_brief`',
       '`recall_context`',
       '`read_context`',
-      '`inspect_code_graph`',
-      '`analyze_code_graph`',
       '`remember_context(kind=handoff)`',
       '`review_session_context`',
       '`apply_memory_candidates`',
@@ -261,7 +254,6 @@ describe('agent instructions', () => {
       'warm sufficient -> no bootstrap',
       'handoff/new session -> `mode=resume`',
       'Memory -> `recall_context` then `read_context`',
-      'unfamiliar relationships/evidence gaps/repo instructions',
       'exact paths/literals -> source',
       'repo guidance authoritative',
       'Verify exact source',

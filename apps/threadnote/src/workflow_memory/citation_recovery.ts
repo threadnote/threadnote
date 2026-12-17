@@ -5,6 +5,7 @@ import {MEMORY_SCHEMA_VERSION, type MemoryCodeCitationV1} from '@threadnote/memo
 import {formatMemoryDocument, parseMemoryDocument} from '@threadnote/memory/document';
 import {sha256Hex} from '@threadnote/platform/digest';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {workflowGraphProjectHint} from './graph_scope.js';
 import {stableJson, type WorkflowBinding, type WorkflowOperation} from './protocol.js';
 
 // Retention is a capture-time diagnostic, not source evidence. Capsules can be
@@ -75,7 +76,7 @@ export const reconcileWorkflowCitationEnrichment = Effect.fn('workflowMemory.rec
   if (nativePostimage !== currentContent) return undefined;
   const verified = yield* captureMemoryCodeCitations(config, {
     callerCwd: binding.repo,
-    project: binding.project,
+    project: yield* workflowGraphProjectHint(config, binding),
     omitUnresolved: true,
     refs: deferred.codeRefs,
     planOnly: true,

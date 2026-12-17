@@ -1,3 +1,4 @@
+import {withLinkedWorkflowRecords} from '@threadnote/memory/workflow-record';
 import * as MigrationSchema from 'effect/Schema';
 import {pipe as EffectArrayPipe} from 'effect';
 
@@ -247,7 +248,11 @@ const relationStatusEvidence = Effect.fn('memory.contextHealth.relationEvidence'
   records: Parameters<typeof buildContextHealthReport>[0]['records'],
   selectedCorpus?: Parameters<typeof buildContextHealthReport>[0]['records'],
 ) {
-  const corpus = selectedCorpus ?? (yield* readMaintenanceMemoryRecords(config));
+  const corpus = yield* withLinkedWorkflowRecords(
+    config,
+    selectedCorpus ?? (yield* readMaintenanceMemoryRecords(config)),
+    records,
+  );
   const identityCandidates = EffectArray.map(corpus, record => ({
     memoryId: record.metadata.memoryId,
     status: record.metadata.status,

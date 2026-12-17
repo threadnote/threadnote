@@ -22,6 +22,7 @@ import {
   resolveRepositoryIdentity,
 } from '@threadnote/graph/repository';
 import {captureMemoryCodeCitations} from './citation/capture.js';
+import {citationGraphScopes} from './citation/graph_scope.js';
 import {
   readContextHealthCitationEvidence,
   validateContextHealthMemoryCitations,
@@ -188,12 +189,17 @@ export const observeTopicMaintenanceEvidence = Effect.fn('topicMaintenance.obser
   const clean =
     identity && (yield* observeCleanRepositoryWorktree(callerCwd).pipe(Effect.orElseSucceed(() => undefined)));
   const scope = {kind: 'repository' as const, callerCwd};
+  // All reads of this observation share one route. Without it, each read routes on its own.
+  const scopeOf = yield* citationGraphScopes(config, scope, [...citations, ...baselines.values()]).pipe(
+    Effect.orElseSucceed(() => undefined),
+  );
+  const readOptions = {...excerptOptions, scopeOf};
   if (!identity || !clean || EffectArray.some(citations, citation => citation.repositoryId !== identity.repositoryId)) {
     const reason = !clean ? 'dirty-or-unavailable-source' : 'repository-mismatch';
     const unavailable = yield* Effect.forEach(
       citations,
       citation =>
-        readContextHealthCitationEvidence(config, scope, citation, excerptOptions).pipe(
+        readContextHealthCitationEvidence(config, scope, citation, readOptions).pipe(
           Effect.map(evidence => ({
             citationId: citation.id,
             status: 'unknown' as const,
@@ -234,13 +240,13 @@ export const observeTopicMaintenanceEvidence = Effect.fn('topicMaintenance.obser
       Effect.gen(function* () {
         const baseline = baselines.get(citation.id)!;
         const receipt = receipts.get(baseline.id);
-        const evidence = yield* readContextHealthCitationEvidence(config, scope, citation, excerptOptions).pipe(
+        const evidence = yield* readContextHealthCitationEvidence(config, scope, citation, readOptions).pipe(
           Effect.orElseSucceed(() => undefined),
         );
         const baselineEvidence =
           baseline.id === citation.id
             ? evidence
-            : yield* readContextHealthCitationEvidence(config, scope, baseline, excerptOptions).pipe(
+            : yield* readContextHealthCitationEvidence(config, scope, baseline, readOptions).pipe(
                 Effect.orElseSucceed(() => undefined),
               );
         const old = EffectOption.getOrUndefined(
@@ -504,6 +510,11 @@ export const buildTopicMaintenanceEvidencePacket = Effect.fn('topicMaintenance.b
   }
   if (new TextEncoder().encode(record.body).byteLength > TARGET_MAX_BYTES) return unavailable('target-body-overflow');
   const scope = {kind: 'repository' as const, callerCwd};
+  const current = EffectArray.flatMap(observation.sources, source => (source.current ? [source.current] : []));
+  const scopeOf = yield* citationGraphScopes(config, scope, [...sources, ...current]).pipe(
+    Effect.orElseSucceed(() => undefined),
+  );
+  const readOptions = {...excerptOptions, scopeOf};
   const entries = yield* Effect.forEach(
     sources,
     original =>
@@ -514,13 +525,13 @@ export const buildTopicMaintenanceEvidencePacket = Effect.fn('topicMaintenance.b
         if (!observed?.current) return undefined;
         const sameCitation = observed.current.id === original.id;
         const old = yield* readContextHealthCitationEvidence(config, scope, original, {
-          ...excerptOptions,
+          ...readOptions,
           purpose: sameCitation ? 'both' : 'historical',
         }).pipe(Effect.orElseSucceed(() => undefined));
         const next = sameCitation
           ? old
           : yield* readContextHealthCitationEvidence(config, scope, observed.current, {
-              ...excerptOptions,
+              ...readOptions,
               purpose: 'current',
             }).pipe(Effect.orElseSucceed(() => undefined));
         const oldExcerpt = EffectOption.getOrUndefined(

@@ -55,11 +55,14 @@ export const ciLongRunningTestGroups = {
     'apps/threadnote/test/unit/code-graph.vector-retirement-ordinary.test.ts',
     'apps/threadnote/test/unit/code-graph.vector-maintenance.test.ts',
     'apps/threadnote/test/unit/code-graph.materialization-store.test.ts',
-    'apps/threadnote/test/unit/evaluation.recall-v2.test.ts',
     'apps/threadnote/test/unit/code-graph.project-closure-store.test.ts',
     'apps/threadnote/test/unit/code-graph.snapshot-retention.test.ts',
-    'apps/threadnote/test/integration/share.sync.test.ts',
     'apps/threadnote/test/unit/code-graph.cache-coalescer.test.ts',
+  ],
+  // Apart from the graph tests above, which CI can leave out as a whole target.
+  'heavy-recall-share': [
+    'apps/threadnote/test/unit/evaluation.recall-v2.test.ts',
+    'apps/threadnote/test/integration/share.sync.test.ts',
   ],
   // Each of these runs thousands of Git processes, so each has its own time limit and can get its own shard.
   'share-remote-address': ['apps/threadnote/test/integration/share.remote-address.test.ts'],
@@ -87,6 +90,7 @@ export const ciSerializedLongRunningTestGroups = new Set<CiLongRunningTestGroupN
   'heavy-integration-runtime',
   'heavy-integration-graph',
   'heavy-state',
+  'heavy-recall-share',
   'incremental-property',
   'load-evidence',
   'os-contention',

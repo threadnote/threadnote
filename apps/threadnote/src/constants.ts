@@ -16,9 +16,9 @@ export const LEGACY_CURSOR_INSTRUCTION_PATHS = [
 
 export const CLAUDE_SETTINGS_PATH = '~/.claude/settings.json';
 export const CODEX_HOOKS_PATH = '~/.codex/hooks.json';
+export const CURSOR_HOOKS_PATH = '~/.cursor/hooks.json';
 export const THREADNOTE_HOOK_MARKER = '_threadnote';
 export const THREADNOTE_HOOK_MARKER_VALUE = 'managed';
-export const HOOK_PRE_COMPACT_COMMAND = 'threadnote pre-compact-hook';
 export const HOOK_SESSION_START_COMMAND = 'threadnote session-start-hook';
 /** Claude passes its SessionStart payload on stdin; the flag limits the bounded stdin read to that host. */
 export const HOOK_CLAUDE_SESSION_START_FLAG = 'claude-payload';
@@ -27,8 +27,29 @@ export const HOOK_CODE_BRIEF_COMMAND = 'threadnote code-brief-hook';
 export const HOOK_CODEX_RESUME_COMMAND = 'threadnote codex-resume-hook';
 /** Fails open: an older binary keeps these entries after a downgrade but rejects `test-run-hook`. */
 export const HOOK_TEST_RUN_COMMAND = 'threadnote test-run-hook >/dev/null 2>&1 || true';
+/**
+ * Fails open like the capture entries and keeps stdout only after exit 0: an older binary rejects `prefinish-hook` with
+ * its help text on stdout.
+ */
+export const HOOK_PREFINISH_COMMAND = `out=$(threadnote prefinish-hook 2>/dev/null) && printf '%s' "$out" || true`;
+/**
+ * One simple command for a host that does not run the text in a plain POSIX shell with the payload on stdin. Cursor
+ * appends the payload to the text as a heredoc, so in `a || true` only `true` gets it. Codex runs the text in `$SHELL`,
+ * and a shell such as fish cannot read `out=$(...)`. The script must have no single quote.
+ */
+const inPosixShell = (script: string) => `sh -c '${script}'`;
+const hostPrefinishCommand = (host: 'codex' | 'cursor') =>
+  inPosixShell(`out=$(threadnote prefinish-hook --host ${host} 2>/dev/null) && printf "%s" "$out" || true`);
+export const HOOK_CODEX_PREFINISH_COMMAND = hostPrefinishCommand('codex');
+export const HOOK_CURSOR_PREFINISH_COMMAND = hostPrefinishCommand('cursor');
+/** The Cursor prompt hook only stores the session baseline, so its output is never needed. */
+export const HOOK_CURSOR_BASELINE_COMMAND = inPosixShell(
+  'threadnote prefinish-hook --host cursor >/dev/null 2>&1 || true',
+);
+export const HOOK_CURSOR_TEST_RUN_COMMAND = inPosixShell(HOOK_TEST_RUN_COMMAND);
+/** Seconds. Above the 8 seconds of the check itself, for the process start and the payload read. */
+export const HOOK_PREFINISH_HOST_TIMEOUT_SECONDS = 12;
 export const THREADNOTE_CODEX_RESUME_PRELOAD_ENV = 'THREADNOTE_CODEX_RESUME_PRELOAD';
-export const HOOK_AUTO_PRECOMPACT_TOPIC = 'auto-precompact';
 export const DEFAULT_SEED_PATTERNS = [
   'AGENTS.md',
   'CLAUDE.md',

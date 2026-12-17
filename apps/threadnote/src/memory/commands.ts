@@ -1,3 +1,5 @@
+import {dropForgottenFromRecall} from './forget_index.js';
+import {handoffBranchMetadata} from './handoff_retirement.js';
 import {
   readReadyRecallSections,
   requireRecallRefinementRead,
@@ -61,9 +63,12 @@ import {
   formatMemoryDocument,
   type MemoryMetadata,
 } from '@threadnote/memory/document';
-import {captureMemoryCodeCitations, MemoryCodeCitationCaptureError} from '@threadnote/context/citation/capture';
+import {
+  captureMemoryCodeCitationsWithProjects,
+  MemoryCodeCitationCaptureError,
+} from '@threadnote/context/citation/capture';
 import {logKeywordReplaceReceipt, resolveReplaceKeywordPlan, shouldEnrichForKeywordPlan} from './keywords.js';
-import {deferredCodeAnchorStoredMessage} from './code/citation_messages.js';
+import {deferredCodeAnchorStoredMessage, logCitationOrigin} from './code/citation_messages.js';
 import {
   discardDeferredCodeAnchorIntent,
   discardDeferredCodeAnchorIntentsWithin,
@@ -96,7 +101,11 @@ import {
   recordMemoryRelocation,
 } from '@threadnote/memory/relocation';
 import {memoryReadRecoveryForError, memoryReadRecoveryText} from '@threadnote/memory/read/recovery';
-import {resolveLocalMemoryReplacementTarget, resolveStoreMemoryReplacementOptions} from './replacement_target.js';
+import {
+  resolveAuthoredReplacementTarget,
+  resolveLocalMemoryReplacementTarget,
+  resolveStoreMemoryReplacementOptions,
+} from './replacement_target.js';
 import type {StoreMemoryOptions} from './store_contract.js';
 import {consolidationRevision} from '@threadnote/memory/consolidation';
 import {topicMaintenanceReplacementError} from '@threadnote/memory/topic-maintenance';
@@ -170,6 +179,7 @@ import {
   sha256,
   trimTrailingSlash,
 } from '../utils.js';
+import {gitTouchedFiles, HANDOFF_SUBMODULES, handoffGit} from '../hook_git.js';
 import {
   InvalidRecallScoreThreshold,
   recallScoreThresholdPolicy,
@@ -250,9 +260,7 @@ export const runRemember = Effect.fn('runRemember')(function* (config: RuntimeCo
       message: '--defer-code-refs can be used only when storing an active memory.',
     });
   }
-  const replacement = options.replace
-    ? yield* resolveLocalMemoryReplacementTarget(config, options.replace, {prepare: true})
-    : undefined;
+  const replacement = options.replace ? yield* resolveAuthoredReplacementTarget(config, options.replace) : undefined;
   const {canonicalUri: replaceUri, record: replaced} = replacement ?? {};
   if (replaced) yield* attemptSync(() => assertMemoryDocumentSchemaWritable(replaced.content));
   const callerCwd = options.callerCwd ?? (yield* getInvocationCwd());
@@ -337,6 +345,7 @@ export const runRemember = Effect.fn('runRemember')(function* (config: RuntimeCo
     replaceUri,
     title: 'MEMORY',
   });
+  yield* logCitationOrigin(citationCapture);
   if (citationCapture.deferred && options.dryRun !== true) {
     yield* Console.log(deferredCodeAnchorStoredMessage(memoryUri, citationCapture.deferred));
   }
@@ -374,15 +383,13 @@ const captureMemoryCodeCitationsForWrite = Effect.fn('memory.captureCodeCitation
   if (input.defer && (input.refs?.length ?? 0) === 0) {
     return yield* MemoryOperationError.make({message: '--defer-code-refs requires at least one --code-ref.'});
   }
-  const captured = yield* captureMemoryCodeCitations(config, {
+  const captured = yield* captureMemoryCodeCitationsWithProjects(config, {
     callerCwd: input.callerCwd,
     project: input.project,
     refs: input.refs,
     writerWaitTimeoutMilliseconds: 0,
   }).pipe(Effect.result);
-  if (Result.isSuccess(captured)) {
-    return {citations: captured.success, deferred: undefined};
-  }
+  if (Result.isSuccess(captured)) return {...captured.success, deferred: undefined};
   if (
     input.defer &&
     Schema.is(MemoryCodeCitationCaptureError)(captured.failure) &&
@@ -390,10 +397,12 @@ const captureMemoryCodeCitationsForWrite = Effect.fn('memory.captureCodeCitation
   ) {
     return {
       citations: [] as const,
+      projects: [] as const,
       deferred: {
         callerCwd: input.callerCwd,
         codeRefs: input.refs ?? [],
         ...(input.project === undefined ? {} : {project: input.project}),
+        ...(captured.failure.labelNote === undefined ? {} : {labelNote: captured.failure.labelNote}),
         recovery: captured.failure.recovery,
       } satisfies DeferredCodeAnchorWriteRequest,
     };
@@ -850,12 +859,7 @@ export function stripAdvancedSearchFlags(args: readonly string[]): readonly stri
   return stripped;
 }
 
-const runReadProgram = Effect.fn('runRead')(function* (config: RuntimeConfig, uri: string, options: ReadOptions) {
-  yield* attemptSync(() => assertResourceUri(uri));
-  if (options.dryRun === true) {
-    yield* Console.log(`Would read native resource: ${uri}`);
-    return;
-  }
+const readResourceContent = Effect.fn('memory.readResourceContent')(function* (config: RuntimeConfig, uri: string) {
   const store = yield* ResourceStore;
   const [identity] = yield* resolveMemoryIdentityAliases(
     config,
@@ -874,19 +878,24 @@ const runReadProgram = Effect.fn('runRead')(function* (config: RuntimeConfig, ur
     if (identity.requestedUri !== resolved.canonicalUri) {
       yield* Console.error(`Resolved memory: ${identity.requestedUri} -> ${resolved.canonicalUri}`);
     }
-    yield* writeFinalCliOutput(resolved.content);
-    return;
+    return resolved.content;
   }
   const content = yield* store.read(resourceStoreLocation(config), canonicalUri);
   yield* verifyResolvedMemoryIdentity(identity, canonicalUri, content);
-  yield* writeFinalCliOutput(content);
+  return content;
 });
 
-export const runRead = (config: RuntimeConfig, uri: string, options: ReadOptions) =>
-  Effect.gen(function* () {
-    if (options.dryRun !== true) yield* deferRecallReadMaintenance(config, {kind: 'synchronize', sources: true});
-    return yield* withReadyRecallReadBoundary(runReadProgram(config, uri, options), {boundProgram: true});
-  });
+export const runRead = Effect.fn('runRead')(function* (config: RuntimeConfig, uri: string, options: ReadOptions) {
+  if (options.dryRun !== true) yield* deferRecallReadMaintenance(config, {kind: 'synchronize', sources: true});
+  yield* attemptSync(() => assertResourceUri(uri));
+  if (options.dryRun === true) {
+    yield* Console.log(`Would read native resource: ${uri}`);
+    return;
+  }
+  const content = yield* withReadyRecallReadBoundary(readResourceContent(config, uri), {boundProgram: true});
+  // The read deadline does not bound the output: a pipe accepts a large memory only as fast as its reader takes it.
+  yield* writeFinalCliOutput(content);
+});
 
 const syncSharedReposAndLog = Effect.fn('memory.syncSharedReposAndLog')(function* (config: RuntimeConfig) {
   const syncResult = yield* syncSharedReposBeforeAgentRead(config).pipe(
@@ -1172,9 +1181,7 @@ export const runList = Effect.fn('runList')(function* (config: RuntimeConfig, ur
 });
 
 export const runHandoff = Effect.fn('runHandoff')(function* (config: RuntimeConfig, options: HandoffOptions) {
-  const replacement = options.replace
-    ? yield* resolveLocalMemoryReplacementTarget(config, options.replace, {prepare: true})
-    : undefined;
+  const replacement = options.replace ? yield* resolveAuthoredReplacementTarget(config, options.replace) : undefined;
   const {canonicalUri: replaceUri, record: replaced} = replacement ?? {};
   if (replaced) yield* attemptSync(() => assertMemoryDocumentSchemaWritable(replaced.content));
   const {bodyText, metadata: baseMetadata} = yield* buildHandoff(options, replacement?.memoryId);
@@ -1219,6 +1226,7 @@ export const runHandoff = Effect.fn('runHandoff')(function* (config: RuntimeConf
     replaceUri,
     title: 'HANDOFF',
   });
+  yield* logCitationOrigin(citationCapture);
   if (citationCapture.deferred && options.dryRun !== true) {
     yield* Console.log(deferredCodeAnchorStoredMessage(memoryUri, citationCapture.deferred));
   }
@@ -1276,6 +1284,9 @@ export const runForget = Effect.fn('runForget')(function* (config: RuntimeConfig
       yield* discardDeferredCodeAnchorIntentsWithin(config, canonicalUri);
     }),
   );
+  if (options.deferRecallIndexRefresh === true) return;
+  const pending = yield* dropForgottenFromRecall(config, [canonicalUri]);
+  if (pending !== undefined) yield* Console.warn(pending);
 });
 
 export const runFinalizeCodeRefs = Effect.fn('runFinalizeCodeRefs')(function* (
@@ -1357,7 +1368,9 @@ export const runExportPack = Effect.fn('runExportPack')(function* (config: Runti
     mode: 0o600,
   });
   yield* fs.rename(temporary, outputPath);
-  yield* Console.log(`Exported ${resources.length} resource(s) to ${outputPath}.`);
+  yield* Console.log(
+    `Exported ${resources.length} resource(s) to ${outputPath}. Records of workflow runs are not part of a pack.`,
+  );
 });
 
 export const runImportPack = Effect.fn('runImportPack')(function* (config: RuntimeConfig, options: PackOptions) {
@@ -1903,8 +1916,8 @@ const buildHandoff = Effect.fn('memory.buildHandoff')(function* (options: Handof
   const repoRoot = (yield* gitValue(['rev-parse', '--show-toplevel'])) ?? (yield* getInvocationCwd());
   const branch = (yield* gitValue(['branch', '--show-current'], repoRoot)) ?? 'unknown';
   const commit = (yield* gitValue(['rev-parse', 'HEAD'], repoRoot)) ?? 'unknown';
-  const status = (yield* gitValue(['status', '--short'], repoRoot)) ?? '';
-  const diffStat = (yield* gitValue(['diff', '--stat', 'HEAD'], repoRoot)) ?? '';
+  const status = (yield* handoffGit(['status', '--short', ...HANDOFF_SUBMODULES], repoRoot)) ?? '';
+  const diffStat = (yield* handoffGit(['diff', '--stat', ...HANDOFF_SUBMODULES, 'HEAD'], repoRoot)) ?? '';
   const touchedFiles = yield* gitTouchedFiles(repoRoot);
   const repoName = (yield* resolveRepoName(repoRoot)) ?? path.basename(repoRoot);
   const topicBranch = branch && branch !== 'unknown' ? branch : 'current';
@@ -1917,6 +1930,7 @@ const buildHandoff = Effect.fn('memory.buildHandoff')(function* (options: Handof
     sourceAgentClient: options.sourceAgentClient ?? 'cli',
     schemaVersion: MEMORY_SCHEMA_VERSION,
     ...(commit === 'unknown' ? {} : {sourceCommit: commit}),
+    ...(yield* handoffBranchMetadata(repoRoot)),
     sourceObservedAt: DateTime.formatIso(yield* DateTime.now),
     status: 'active',
     timestamp: DateTime.formatIso(yield* DateTime.now),
@@ -1960,27 +1974,10 @@ const buildHandoff = Effect.fn('memory.buildHandoff')(function* (options: Handof
       '',
       'next_step:',
       options.nextStep ?? `- ${DEFAULT_HANDOFF_NEXT_STEP}`,
-      ...(options.sessionId ? ['', `session_id: ${options.sessionId}`] : []),
-      ...(options.trace ? ['', 'trace (auto-captured, heuristic):', options.trace] : []),
     ],
     '\n',
   );
   return {bodyText, metadata};
-});
-
-const gitTouchedFiles = Effect.fn('memory.gitTouchedFiles')(function* (cwd: string) {
-  const changedFiles = yield* gitValue(['diff', '--name-only', 'HEAD'], cwd);
-  const untrackedFiles = yield* gitValue(['ls-files', '--others', '--exclude-standard'], cwd);
-  const files = new Set<string>();
-  for (const value of [changedFiles, untrackedFiles]) {
-    for (const line of Effect2.pipe(value ?? '', EffectString.split('\n'))) {
-      const trimmed = Effect2.pipe(line, EffectString.trim);
-      if (trimmed) {
-        files.add(trimmed);
-      }
-    }
-  }
-  return EffectArray.join([...files].sort(), '\n');
 });
 
 function formatBlock(value: string, emptyValue: string): string {

@@ -180,11 +180,57 @@ export const nativeTaskBindingsCanReconcile = Effect.fn('workflowAutomation.task
   return true;
 });
 
+/** New bindings may move only undelivered phases: a delivery receipt names the branch it was made on. */
+export const refuseDeliveredRebind = Effect.fn('workflowAutomation.task.refuseDeliveredRebind')(function* (
+  cycle: NativeTaskCycleRuntime['state'],
+  bindings: unknown,
+) {
+  if (!Predicate.isObject(bindings)) return;
+  for (const phase of cycle.plan.phases) {
+    const supplied = bindings[phase.id];
+    if (
+      cycle.phases[phase.id]?.delivery &&
+      Predicate.isObject(supplied) &&
+      (supplied.branch !== phase.branch || supplied.baseBranch !== phase.baseBranch)
+    )
+      return yield* fail(
+        'phase-delivered',
+        `Phase ${phase.id} is already delivered; its branch and base cannot change.`,
+      );
+  }
+});
+
+/** A reference that cannot be decoded is a copy error, not a stale or ambiguous one. */
+export const refuseMalformedReference = (request: object) => {
+  const malformed = EffectArray.findFirst(['snapshotRef', 'validationRef'], name => {
+    const value: unknown = Reflect.get(request, name);
+    return typeof value === 'string' && decodeNativeTaskActionRef(value) === undefined;
+  });
+  return Option.isNone(malformed)
+    ? Effect.void
+    : Effect.fail(
+        fail(
+          'malformed-ref',
+          `The ${malformed.value} is malformed. Copy the complete reference from the tool response.`,
+        ),
+      );
+};
+
 export const inCheckout = <A, E, R>(program: Effect.Effect<A, E, R>, checkout: string) =>
   Effect.gen(function* () {
     const system = yield* SystemInfo;
     return yield* program.pipe(Effect.provideService(SystemInfo, {...system, currentDirectory: () => checkout}));
   });
+
+export const authoringRequest = (stored: NativeTaskStoredState, command: string, fields: object) => ({
+  protocolVersion: 1,
+  executorVersion: 1,
+  action: 'authoring',
+  command,
+  runId: stored.state.runId,
+  generation: stored.state.generation,
+  ...fields,
+});
 
 export const cycleRequest = (
   stored: NonNullable<Effect.Success<ReturnType<typeof readNativeWorkflowState>>>,

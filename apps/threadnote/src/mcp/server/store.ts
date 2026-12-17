@@ -1,3 +1,4 @@
+import {codeGraphEnabled} from '@threadnote/workspace/config';
 import {compiledHandoffSaveIdentity, eligibleOwnedHandoff} from '../../memory/handoff_save_contract.js';
 import {launchOwnedHandoffSave, inspectHandoffSaveOperation} from '../../memory/handoff_save_operation.js';
 import type {McpToolCallContext} from '../../effect/ai/mcp.js';
@@ -7,7 +8,12 @@ import {Cause, Console, DateTime, Effect, Predicate, Schema} from 'effect';
 import {EffectMcpServerRegistry, EffectMcpServerAdapter, McpInput} from '../../effect/ai/mcp.js';
 import {enrichMemoryMetadataWithConfiguredLocalAi} from '../../effect/ai/enrichment.js';
 import {isInSharedNamespace, sharedTeamNameForUri} from '../../share/index.js';
-import {MemoryCodeCitationCaptureError} from '@threadnote/context/citation/capture';
+import {
+  isCodeGraphSymbolRef,
+  MemoryCodeCitationCaptureError,
+  type MemoryCodeCitationOrigin,
+  renderMemoryCodeCitationOrigin,
+} from '@threadnote/context/citation/capture';
 import {MAX_MEMORY_CODE_CITATIONS, MEMORY_SCHEMA_VERSION} from '@threadnote/memory/code/citation';
 import {
   memoryCodeCitationSharingBlocker,
@@ -19,7 +25,7 @@ import {
   shouldEnrichForKeywordPlan,
   type MemoryKeywordPlan,
 } from '../../memory/keywords.js';
-import {resolveLocalMemoryReplacementTarget} from '../../memory/replacement_target.js';
+import {resolveAuthoredReplacementTarget} from '../../memory/replacement_target.js';
 import {resolveAuthoredMemoryRelations} from '../../memory/relations.js';
 import {
   DEFAULT_DEFERRED_CODE_ANCHOR_FINALIZE_LIMIT,
@@ -35,6 +41,7 @@ import {
   type CursorCloudShareScope,
 } from '../../cursor/cloud.js';
 import {resourceIdIsWithin} from '@threadnote/store/resource-id';
+import {handoffBranchMetadata, startHandoffRetirement} from '../../memory/handoff_retirement.js';
 import {resolveWorkspaceComponentContext} from '../../utils.js';
 import {resolveMemoryProject} from '../../memory/project_default.js';
 import {withCodeAnchorFinalizationAnonymousTelemetry} from '../../telemetry/code_anchor_finalization.js';
@@ -134,9 +141,10 @@ export function registerStoreTool(
       description: `${description}${handoffDescription} Never store secrets, credentials, customer data, or raw logs.`,
       inputSchema: {
         callerCwd: McpInput.string('Absolute cwd'),
-        codeRefs: McpInput.stringOrStrings(`Graph-indexed repo path/cgs_/cgr_; max ${MAX_MEMORY_CODE_CITATIONS}`, {
-          maximumItems: MAX_MEMORY_CODE_CITATIONS,
-        }),
+        codeRefs: McpInput.stringOrStrings(
+          `${codeGraphEnabled(config) ? 'Graph-indexed repo path/cgs_/cgr_' : 'Repo path'}; max ${MAX_MEMORY_CODE_CITATIONS}`,
+          {maximumItems: MAX_MEMORY_CODE_CITATIONS},
+        ),
         citationPolicy: McpInput.literals(
           ['require-current', 'defer'],
           'defer: nonempty codeRefs; status=active (default)',
@@ -241,7 +249,9 @@ export function registerStoreTool(
         compiledHandoffSaveIdentity() &&
         eligibleOwnedHandoff(ownedArgs, config.user)
       )
-        return yield* launchOwnedHandoffSave(config, ownedArgs);
+        return yield* launchOwnedHandoffSave(config, ownedArgs).pipe(
+          Effect.tap(result => startHandoffRetirement(config, result, {callerCwd, project})),
+        );
       const memoryScope = yield* resolveMemoryScope(scopeSource, kind === 'handoff');
       const checkedText = requiredText(text, name, 'text', {text: 'Durable engineering note...'});
       if (!checkedText.ok) {
@@ -408,6 +418,9 @@ export function registerStoreTool(
         status: status ?? 'active',
         timestamp: DateTime.formatIso(yield* DateTime.now),
         topic: normalizeOptionalMetadata(topic),
+        ...(memoryKind === 'handoff' && localCallerCwd !== undefined
+          ? yield* handoffBranchMetadata(localCallerCwd)
+          : {}),
       };
       return yield* Effect.gen(function* () {
         const requestedCodeRefs = stringList(codeRefs);
@@ -422,7 +435,7 @@ export function registerStoreTool(
         }
         const replacement =
           memoryScope === undefined && checkedReplaceUri.value
-            ? yield* resolveLocalMemoryReplacementTarget(config, checkedReplaceUri.value, {prepare: true})
+            ? yield* resolveAuthoredReplacementTarget(config, checkedReplaceUri.value)
             : undefined;
         // On the server, a handoff written with status archived replaces the active handoff of its project and topic.
         const archivedServerHandoff =
@@ -441,7 +454,7 @@ export function registerStoreTool(
         const effectiveCitationPolicy =
           citationPolicy ??
           (requestedCodeRefs.length > 0 && !sharedTarget && metadata.status === 'active' ? 'defer' : 'require-current');
-        // Private defer cites the subset present in an exact-current graph, as deferred finalization does.
+        // Private defer cites the subset that resolves, as deferred finalization does.
         const citesPresentSubset = effectiveCitationPolicy === 'defer' && !sharedTarget;
         const captured = yield* captureMemoryCodeCitationsForMcp(
           config,
@@ -462,6 +475,7 @@ export function registerStoreTool(
                 callerCwd: callerCwd!,
                 codeRefs: requestedCodeRefs,
                 ...(project === undefined ? {} : {project}),
+                ...(captured.failure.labelNote === undefined ? {} : {labelNote: captured.failure.labelNote}),
                 recovery: captured.failure.recovery,
               }
             : undefined;
@@ -632,12 +646,15 @@ export function registerStoreTool(
         const citationReceiptResult = deferredCodeAnchor
           ? withDeferredCodeAnchorWriteReceipt(keywordReceiptResult, deferredCodeAnchor)
           : withUncitedCodePathReceipt(
-              withClearedCodeCitationReceipt(
-                keywordReceiptResult,
-                replaceTarget?.metadata.codeCitations?.length,
-                codeCitations.length,
+              withCitationOriginReceipt(
+                withClearedCodeCitationReceipt(
+                  keywordReceiptResult,
+                  replaceTarget?.metadata.codeCitations?.length,
+                  codeCitations.length,
+                ),
+                captured.ok ? captured : undefined,
               ),
-              citesPresentSubset ? uncitedCodePathCount(requestedCodeRefs, codeCitations) : 0,
+              citesPresentSubset ? uncitedCodePathCount(requestedCodeRefs, codeCitations, codeGraphEnabled(config)) : 0,
             );
         return withHandoffResumeReceipt(citationReceiptResult, {
           capturedCodeCitationCount: codeCitations.length,
@@ -645,7 +662,17 @@ export function registerStoreTool(
           pendingCodeRefCount: deferredCodeAnchor?.codeRefs.length ?? 0,
           status: metadata.status,
         });
-      }).pipe(Effect.flatMap(withStaleVersionNotice));
+      }).pipe(
+        Effect.tap(result =>
+          memoryKind === 'handoff' && scopeSource === undefined && context.requestContext.liveTransport
+            ? startHandoffRetirement(config, result, {
+                callerCwd,
+                project: metadata.project,
+              })
+            : Effect.void,
+        ),
+        Effect.flatMap(withStaleVersionNotice),
+      );
     }),
   );
 }
@@ -687,7 +714,10 @@ export function registerFinalizeCodeRefsTool(server: EffectMcpServerAdapter, con
                 (item.code ? ` [${item.code}]` : '') +
                 (item.reason ? ` (${item.reason})` : '') +
                 (item.recoveryAction ? ` · next: ${item.recoveryAction}` : '') +
-                (item.citationCount === undefined ? '' : ` · ${item.citationCount} citation(s)`),
+                (item.citationCount === undefined ? '' : ` · ${item.citationCount} citation(s)`) +
+                (item.graphProjects === undefined
+                  ? ''
+                  : ` · graph project ${EffectArray.join(item.graphProjects, ', ')}`),
             ),
           ],
           '\n',
@@ -747,10 +777,37 @@ function withClearedCodeCitationReceipt(
   };
 }
 
-/** Symbol handles carry no requested path, so only path references are counted. */
-function uncitedCodePathCount(refs: readonly string[], citations: readonly {readonly path: string}[]): number {
+function withCitationOriginReceipt(
+  result: CallToolResult,
+  origin: MemoryCodeCitationOrigin | undefined,
+): CallToolResult {
+  const text = origin === undefined ? undefined : renderMemoryCodeCitationOrigin(origin);
+  if (result.isError === true || origin === undefined || text === undefined) return result;
+  return {
+    ...result,
+    content: [...result.content, {type: 'text', text}],
+    structuredContent: {
+      ...(result.structuredContent ?? {}),
+      citationGraphProjects: origin.projects,
+      ...(origin.labelNote === undefined ? {} : {citationProjectNote: origin.labelNote}),
+    },
+  };
+}
+
+/**
+ * A symbol handle carries no requested path, so it is not counted while the graph can resolve it. With the graph off, no
+ * symbol handle is cited.
+ */
+function uncitedCodePathCount(
+  refs: readonly string[],
+  citations: readonly {readonly path: string}[],
+  codeGraph: boolean,
+): number {
   const cited = new Set(EffectArray.map(citations, citation => citation.path));
-  const paths = EffectArray.filter(EffectArray.map(refs, EffectString.trim), ref => !/^cg[rs]_/u.test(ref));
+  const paths = EffectArray.filter(
+    EffectArray.map(refs, EffectString.trim),
+    ref => !codeGraph || !isCodeGraphSymbolRef(ref),
+  );
   return new Set(EffectArray.filter(paths, path => !cited.has(path))).size;
 }
 
@@ -762,7 +819,7 @@ function withUncitedCodePathReceipt(result: CallToolResult, uncitedCodePaths: nu
       ...result.content,
       {
         type: 'text',
-        text: `${uncitedCodePaths} code path(s) are absent from the exact current graph and were not cited.`,
+        text: `${uncitedCodePaths} code reference(s) have no current source evidence and were not cited.`,
       },
     ],
     structuredContent: {...(result.structuredContent ?? {}), uncitedCodePaths},
@@ -841,6 +898,7 @@ function withDeferredCodeAnchorWriteReceipt(
 ): CallToolResult {
   if (result.isError === true) return result;
   const memoryUri = (result.structuredContent as {readonly memoryUri?: unknown} | undefined)?.memoryUri;
+  const labelNote = request.labelNote === undefined ? '' : ` (${request.labelNote})`;
   if (request.recovery.recovery === 'retry-capture') {
     const recovery = {
       action: 'retry-capture',
@@ -856,7 +914,7 @@ function withDeferredCodeAnchorWriteReceipt(
         ...result.content,
         {
           type: 'text',
-          text: `Memory stored with ${request.codeRefs.length} pending code reference(s). Retry finalization after the graph writer is available, or run threadnote finalize-code-refs.`,
+          text: `Memory stored with ${request.codeRefs.length} pending code reference(s)${labelNote}. Retry finalization after the graph writer is available, or run threadnote finalize-code-refs.`,
         },
       ],
       structuredContent: {
@@ -891,7 +949,7 @@ function withDeferredCodeAnchorWriteReceipt(
   const note = EffectArray.join(
     [
       'Memory stored now without finalized code citations.',
-      `${request.codeRefs.length} code reference(s) are pending in a private local outbox.`,
+      `${request.codeRefs.length} code reference(s) are pending in a private local outbox${labelNote}.`,
       preparation.target === 'callerCwd'
         ? 'After the graph is prepared, Threadnote retries automatically during graph indexing and the next code-linked Context Brief.'
         : 'After the Workset is prepared, Threadnote retries automatically.',

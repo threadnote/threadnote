@@ -1,6 +1,6 @@
 # Semantic operations and reversible upgrades
 
-Semantic analysis is optional. Graph queries, citations and memories use their existing storage and remain available
+Semantic analysis is optional. Its MCP tools are available only while the code graph is on (`threadnote graph enable`). Graph queries, citations and memories use their existing storage and remain available
 without an enabled semantic profile, a provider SDK or a semantic coordinator. A coordinator starts only for an explicit
 analysis request. Removing or disabling the semantic configuration never deletes user content or writer recovery evidence.
 

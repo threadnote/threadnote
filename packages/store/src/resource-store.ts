@@ -10,11 +10,7 @@ import {
   withCanonicalMutationLock,
   type CanonicalMutationGenerationTransition,
 } from './resource/mutation_generation.js';
-import {
-  CurrentResourceRecallInvalidationObserver,
-  ResourceRecallInvalidation,
-  type ResourceRecallInvalidationShape,
-} from './resource/recall-invalidation.js';
+import {ResourceRecallInvalidation, type ResourceRecallInvalidationShape} from './resource/recall-invalidation.js';
 import {SystemInfo} from '@threadnote/platform/system';
 import {
   canonicalResourceUri,
@@ -24,7 +20,7 @@ import {
   type ResourceId,
   validatePortableSegment,
 } from '@threadnote/store/resource-id';
-import {threadnoteStorageLayout} from '@threadnote/store/layout';
+import {threadnoteStorageLayout, WORKFLOW_RECORDS_DIRECTORY} from '@threadnote/store/layout';
 import {sha256Hex} from '@threadnote/platform/digest';
 import {ExternalSourcePolicy, externalResourceAccess} from './external-resource.js';
 import * as EffectString from 'effect/String';
@@ -75,6 +71,11 @@ export interface ResourceStoreReadOptions {
 export interface ResourceStoreWriteOptions {
   readonly expectedFingerprint?: string;
   readonly mode: 'create' | 'replace' | 'upsert';
+  /**
+   * Store a new file as a workflow record. Its exact URI resolves like a memory URI, but no list, search or index sees
+   * it. A file that exists keeps its place.
+   */
+  readonly workflowRecord?: boolean;
 }
 
 export type ResourceStoreMutation =
@@ -185,7 +186,11 @@ export interface ResourceStoreShape {
   readonly list: (
     location: ResourceStoreLocation,
     uri: string,
-    options?: {readonly recursive?: boolean},
+    options?: {
+      readonly recursive?: boolean;
+      /** List the workflow records below this URI instead of the memories. */
+      readonly workflowRecords?: boolean;
+    },
   ) => Effect.Effect<readonly ResourceStoreEntry[], ResourceStoreError>;
   readonly makeDirectory: (location: ResourceStoreLocation, uri: string) => Effect.Effect<void, ResourceStoreError>;
   readonly mutate: (
@@ -296,8 +301,14 @@ function createResourceStoreOperations(
     );
   const visibleEntries = (location: ResourceStoreLocation, entries: readonly ResourceStoreEntry[]) =>
     Effect.filter(entries, entry => externalAllowed(location, entry.uri));
-  const resolve = (location: ResourceStoreLocation, uri: string, options?: ResourceStoreReadOptions) =>
+  /** Mutations use this form and locate the file again inside the account mutation lock. */
+  const resolveUnlocated = (location: ResourceStoreLocation, uri: string, options?: ResourceStoreReadOptions) =>
     resolveResourcePath(fs, path, location, uri, options).pipe(mapIoError('resolve', uri));
+  const resolve = (location: ResourceStoreLocation, uri: string, options?: ResourceStoreReadOptions) =>
+    resolveUnlocated(location, uri, options).pipe(
+      Effect.flatMap(resolved => locateResource(fs, resolved)),
+      mapIoError('resolve', uri),
+    );
   const invalidateRecall = (
     location: ResourceStoreLocation,
     includeInactive: boolean,
@@ -314,56 +325,26 @@ function createResourceStoreOperations(
     invalidatedUris: readonly string[],
     canonicalMutationGeneration: CanonicalMutationGenerationTransition,
   ) =>
-    Effect.gen(function* () {
-      // Read the request reference at operation time, before invalidator service
-      // provision. The prebuilt-store test proves propagation through the
-      // enclosing lock provision, even when the store predates the request.
-      const observer = yield* CurrentResourceRecallInvalidationObserver;
-      yield* Effect.forEach(
-        [false, true],
-        includeInactive =>
-          Effect.suspend(() => {
-            let complete: ((succeeded: boolean) => void) | undefined;
-            try {
-              complete = observer?.begin(location, invalidatedUris, canonicalMutationGeneration, includeInactive);
-            } catch {
-              // Observation is optional; bookkeeping must not change write semantics.
-            }
-            const acknowledge = (succeeded: boolean) =>
-              Effect.sync(() => {
-                try {
-                  complete?.(succeeded);
-                } catch {
-                  // Observation is optional; bookkeeping must not change write semantics.
-                }
-              });
-            return invalidateRecall(location, includeInactive, invalidatedUris, canonicalMutationGeneration).pipe(
-              Effect.retry(Schedule.recurs(2)),
-              Effect.tap(() => acknowledge(true)),
-              Effect.catchCause(cause => {
-                const event = {
-                  account: location.account,
-                  cause,
-                  home: location.home,
-                  includeInactive,
-                  invalidatedUriCount: invalidatedUris.length,
-                } satisfies ResourceRecallInvalidationFailureEvent;
-                return acknowledge(false).pipe(
-                  Effect.andThen(
-                    Effect.logWarning(
-                      `Recall index per-URI invalidation failed after a canonical mutation attempt (${includeInactive ? 'with-inactive' : 'active'} scope); the durable canonical generation will force recovery on the next read.`,
-                    ).pipe(
-                      Effect.andThen(layerOptions.onRecallInvalidationFailed?.(event) ?? Effect.void),
-                      Effect.ignoreCause,
-                    ),
-                  ),
-                );
-              }),
-            );
+    Effect.forEach(
+      [false, true],
+      includeInactive =>
+        invalidateRecall(location, includeInactive, invalidatedUris, canonicalMutationGeneration).pipe(
+          Effect.retry(Schedule.recurs(2)),
+          Effect.catchCause(cause => {
+            const event = {
+              account: location.account,
+              cause,
+              home: location.home,
+              includeInactive,
+              invalidatedUriCount: invalidatedUris.length,
+            } satisfies ResourceRecallInvalidationFailureEvent;
+            return Effect.logWarning(
+              `Recall index per-URI invalidation failed after a canonical mutation attempt (${includeInactive ? 'with-inactive' : 'active'} scope); the durable canonical generation will force recovery on the next read.`,
+            ).pipe(Effect.andThen(layerOptions.onRecallInvalidationFailed?.(event) ?? Effect.void), Effect.ignoreCause);
           }),
-        {concurrency: 2, discard: true},
-      );
-    }).pipe(Effect.uninterruptible);
+        ),
+      {concurrency: 2, discard: true},
+    ).pipe(Effect.uninterruptible);
   const withLock = <A, E, R>(location: ResourceStoreLocation, id: ResourceId, effect: Effect.Effect<A, E, R>) => {
     const lockPath = resourceAccountMutationLockPath(path, location.home, location.account);
     const event = {account: location.account, lockPath, uri: id.canonicalUri};
@@ -423,36 +404,50 @@ function createResourceStoreOperations(
     });
   const removeResourceUnlocked = (
     location: ResourceStoreLocation,
-    resolved: ResolvedResourcePath,
+    unlocated: ResolvedResourcePath,
     options?: {readonly expectedFingerprint?: string; readonly recursive?: boolean},
   ) =>
     Effect.suspend(() => {
       let stage: ResourceRemoveStage = 'verify';
       return Effect.gen(function* () {
+        const resolved = yield* locateResource(fs, unlocated);
         yield* verifyExistingPath(fs, path, resolved);
         stage = 'fingerprint';
         yield* verifyFingerprint(resolved, options?.expectedFingerprint);
+        // One address can have a file in both places. Remove both, or the other copy would become readable.
+        const {recordPath} = resolved;
+        const hasOtherCopy = recordPath !== undefined && resolved.path !== recordPath && (yield* fs.exists(recordPath));
+        if (hasOtherCopy) yield* verifyExistingPath(fs, path, {...resolved, path: recordPath});
+        const remove = Effect.forEach(
+          hasOtherCopy ? [recordPath, resolved.path] : [resolved.path],
+          target =>
+            Effect.suspend(() => fs.remove(target, {recursive: options?.recursive === true})).pipe(
+              Effect.andThen(syncDirectory(fs, path.dirname(target))),
+            ),
+          {discard: true},
+        );
+        if (resolved.path === resolved.recordPath) {
+          stage = 'remove';
+          return yield* remove;
+        }
         stage = 'generation';
         const canonicalMutationGeneration = yield* provideLockServices(
           advanceCanonicalMutationGeneration(fs, path, location.home, location.account),
         );
         stage = 'remove';
-        yield* fs
-          .remove(resolved.path, {recursive: options?.recursive === true})
-          .pipe(
-            Effect.andThen(syncDirectory(fs, path.dirname(resolved.path))),
-            Effect.ensuring(
-              invalidateRecallBestEffort(location, [resolved.id.canonicalUri], canonicalMutationGeneration),
-            ),
-          );
-      }).pipe(Effect.mapError(error => resourceRemoveError(stage, resolved.id.canonicalUri, error)));
+        yield* remove.pipe(
+          Effect.ensuring(
+            invalidateRecallBestEffort(location, [resolved.id.canonicalUri], canonicalMutationGeneration),
+          ),
+        );
+      }).pipe(Effect.mapError(error => resourceRemoveError(stage, unlocated.id.canonicalUri, error)));
     });
   const removeResource = (
     location: ResourceStoreLocation,
     uri: string,
     options?: {readonly expectedFingerprint?: string; readonly recursive?: boolean},
   ) =>
-    resolve(location, uri).pipe(
+    resolveUnlocated(location, uri).pipe(
       Effect.flatMap(resolved => withLock(location, resolved.id, removeResourceUnlocked(location, resolved, options))),
       mapIoError('remove', uri),
     );
@@ -478,21 +473,25 @@ function createResourceStoreOperations(
     }).pipe(mapIoError('write', resolved.id.canonicalUri));
   const writeResourceUnlocked = (
     location: ResourceStoreLocation,
-    resolved: ResolvedResourcePath,
+    unlocated: ResolvedResourcePath,
     content: string,
     options: ResourceStoreWriteOptions,
   ) =>
     Effect.gen(function* () {
+      const resolved = yield* locateResource(fs, unlocated, options.workflowRecord);
       yield* makeSafeDirectoryChain(fs, path, {...resolved, path: path.dirname(resolved.path)});
       yield* assertCaseCompatible(fs, path.dirname(resolved.path), path.basename(resolved.path), resolved.id);
       yield* preflightWrite(resolved, options);
+      const write = writeAtomically(fs, path, resolved, content, options.mode === 'create');
+      // No derived index holds a workflow record, so its mutation makes no index stale.
+      if (resolved.path === resolved.recordPath) return yield* write;
       const canonicalMutationGeneration = yield* provideLockServices(
         advanceCanonicalMutationGeneration(fs, path, location.home, location.account),
       );
-      yield* writeAtomically(fs, path, resolved, content, options.mode === 'create').pipe(
+      yield* write.pipe(
         Effect.ensuring(invalidateRecallBestEffort(location, [resolved.id.canonicalUri], canonicalMutationGeneration)),
       );
-    }).pipe(mapIoError('write', resolved.id.canonicalUri));
+    }).pipe(mapIoError('write', unlocated.id.canonicalUri));
   const writeResourceChecked = <E, R>(
     location: ResourceStoreLocation,
     uri: string,
@@ -501,7 +500,7 @@ function createResourceStoreOperations(
     check: Effect.Effect<void, E, R>,
   ) =>
     Effect.gen(function* () {
-      const resolved = yield* resolve(location, uri);
+      const resolved = yield* resolveUnlocated(location, uri);
       const fingerprint = yield* provideLockServices(sha256Hex(content)).pipe(mapIoError('write', uri));
       yield* withLock(
         location,
@@ -533,13 +532,19 @@ function createResourceStoreOperations(
   ) =>
     Effect.gen(function* () {
       if (mutations.length === 0) return yield* check;
-      const prepared = yield* Effect.forEach(mutations, mutation =>
-        resolve(location, mutation.uri).pipe(Effect.map(resolved => ({mutation, resolved}))),
+      const unlocated = yield* Effect.forEach(mutations, mutation =>
+        resolveUnlocated(location, mutation.uri).pipe(Effect.map(resolved => ({mutation, resolved}))),
       );
       return yield* withLock(
         location,
-        prepared[0].resolved.id,
+        unlocated[0].resolved.id,
         Effect.gen(function* () {
+          const prepared = yield* Effect.forEach(unlocated, ({mutation, resolved}) =>
+            locateResource(fs, resolved, mutation.type === 'write' && mutation.options.workflowRecord).pipe(
+              Effect.map(located => ({mutation, resolved: located})),
+              mapIoError('locate', mutation.uri),
+            ),
+          );
           for (const {mutation, resolved} of prepared) {
             const preflight =
               mutation.type === 'write'
@@ -622,6 +627,11 @@ function createResourceStoreOperations(
       }).pipe(mapIoError('grep', uri)),
     list: (location, uri, options) =>
       resolve(location, uri).pipe(
+        Effect.map(resolved =>
+          options?.workflowRecords === true && resolved.recordPath !== undefined
+            ? {...resolved, path: resolved.recordPath}
+            : resolved,
+        ),
         Effect.flatMap(resolved => listEntries(fs, path, resolved, options?.recursive === true)),
         Effect.flatMap(entries => visibleEntries(location, entries)),
         mapIoError('list', uri),
@@ -646,6 +656,7 @@ function createResourceStoreOperations(
           }),
     mutateChecked: (location, mutations, check) => mutateResourceChecked(location, mutations, check),
     read: (location, uri, options) =>
+      // A migration can move the file between the lookup and the read, so look once more before reporting it missing.
       Effect.gen(function* () {
         const resolved = yield* resolve(location, uri, options);
         yield* assertExternalAccess(location, resolved.id.canonicalUri);
@@ -653,7 +664,7 @@ function createResourceStoreOperations(
         const content = yield* fs.readFileString(resolved.path);
         yield* assertExternalAccess(location, resolved.id.canonicalUri, content);
         return content;
-      }).pipe(mapIoError('read', uri)),
+      }).pipe(mapIoError('read', uri), Effect.retry({times: 1, while: error => error._tag === 'ResourceNotFound'})),
     readBounded: (location, uri, maximumBytes) =>
       Effect.gen(function* () {
         const resolved = yield* resolve(location, uri);
@@ -685,6 +696,19 @@ interface ResolvedResourcePath {
   readonly boundaryRoot: string;
   readonly id: ResourceId;
   readonly path: string;
+  /** Present for a personal memory URI: the place of the same URI when the file is a workflow record. */
+  readonly recordPath?: string;
+}
+
+/** Choose between the two places of one URI. Mutations call this inside the account mutation lock. */
+function locateResource(fs: FileSystem.FileSystem, resolved: ResolvedResourcePath, createAsRecord = false) {
+  return Effect.gen(function* () {
+    const {recordPath} = resolved;
+    if (recordPath === undefined || (yield* fs.exists(resolved.path))) return resolved;
+    if (createAsRecord) return {...resolved, path: recordPath};
+    const record = yield* fs.stat(recordPath).pipe(Effect.option);
+    return Option.isSome(record) && record.value.type === 'File' ? {...resolved, path: recordPath} : resolved;
+  });
 }
 
 function resolveResourcePath(
@@ -726,7 +750,21 @@ function resolveResourcePath(
       });
     }
     const realBoundaryRoot = yield* resolveOwnedAccountBoundary(fs, path, location, id.canonicalUri, options);
-    return {boundaryRoot: realBoundaryRoot, id, path: path.resolve(realBoundaryRoot, relative)};
+    // A shared memory belongs to its team repository, so it has one place only.
+    const recordSegments =
+      id.namespace === 'user' && id.segments[1] === 'memories' && id.segments.length > 2 && id.segments[2] !== 'shared'
+        ? id.segments.slice(2)
+        : undefined;
+    return {
+      boundaryRoot: realBoundaryRoot,
+      id,
+      path: path.resolve(realBoundaryRoot, relative),
+      ...(recordSegments === undefined
+        ? {}
+        : {
+            recordPath: path.join(realBoundaryRoot, 'user', userSegment, WORKFLOW_RECORDS_DIRECTORY, ...recordSegments),
+          }),
+    };
   });
 }
 

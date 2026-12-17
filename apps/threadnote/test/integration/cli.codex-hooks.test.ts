@@ -5,11 +5,12 @@ import {tmpdir} from '@threadnote/testing/node-os';
 import {join} from '@threadnote/testing/node-path';
 import {promisify} from '@threadnote/testing/node-util';
 import {expect, it} from 'vitest';
+import {HOOK_CODEX_PREFINISH_COMMAND} from '../../src/constants.js';
 
 const execute = promisify(execFile);
 const entry = join(process.cwd(), 'apps/threadnote/src/standalone.ts');
 
-it('installs, refreshes, and removes only the managed Codex UserPromptSubmit hook', async () => {
+it('installs, refreshes, and removes only the managed Codex hooks', async () => {
   const root = await mkdtemp(join(tmpdir(), 'threadnote-codex-hooks-cli-'));
   const userHome = join(root, 'user-home');
   const hooksPath = join(userHome, '.codex', 'hooks.json');
@@ -31,7 +32,7 @@ it('installs, refreshes, and removes only the managed Codex UserPromptSubmit hoo
     const run = (args: readonly string[]) =>
       execute(process.execPath, [entry, ...args], {cwd: root, env: environment, timeout: 20_000});
 
-    await run(['install-hooks', 'codex', '--apply']);
+    expect((await run(['install-hooks', 'codex', '--apply'])).stdout).toContain('/hooks');
     const parsedInstalled: unknown = JSON.parse(await readFile(hooksPath, 'utf8'));
     if (!Predicate.isObject(parsedInstalled) || !Predicate.isObject(parsedInstalled.hooks))
       throw new Error('Installed Codex hooks configuration must contain a hooks object.');
@@ -39,7 +40,10 @@ it('installs, refreshes, and removes only the managed Codex UserPromptSubmit hoo
     const userPromptSubmit = installedHooks.UserPromptSubmit;
     if (!EffectArray.isArray(userPromptSubmit)) throw new Error('Installed UserPromptSubmit hooks must be an array.');
     expect(parsedInstalled.owner).toBe('caller');
-    expect(installedHooks.Stop).toEqual(original.hooks.Stop);
+    expect(installedHooks.Stop).toEqual([
+      original.hooks.Stop[0],
+      {hooks: [{type: 'command', command: HOOK_CODEX_PREFINISH_COMMAND, timeout: 12}]},
+    ]);
     expect(userPromptSubmit).toEqual([
       {
         hooks: [
@@ -59,8 +63,18 @@ it('installs, refreshes, and removes only the managed Codex UserPromptSubmit hoo
     await run(['install-hooks', 'codex', '--apply']);
     expect(await readFile(hooksPath, 'utf8')).toBe(once);
 
-    await run(['install-hooks', 'codex', '--remove', '--apply']);
+    const removal = await run(['install-hooks', 'codex', '--remove', '--apply']);
+    expect(removal.stdout).toContain('new review');
     expect(JSON.parse(await readFile(hooksPath, 'utf8'))).toEqual(original);
+    const optOuts = async () =>
+      JSON.parse(await readFile(join(root, 'user-home', '.threadnote', 'integrations', 'hooks.json'), 'utf8')).optOut;
+    expect(await optOuts()).toEqual(['codex']);
+    await run(['install-hooks', 'codex', '--apply']);
+    expect(await optOuts()).toEqual([]);
+    await expect(run(['install', '--with-hooks', '--no-hooks', '--no-model-setup'])).rejects.toMatchObject({
+      stderr: expect.stringContaining('--no-hooks'),
+    });
+    expect(await readdir(join(root, 'threadnote-home'))).not.toContain('layout.json');
   } finally {
     await rm(root, {recursive: true, force: true});
   }

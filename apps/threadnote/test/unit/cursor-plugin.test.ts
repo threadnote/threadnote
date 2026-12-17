@@ -23,7 +23,7 @@ function parseJsonRecord(serialized: string): Readonly<Record<string, unknown>> 
 
 const root = process.cwd();
 const pluginRoot = join(root, 'cursor-plugin');
-const cursorPluginVersion = '1.3.0';
+const cursorPluginVersion = '1.5.0';
 
 describe('Cursor plugin package', () => {
   it('matches Cursor manifest anatomy and the canonical Threadnote instructions', async () => {
@@ -189,7 +189,7 @@ describe('Cursor plugin package', () => {
           cachedRule,
           Effect2.pipe(
             yield* fs.readFileString(cachedRule),
-            EffectString.replace('unfamiliar source relationships', 'unfamiliar source relationships for this task'),
+            EffectString.replace('before repo search', 'before repo search for this task'),
           ),
         );
         const sameVersionMismatch = yield* doctor();

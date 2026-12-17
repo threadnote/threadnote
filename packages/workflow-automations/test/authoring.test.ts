@@ -8,6 +8,7 @@ import {
   nativeAuthoringIssueSummary,
   nativeAuthoringSchemaDetail,
   nativeAuthoringSchemaDiagnostic,
+  nativeAuthoringSchemaDiagnostics,
   NativeAuthoringPlanDocumentSchema,
   projectNativeCompactIntent,
   nativeSpecIntentDigest,
@@ -423,6 +424,20 @@ describe('native authoring documents', () => {
     );
     expect(nativeAuthoringSchemaDiagnostic(error)).toContain('`kind`');
     expect(nativeAuthoringSchemaDetail(error)).toEqual({path: 'kind'});
+  });
+
+  it('names every failing field once, bounded and without rejected values', () => {
+    const fields = EffectRecord.fromEntries(
+      EffectArray.map(EffectArray.range(1, 40), index => [`field${index}`, Schema.Finite] as const),
+    );
+    const error = caught(() =>
+      Schema.decodeUnknownSync(Schema.Struct(fields), {errors: 'all'})({field1: 'private-value'}),
+    );
+    const diagnostics = nativeAuthoringSchemaDiagnostics(error);
+    expect(diagnostics).toHaveLength(33);
+    expect(diagnostics[0]).toContain('field1');
+    expect(diagnostics[1]).toContain('field2');
+    expect(JSON.stringify(diagnostics)).not.toContain('private-value');
   });
 
   it('projects only recognized relative-path failures into bounded private diagnostics', () => {

@@ -38,6 +38,7 @@ import {
   NativeAuthoringPlanDocumentSchema,
   nativeAuthoringDigest,
 } from '@threadnote/workflow-automations/authoring';
+import {nativeAuthoringExamples} from '@threadnote/workflow-automations/authoring-example';
 import {applyDevSkills, statusDevSkills} from '../../src/dev_skills/index.js';
 import {DevSkillsSource, loadDevSkillsBundleAt} from '../../src/dev_skills/manifest.js';
 import {EffectMcpServerAdapter} from '../../src/effect/ai/mcp.js';
@@ -53,6 +54,8 @@ import {runWorkflowMemory} from '../../src/workflow_memory/index.js';
 import {withWorkflowLock} from '../../src/workflow_memory/journal.js';
 import {readNativeTaskView} from '../../src/workflow_automation/task.js';
 import {runNativeTaskAction, runNativeTaskStart} from '../../src/workflow_automation/task_actions.js';
+import {runWorkflowAutomation} from '../../src/workflow_automation/index.js';
+import {decodeNativeTaskActionRef} from '@threadnote/workflow-automations/task';
 import {nativeFixture, provideNative} from './native-automation-fixture.js';
 import {ResourceStore} from '@threadnote/store/resource-store';
 import {uriSegment} from '@threadnote/store/resource-segment';
@@ -60,7 +63,11 @@ import {formatMemoryDocument} from '@threadnote/memory/document';
 import {sha256HexSync} from '../../src/workflow_memory/native_digest.js';
 import {AuthoringRootSchema, decodeAuthoringArtifact} from '../../src/workflow_automation/authoring_artifacts.js';
 import {inspectNativeSourcePaths} from '../../src/workflow_automation/authoring.js';
-import {CurrentNativeJobAutoLaunch, runNativeJob} from '../../src/workflow_automation/native_jobs.js';
+import {
+  CurrentNativeJobAutoLaunch,
+  runNativeJob,
+  runNativeJobWorker,
+} from '../../src/workflow_automation/native_jobs.js';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 import {TestClock} from 'effect/testing';
 import {object} from './native-cycle-lifecycle-fixture.js';
@@ -760,7 +767,8 @@ effectIt.effect(
         }).pipe(Effect.provideService(SystemInfo, f.scoped), Effect.flip),
       ).toMatchObject({failureCode: 'outside-project-graph'});
     }).pipe(TestClock.withLive, provideNative),
-  {timeout: 60_000},
+  // Two authoring runs over a real graph: 30 passing Windows CI runs took 32 to 60 seconds, and one was stopped at 60.
+  {timeout: 120_000},
 );
 
 effectIt.effect('names every drifted file and the bound branch when admission runs from another branch', () =>
@@ -1768,11 +1776,16 @@ effectIt.effect(
         const exactJobId = jobId!;
         const exactJobRef = jobRef!;
         const exactStatePath = statePath!;
-        expect(launch).toBeDefined();
+        if (!launch)
+          return yield* WorkflowAutomationError.make({
+            code: 'test-worker-launch',
+            message: 'No owned authoring worker was launched.',
+          });
+        const launchedChild = launch.child;
         expect(yield* Ref.get(ownedWorkers)).toHaveLength(1);
-        expect(launch?.executable).toBe(system.executablePath);
-        expect(launch?.cwd).toBe(expectedWorkerCwd);
-        expect(launch?.args).toEqual([
+        expect(launch.executable).toBe(system.executablePath);
+        expect(launch.cwd).toBe(expectedWorkerCwd);
+        expect(launch.args).toEqual([
           system.developmentEntrypoint,
           'workflow-automation',
           'job-worker',
@@ -1781,33 +1794,46 @@ effectIt.effect(
           '--job-id',
           exactJobId,
         ]);
-        expect(launch?.env?.THREADNOTE_HOME).toBe(f.home);
-        expect(launch?.env?.THREADNOTE_MANIFEST).toBe(f.config.manifestPath);
-        expect(launch?.env?.THREADNOTE_ACCOUNT).toBe(f.config.account);
-        expect(launch?.env?.THREADNOTE_USER).toBe(f.config.user);
-        expect(launch?.env?.THREADNOTE_AGENT_ID).toBe(f.config.agentId);
-        expect(launch?.processStartIdentity).toBeDefined();
+        expect(launch.env?.THREADNOTE_HOME).toBe(f.home);
+        expect(launch.env?.THREADNOTE_MANIFEST).toBe(f.config.manifestPath);
+        expect(launch.env?.THREADNOTE_ACCOUNT).toBe(f.config.account);
+        expect(launch.env?.THREADNOTE_USER).toBe(f.config.user);
+        expect(launch.env?.THREADNOTE_AGENT_ID).toBe(f.config.agentId);
+        expect(launch.processStartIdentity).toBeDefined();
         process.stdout.write(
           `THREADNOTE_P4_REAL_JOB_LAUNCH ${JSON.stringify({
-            executable: launch?.executable,
+            executable: launch.executable,
             executableSha256: executableDigest,
             entrypoint: system.developmentEntrypoint,
             entrypointSha256: entrypointDigest,
-            args: launch?.args,
+            args: launch.args,
             privateHome: f.home,
-            privateManifest: launch?.env?.THREADNOTE_MANIFEST,
+            privateManifest: launch.env?.THREADNOTE_MANIFEST,
             runId,
             jobId,
-            pid: launch?.child.pid,
-            processStartIdentitySha256: launch?.processStartIdentity
+            pid: launch.child.pid,
+            processStartIdentitySha256: launch.processStartIdentity
               ? sha256HexSync(launch.processStartIdentity)
               : undefined,
           })}\n`,
         );
 
         const pollStartedAt = Number(yield* Clock.monotonicTimeNanos);
-        const waitForCanonicalResult = (): ReturnType<typeof author> =>
-          author({command: 'job', jobRef: exactJobRef, operation: 'result'}).pipe(
+        // A nonterminal result read after the owned child exited is final. The deadline is for a child that does not
+        // exit. In 37 Windows CI runs 34 workers exited 6 to 14 seconds after their launch. The old limits stopped the
+        // other three after 15 seconds, two of them with an accepted receipt that had not started. That can be a slow
+        // start or a hang, so the failure names the receipt state.
+        const pollDeadlineNanos = 60_000_000_000;
+        const receiptState = f.fs.readFileString(jobPath!).pipe(
+          Effect.map(text => {
+            const receipt = parseRecord(text);
+            return `receipt ${finiteJobStatus(receipt.status) ?? 'unknown'}, ${receipt.started === true ? 'started' : 'not started'}`;
+          }),
+          Effect.orElseSucceed(() => 'receipt unreadable'),
+        );
+        const waitForCanonicalResult = (): ReturnType<typeof author> => {
+          const exitedBeforeRead = launchedChild.exitCode !== null || launchedChild.signalCode !== null;
+          return author({command: 'job', jobRef: exactJobRef, operation: 'result'}).pipe(
             // The worker may advance the run between the public read's two revisions.
             // Retry only its typed optimistic-read conflict, with the same continuation
             // and the existing overall polling deadline; every other failure stays fatal.
@@ -1816,7 +1842,7 @@ effectIt.effect(
               error =>
                 Clock.monotonicTimeNanos.pipe(
                   Effect.flatMap(now =>
-                    Number(now) - pollStartedAt < 10_000_000_000
+                    !exitedBeforeRead && Number(now) - pollStartedAt < pollDeadlineNanos
                       ? safeWrite('THREADNOTE_P4_REAL_JOB_RETRY {"code":"state-conflict"}').pipe(
                           Effect.andThen(Effect.sleep('100 millis')),
                           Effect.flatMap(waitForCanonicalResult),
@@ -1856,14 +1882,19 @@ effectIt.effect(
               }
               return Clock.monotonicTimeNanos.pipe(
                 Effect.flatMap(now =>
-                  Number(now) - pollStartedAt >= 10_000_000_000
-                    ? Ref.set(failureReason, 'bounded-result-deadline').pipe(
-                        Effect.andThen(
+                  exitedBeforeRead || Number(now) - pollStartedAt >= pollDeadlineNanos
+                    ? Ref.set(
+                        failureReason,
+                        exitedBeforeRead ? 'worker-exited-nonterminal' : 'bounded-result-deadline',
+                      ).pipe(
+                        Effect.andThen(receiptState),
+                        Effect.flatMap(state =>
                           Effect.fail(
                             WorkflowAutomationError.make({
                               code: 'test-worker-incomplete',
-                              message:
-                                'Spawned authoring worker remained nonterminal past the fixture diagnostic deadline.',
+                              message: exitedBeforeRead
+                                ? `Spawned authoring worker exited and left a nonterminal result (${state}).`
+                                : `Spawned authoring worker was alive and nonterminal at the poll deadline (${state}).`,
                             }),
                           ),
                         ),
@@ -1873,6 +1904,7 @@ effectIt.effect(
               );
             }),
           );
+        };
         const completed = yield* waitForCanonicalResult();
         expect(completed.jobRef).toBe(exactJobRef);
         const authoring = object(completed.authoring);
@@ -1997,6 +2029,8 @@ effectIt.effect(
         () => cleanup,
       );
     }).pipe(TestClock.withLive, provideNative),
+  // The setup, the 60 second poll limit, and the forced exit and diagnostic of a worker that hangs.
+  {timeout: 150_000},
 );
 
 const cleanupGitKeys = ['core.fsmonitor', 'core.untrackedcache', 'gc.auto', 'maintenance.auto'] as const;
@@ -2886,6 +2920,81 @@ effectIt.effect(
     }).pipe(TestClock.withLive, provideNative),
 );
 
+effectIt.effect('a refused start returns the content format and a callable next', () =>
+  Effect.gen(function* () {
+    const f = yield* setupWithCleanup(undefined, false);
+    const config = {...f.config, codeGraph: 'off' as const};
+    const author = (input: object) =>
+      runNativeTaskAuthoring(config, {callerCwd: f.repo, ...input}).pipe(
+        Effect.provideService(SystemInfo, f.scoped),
+        Effect.map(object),
+      );
+    const refuse = (input: object) =>
+      author({
+        command: 'start',
+        featureName: 'Calculator',
+        installationTarget: 'codex',
+        ...input,
+      }).pipe(Effect.flip, Effect.filterOrFail(Schema.is(WorkflowAutomationError)));
+    const unnamed = yield* refuse({kind: 'spec'});
+    expect(unnamed).toMatchObject({
+      code: 'invalid-request',
+      example: nativeAuthoringExamples.spec,
+      next: {
+        tool: 'workflow_task_author',
+        arguments: {command: 'start', featureName: 'Calculator', kind: 'spec', contentFile: '<contentFile>'},
+      },
+    });
+    const relative = yield* refuse({kind: 'spec', contentFile: 'spec.json'});
+    expect(relative.message).toContain(f.path.join(f.repo, 'spec.json'));
+    const contentFile = f.path.join(f.root, 'calculator.json');
+    yield* f.fs.writeFileString(contentFile, '{"context":{}}');
+    const empty = yield* refuse({kind: 'plan', contentFile});
+    expect(empty).toMatchObject({code: 'invalid-content', example: nativeAuthoringExamples.plan});
+    expect(empty.next?.arguments).toMatchObject({command: 'start', contentFile});
+    for (const field of [
+      'title',
+      'objective',
+      'context.codeRefs',
+      'context.evidenceRefs',
+      'phases',
+      'decisions',
+      'review',
+    ])
+      expect(empty.message).toContain(field);
+
+    yield* f.fs.writeFileString(f.path.join(f.repo, 'README.md'), '# Fixture\n');
+    yield* f.fs.writeFileString(contentFile, JSON.stringify(nativeAuthoringExamples.spec));
+    const start = {command: 'start', featureName: 'Calculator', installationTarget: 'codex', contentFile};
+    const spec = yield* author({...start, kind: 'spec'});
+    expect(spec).toMatchObject({status: 'draft'});
+    yield* f.fs.writeFileString(contentFile, JSON.stringify(nativeAuthoringExamples.plan));
+    expect(yield* refuse({kind: 'plan', contentFile})).toMatchObject({
+      code: 'spec-ref-required',
+      next: {tool: 'workflow_task_view', arguments: {runId: spec.runId}},
+    });
+
+    // A later phase can edit the file that an earlier phase creates, but not the reverse.
+    const [create] = nativeAuthoringExamples.plan.phases;
+    const edit = {
+      ...create,
+      id: 'edit',
+      dependsOn: ['calculator'],
+      affectedPaths: ['src/calculator.ts'],
+      newPaths: [],
+      acceptance: [{...create.acceptance[0], id: 'edited'}],
+    };
+    const writePhases = (phases: readonly object[]) =>
+      f.fs.writeFileString(contentFile, JSON.stringify({...nativeAuthoringExamples.plan, phases}));
+    yield* writePhases([edit, create]);
+    expect(yield* refuse({featureName: 'Two phases', kind: 'plan', contentFile})).toMatchObject({
+      code: 'source-path-unavailable',
+    });
+    yield* writePhases([create, edit]);
+    expect(yield* author({...start, featureName: 'Two phases', kind: 'plan'})).toMatchObject({status: 'draft'});
+  }).pipe(TestClock.withLive, provideNative),
+);
+
 effectIt.effect('pins a plain threadnote:// evidence URI to its memory identity and revision', () =>
   Effect.gen(function* () {
     const f = yield* setup;
@@ -3716,4 +3825,104 @@ fcEffectProp(
       expect(afterJobs).toEqual(beforeJobs);
     }).pipe(TestClock.withLive, provideNative),
   {fastCheck: {numRuns: 4}},
+);
+
+effectIt.effect('completes a compact local cycle from Git alone while the code graph is off', () =>
+  Effect.gen(function* () {
+    const f = yield* setupWithCleanup(undefined, false);
+    const config = {...f.config, codeGraph: 'off' as const};
+    const git = (...args: string[]) =>
+      runCommandEffect('git', ['-C', f.repo, '-c', 'user.name=F', '-c', 'user.email=f@example.invalid', ...args]);
+    yield* git('checkout', '-b', 'work');
+    const act = (input: Record<string, unknown>) =>
+      runNativeTaskAction(config, {runId, callerCwd: f.repo, ...input}).pipe(
+        Effect.provideService(SystemInfo, f.scoped),
+        Effect.map(object),
+      );
+    const started = object(
+      yield* runNativeTaskStart(config, {
+        callerCwd: f.repo,
+        featureName: 'Graph off',
+        workflowProfile: 'standard',
+        installationTarget: 'codex',
+        intent: {
+          title: 'Change the fixture',
+          currentBehavior: 'The fixture is true.',
+          desiredChange: 'The fixture is false.',
+          affectedPaths: ['source.ts'],
+          acceptanceCriterion: 'The fixture is false.',
+          verification: 'Read the source.',
+          eligibilityRationale: 'One value in one file changes with no open decision.',
+          eligibility: {status: 'eligible' as const},
+          review: {required: false, reason: 'Routine change.'},
+        },
+      }).pipe(Effect.provideService(SystemInfo, f.scoped)),
+    );
+    const runId = String(started.taskRef);
+    yield* act({
+      command: 'compact-confirm',
+      presentedIntentHash: String(started.intentHash),
+      userDecision: 'approve',
+      userResponse: 'I approve this fixture intent.',
+      delivery: 'local',
+      bindings: {compact: {branch: 'work', baseBranch: 'main'}},
+    });
+    yield* f.fs.writeFileString(f.path.join(f.repo, 'source.ts'), 'export const fixture = false;\n');
+    yield* git('commit', '-am', 'Change the fixture');
+    const {snapshotRef} = yield* act({command: 'record-snapshot'});
+    yield* act({
+      command: 'record-review',
+      snapshotRef,
+      report: {mode: 'full', selected: ['correctness', 'simplicity'], findings: []},
+    });
+    const evidence = 'Read the source.';
+    const {validationRef} = yield* act({
+      command: 'record-validation',
+      snapshotRef,
+      validation: {
+        checks: [{command: 'cat source.ts', result: 'passed', evidence}],
+        acceptance: [{criterion: 'The fixture is false.', result: 'passed', evidence}],
+      },
+    });
+    yield* act({command: 'deliver-local', validationRef});
+    const proposal = {
+      architecture: {
+        summary: 'The fixture exports false.',
+        components: ['source.ts'],
+        contracts: [],
+        invariants: [],
+        unknowns: [],
+        deviations: [],
+        codeRefs: ['source.ts'],
+      },
+      architectureVerification: evidence,
+      combinedChecks: [{command: 'cat source.ts', result: 'passed', evidence}],
+      phaseEvidence: [{id: 'compact', acceptance: [{criterion: 'The fixture is false.', evidence}]}],
+      scenarios: [],
+      decisions: [],
+    };
+    let finish = yield* act({command: 'finish', proposal});
+    for (const key of ['prepareRef', 'finishRef'] as const) {
+      const ref = String(finish[key]);
+      const jobId = String(decodeNativeTaskActionRef(ref)?.jobId);
+      yield* runNativeJobWorker(config, runId, jobId, input =>
+        runWorkflowAutomation(config, input).pipe(Effect.provideService(SystemInfo, f.scoped)),
+      );
+      finish = yield* act({command: 'finish', [key]: ref});
+    }
+    expect(finish.status).toBe('complete');
+    expect(yield* f.fs.exists(f.path.join(f.home, 'indexes', 'code-graph'))).toBe(false);
+  }).pipe(
+    Effect.provideServiceEffect(
+      CodeGraphIndexer,
+      Effect.succeed(
+        CodeGraphIndexer.of({
+          ensureCommit: () => Effect.die('No graph build may start.'),
+          index: () => Effect.die('No graph build may start.'),
+        }),
+      ),
+    ),
+    TestClock.withLive,
+    provideNative,
+  ),
 );

@@ -164,6 +164,7 @@ const smokeSelfContained = Effect.scoped(
         PATH: path.dirname(gitExecutable.value),
         THREADNOTE_BIN_DIR: path.join(temporaryRoot, 'bin'),
         THREADNOTE_CALLER_CWD: invocationDirectory,
+        THREADNOTE_CODE_GRAPH: 'on',
         THREADNOTE_HOME: threadnoteHome,
         THREADNOTE_USER: 'standalone-smoke',
         USER: 'standalone-smoke',
@@ -520,7 +521,7 @@ const readLargeOutputThroughPlatformPipe = Effect.fn('smokeSelfContained.readLar
         }),
       catch: cause => scriptError(cause, 'Standalone pipeline failed.'),
     }).pipe(
-      Effect.onExit(() =>
+      Effect.onExit(pipeline =>
         Effect.gen(function* () {
           const receipts = yield* Effect.forEach(
             [
@@ -555,7 +556,12 @@ const readLargeOutputThroughPlatformPipe = Effect.fn('smokeSelfContained.readLar
             )
           )
             return yield* ScriptError.make({
-              message: `Standalone pipeline endpoints failed: ${JSON.stringify(outcomes)}`,
+              message:
+                `Standalone pipeline endpoints failed: ${JSON.stringify(outcomes)}` +
+                // The fixture home is synthetic, so this output holds no user data.
+                (Exit.isSuccess(pipeline)
+                  ? `; consumer: ${EffectString.slice(0, 500)(pipeline.value.stdout)}; stderr: ${EffectString.slice(0, 2_000)(pipeline.value.stderr)}`
+                  : ''),
             });
         }),
       ),

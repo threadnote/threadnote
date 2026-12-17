@@ -56,6 +56,8 @@ export interface HooksInstallOptions {
   readonly target?: 'desktop' | 'cloud';
   readonly project?: string;
   readonly apply?: boolean;
+  /** @internal The automatic step, which refuses a symbolic link. */
+  readonly automatic?: boolean;
   readonly dryRun?: boolean;
   /** @internal Recorded relocatable host root used by repair and uninstall. */
   readonly hostRoot?: string;
@@ -271,13 +273,11 @@ export interface HandoffOptions {
   readonly replace?: string;
   /** Fail before writing unless every code reference resolves against an exact-current graph. */
   readonly requireCurrentCodeRefs?: boolean;
-  readonly sessionId?: string;
   readonly sourceAgentClient?: string;
   readonly task?: string;
   readonly tests?: string;
   readonly timestamped?: boolean;
   readonly topic?: string;
-  readonly trace?: string;
 }
 
 export interface ArchiveOptions {
@@ -305,6 +305,8 @@ export interface PackOptions {
 }
 
 export interface ForgetOptions {
+  /** The caller removes several memories and refreshes the search indexes once after the last one. */
+  readonly deferRecallIndexRefresh?: boolean;
   readonly dryRun?: boolean;
   /** Reviewed consolidation source revision, checked under the mutation lock. */
   readonly expectedRevision?: string;

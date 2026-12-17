@@ -1,5 +1,11 @@
 # Threadnote
 
-Start every reported problem or change request with MCP `context_brief` before repo search (CLI: `threadnote context brief --cwd <cwd> --task <task>`). Then follow `threadnote-context` for context, `threadnote-code-graph` only for unfamiliar source relationships, unresolved evidence gaps, or repo instructions, and `threadnote-memory` for memory and closeout. Repository files are authoritative.
+Start every reported problem or change request with MCP `context_brief({"callerCwd":"/abs/checkout","task":"<request>"})`, before repo search.
+
+Skills: `threadnote-context` (and CLI fallback), `threadnote-memory`. Repository files are authoritative.
 
 End with private `remember_context(kind=handoff)`. Never auto-apply/share proposals; confirm durable sharing. Never store secrets, credentials, customer data, or raw production logs.
+
+While the [code graph](code-graph-readiness.md) is on, the installed instructions also contain this paragraph:
+
+Before changing a shared symbol, get its call sites and tests: `inspect_code_graph({"callerCwd":"/abs/checkout","operation":"contract","symbol":"path#name"})`. Before finishing a code change: `inspect_code_graph({"callerCwd":"/abs/checkout","operation":"check"})`. Skill: `threadnote-code-graph`.

@@ -3,9 +3,15 @@ import {Database} from 'bun:sqlite';
 import {Effect, FileSystem, Option, Path, Schema} from 'effect';
 import * as EffectString from 'effect/String';
 import {isFileLockTimeout, withExclusiveFileLock} from '@threadnote/platform/file/lock';
+import {scanFilesWithinBoundary} from '@threadnote/platform/safe_scan';
 import {SystemInfo, type SystemInfoShape} from '@threadnote/platform/system';
 import {recordCodeGraphAutomaticCompactionAttempt} from './automatic/compaction_receipt.js';
-import {codeGraphMaintenanceLockPath, codeGraphRepositoryLockPath, codeGraphRepositoryRoot} from './layout.js';
+import {
+  codeGraphMaintenanceLockPath,
+  codeGraphRepositoryLockPath,
+  codeGraphRepositoryRoot,
+  codeGraphScopeBasisRoot,
+} from './layout.js';
 import {
   awaitCodeGraphWorktreeBuilds,
   codeGraphRepositoryLockActive,
@@ -41,11 +47,27 @@ export class CodeGraphCompactionSpaceError extends Schema.TaggedError<
   availableBytes: Schema.Finite,
   /** Database-volume need when the temporary copy is placed on another volume. */
   databaseVolumeBytes: Schema.Finite,
+  /** The directory whose volume lacks the space. */
+  directory: Schema.String,
   message: Schema.String,
   requiredBytes: Schema.Finite,
   temporaryVolumeBytes: Schema.Finite,
   volume: Schema.Literals(['shared', 'database', 'temporary']),
 }) {}
+
+/** Describes the volume, directory and byte figures of one compaction space refusal. */
+export function describeCodeGraphCompactionSpace(input: {
+  readonly availableBytes: number;
+  readonly directory: string;
+  readonly requiredBytes: number;
+  readonly volume: CodeGraphCompactionSpaceError['volume'];
+}): string {
+  const place = input.volume === 'temporary' ? 'temporary-directory volume' : 'database volume';
+  return (
+    `needs ${input.requiredBytes.toLocaleString()} bytes free on the ${place} (${input.directory}), ` +
+    `but only ${input.availableBytes.toLocaleString()} bytes are available`
+  );
+}
 
 export const CODE_GRAPH_COMPACTION_MIN_SAFETY_MARGIN_BYTES = 512 * 1024 * 1024;
 export const CODE_GRAPH_COMPACTION_SAFETY_MARGIN_RATIO = 0.1;
@@ -194,10 +216,12 @@ export interface CodeGraphActiveStorage {
   readonly checkoutId: string;
   readonly databaseBytes: number;
   readonly databasePath: string;
-  /** Exact DB, rollback journal, WAL, and SHM bytes visible on the durable filesystem. */
+  /** Exact DB, rollback journal, WAL, SHM, and scope basis cache bytes visible on the durable filesystem. */
   readonly filesystemBytes: number;
   readonly journalBytes: number;
   readonly pageStorage: CodeGraphDeferredPageStorage | CodeGraphPageStorage | CodeGraphUnavailablePageStorage;
+  /** Files of the scope basis cache of every worktree of this checkout. */
+  readonly scopeBasisBytes: number;
   readonly shmBytes: number;
   readonly state: 'available';
   /** Filesystem bytes plus currently reported SQLite TEMP database bytes. */
@@ -252,7 +276,7 @@ const STORAGE_LOCK_OPTIONS = {
 } as const;
 
 /**
- * Reads exact DB/WAL/SHM bytes from filesystem metadata. Page statistics require
+ * Reads exact DB/WAL/SHM and scope basis cache bytes from filesystem metadata. Page statistics require
  * a tiny read-only PRAGMA connection, which is deliberately skipped whenever an
  * active repository lock is present.
  */
@@ -277,11 +301,15 @@ export const inspectCodeGraphStorage = Effect.fn('codeGraph.inspectStorage')(fun
   if (database.state === 'missing') {
     return {checkoutId, databasePath, state: 'missing'} satisfies CodeGraphMissingStorage;
   }
-  const [wal, shm, journal, availableBytes] = yield* Effect.all(
+  const [wal, shm, journal, scopeBasisFiles, availableBytes] = yield* Effect.all(
     [
       regularFileBytes(fs, `${databasePath}-wal`),
       regularFileBytes(fs, `${databasePath}-shm`),
       regularFileBytes(fs, `${databasePath}-journal`),
+      scanFilesWithinBoundary(fs, codeGraphScopeBasisRoot(path, threadnoteHome, checkoutId), repositoryRoot, {
+        includeFile: () => true,
+        recursive: false,
+      }),
       system.availableDiskBytes(repositoryRoot).pipe(Effect.orElseSucceed(() => undefined)),
     ],
     {concurrency: 4},
@@ -313,8 +341,9 @@ export const inspectCodeGraphStorage = Effect.fn('codeGraph.inspectStorage')(fun
   const walBytes = wal.state === 'available' ? wal.bytes : 0;
   const shmBytes = shm.state === 'available' ? shm.bytes : 0;
   const journalBytes = journal.state === 'available' ? journal.bytes : 0;
+  const scopeBasisBytes = EffectArray.reduce(scopeBasisFiles, 0, (total, file) => total + file.size);
   const temporaryBytes = nonNegativeSafeBytes(options.temporaryBytes) ? options.temporaryBytes : 0;
-  const filesystemBytes = database.bytes + walBytes + shmBytes + journalBytes;
+  const filesystemBytes = database.bytes + walBytes + shmBytes + journalBytes + scopeBasisBytes;
   return {
     ...(nonNegativeSafeBytes(availableBytes) ? {availableBytes} : {}),
     checkoutId,
@@ -323,6 +352,7 @@ export const inspectCodeGraphStorage = Effect.fn('codeGraph.inspectStorage')(fun
     filesystemBytes,
     journalBytes,
     pageStorage,
+    scopeBasisBytes,
     shmBytes,
     state: 'available',
     temporaryBytes,
@@ -661,12 +691,6 @@ const verifyCompactionDiskHeadroom = Effect.fn('codeGraph.verifyCompactionDiskHe
       });
     }
     if (availableBytes >= check.requiredBytes) continue;
-    const place =
-      check.volume === 'temporary'
-        ? 'on the temporary-directory volume'
-        : check.volume === 'database'
-          ? 'on the database volume'
-          : '';
     const alternative =
       check.volume === 'shared' && availableBytes >= requirement.databaseVolumeBytes
         ? ` Or rerun with --temp-dir on another volume that has ${requirement.temporaryVolumeBytes.toLocaleString()} bytes free; this volume then needs only ${requirement.databaseVolumeBytes.toLocaleString()} bytes.`
@@ -674,9 +698,10 @@ const verifyCompactionDiskHeadroom = Effect.fn('codeGraph.verifyCompactionDiskHe
     return yield* CodeGraphCompactionSpaceError.make({
       availableBytes,
       databaseVolumeBytes: requirement.databaseVolumeBytes,
+      directory: check.directory,
       message:
-        `Code graph compaction needs ${check.requiredBytes.toLocaleString()} bytes free${place ? ` ${place}` : ''}, but only ` +
-        `${availableBytes.toLocaleString()} bytes are available. Free disk space and retry.${alternative} The database was not modified.`,
+        `Code graph compaction ${describeCodeGraphCompactionSpace({availableBytes, directory: check.directory, requiredBytes: check.requiredBytes, volume: check.volume})}. ` +
+        `Free disk space and retry.${alternative} The database was not modified.`,
       requiredBytes: check.requiredBytes,
       temporaryVolumeBytes: requirement.temporaryVolumeBytes,
       volume: check.volume,

@@ -3,7 +3,11 @@ import {isJsonObject} from '@threadnote/platform/json';
 import {Array as EffectArray, Option as EffectOption} from 'effect';
 import {Effect, FileSystem, Path, Schema} from 'effect';
 import {ResourceStore} from '@threadnote/store/resource-store';
-import {loadRecallMemoryIdentities, withRecallIdentityPreparation} from '@threadnote/recall/index';
+import {
+  loadRecallMemoryIdentities,
+  withRecallDatabaseSession,
+  withRecallIdentityPreparation,
+} from '@threadnote/recall/index';
 import {runCommandEffect} from '@threadnote/platform/command';
 import {sha256HexSync} from '../workflow_memory/native_digest.js';
 import {WorkflowAutomationError, type WorkflowArtifact} from '@threadnote/workflow-automations/contracts';
@@ -30,7 +34,7 @@ import {
 import {createNativeDocument, nativeDocumentTemplateDefinitions} from '@threadnote/workflow-automations/templates';
 import {compact, documentViews, projectNativeAuthoringDocumentViews} from './authoring_views.js';
 export {projectNativeAuthoringDocumentViews} from './authoring_views.js';
-import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
 import {
   admitNativeAuthoringSave,
   decodeNativeWorkflowRequest,
@@ -42,7 +46,6 @@ import {
 import {inspectWorkflowJournal, withWorkflowLock, workflowJournalLogicalBytes} from '../workflow_memory/journal.js';
 import {stableJson} from '../workflow_memory/protocol.js';
 import {withWorkflowReadCache} from '../workflow_memory/read_cache.js';
-import {withWorkflowRecallRefreshBatch} from '../workflow_memory/recall_refresh.js';
 import {readWorkflowSharedRoots} from '../workflow_memory/scopes.js';
 import {assertWorkflowEvidenceSnapshot, verifyWorkflowEvidence} from '../workflow_memory/evidence.js';
 import {
@@ -207,7 +210,7 @@ const inspectSource = Effect.fn('workflowAutomation.authoring.inspectSource')(fu
     const unavailable = () =>
       fail(
         'source-path-unavailable',
-        `${label}: file is missing or inaccessible. If the change creates this file, declare it in newPaths instead of affectedPaths.`,
+        `${label}: file is missing or inaccessible. If the change creates this file, declare it in newPaths instead of affectedPaths. A plan phase may list in affectedPaths a file from newPaths of an earlier phase.`,
       );
     const actual = yield* fs.realPath(path.join(root, relative)).pipe(Effect.mapError(() => unavailable()));
     if (!Effect2.pipe(actual, EffectString.startsWith(root + path.sep)))
@@ -461,7 +464,8 @@ export const runNativeAuthoring = <R>(
     }
     if (request.command === 'scope-inspect') {
       if (!request.paths) return yield* fail('invalid-request', 'Provide the exact existing source paths to inspect.');
-      if (!request.literalOnly) yield* call(base('graph-ready'));
+      const literalOnly = request.literalOnly === true || !codeGraphEnabled(config);
+      if (!literalOnly) yield* call(base('graph-ready'));
       // currentBinding validation above admits this exact checkout.
       const journal = yield* withWorkflowLock(config, state.bindingId, inspectWorkflowJournal(config, state.bindingId));
       yield* inspectNativeNewPaths(
@@ -471,7 +475,7 @@ export const runNativeAuthoring = <R>(
       );
       return {
         source: yield* inspectSource(journal.state.binding.repo, request.paths),
-        discovery: request.literalOnly ? 'exact-literals' : 'ready-graph',
+        discovery: literalOnly ? 'exact-literals' : 'ready-graph',
       };
     }
     if (request.command === 'pin') {
@@ -847,7 +851,9 @@ export const runNativeAuthoring = <R>(
           state.bindingId,
           inspectWorkflowJournal(config, state.bindingId),
         );
-        yield* verifySource(journal.state.binding.repo, document);
+        // Admission verified this exact root. After it, the phases change the source that the root cites.
+        if (state.cycle?.state.plan.source.root.revision !== loaded.artifact.revision)
+          yield* verifySource(journal.state.binding.repo, document);
       }
       return yield* exportAuthoring(request, document, loaded.root, loaded.artifact, state);
     }
@@ -1083,7 +1089,7 @@ export const runNativeAuthoring = <R>(
     };
   }).pipe(
     program => withWorkflowReadCache(program, {compactJournal: true}),
-    program => withWorkflowRecallRefreshBatch(config, program),
+    withRecallDatabaseSession,
     Effect.mapBoth({
       onSuccess: payload => ({
         protocolVersion: 1 as const,

@@ -1,3 +1,4 @@
+import {withLinkedWorkflowRecords} from '@threadnote/memory/workflow-record';
 import {SecureRandom} from 'effect/crypto';
 import {Array as EffectArray} from 'effect';
 import {DateTime, Effect, FileSystem, Option, Path, Result, Schema} from 'effect';
@@ -302,6 +303,7 @@ export const previewContextHealthRepairs = Effect.fn('memory.contextHealthRepair
       ? [finding.repair.targetUri]
       : [],
   );
+  const linkableRecords = yield* withLinkedWorkflowRecords(config, records, selectedRecords);
   const absentTargetUris = [
     ...(yield* storageAbsentUris(
       config,
@@ -309,7 +311,9 @@ export const previewContextHealthRepairs = Effect.fn('memory.contextHealthRepair
     )),
     ...EffectArray.filter(repairTargetUris, uri => {
       const memoryId = memoryIdFromIdentityAlias(uri);
-      return memoryId !== undefined && !EffectArray.some(records, record => record.metadata.memoryId === memoryId);
+      return (
+        memoryId !== undefined && !EffectArray.some(linkableRecords, record => record.metadata.memoryId === memoryId)
+      );
     }),
   ];
   const semanticDirection = semanticDirectionFromInput(directionInput);

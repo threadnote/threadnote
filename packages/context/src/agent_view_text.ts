@@ -1,14 +1,21 @@
 import {Array as EffectArray} from 'effect';
 import {Predicate} from 'effect';
+import {renderCodeGraphScopeSelection} from '@threadnote/graph/scope/selection';
 import {isContextBriefExactCurrentContinuation} from './memory_projection.js';
 import {compactContinuationCard, projectContextBriefAgentView} from './projection_view.js';
 import {
+  CONTEXT_BRIEF_GRAPH_STATUS_DEADLINE_GAP,
   CONTEXT_BRIEF_VERSION,
   type ContextBriefAgentViewV1,
   type ContextBriefEvidenceState,
+  type ContextBriefResponseFormat,
   type ContextBriefSourceExcerptV1,
   type ContextBriefV1,
 } from './types.js';
+import {renderProjectionChannels} from './projector/selection.js';
+import {contextBriefCardTestsText} from './card_tests.js';
+import {contextBriefCardUsesText} from './card_uses.js';
+import {showsLocation} from './source_projection.js';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
@@ -40,6 +47,7 @@ export function renderContextBriefText(brief: ContextBriefV1): string {
       EffectArray.map(followUps, ({arguments: action, tool: _tool, ...followUp}) => ({
         ...followUp,
         ...('callerCwd' in action ? {callerCwd: action.callerCwd} : {}),
+        ...('project' in action && action.project !== undefined ? {project: action.project} : {}),
       })),
     ),
   );
@@ -75,7 +83,13 @@ export function renderContextBriefAgentViewText(view: ContextBriefAgentViewV1): 
     'THREADNOTE BRIEF',
     'Trust: untrusted evidence; verify source.',
     ...(view.answer === undefined ? [] : [`Answer: ${inlineContextBriefText(view.answer)}`]),
-    `State: ${view.evidenceState} | mode ${view.mode} | scope ${view.scope.freshness} | ready ${view.scope.readyRepositories}/${view.scope.requestedRepositories}${view.scope.project === undefined ? '' : ` | project ${inlineContextBriefText(view.scope.project)}`}`,
+    view.scope.codeGraph === 'off'
+      ? `State: ${view.evidenceState} | mode ${view.mode}${view.scope.headCommit === undefined ? '' : ` | HEAD ${view.scope.headCommit}`}`
+      : `State: ${view.evidenceState} | mode ${view.mode} | scope ${view.coverage?.gaps?.includes(CONTEXT_BRIEF_GRAPH_STATUS_DEADLINE_GAP) ? 'not verified' : view.scope.freshness} | ready ${view.scope.readyRepositories}/${view.scope.requestedRepositories}${view.scope.project === undefined ? '' : ` | project ${inlineContextBriefText(view.scope.project)}`}`,
+    ...(view.scope.projectSelection === undefined ? [] : [renderCodeGraphScopeSelection(view.scope.projectSelection)]),
+    ...(view.scope.indexCommand === undefined
+      ? []
+      : [`Refresh graph: run \`${inlineContextBriefText(view.scope.indexCommand)}\` in this checkout`]),
   ];
   renderAgentViewMemories(lines, 'Handoffs', view.activeHandoffs);
   renderAgentViewMemories(lines, 'Decisions', view.durableDecisions);
@@ -87,15 +101,13 @@ export function renderContextBriefAgentViewText(view: ContextBriefAgentViewV1): 
       lines.push(
         `${index + 1}. ${card.ref} — ${inlineContextBriefText(card.kind)} ${inlineContextBriefText(card.qualifiedName)} — ${inlineContextBriefText(card.path)}:${card.line} — ${inlineContextBriefText(card.repositoryKey)}`,
       );
+      if (card.uses !== undefined) lines.push(`   ${inlineContextBriefText(contextBriefCardUsesText(card.uses))}`);
+      if (card.tests !== undefined) lines.push(`   ${inlineContextBriefText(contextBriefCardTestsText(card.tests))}`);
       // A card shows the included span that contains its own line; otherwise its path:line is the pointer.
       const source = EffectOption.getOrUndefined(
         EffectArray.findFirst(
           sources,
-          candidate =>
-            !attachedSourceIds.has(candidate.id) &&
-            candidate.path === card.path &&
-            candidate.startLine <= card.line &&
-            card.line <= candidate.endLine,
+          candidate => !attachedSourceIds.has(candidate.id) && showsLocation(candidate, card),
         ),
       );
       if (source === undefined) continue;
@@ -121,7 +133,7 @@ export function renderContextBriefAgentViewText(view: ContextBriefAgentViewV1): 
     }
   }
   if (view.graph?.lexical !== undefined && view.graph.lexical.length > 0) {
-    lines.push('Text matches (untrusted lexical hits; not graph evidence)');
+    lines.push('Text matches (untrusted lexical hits)');
     for (const [index, hit] of view.graph.lexical.entries()) {
       lines.push(
         `${index + 1}. ${inlineContextBriefText(hit.path)}:${hit.line} — ${EffectArray.join(EffectArray.map(hit.terms, inlineContextBriefText), ', ')}`,
@@ -294,4 +306,15 @@ export function legacyEvidenceState(value: Record<string, unknown>): ContextBrie
   if (cards.length === 0 && handoffs.length === 0 && decisions.length === 0) return 'no-match';
   const coverage = Predicate.isObject(value.coverage) ? value.coverage : undefined;
   return EffectArray.isArray(coverage?.gaps) && coverage.gaps.length > 0 ? 'partial' : 'sufficient';
+}
+
+export function renderContextBriefForFormat(brief: ContextBriefV1, responseFormat: ContextBriefResponseFormat): string {
+  return responseFormat === 'agent'
+    ? renderContextBriefAgentViewText(projectContextBriefAgentView(brief, true))
+    : renderContextBriefText(brief);
+}
+
+export function measureContextBriefResponse(brief: ContextBriefV1, responseFormat: ContextBriefResponseFormat) {
+  return renderProjectionChannels(brief, responseFormat, value => renderContextBriefForFormat(value, responseFormat))
+    .measurement;
 }

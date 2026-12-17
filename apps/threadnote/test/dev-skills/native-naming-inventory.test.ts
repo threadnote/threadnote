@@ -21,7 +21,7 @@ effectIt.effect('allocates distinct native families while another initializer at
     const system = yield* SystemInfo;
     const inventoryDirectory = f.path.join(
       yield* f.fs.realPath(f.home),
-      'data/local/user/tester/memories/handoffs/active/fixture',
+      'data/local/user/tester/workflow-records/handoffs/active/fixture',
     );
     const ready = yield* Deferred.make<void>();
     const listed = yield* Deferred.make<void>();

@@ -5,22 +5,23 @@ import {
   type NativeCloseoutProposal,
 } from '@threadnote/workflow-automations/closeout';
 import {nextNativeCycle} from '@threadnote/workflow-automations/cycle';
-import {nativeNext} from '@threadnote/workflow-automations/gates';
+import {nativeNext, nativeRefusal} from '@threadnote/workflow-automations/gates';
 import {decodeNativeTaskActionRef, encodeNativeTaskActionRef} from '@threadnote/workflow-automations/task';
-import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
 import {Effect, Array as EffectArray, Option, Predicate, Schema} from 'effect';
 import {WorkflowAutomationError} from '@threadnote/workflow-automations/contracts';
 import * as EffectString from 'effect/String';
 import {sha256HexSync} from '../workflow_memory/native_digest.js';
 import {stableJson} from '../workflow_memory/protocol.js';
+import type {Journal} from './closeout_journal.js';
 import {decodeJournal, readNativeCloseoutJobEpoch} from './closeout_request_schema.js';
 import {
   busyRefusalCodes,
   busyTaskRefusal,
   contentionBlockedJob,
-  defaultBusyRetryMilliseconds,
   finishProposalPlaceholderHint,
   finishRetryNext,
+  withPendingFinishRetry,
 } from './busy_refusal.js';
 import {readNativeCloseoutJournal} from './closeout_store.js';
 import {
@@ -257,6 +258,13 @@ const missingProposalRefusal = (
   });
 };
 
+const completedCloseout = (journal: Journal) => ({
+  transactionId: journal.transactionId,
+  documentDigest: journal.documentDigest,
+  outputs: journal.outputs,
+  archives: journal.archives,
+});
+
 export const runNativeTaskFinish = (
   config: RuntimeConfig,
   request: Extract<NativeTaskActionRequest, {command: 'finish'}>,
@@ -269,14 +277,14 @@ export const runNativeTaskFinish = (
     let state = initialState;
     // A stale reference cannot be continued. Its next repeats the finish with the stored (or sent) proposal, which
     // replays the active closeout and returns its current reference.
-    const staleRef = (message: string) =>
+    const staleRef = (message: string, code = 'stale-closeout-ref') =>
       Effect.gen(function* () {
         const journal = yield* readNativeCloseoutJournal(config, request.runId, decodeJournal).pipe(
           Effect.orElseSucceed(() => undefined),
         );
         const proposal = journal?.state.proposal ?? request.proposal;
         return yield* WorkflowAutomationError.make({
-          code: 'stale-closeout-ref',
+          code,
           message: `${message} ${proposal === undefined ? 'Send the closeout proposal again.' : 'Call next: it sends the closeout proposal again and returns the current reference.'}`,
           ...(proposal === undefined
             ? {}
@@ -290,6 +298,12 @@ export const runNativeTaskFinish = (
     const generationHash = sha256HexSync(stored.state.generation);
     const decodedFinishRef = request.finishRef === undefined ? undefined : decodeNativeTaskActionRef(request.finishRef);
     const prepareRef = request.prepareRef === undefined ? undefined : decodeNativeTaskActionRef(request.prepareRef);
+    for (const name of ['finishRef', 'prepareRef'] as const)
+      if (request[name] !== undefined && !decodeNativeTaskActionRef(request[name]))
+        return yield* staleRef(
+          `The ${name} is malformed. Copy the complete reference from the tool response.`,
+          'malformed-ref',
+        );
     if (
       request.finishRef !== undefined &&
       (!decodedFinishRef ||
@@ -323,6 +337,22 @@ export const runNativeTaskFinish = (
           );
     if (nextNativeCycle(state).action !== 'complete')
       return yield* fail('finish-scope', 'Task finish requires the current canonical phase completion gate.');
+    if (!request.prepareRef && !request.finishRef) {
+      const finished = (yield* readNativeCloseoutJournal(config, request.runId, decodeJournal))?.state;
+      if (
+        finished?.status === 'complete' &&
+        finished.generation === stored.state.generation &&
+        finished.bindingId === stored.state.bindingId
+      ) {
+        if (proposed && closeoutIntentDigest(proposed) !== closeoutIntentDigest(finished.proposal))
+          return yield* nativeRefusal(
+            'closeout-intent-conflict',
+            'This task is complete; its closeout cannot change. Start a new task for more work.',
+            {next: nativeNext.view({runId: request.runId, callerCwd: request.callerCwd})},
+          );
+        return {status: 'complete', stage: 'finish', replayed: true, closeout: completedCloseout(finished)};
+      }
+    }
     const readValidationInput = Effect.gen(function* () {
       const validation = yield* inCheckout(
         runWorkflowAutomation(config, {
@@ -564,25 +594,6 @@ export const runNativeTaskFinish = (
       generation: stored.state.generation,
       expectedRevision: revision,
     });
-    // A job that only contention blocked resumes by itself and the caller polls the same reference after the wait.
-    // The wait is capped, and each poll resumes the job at most once, so contention that persists never spins.
-    const afterContention = <
-      A extends {readonly status: string; readonly prepareRef?: string; readonly finishRef?: string},
-    >(
-      job: unknown,
-      pending: A,
-    ) =>
-      pending.status !== 'pending' || !contentionBlockedJob(job)
-        ? pending
-        : {
-            ...pending,
-            retryAfterMilliseconds: defaultBusyRetryMilliseconds,
-            next: finishRetryNext({
-              runId: request.runId,
-              callerCwd: request.callerCwd,
-              ...(pending.finishRef === undefined ? {prepareRef: pending.prepareRef} : {finishRef: pending.finishRef}),
-            }),
-          };
     // A finish job binds its work to the journal revision it started from, and the finish worker advances that
     // revision as it records each output. A replay of a stopped job after such progress can only refuse with
     // closeout-conflict, so a resume continues the same transaction in a new job bound to the current revision.
@@ -611,12 +622,7 @@ export const runNativeTaskFinish = (
             stage: 'finish',
             replayed: true,
             finishRef: currentFinishRef,
-            closeout: {
-              transactionId: latest.state.transactionId,
-              documentDigest: latest.state.documentDigest,
-              outputs: latest.state.outputs,
-              archives: latest.state.archives,
-            },
+            closeout: completedCloseout(latest.state),
           };
         if (!resume || (latest.state.status !== 'prepared' && latest.state.status !== 'archiving')) return undefined;
         const work = finishWorkAt(latest.revision);
@@ -671,17 +677,16 @@ export const runNativeTaskFinish = (
             request.finishRef,
             request.resume === true || contended,
           );
-          if (continued) return afterContention(result, continued);
+          if (continued) return continued;
           if (!request.resume && !contended)
             return {status: 'blocked', stage: 'finish', finishRef: request.finishRef, job: taskJobSummary(result)};
           const resumed = yield* inCheckout(jobRequest('resume', ref.jobId), checkout);
-          const pending = {
+          return {
             status: 'pending',
             stage: 'finish',
             finishRef: request.finishRef,
             job: taskJobSummary(resumed),
           };
-          return afterContention(result, pending);
         }
         if (status === 'accepted' || status === 'running') {
           if (!request.resume)
@@ -708,12 +713,7 @@ export const runNativeTaskFinish = (
         status: 'complete',
         replayed: true,
         finishRef: request.finishRef,
-        closeout: {
-          transactionId: latestJournal.state.transactionId,
-          documentDigest: latestJournal.state.documentDigest,
-          outputs: latestJournal.state.outputs,
-          archives: latestJournal.state.archives,
-        },
+        closeout: completedCloseout(latestJournal.state),
       };
     }
     if (request.prepareRef) {
@@ -743,13 +743,12 @@ export const runNativeTaskFinish = (
           if (!request.resume && !contended)
             return {status: 'blocked', stage: 'prepare', prepareRef: request.prepareRef, job: taskJobSummary(result)};
           const resumed = yield* inCheckout(jobRequest('resume', ref.jobId), checkout);
-          const pending = {
+          return {
             status: 'pending',
             stage: 'prepare',
             prepareRef: request.prepareRef,
             job: taskJobSummary(resumed),
           };
-          return afterContention(result, pending);
         }
         if (status === 'accepted' || status === 'running') {
           if (!request.resume)
@@ -828,12 +827,7 @@ export const runNativeTaskFinish = (
               stage: 'finish',
               replayed: true,
               finishRef,
-              closeout: {
-                transactionId: completed.state.transactionId,
-                documentDigest: completed.state.documentDigest,
-                outputs: completed.state.outputs,
-                archives: completed.state.archives,
-              },
+              closeout: completedCloseout(completed.state),
             };
           }
           if (
@@ -849,11 +843,10 @@ export const runNativeTaskFinish = (
               finishRef,
               request.resume === true || contended,
             );
-            if (continued) return afterContention(admittedFinish.success, continued);
+            if (continued) return continued;
             if (request.resume || contended) {
               const resumed = yield* inCheckout(jobRequest('resume', admittedFinishJobId), checkout);
-              const pending = {status: 'pending', stage: 'finish', finishRef, job: taskJobSummary(resumed)};
-              return afterContention(admittedFinish.success, pending);
+              return {status: 'pending', stage: 'finish', finishRef, job: taskJobSummary(resumed)};
             }
             return {status: 'blocked', stage: 'finish', finishRef, job: taskJobSummary(admittedFinish.success)};
           }
@@ -876,7 +869,7 @@ export const runNativeTaskFinish = (
       // A delivered closeout takes its code evidence at the delivered commit in the preparation job, so the live
       // worktree graph does not need to be current.
       const delivered = stored.state.cycle && nativeCloseoutDeliveredHead(stored.state.cycle.state) !== undefined;
-      if (!delivered) {
+      if (!delivered && codeGraphEnabled(config)) {
         const graphResult = yield* inCheckout(
           runWorkflowAutomation(config, {
             protocolVersion: 1,
@@ -940,4 +933,4 @@ export const runNativeTaskFinish = (
       jobId: submittedValue.jobId,
     });
     return {status: 'pending', stage: 'finish', finishRef, job: taskJobSummary(submittedValue)};
-  });
+  }).pipe(Effect.map(result => withPendingFinishRetry(request, result)));

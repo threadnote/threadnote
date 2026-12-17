@@ -85,7 +85,8 @@ export function assertStage3StrictStateEnvelope(operation: 'path' | 'impact', va
 }
 
 async function anchors(driver: Stage3Driver, host: Stage3Host, tree: Stage3Worktree) {
-  const response = await driver.call(host, tree, {operation: 'query', query: 'stage3'});
+  // The default answer budget holds only two nodes, and the package node takes one; use the local maximum.
+  const response = await driver.call(host, tree, {budgetTokens: 1500, operation: 'query', query: 'stage3'});
   const entry = EffectOption.getOrUndefined(
     EffectArray.findFirst(nodes(response), node => node.name === 'stage3Entry'),
   )?.id;

@@ -1,3 +1,4 @@
+import {linkedWorkflowRecordUris} from '@threadnote/memory/workflow-record';
 import {Array as EffectArray, DateTime, Effect, FileSystem, Option, Path, Schema} from 'effect';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
@@ -288,18 +289,6 @@ const readCorpusOwners = Effect.fn('corpus.readWorkflowOwners')(function* (
       }),
   });
   return {...ownership, primaryProofLimited};
-});
-
-/**
- * Native workflow ownership with delivery proof against the configured and caller primary branches, for readers
- * that only need to know which runs are closed or merged. Without a source the run is not proven merged.
- */
-export const readPrimaryCorpusWorkflowOwners = Effect.fn('corpus.readPrimaryWorkflowOwners')(function* (
-  config: RuntimeConfig,
-  callerCwd: string,
-) {
-  const pinned = yield* repositorySources(config, callerCwd);
-  return yield* readCorpusOwners(config, undefined, pinned.sources, true);
 });
 
 const gitBytes = Effect.fn('corpus.readLocalGit')(function* (
@@ -1473,10 +1462,11 @@ const relationCases = Effect.fn('corpus.relationCases')(function* (
       byIdentity.set(alias, group);
     }
   }
+  const workflowRecords = yield* linkedWorkflowRecordUris(config, all, byIdentity);
   for (const record of all) {
     if (record.status !== 'active' || record.protected) continue;
     for (const relation of record.relations ?? []) {
-      if (isAgentArtifactUri(relation.uri)) continue;
+      if (isAgentArtifactUri(relation.uri) || workflowRecords.has(relation.uri)) continue;
       const identity = memoryIdFromIdentityAlias(relation.uri);
       const key = identity ?? relation.uri;
       let candidates = byIdentity.get(key) ?? [];

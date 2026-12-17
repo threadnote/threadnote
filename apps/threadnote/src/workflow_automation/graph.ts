@@ -7,6 +7,7 @@ import {
   runDetachedCommandEffect,
   withoutGitEnvironment,
 } from '@threadnote/platform/command';
+import {graphIndexCommand} from '@threadnote/context/citation/capture';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import {pipe as Effect2Pipe} from 'effect';
 import * as EffectString from 'effect/String';
@@ -15,14 +16,14 @@ import {CodeGraphQueryService, observationFromCodeGraphStatus} from '@threadnote
 import {CodeGraphStoreBusyError, CodeGraphStoreTransientIoError, type CodeGraphStatus} from '@threadnote/graph/types';
 import {WorkflowAutomationError, WorkflowGraph} from '@threadnote/workflow-automations/contracts';
 import type {NativeWorkflowPolicy} from '@threadnote/workflow-automations/gates';
-import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
 import {isStandaloneThreadnoteBuild} from '@threadnote/workspace/runtime-version';
+import {CodeGraphOffError} from '../code_graph/setting.js';
 import type {WorkflowBinding} from '../workflow_memory/protocol.js';
 import {requireWorkflowGraphProjectHint, resolveWorkflowGraphScope} from '../workflow_memory/graph_scope.js';
 import {resolveWorkflowBinding} from '../workflow_memory/profile.js';
 import {nativeWorkflowError} from './memory.js';
 import {busyRetryCapMilliseconds} from './busy_refusal.js';
-import {shellQuote} from '../utils.js';
 import {readNativeWorkflowState} from './store.js';
 
 /** The first readiness condition this status fails, in plain words; undefined means exact current ready evidence. */
@@ -57,8 +58,6 @@ const graphIndexArgs = (project: string | undefined) => [
   '--no-vectors',
   ...(project ? ['--project', project] : []),
 ];
-const graphIndexCommand = (project: string | undefined) =>
-  `threadnote ${EffectArray.join(EffectArray.map(graphIndexArgs(project), shellQuote), ' ')}`;
 
 const workflowGraphRetryMilliseconds = 15_000;
 
@@ -455,6 +454,7 @@ export const makeWorkflowGraphAdapter = Effect.fn('workflowAutomation.graphAdapt
   config: RuntimeConfig,
   binding: WorkflowBinding,
 ) {
+  if (!codeGraphEnabled(config)) return yield* CodeGraphOffError.of('The graph-ready action');
   const query = yield* CodeGraphQueryService;
   const fs = yield* FileSystem.FileSystem;
   // The background build start reads build status and may spawn the indexer.
@@ -531,6 +531,7 @@ export const requireWorkflowGraphScope = Effect.fn('workflowAutomation.requireGr
     readonly recovery?: 'same-task' | 'new-task';
   },
 ) {
+  if (!codeGraphEnabled(config)) return;
   const binding = yield* resolveWorkflowBinding(
     config,
     {
@@ -588,6 +589,7 @@ const recordedCloseoutSourceHead = (input: unknown, result: unknown): string | u
  */
 export const prewarmCloseoutGraph = Effect.fn('workflowAutomation.prewarmCloseoutGraph')(
   function* (config: RuntimeConfig, input: unknown, result: unknown) {
+    if (!codeGraphEnabled(config)) return undefined;
     const head = recordedCloseoutSourceHead(input, result);
     if (!head || !Predicate.isObject(input) || typeof input.runId !== 'string' || typeof input.callerCwd !== 'string')
       return undefined;

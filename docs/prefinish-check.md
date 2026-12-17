@@ -1,7 +1,9 @@
 # Pre-finish check
 
+This check needs the code graph, which is off by default. To turn it on, run `threadnote graph enable`.
+
 The pre-finish check shows what a change in the worktree touches before you finish it. It compares the worktree with
-a base and lists the changed symbols, their call sites, the test files that cover them with the run status that
+a base and lists the unchanged files that use the changed symbols, the changed symbols, the test files that cover them with the run status that
 [test-run capture](test-run-capture.md) recorded, and the memories cited to the changed files.
 
 ## How to request it
@@ -25,25 +27,113 @@ names the ref and the commit, and says whether the commit is a merge base. A `ba
 The changed files are the tracked files that differ from the base, including uncommitted changes, plus untracked files
 that Git does not ignore. Rename detection is off, so a renamed file is a deleted file and an added file.
 
+## Graph project
+
+At the root of a repository with several scopes, the changed files select the project. The
+[selection rules](code-graph-scopes.md#select-from-the-request) apply. The output names the project and, when the
+changed files selected it, the file that decided. When they are in several projects, the error lists the projects and
+the changed files outside their roots. Without changed files the check succeeds and reads no graph.
+
+The check always lists every changed file of the worktree and marks the files outside the roots of the project:
+
+- `[not covered]` (`notCovered` in the JSON): the project graph does not hold the file. The check lists its changed
+  symbols from Git, but finds no users, linked declarations or tests for them.
+- `[dependency]` (`dependencies`): the project graph holds the file, but shows only its users and tests in this project.
+
+When the repository has other configured projects, one line names them (`otherProjects` in the JSON). The check does not
+read them, and they can use any of the changed files, also a file inside the roots of the selected project. Run the
+check again for each one. A project for the whole repository covers the others, so the line is absent.
+
 ## Changed symbols
 
-A changed symbol is a graph declaration in a changed file whose span overlaps a changed line. A whole file counts as
-changed, so all its declarations are changed symbols, when one of these is true:
+The check reads each changed file at the base commit and in the worktree, and takes the declarations of both with the
+extractor that the index uses. A declaration is a changed symbol when the full source lines of its span differ between
+the two. Kind and qualified name connect the two sides. A declaration that only the current file has is changed too. A
+declaration that only the base has is listed with the word `removed` and its base line. A declaration that moved with
+equal text is not changed, and neither is one that differs only in line endings or a byte-order mark. In TypeScript and
+JavaScript, a declaration that differs only in its [formatting](#formatting) is not changed either. A file whose
+worktree text equals the base gives no changed symbols, also after `git rm --cached`.
 
-- The file is untracked, deleted or binary, or Git quotes its path in the diff.
-- The current file content differs from the indexed content, so the indexed lines no longer match.
-- The diff could not be read in full.
+### Formatting
 
-Locals inside a changed function or value are not listed. Class and namespace members are listed. A file that is not
-in the graph has no changed symbols. The check reads the first 256 changed files from the graph and gets call sites
-and tests for the first 200 changed symbols. It reads at most 500 declarations of one file. It says so when it reaches
-any of these limits.
+In a TypeScript or JavaScript file, these differences are only formatting: white space and line breaks, the quotes of a
+string, optional semicolons, trailing commas, a leading `|` or `&` of a type, and the parentheses around the parameters
+of an arrow function. The text of a string, a template, a regular expression and JSX stays exact, and a comment counts
+with its place and the line breaks around it, but not its indentation. Every other difference counts as a change, also
+when a formatter made it: for example other added or removed parentheses, quotes around a property name, or declarations
+that shared a line and now have their own. In other languages white space can have a meaning, so there each difference
+counts. When a side does not parse or reaches a limit of the extractor, the source lines decide.
 
-## Call sites and covering tests
+When a whole file differs only in its formatting, the note about text outside the declarations is absent too. When the
+file also has a real change, formatted text outside the declarations gives the note.
 
-Call sites and covering tests come from contract evidence for the changed symbols. Covering tests are structural: a
-test file covers a symbol when it calls or references it. A changed test file is also listed. Covering test files are
-grouped by path.
+### Rules and limits
+
+The graph does not decide what changed, so the age of the index does not change the list. The graph gives only the
+callers and users of these symbols. A changed symbol that the graph does not have is listed without users, and a note
+gives the count.
+
+- Declarations of one file with the same kind and qualified name, such as overloads, count as one symbol.
+- Declarations that share a source line count as changed together.
+- When the text outside the declarations of a source file changed, for example an export list, a decorator or
+  other module code, a note gives the number of such files, because the users of that code are not listed. Test files
+  are not counted. A change of only import statements gives no note, because it usually does not affect other files; a re-export or
+  an import in `__init__.py` gives the note. The note can be missing when the file passes an imported name on in a
+  separate `export {…}`, for a side-effect import such as `import './setup'`, for code on the same line as an import,
+  and for directives that look like comments, such as Go `//go:build`. A change of only blank lines or lines that hold only a `//`, `#` or block comment gives no note. The
+  check does not parse other comments, such as one after code on a line or a documentation string, so these give the
+  note.
+- Locals inside a function or value are not listed. Class and namespace members are listed.
+- A deleted file gives all its base declarations as removed. An added or untracked file and a mode change give none.
+- When the current file has syntax errors, a base declaration is changed when its lines are nowhere in the current text,
+  and none is called removed. A note says that the list can be incomplete.
+- When the extractor reaches a limit in a file, a declaration that only one side has counts only when its lines are not
+  in the other side.
+- All indexed declarations of a file count as changed when its content cannot be compared: it is binary, over 1 MiB,
+  past the first 64 compared files or the first 4 MiB of a side, not a regular file, or cannot be extracted. A note
+  gives the reason, also for a source file without indexed declarations. Images and documents without them give no note.
+
+The check compares the first 256 changed files, and at most 500 declarations of one file on each side. It gets call
+sites and tests for the first 200 graph declarations of the changed symbols. In files with 500 or more indexed
+declarations, it looks up at most 200 symbols one by one. It says so when it reaches any of these
+limits.
+
+## Users in unchanged files
+
+The output starts with the files that the diff does not change but that call or use a changed symbol, because these are
+the easiest to miss. Each line gives the place, the symbol and the source text. The calls come first, then the value
+uses. Each of these two lists shows the first place of every file before a second place. Calls inside the changed files
+are not listed. The places come from [contract evidence](contract-evidence.md) for the changed symbols, with its
+limits. When none is found, the output says that this does not prove that there is none.
+
+### Declarations that share a literal
+
+A changed function can write text that an unchanged pattern in the same file reads, with no reference between them. For
+example, a function writes `__APP_ASSET__` into code, and `assetMarkerRE` matches it. The check links a changed
+declaration with an unchanged, exported, top-level declaration of the same TypeScript or JavaScript file when all of these are true:
+
+- Both hold the same distinctive text: at least 6 letters, digits, `_` or `-`, with a separator or an inner capital.
+- One holds it in a regular expression and the other in a string. Equal strings on both sides are most often a shared
+  tag or error code, so they are no link.
+- At most 3 top-level declarations of the file hold the text.
+- An unchanged file calls or uses the linked declaration.
+
+The output then names these users first, for each linked declaration with its own file count, the text and both
+declarations. The equal text is the whole evidence: it
+does not prove that one declaration reads what the other writes. The linked declaration is not a changed symbol. The
+check shows at most 3 links. It reads regular expression literals, `RegExp` calls, strings and templates, at most 5,000
+distinctive words of one file. It does not link declarations in other languages.
+
+## Covering tests
+
+Covering tests come from contract evidence for the changed symbols. They are structural: a test file covers a symbol
+when it calls or references it. A changed test file is also listed. Covering test files are grouped by path.
+
+When no test references a changed symbol, the output names at most 3 test files that reach a changed file through
+imports, with the file that each imports. It stops at the first distance that has tests, up to 3 import steps, and
+prefers tests of the unchanged users. These tests are `indirect`: they may not run the changed code, and they have no
+run status. A test that the diff changes or deletes is not offered here. Only imports that the graph resolved count. A
+relative import resolves across a nested `package.json`; a package import needs a declared dependency.
 
 ## Run status
 
@@ -52,12 +142,14 @@ grouped by path.
 | `run`          | A captured run in this session named the test file, a directory that holds it, or a matching glob. |
 | `run-in-suite` | A captured whole-suite run in this session used a runner whose test files include this file.       |
 | `not-run`      | Capture is active for this session and no captured run includes the file.                          |
-| `unknown`      | Capture is not active for this session, or the host gave no session id.                            |
+| `unknown`      | The session id has no capture marker in this worktree, or the host gave no session id.             |
 
-`run` and `run-in-suite` show the runner and the exit status. A test file is `passed` only when its latest matching
-run comes from this session, exited 0, finished after the last change to a changed file, and proves that it collected
-the file (see below). A run that finished before that change shows `before the last change` and is not `passed`. The
-check never reports `passed` for `unknown`.
+`run` and `run-in-suite` show the runner and the exit status. A test file is `passed` only when its latest matching run
+comes from this session, exited 0, finished after the last change to a changed file, and proves that it collected the
+file (see below). A run in a [compound command](test-run-capture.md#compound-commands) shows `exit unknown`. If the
+runner printed its summary, the text adds `output says passed` or `output says failed`, and the JSON adds `output`. Such
+a run is never `passed`; run the plain test command to prove a pass. A run that finished before that change shows
+`before the last change` and is not `passed`. The check never reports `passed` for `unknown`.
 
 The last change is the latest modification time of the changed files and, when capture is active, of the runner
 configuration files that the check read. A deleted or renamed file counts with the modification time of its nearest
@@ -70,14 +162,18 @@ seen:
 
 The session is the host session id. MCP reads `CLAUDE_CODE_SESSION_ID`, which Claude Code gives to the MCP server
 process. The CLI uses `--session`, else `CLAUDE_CODE_SESSION_ID`, else `CURSOR_CONVERSATION_ID`, and skips blank values.
-Capture is active for a session only when the capture store holds an unexpired boundary marker for that session and worktree. Runs stored without a session never
+Capture is active for a session only when the capture store holds an unexpired boundary marker for that session and worktree.
+A missing marker does not mean that no test ran: another session can have done the work. Pass the id of the session that
+ran the tests with `--session`. Runs stored without a session never
 count; the output gives their number.
 
 Codex captures nothing, so its run status is `unknown`. Cursor and Grok Build agents store runs under the
 conversation id, but their MCP server process does not receive that id, so their run status through MCP is `unknown`.
 Their agent shells export the same id as `CURSOR_CONVERSATION_ID`, so `threadnote context prefinish` in that shell
-uses those runs; `--session <id>` names the id directly. Install capture with
-`threadnote install-hooks <claude|cursor> --apply`.
+uses those runs; `--session <id>` names the id directly.
+Threadnote installs capture for a connected Claude Code or Cursor by default. If you turned hooks off, run
+`threadnote install-hooks <claude|cursor> --apply`. In Cursor, start the test command with
+`cd <worktree root> &&`; see [test-run capture](test-run-capture.md).
 
 A target matches a test file as follows:
 
@@ -103,8 +199,8 @@ from the runner defaults when no configuration file exists.
 A JavaScript runner filters even a named file through its patterns, so a named file needs readable patterns too. A
 glob target never proves a JavaScript run, and neither does a `jest` target with a regular-expression character (`[`,
 `]`, `(`, `)`, `+`, `?`, `*`, `{`, `}`, `|`, `^`, `$` or `\`), because Jest reads a target as a regular expression.
-Test-run capture records a `vitest`, `jest` or `bun test` run only when it starts at the worktree root, because these
-runners read the configuration in their working directory.
+A `vitest`, `jest` or `bun test` run that starts in a subdirectory has an unknown exit status, because these runners read
+the configuration in their working directory.
 
 A run that does not prove that it ran the file still shows `run` or `run-in-suite` with the runner and the exit status.
 The JSON adds `unproven` with the reason, and the text adds a short note:
@@ -193,12 +289,140 @@ scripts use any test source. Helpers and fixtures in a test directory are not co
 ## Cited memories
 
 The check lists active memories of the project whose code citations name a changed file of this repository. The
-project is `project`, else the repository name. The list shows at most 5 memories and the total. Memories with a
+project is the repository name and, when a scope is selected, also the scope name. A selected project without a scope
+limits the list to that project. The list shows at most 5 memories and the total. Memories with a
 [verified outcome](memory-code-citations.md#recorded-outcomes) come first, then reported outcomes, then other memories.
 
 ## Bounds
 
-The output keeps totals and counts what it omits. It shows at most 20 changed files, 20 changed symbols, 20 test files
-and 5 memories, and the call sites that contract evidence shows. Then it removes entries from the longest list until
-the output fits `budgetTokens`. It states whether symbol vectors are present, notes a graph snapshot that is not
+The output keeps totals and counts what it omits. It shows at most 20 changed files, 20 changed symbols, 20 test files,
+5 other project names and 5 memories, with at most 8 call sites and 6 value uses, and 4 of each for every linked declaration. Then it removes entries from the longest list until
+the output fits `budgetTokens`. The text leaves out empty parts, such as the run status when no test is listed; the
+JSON keeps them and also states whether symbol vectors are present. The check notes a graph snapshot that is not
 `HEAD` or is stale, and marks repository text as untrusted evidence.
+
+## Claude Code Stop hook
+
+Threadnote installs a `Stop` hook for a connected Claude Code [by default](security.md#agent-hooks-run-by-default). When
+Claude ends a turn, the hook reads what changed in the worktree since the session started. It can give Claude one short
+message: unchanged files use an unchanged declaration that [shares a literal](#declarations-that-share-a-literal) with a
+changed one. The message has the places, the shared text and both declarations, at most 1,000 bytes and no source lines.
+It asks Claude if the problem that Claude fixed also exists at these places, or if the change breaks them. If so, Claude
+must fix them now and not only report it. If not, Claude must leave them unchanged. It is not a full check: for the
+changed symbols, the tests and the memories, use one of the routes above.
+
+The hook reads only TypeScript and JavaScript sources that are not tests, up to 256 KB each and 1 MB in total. It speaks
+for a shared literal only when all of these are true:
+
+- The value of the unchanged declaration is a regular expression, so it only matches the text.
+- The changed declaration has at most 100 lines, before and after the change.
+- No other changed source spells the name of the unchanged declaration. A change that also edits a user knows the link.
+
+The hook speaks at most once per session and worktree. In every other case it prints nothing, so silence is no proof that
+no other code uses the change. For example, it is silent when a Stop hook already continued the turn, when no compatible
+ready graph exists, when the directory selects none of several [graph projects](#graph-project) and the changes are in
+more than one, and after an error. It never starts indexing or a model. When the state is the same as at the last check,
+it reads Git only. An unchanged state is not checked again, also after a new index run.
+
+The check itself stops after 8 seconds. The start of the process comes on top, so Claude Code ends the whole hook after
+12 seconds. One Git call can take 2 seconds, and the Git reads that find the change 4 seconds. After the
+first of these timeouts the hook is silent for this turn, and after the second one for the rest of the session.
+
+At `SessionStart`, Threadnote stores a baseline: the HEAD commit, the time, and the paths that were dirty or untracked.
+The hook uses it to find the changes:
+
+- It compares with the start commit, or with the merge base of `HEAD` and the default branch when that is newer, for
+  example after a pull. It is silent when neither is certain: after a merge of the default branch into a feature branch,
+  and when a compared commit is older than the session.
+- After a switch to another branch it is silent when the new `HEAD` does not contain the start commit. When it does, the
+  commits made since the start count as changes, also commits from that branch.
+- The hook cannot see who made a change. An edit or a commit that another person or session makes in the worktree after
+  the start counts, and so do a stash that is applied and a commit that a pull adds to a feature branch.
+- A file that was dirty at the start is never a source of changed symbols, also when the session edits it again. It is
+  also never named as an unchanged place. The same is true for a file that differs from the start commit or from the
+  merge base with the default branch.
+- Git finds the changed files by their size and the second of their modification time, so a copied checkout that keeps
+  the times needs no read of all files. An edited or replaced file with the same size and the same second stays unseen.
+- Without a baseline the hook is silent. This is so in a worktree where the session did not start, with more than 2,000
+  dirty paths at the start, after a Git timeout at the start, and when the baseline needs more than 3 seconds. Threadnote
+  does not try again in that session.
+- In Claude Code and Codex, the [production log](troubleshooting.md) has the phase `hook.session-baseline` for each try.
+  The outcome is `success` for a stored baseline, `timed-out` for one of the time limits, and `unavailable` for another
+  reason, such as too many dirty paths or no commit yet, and `interrupted` when the host stopped the try. The Cursor
+  hook command writes no production log.
+- The message leaves out a path that is not plain, because a file name can hold instructions for the agent. A plain path
+  has only letters and digits of any script and the characters `/ . _ - @ + ~ $ ( ) [ ] # = ,`, but not `$(`. A path with
+  a space is left out too. A name or a shared text with an invisible character, or with one that looks like a space, is
+  also left out, with its places. When no place is left, the hook is silent.
+
+`threadnote install-hooks claude --remove --apply` removes the hook together with the other managed Claude hooks. Your
+own `Stop` hooks stay. [Security](security.md) describes the stored files and the Git commands.
+
+## Codex and Cursor stop hooks
+
+Threadnote installs the same check for a connected Codex or Cursor [by
+default](security.md#agent-hooks-run-by-default). The rules, the limits, the time limits and the message are the same as
+for [Claude Code](#claude-code-stop-hook). The entries are in `~/.codex/hooks.json` and `~/.cursor/hooks.json`.
+
+| Host and surface                                          | Support       | Evidence                                         |
+| --------------------------------------------------------- | ------------- | ------------------------------------------------ |
+| Codex CLI, `codex exec`                                   | supported     | measured with 0.144.5 and 0.177.4                |
+| Codex CLI, interactive                                    | supported     | inferred                                         |
+| Codex in the ChatGPT app window                           | supported     | inferred                                         |
+| Cursor desktop                                            | supported     | measured with 3.32.25                            |
+| Cursor CLI, interactive                                   | supported     | measured with 2026.12.15 only, see below         |
+| Cursor CLI, headless (`-p`)                               | not supported | measured with 2026.10.22: it runs no `stop` hook |
+| Grok Build CLI (`grok`, also installed as `cursor-agent`) | not proven    | no real run                                      |
+| Cursor Cloud                                              | supported     | measured on 2026-12-16                           |
+
+Measured means that a temporary hook recorded real payloads and that the host used the hook output. The built Threadnote
+command also ran in real sessions. In `codex exec` with both versions it gave one message, and in 0.177.4 it was silent
+in a later turn. In Cursor desktop 3.32.25 it gave one message, and it was silent at the stop after the agent's answer;
+a later turn was not tested there.
+
+Cursor appends the payload to the command text as a heredoc, so the commands are wrapped in `sh -c '...'`. Cursor shows
+the message as Markdown, so a name such as `__NAME__` can appear in the chat without its underscores. The agent gets the
+exact text. Version 2026.12.15 of the Cursor CLI is no longer available: its command now starts the Grok Build CLI.
+
+The commands of this check need a POSIX `sh`. They are not tested on Windows.
+
+**Codex.** The entry is `Stop` in `~/.codex/hooks.json`. The hook returns a `block` decision with the message as the
+reason, so Codex continues the turn once. Codex skips a new or changed hook until you review it, and `codex exec` gives
+no warning. Review it with `/hooks` in the Codex CLI, or in Settings > Hooks in the app. An install or a repair does not
+move your own hooks. `threadnote install-hooks codex --remove --apply` removes the managed entries and keeps your own
+hooks. The hooks after a removed entry move, so Codex can ask you to review them again.
+
+**Cursor.** The entries are `beforeSubmitPrompt` and `stop` in `~/.cursor/hooks.json`, or in the project file with
+`--project`. Cursor sends the message as the next user prompt. On desktop you see it in the chat as a prompt that you
+did not write. The Cursor Cloud page shows only the agent's answer. The `stop` entry has `loop_limit: 1`, so Cursor does
+not run it again for the turn that the message starts. Add `--remove` to the install command to remove the entries.
+
+**Cursor Cloud.** `threadnote install-hooks cursor --target cloud --project <repository> --apply` writes the entries to
+the project file. Commit this file. `threadnote repair` and an update do not change it, so run the command again and
+commit the result to get new entries.
+
+The committed file is not only for cloud agents. Cursor desktop also runs project hooks in a trusted workspace, so each
+teammate with `threadnote` on the `PATH` gets the managed hooks from it, and
+`threadnote install-hooks cursor --remove --apply` does not stop them, because it changes only the user file. When both
+files have the entries, the check still gives at most one message per session.
+
+The cloud environment needs `threadnote` on the `PATH` before the first prompt, in a version newer than 6.0.0-beta.3,
+because that prompt stores the baseline. It also needs a code graph, built with `threadnote graph index --no-vectors`
+before the agent edits. Without them the check is silent. The default machine has no `threadnote`. Make sure that your
+setup ran: in one measured environment, the `install` command of `.cursor/environment.json` had not run.
+
+In a real cloud session, the installed command gave its message once, and later turns were silent. Cursor loads the hook
+file when the chat starts and can reuse an older checkout of the environment, so start a new agent after you commit the
+file, and check that it has the new commit.
+
+Both hosts store the baseline at the first prompt of a session, not at the session start. Codex uses the existing
+`UserPromptSubmit` entry, whose command does not change, also when `THREADNOTE_CODEX_RESUME_PRELOAD=off`. The first
+prompt waits for the Git reads of the baseline, at most 3 seconds and the start of the process. Codex makes the baseline
+beside the preload. At a later prompt Threadnote runs no Git for the baseline, also when the first try failed. It tries
+again only in a repository without a commit, or when the first try was interrupted. The hook process still starts at each
+prompt.
+
+In a session that was already open when you installed the hooks, the first prompt after the installation stores the
+baseline. Earlier edits of that session count as old work, and the hook does not report them.
+
+The baseline is not a capture marker. The Codex [run status](#run-status) stays `unknown`.

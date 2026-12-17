@@ -4,7 +4,11 @@ import {sha256HexSync} from '@threadnote/platform/sha256';
 import {runCommandEffect} from '@threadnote/platform/command';
 import {SystemInfo} from '@threadnote/platform/system';
 import {readOptionalText} from './contained_file.js';
-import {readThreadnoteIgnoreSources} from '../threadnote_ignore.js';
+import {
+  readThreadnoteIgnoreSources,
+  THREADNOTE_IGNORE_FILE,
+  THREADNOTE_IGNORE_LOCAL_FILE,
+} from '../threadnote_ignore.js';
 import {CodeGraphInventoryError} from './error.js';
 import {CODE_GRAPH_INVENTORY_ADMISSION_POLICY_VERSION, CODE_GRAPH_INVENTORY_EXCLUSION_REASONS} from './policy.js';
 import type {CodeGraphLanguagePackRegistryShape} from '../languages/registry.js';
@@ -50,6 +54,22 @@ export function codeGraphAttributionContextFilesForReceipt(
     context.push({...file, content: file.content, size: bytes, source: 'commit'});
   }
   return context.sort((left, right) => compareCodeUnits(left.path, right.path));
+}
+
+/** A stored base has no file content, but package and path-alias discovery reads the manifests that the receipt keeps. */
+export function withAttributionContent(
+  files: readonly CodeGraphInventoryFile[],
+  attributionFiles: readonly CodeGraphAttributionContextFile[],
+): readonly CodeGraphInventoryFile[] {
+  const manifests = new Map(EffectArray.map(attributionFiles, file => [file.path, file]));
+  return EffectArray.map(files, file => {
+    const manifest = manifests.get(file.path);
+    return manifest?.contentHash === file.contentHash ? {...file, content: manifest.content} : file;
+  });
+}
+
+export function sameInventoryPathSet(left: ReadonlySet<string>, right: ReadonlySet<string>): boolean {
+  return left.size === right.size && EffectArray.every([...left], value => right.has(value));
 }
 
 /**
@@ -132,6 +152,12 @@ export const readCodeGraphInventoryReuseEnvironment = Effect.fn('codeGraph.readI
         '\n',
       ),
     ),
+    files: [
+      path.join(identity.repoRoot, THREADNOTE_IGNORE_FILE),
+      path.join(identity.repoRoot, THREADNOTE_IGNORE_LOCAL_FILE),
+      gitInfoExcludePath,
+      ...(globalExcludePath.length === 0 ? [] : [path.resolve(identity.repoRoot, globalExcludePath)]),
+    ],
     threadnoteIgnore,
     threadnoteIgnoreLocal,
   } as const;

@@ -1,4 +1,5 @@
 import {Array as EffectArray} from 'effect';
+import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
 
 /** The default agent install exposes only the coding toolset; `core` and `full` are explicit opt-ins. */
 export const DEFAULT_MCP_TOOLSET = 'coding';
@@ -133,6 +134,15 @@ export function parseMcpToolset(value: string): McpToolset {
 
 export function mcpToolCapabilities(toolset: McpToolset): McpToolCapabilities {
   return TOOLSET_CAPABILITIES[toolset];
+}
+
+/** The capabilities that a server advertises: graph and semantic tools need the code graph to be on. */
+export function enabledMcpToolCapabilities(
+  config: Pick<RuntimeConfig, 'codeGraph'>,
+  toolset: McpToolset,
+): McpToolCapabilities {
+  const capabilities = mcpToolCapabilities(toolset);
+  return codeGraphEnabled(config) ? capabilities : {...capabilities, graphLocal: false, graphWorkset: false};
 }
 
 /** The toolsets an agent installer accepts; the cursor-cloud toolsets belong to their own bootstrap commands. */

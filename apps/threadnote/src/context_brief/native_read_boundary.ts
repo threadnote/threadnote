@@ -40,6 +40,7 @@ import {sha256HexSync} from '@threadnote/platform/sha256';
 import {SystemInfo} from '@threadnote/platform/system';
 import {Evidence, FileUri, Position} from '@threadnote/semantic/contracts';
 import {
+  CONTEXT_BRIEF_GRAPH_STATUS_DEADLINE_GAP,
   CONTEXT_BRIEF_MAXIMUM_CODE_REFS,
   type SemanticContextSourceBindingV1,
   type SemanticContextSymbolTarget,
@@ -73,6 +74,12 @@ export const CONTEXT_BRIEF_NATIVE_READ_STATUS_READY_PROGRESS = JSON.stringify({
   protocol: 1,
   progress: 'status-observed',
   ready: true,
+});
+export const CONTEXT_BRIEF_NATIVE_READ_STATUS_STALE_PROGRESS = JSON.stringify({
+  protocol: 1,
+  progress: 'status-observed',
+  ready: true,
+  stale: true,
 });
 const scopedReadyPrefix = 'scoped-ready:';
 const scopedReadyEnd = 'scoped-ready-complete';
@@ -138,6 +145,7 @@ const runtimeConfigSchema = Schema.Struct({
     ]),
   ),
   manifestSource: optional(Schema.Literals(['bundled-example', 'configured', 'user'])),
+  codeGraph: optional(Schema.Literal('off')),
 });
 const fence = Schema.Union([
   Schema.Struct({kind: Schema.Literal('repository'), repositoryId: shortText, snapshotId: shortText}),
@@ -287,6 +295,7 @@ const sharedRequest = {
 
 const span = Schema.Struct({column: count, endColumn: count, endLine: count, line: count});
 const graphCard = Schema.Struct({
+  endLine: optional(count),
   id: shortText,
   rank: count,
   reason: optional(text),
@@ -355,6 +364,17 @@ const graphEvidence = Schema.Struct({
       snapshotId: shortText,
     }),
   ).check(Schema.isMaxLength(128)),
+  incomingUses: optional(
+    Schema.Array(
+      Schema.Struct({
+        complete: Schema.Boolean,
+        places: Schema.Array(Schema.Struct({line: count, path: shortText, relation: graphRelation})).check(
+          Schema.isMaxLength(64),
+        ),
+        ref: shortText,
+      }),
+    ).check(Schema.isMaxLength(512)),
+  ),
   sourceExcerpts: optional(Schema.Array(graphSource).check(Schema.isMaxLength(16))),
   trust: Schema.Struct({
     classification: Schema.Literal('untrusted-repository-data'),
@@ -391,7 +411,7 @@ export function encodeContextBriefScopedReadyProgress(
 
 function observeScopedReadyProgress(
   request: ContextBriefNativeReadRequest,
-  onStatusObserved: (ready: boolean) => void,
+  onStatusObserved: (ready: boolean, stale: boolean) => void,
 ) {
   const chunks: string[] = [];
   let size = 0;
@@ -401,9 +421,13 @@ function observeScopedReadyProgress(
     line(line: string) {
       if (
         line === CONTEXT_BRIEF_NATIVE_READ_STATUS_PROGRESS ||
-        line === CONTEXT_BRIEF_NATIVE_READ_STATUS_READY_PROGRESS
+        line === CONTEXT_BRIEF_NATIVE_READ_STATUS_READY_PROGRESS ||
+        line === CONTEXT_BRIEF_NATIVE_READ_STATUS_STALE_PROGRESS
       ) {
-        onStatusObserved(line === CONTEXT_BRIEF_NATIVE_READ_STATUS_READY_PROGRESS);
+        onStatusObserved(
+          line !== CONTEXT_BRIEF_NATIVE_READ_STATUS_PROGRESS,
+          line === CONTEXT_BRIEF_NATIVE_READ_STATUS_STALE_PROGRESS,
+        );
         unavailable = true;
       }
       if (unavailable) return;
@@ -429,10 +453,11 @@ function observeScopedReadyProgress(
         value.citationValidationFence !== undefined ||
         value.sourceExcerpts !== undefined ||
         value.resolvedSnapshots.length !== 1 ||
-        value.resolvedSnapshots[0]?.freshness !== 'stale' ||
+        value.resolvedSnapshots[0]?.freshness !== 'unknown' ||
+        !value.gaps.includes(CONTEXT_BRIEF_GRAPH_STATUS_DEADLINE_GAP) ||
         value.coverage.complete ||
         value.coverage.readyRepositories !== 1 ||
-        value.coverage.states.stale !== 1 ||
+        value.coverage.states.deferred !== 1 ||
         value.projectCoverage?.kind !== 'project' ||
         value.projectCoverage.completeness !== 'partial' ||
         value.projectCoverage.negativeProof !== 'unavailable'
@@ -674,6 +699,7 @@ const navigationRead = Schema.Union([
     }),
     repositoryIdentityKind: Schema.Literals(['local', 'remote']),
     readySymbolCount: optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+    project: optional(shortText),
     input: navigationInput,
     proofLocators: Schema.Array(
       Schema.Struct({
@@ -707,6 +733,7 @@ const navigationRead = Schema.Union([
   Schema.Struct({
     status: Schema.Literal('unavailable'),
     gaps: Schema.Array(shortText).check(Schema.isMaxLength(navigationLimits.gaps)),
+    project: optional(shortText),
   }),
 ]);
 const navigationRequest = Schema.Struct({
@@ -1109,10 +1136,11 @@ export const withNativeContextBriefReadSources = Effect.fn('contextBrief.withNat
           options.semantic.state.repositoryIdentityKind = null;
           options.semantic.state.selection = {nodeId: null, gap: 'semantic-symbol-target-unavailable'};
         }
-        const progress = observeScopedReadyProgress(request, ready => {
+        const progress = observeScopedReadyProgress(request, (ready, stale) => {
           if (budget) {
             budget.statusObserved = true;
             budget.statusReady = ready;
+            budget.statusStale = stale;
           }
         });
         let joinedDeadline = false;

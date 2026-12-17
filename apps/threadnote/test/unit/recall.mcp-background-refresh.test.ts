@@ -31,11 +31,6 @@ import {LocalModelStore, type LocalModelStoreShape} from '@threadnote/inference/
 import {formatMemoryDocument} from '@threadnote/memory/document';
 import {ResourceStore} from '@threadnote/store/resource-store';
 import {
-  CurrentResourceRecallInvalidationObserver,
-  makeResourceRecallInvalidationObservation,
-  type ResourceRecallInvalidationReceipt,
-} from '@threadnote/store/resource/recall-invalidation';
-import {
   applyMaintenanceMetadata,
   previewMaintenanceMetadata,
 } from '@threadnote/threadnote/memory/maintenance/metadata_commands';
@@ -443,7 +438,7 @@ describe('MCP recall background vector refresh', () => {
       expect(
         EffectArray.some(
           result.content,
-          block => block.type === 'text' && EffectString.includes('instead of creating it again')(block.text),
+          block => block.type === 'text' && EffectString.startsWith('Stored memory: ')(block.text),
         ),
       ).toBe(true);
     }).pipe(provideTestLayer(ApplicationLayer)),
@@ -616,105 +611,82 @@ describe('MCP recall background vector refresh', () => {
     ).pipe(provideTestLayer(ApplicationLayer)),
   );
 
-  for (const covered of [false, true])
-    effectIt.effect(
-      `restores lexical and selected installed vector indexes after a trusted mutation (covered=${covered})`,
-      () =>
-        Effect.scoped(
-          Effect.gen(function* () {
-            const fs = yield* FileSystem.FileSystem;
-            const path = yield* Path.Path;
-            const home = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-trusted-recall-refresh-'});
-            const config = {account: 'local', agentContextHome: home, user: 'tester'};
-            const resource = path.join(home, 'data', 'local', 'resources', 'repos', 'threadnote', 'trusted.md');
-            const uri = 'threadnote://resources/repos/threadnote/trusted.md';
-            const store = yield* ResourceStore;
-            const addedUri = 'threadnote://resources/repos/threadnote/added-during-model-check.md';
-            let addDuringModelCheck = false;
-            const embedded = yield* Ref.make<readonly string[]>([]);
-            yield* fs.makeDirectory(path.dirname(resource), {recursive: true});
-            yield* fs.writeFileString(resource, '# Trusted mutation\n\nOriginal semantic content.\n');
-            const runtime = fakeRuntime((inputs, dimensions) =>
-              Ref.update(embedded, prior => [...prior, ...inputs]).pipe(
-                Effect.as(EffectArray.map(inputs, () => unitVector(dimensions))),
-              ),
-            );
-            const modelStore = installedModelStore(home);
-            const observedStore = LocalModelStore.of({
-              ...modelStore,
-              status: (...args) =>
-                Effect.gen(function* () {
-                  if (addDuringModelCheck) {
-                    addDuringModelCheck = false;
-                    yield* store
-                      .write(
-                        {account: 'local', home, user: 'tester'},
-                        addedUri,
-                        '# Added during model check\n\nLatest unrelated corpus member.\n',
-                        {mode: 'create'},
-                      )
-                      .pipe(Effect.orDie);
-                  }
-                  return yield* modelStore.status(...args);
-                }),
-            });
-
-            yield* Effect.gen(function* () {
-              const catalog = yield* LocalModelCatalog;
-              yield* selectLocalModel(home, catalog, 'embedding', manifest.id);
-              const initial = yield* loadRecallIndexData(config, {forceRefresh: true, includeInactive: false});
-              yield* ensureVectorIndex(config, manifest, initial.candidates, {corpusGeneration: initial.generation});
-
-              let receipt: ResourceRecallInvalidationReceipt | undefined;
-              if (covered) {
-                const location = {account: config.account, home, user: config.user};
-                const observation = makeResourceRecallInvalidationObservation(location);
-                observation.expect([uri]);
+  effectIt.effect('restores lexical and selected installed vector indexes after a trusted mutation', () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const home = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-trusted-recall-refresh-'});
+        const config = {account: 'local', agentContextHome: home, user: 'tester'};
+        const resource = path.join(home, 'data', 'local', 'resources', 'repos', 'threadnote', 'trusted.md');
+        const uri = 'threadnote://resources/repos/threadnote/trusted.md';
+        const store = yield* ResourceStore;
+        const addedUri = 'threadnote://resources/repos/threadnote/added-during-model-check.md';
+        let addDuringModelCheck = false;
+        const embedded = yield* Ref.make<readonly string[]>([]);
+        yield* fs.makeDirectory(path.dirname(resource), {recursive: true});
+        yield* fs.writeFileString(resource, '# Trusted mutation\n\nOriginal semantic content.\n');
+        const runtime = fakeRuntime((inputs, dimensions) =>
+          Ref.update(embedded, prior => [...prior, ...inputs]).pipe(
+            Effect.as(EffectArray.map(inputs, () => unitVector(dimensions))),
+          ),
+        );
+        const modelStore = installedModelStore(home);
+        const observedStore = LocalModelStore.of({
+          ...modelStore,
+          status: (...args) =>
+            Effect.gen(function* () {
+              if (addDuringModelCheck) {
+                addDuringModelCheck = false;
                 yield* store
-                  .write(location, uri, '# Trusted mutation\n\nChanged semantic content.\n', {mode: 'replace'})
-                  .pipe(Effect.provideService(CurrentResourceRecallInvalidationObserver, observation.observer));
-                observation.verify([uri]);
-                receipt = observation.finish(true, [uri]);
-                expect(receipt).toBeDefined();
-                // Foreground identity admission has already consumed the lexical marker;
-                // selected vectors still need the changed member of the full corpus.
-                yield* loadRecallIndexData(config, {includeInactive: false});
-              } else {
-                yield* fs.writeFileString(resource, '# Trusted mutation\n\nChanged semantic content.\n');
+                  .write(
+                    {account: 'local', home, user: 'tester'},
+                    addedUri,
+                    '# Added during model check\n\nLatest unrelated corpus member.\n',
+                    {mode: 'create'},
+                  )
+                  .pipe(Effect.orDie);
               }
-              expect((yield* recallIndexStatus(config)).ready).toBe(true);
-              yield* Ref.set(embedded, []);
-              addDuringModelCheck = true;
+              return yield* modelStore.status(...args);
+            }),
+        });
 
-              const outcome = yield* refreshRecallDerivedIndexesFromSelection(config, [uri], receipt);
-              expect(outcome.state).toBe('deferred');
-              expect(yield* Ref.get(embedded)).toEqual([]);
-              yield* finishQueuedRecall(config);
+        yield* Effect.gen(function* () {
+          const catalog = yield* LocalModelCatalog;
+          yield* selectLocalModel(home, catalog, 'embedding', manifest.id);
+          const initial = yield* loadRecallIndexData(config, {forceRefresh: true, includeInactive: false});
+          yield* ensureVectorIndex(config, manifest, initial.candidates, {corpusGeneration: initial.generation});
 
-              const refreshed = yield* recallIndexStatus(config);
-              expect(refreshed.ready).toBe(true);
-              expect(recallGeneration(refreshed)).not.toBe(initial.generation);
-              expect(yield* vectorIndexGenerationReadiness(home, manifest, recallGeneration(refreshed))).toBe(
-                'current',
-              );
-              const inputs = yield* Ref.get(embedded);
-              expect(
-                EffectArray.some(inputs, input =>
-                  Effect2.pipe(input, EffectString.includes('Changed semantic content')),
-                ),
-              ).toBe(true);
-              expect(
-                EffectArray.some(inputs, input =>
-                  Effect2.pipe(input, EffectString.includes('Latest unrelated corpus member')),
-                ),
-              ).toBe(true);
-            }).pipe(
-              Effect.provideService(LocalModelRuntime, runtime),
-              Effect.provideService(LocalModelStore, observedStore),
-            );
-          }),
-        ).pipe(provideTestLayer(ApplicationLayer)),
-    );
+          yield* fs.writeFileString(resource, '# Trusted mutation\n\nChanged semantic content.\n');
+          expect((yield* recallIndexStatus(config)).ready).toBe(true);
+          yield* Ref.set(embedded, []);
+          addDuringModelCheck = true;
+
+          const outcome = yield* refreshRecallDerivedIndexesFromSelection(config, [uri]);
+          expect(outcome.state).toBe('deferred');
+          expect(yield* Ref.get(embedded)).toEqual([]);
+          yield* finishQueuedRecall(config);
+
+          const refreshed = yield* recallIndexStatus(config);
+          expect(refreshed.ready).toBe(true);
+          expect(recallGeneration(refreshed)).not.toBe(initial.generation);
+          expect(yield* vectorIndexGenerationReadiness(home, manifest, recallGeneration(refreshed))).toBe('current');
+          const inputs = yield* Ref.get(embedded);
+          expect(
+            EffectArray.some(inputs, input => Effect2.pipe(input, EffectString.includes('Changed semantic content'))),
+          ).toBe(true);
+          expect(
+            EffectArray.some(inputs, input =>
+              Effect2.pipe(input, EffectString.includes('Latest unrelated corpus member')),
+            ),
+          ).toBe(true);
+        }).pipe(
+          Effect.provideService(LocalModelRuntime, runtime),
+          Effect.provideService(LocalModelStore, observedStore),
+        );
+      }),
+    ).pipe(provideTestLayer(ApplicationLayer)),
+  );
 
   effectIt.effect('does not construct an absent vector index while healing lexical mutation readiness', () =>
     Effect.scoped(

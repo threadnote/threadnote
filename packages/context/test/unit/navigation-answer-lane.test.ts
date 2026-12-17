@@ -372,12 +372,15 @@ describe('navigate lane', () => {
     Effect.gen(function* () {
       const unavailable = (gap: string) =>
         compileContextBriefNavigationWith(
-          deps({navigationEvidence: () => Effect.succeed({status: 'unavailable', gaps: [gap]} as const)}),
+          deps({
+            navigationEvidence: () => Effect.succeed({status: 'unavailable', gaps: [gap], project: 'alpha'} as const),
+          }),
           request(),
         );
       const missing = yield* unavailable('navigation-graph-ready-snapshot-missing');
-      expect(missing.structuredContent.nextStep?.action).toBe('graph-status');
+      expect(missing.structuredContent.nextStep?.action).toBe('graph-index');
       expect(missing.text).toContain(`next: ${missing.structuredContent.nextStep?.instruction}`);
+      expect(missing.structuredContent.nextStep?.instruction).toContain('`threadnote graph index --project alpha`');
       const tooSmall = yield* unavailable('navigation-budget-too-small');
       expect(tooSmall.structuredContent.nextStep?.action).toBe('raise-budget');
       const fiber = yield* compileContextBriefNavigationWith(
@@ -435,6 +438,15 @@ describe('navigate lane', () => {
         ['memory-budget', ['navigation-memory-budget-exhausted'], 'recall-context'],
       ]);
       for (const cut of cuts ?? []) expect(cut.reason.length).toBeGreaterThan(0);
+      // The fixture graph has no selected project; a selected one is named.
+      expect(cuts?.[0]?.nextStep?.instruction).toContain('`threadnote graph index`');
+      const scoped = yield* compileContextBriefNavigationWith(
+        deps({navigationEvidence: () => Effect.succeed({...known, project: 'repository'})}),
+        request({responseFormat: 'agent'}),
+      );
+      expect(scoped.structuredContent.cuts?.[0]?.nextStep?.instruction).toContain(
+        '`threadnote graph index --project repository`',
+      );
       const cutLines = EffectArray.filter(EffectString.split('\n')(explained.text), EffectString.startsWith('cut: '));
       expect(cutLines).toHaveLength(5);
       expect(EffectArray.some(cutLines, EffectString.includes('fixture-unknown-gap'))).toBe(false);

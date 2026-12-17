@@ -462,8 +462,11 @@ describe('team memory volume recovery', () => {
         expect(JSON.parse((yield* http.request({path: '/healthz/shares'})).body)).toMatchObject({pendingRestores: 2});
 
         // The recovery file cannot be replaced while the restore settles share docs; the restore keeps retrying.
-        yield* fs.remove(recoveryFile);
-        yield* fs.makeDirectory(path.join(recoveryFile, 'blocked'), {recursive: true});
+        // The first try still writes the file after its Git call, and that write can land between these two steps.
+        yield* Effect.andThen(
+          fs.remove(recoveryFile, {force: true}),
+          fs.makeDirectory(path.join(recoveryFile, 'blocked'), {recursive: true}),
+        ).pipe(Effect.retry({times: 1}));
         // The retry waits on the test clock; the clock moves until the step happened, however late the fiber sleeps.
         const advanceUntil = (what: string, check: Effect.Effect<boolean>) =>
           untilTrue(what, () => Effect.andThen(TestClock.adjust(Duration.seconds(5)), check));

@@ -8,7 +8,7 @@ import {
   orgCloudScopes,
 } from '@threadnote/remote-memory/cloud_admission';
 import {CodeGraphQueryService} from '@threadnote/graph/query';
-import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
 import type {ShareTeamConfig, ShareTeamsFile} from '../types.js';
 import {runShareInit, runShareSync} from '../share/index.js';
 import {normalizeTeamName, readTeamsFile, shareTeamAccess} from '../share/index.js';
@@ -836,7 +836,7 @@ export const cursorCloudRemoteHybridStatus = Effect.fn('cursorCloud.remoteHybrid
       status: socketPresent ? 'ok' : 'warn',
     },
   ];
-  if (homeExists && cwdExists) {
+  if (homeExists && cwdExists && codeGraphEnabled(config)) {
     checks.push(
       yield* graph.status(config.agentContextHome, options.cwd, {requestMaintenance: false}).pipe(
         Effect.map(status => ({

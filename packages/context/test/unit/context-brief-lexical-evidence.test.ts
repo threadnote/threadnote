@@ -19,6 +19,7 @@ import {
   contextBriefLexicalPatterns,
   contextBriefLexicalRevParseFailure,
   contextBriefLexicalTaskWords,
+  contextBriefTaskPaths,
   parseContextBriefLexicalGrepOutput,
   rankContextBriefLexicalHits,
   readContextBriefLexicalEvidence,
@@ -39,6 +40,16 @@ const request = {
   scope: {kind: 'repository', callerCwd: '/workspace/editor'},
   task: 'Add a setting that limits the number of editor tabs per group',
 } as const;
+
+describe('Context Brief task paths', () => {
+  it('reads path words without quotes, punctuation and line suffixes, and no URLs', () => {
+    expect(
+      contextBriefTaskPaths(
+        'Change `services/alpha/src/a.ts:12:3`, "./libs/b.ts#run" (see https://example.com/x/y) and services/beta/. Not a.ts.',
+      ),
+    ).toEqual(['services/alpha/src/a.ts', './libs/b.ts#run', 'services/beta/']);
+  });
+});
 
 describe('Context Brief lexical patterns', () => {
   it('joins nearby content words into camel and dotted patterns, never one common word alone', () => {
@@ -68,6 +79,14 @@ describe('Context Brief lexical identity words', () => {
     expect(contextBriefLexicalTaskWords(task).words).toContain('intellij');
     expect(contextBriefLexicalTaskWords(task, new Set(['intellij'])).words).not.toContain('intellij');
   });
+});
+
+const taskWords = (words: readonly string[], explicit: readonly string[] = []) => ({
+  explicit,
+  identifiers: [],
+  named: [],
+  terms: [],
+  words,
 });
 
 describe('Context Brief lexical hits', () => {
@@ -108,7 +127,7 @@ describe('Context Brief lexical hits', () => {
         '\n',
       ),
     );
-    const hits = rankContextBriefLexicalHits(matches, words);
+    const hits = rankContextBriefLexicalHits(matches, taskWords(words));
     expect(EffectArray.map(hits, hit => hit.path)).toEqual([
       'src/contribution.ts',
       'src/observer.ts',
@@ -132,10 +151,9 @@ describe('Context Brief lexical hits', () => {
         '\n',
       ),
     );
-    expect(EffectArray.map(rankContextBriefLexicalHits(matches, ['before', 'starting']), hit => hit.path)).toEqual([
-      'src/agentService.ts',
-      'extensions/objective-c/syntaxes/objective-c.tmLanguage.json',
-    ]);
+    expect(
+      EffectArray.map(rankContextBriefLexicalHits(matches, taskWords(['before', 'starting'])), hit => hit.path),
+    ).toEqual(['src/agentService.ts', 'extensions/objective-c/syntaxes/objective-c.tmLanguage.json']);
   });
 
   it('anchors a hit on an explicit identifier or three joined task words, never on two or in a data file', () => {
@@ -152,8 +170,8 @@ describe('Context Brief lexical hits', () => {
         '\n',
       ),
     );
-    const words = ['extension-data', 'sandbox', 'box', 'block', 'writer'];
-    const hits = rankContextBriefLexicalHits(matches, words, ['extension-data']);
+    const words = taskWords(['sandbox', 'box', 'block', 'writer'], ['extension-data']);
+    const hits = rankContextBriefLexicalHits(matches, words);
     expect(EffectArray.map(hits, hit => [hit.path, hit.anchored === true] as const).sort()).toEqual([
       ['src/explicit.ts', true],
       ['src/nested.ts', false],
@@ -161,6 +179,112 @@ describe('Context Brief lexical hits', () => {
       ['src/triple.ts', true],
       ['syntaxes/lang.tmLanguage.json', false],
     ]);
+  });
+
+  const hitsOfTask = (task: string, matches: readonly (readonly [string, number, string])[]) =>
+    rankContextBriefLexicalHits(
+      EffectArray.map(matches, ([path, line, text]) => ({line, path, text})),
+      contextBriefLexicalTaskWords(task),
+    );
+  const rankTask = (task: string, matches: readonly (readonly [string, number, string])[]) =>
+    EffectArray.map(hitsOfTask(task, matches), hit => `${hit.path}:${hit.line}`);
+
+  it('keeps every line of a named identifier for the use site, apart from the shown line and texts', () => {
+    const [hit] = hitsOfTask('renderBuiltUrl gets a filename without the include query', [
+      ['src/build.ts', 1, 'renderBuiltUrl'],
+      ['src/build.ts', 3, 'filenameInclude'],
+      ['src/build.ts', 4, 'includeQuery'],
+      ['src/build.ts', 5, 'filename.include'],
+      ['src/build.ts', 6, 'filenameQuery'],
+      ['src/build.ts', 8, 'renderBuiltUrl'],
+      // Other files with the identifier make the four joined texts the rarer ones.
+      ...EffectArray.makeBy(4, index => [`src/other${index}.ts`, 1, 'renderBuiltUrl'] as const),
+    ]);
+    expect(hit).toMatchObject({path: 'src/build.ts', useLines: [1, 8]});
+    expect(hit?.terms).not.toContain('renderBuiltUrl');
+    expect(hitsOfTask('filename include query', [['src/a.ts', 3, 'filenameInclude']])[0]).not.toHaveProperty(
+      'useLines',
+    );
+  });
+
+  it('ranks an example project between product source and tests unless the task names the example', () => {
+    const matches = [
+      ['playground/assets/config.js', 26, 'filename.include'],
+      ['playground/assets/config.js', 45, 'renderBuiltUrl'],
+      ['src/node/build.ts', 68, 'filename.include'],
+      ['src/node/build.ts', 69, 'renderBuiltUrl'],
+      ['test/build.ts', 4, 'filename.include'],
+      ['test/build.ts', 5, 'renderBuiltUrl'],
+    ] as const;
+    const ranked = ['src/node/build.ts:69', 'playground/assets/config.js:45', 'test/build.ts:5'];
+    expect(rankTask('renderBuiltUrl filename should include queries', matches)).toEqual(ranked);
+    // "For example" introduces a detail. It asks for no example project.
+    for (const phrase of ['for example', 'e.g.'])
+      expect(rankTask(`renderBuiltUrl filename should include queries, ${phrase} a hash`, matches)).toEqual(ranked);
+    // A word, a quoted word and a path each name the example. All files match the same terms, so only that separates them.
+    for (const task of [
+      'renderBuiltUrl filename should include queries in the playground',
+      'renderBuiltUrl filename should include queries in `playground`',
+      'fix playground/assets/config.js renderBuiltUrl filename include',
+    ])
+      expect(rankTask(task, matches)[0]).toBe('playground/assets/config.js:45');
+  });
+
+  it('puts the file that the task names by its path first on a tie', () => {
+    expect(
+      rankTask('fix playground/b.config.js, renderBuiltUrl is ignored', [
+        ['packages/a.ts', 1, 'renderBuiltUrl'],
+        ['playground/a.config.js', 1, 'renderBuiltUrl'],
+        ['playground/b.config.js', 1, 'renderBuiltUrl'],
+      ])[0],
+    ).toBe('playground/b.config.js:1');
+  });
+
+  it('keeps a product whose package path holds an example word above its tests and documents', () => {
+    const owner = 'java/org/springframework/samples/petclinic/owner';
+    expect(
+      rankTask('OwnerController pet visit fails', [
+        ['docs/notes.md', 4, 'OwnerController'],
+        [`src/test/${owner}/OwnerControllerTests.java`, 60, 'OwnerController'],
+        [`src/main/${owner}/OwnerController.java`, 60, 'OwnerController'],
+      ]),
+    ).toEqual([
+      `src/main/${owner}/OwnerController.java:60`,
+      `src/test/${owner}/OwnerControllerTests.java:60`,
+      'docs/notes.md:4',
+    ]);
+  });
+
+  it('counts only code-shaped identifiers as named', () => {
+    expect(
+      contextBriefLexicalTaskWords(
+        '`true` "name" package.json popupMenu.ts v5.1.0 renderBuiltUrl max_size OwnerController',
+      ).named,
+    ).toEqual(['renderbuilturl', 'max_size', 'ownercontroller']);
+    expect(contextBriefLexicalTaskWords('`renderBuiltUrl()` is ignored').named).toEqual(['renderbuilturl']);
+  });
+
+  it('weighs a named identifier above words that only join by chance, never above much better coverage', () => {
+    expect(
+      rankTask('renderBuiltUrl filename should include queries', [
+        ['src/css.ts', 1, 'fileName.include'],
+        ['src/css.ts', 2, 'includeQuery'],
+        ['src/build.ts', 3, 'fileName.include'],
+        ['src/build.ts', 70, 'renderBuiltUrl'],
+      ]),
+    ).toEqual(['src/build.ts:70', 'src/css.ts:2']);
+    const common = EffectArray.makeBy(6, index => [`src/util${index}.ts`, 40, 'editorGroup'] as const);
+    expect(
+      rankTask('editorGroup popup menu limit is ignored', [['src/popupMenu.ts', 12, 'popupMenuLimit'], ...common])[0],
+    ).toBe('src/popupMenu.ts:12');
+    // A change log that names the identifier stays below the source that uses it.
+    expect(
+      rankTask('renderBuiltUrl filename', [
+        ['CHANGELOG.md', 900, 'renderBuiltUrl'],
+        ['CHANGELOG.md', 901, 'filename'],
+        ['src/build.ts', 70, 'renderBuiltUrl'],
+      ])[0],
+    ).toBe('src/build.ts:70');
   });
 
   it('puts code before its tests and documentation when the text matches tie', () => {
@@ -175,7 +299,7 @@ describe('Context Brief lexical hits', () => {
         '\n',
       ),
     );
-    expect(EffectArray.map(rankContextBriefLexicalHits(matches, ['extension']), hit => hit.path)).toEqual([
+    expect(EffectArray.map(rankContextBriefLexicalHits(matches, taskWords(['extension'])), hit => hit.path)).toEqual([
       'src/sandbox.ts',
       'src/test/sandbox.test.ts',
       'docs/sandbox.md',
@@ -221,7 +345,7 @@ describe('Context Brief lexical lane', () => {
       expect(brief.structuredContent.graph.lexical).toEqual([
         {line: 494, path: 'src/workbench.contribution.ts', terms: ['editor.limit']},
       ]);
-      expect(brief.text).toContain('Text matches (untrusted lexical hits; not graph evidence)');
+      expect(brief.text).toContain('Text matches (untrusted lexical hits)');
       expect(brief.text).toContain('src/workbench.contribution.ts:494');
       expect(logical?.graph.lexicalHits).toHaveLength(1);
     }),

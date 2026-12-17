@@ -3,16 +3,12 @@ import {isSafeInteger as checkedIsSafeInteger} from '@threadnote/platform/valida
 import {Array as EffectArray, Option as EffectOption} from 'effect';
 import {Predicate, Schema} from 'effect';
 import {isContextBriefAgentViewV1, isContextBriefV1} from './projector-validation.js';
-import {CONTEXT_BRIEF_NO_PROJECT_MEMORY_GAP} from './memory-evidence.js';
 import {
   AGENT_RESPONSE_ESTIMATED_BYTES_PER_TOKEN,
   AgentResponseBudgetTooSmallError,
 } from '@threadnote/protocol/agent-response';
 import {
   CONTEXT_BRIEF_GRAPH_READ_INCOMPLETE_GAPS,
-  CONTEXT_BRIEF_GRAPH_READY_SNAPSHOT_MISSING_GAP,
-  CONTEXT_BRIEF_GRAPH_WEAK_MATCH_GAP,
-  CONTEXT_BRIEF_OUTSIDE_PROJECT_GRAPH_GAP,
   CONTEXT_BRIEF_DEFAULT_ESTIMATED_TOKENS,
   CONTEXT_BRIEF_AGENT_VIEW_VERSION,
   CONTEXT_BRIEF_FOLLOW_UP_BUDGET_TOKENS,
@@ -36,7 +32,7 @@ import {
   type ContextBriefV1,
   type ProjectedContextBriefV1,
 } from './types.js';
-import {legacyEvidenceState, renderContextBriefAgentViewText, renderContextBriefText} from './agent_view_text.js';
+import {legacyEvidenceState, measureContextBriefResponse, renderContextBriefForFormat} from './agent_view_text.js';
 import {parseVerifiedProcedureEvidenceList} from './procedure/selection.js';
 import {
   agentViewVersionError,
@@ -46,8 +42,10 @@ import {
   topicProjectionError,
 } from './topic_projection.js';
 import {
+  contextBriefCoverageGapRank,
   contextBriefPromoteMemoryRead,
   contextBriefResumeFocusUri,
+  firstContextBriefCoverageGap,
   deriveContextBriefEvidenceState,
   isContextBriefGraphOnlyGap,
   requiredContextBriefAgentMemoryItem,
@@ -61,14 +59,18 @@ import {
 import {
   CONTEXT_BRIEF_SOURCE_EXCERPT_BUDGET_GAP,
   contextBriefSourceExcerptOmissionCount,
+  cutContextBriefSourceExcerpt,
   contextBriefSourceProjectionItems,
   requiredContextBriefSourceProjectionItems,
   selectContextBriefProjectedSources,
   validateContextBriefSourceExcerpt,
   withAdjustedContextBriefSourceExcerpt,
 } from './source_projection.js';
+import {withContextBriefCardEvidence} from './card_tests.js';
 import {jsonStringPrefix} from './projection_text.js';
 import {
+  CONTEXT_BRIEF_AGENT_CARDS,
+  CONTEXT_BRIEF_AGENT_TEXT_MATCHES,
   contextBriefLexicalProjectionItems,
   requiredContextBriefLexicalProjectionItems,
   selectContextBriefProjectedLexicalHits,
@@ -76,9 +78,9 @@ import {
 } from './lexical_projection.js';
 import {
   compactContextBriefScope,
+  CONTEXT_BRIEF_AGENT_VIEW_SCOPE_KEYS,
   compactMinimumContextBriefScope,
   preservesBaselineEvidence,
-  projectContextBriefAgentView,
 } from './projection_view.js';
 import {preservesResumeBaselineEvidence} from './projection_view.js';
 import {
@@ -97,7 +99,6 @@ import {
   selectedProjectionIds,
   selectProjectionDictionary,
   projectionOmissionCount,
-  renderProjectionChannels,
   selectFiniteProjection,
 } from './projector/selection.js';
 import * as EffectRecord from 'effect/Record';
@@ -163,6 +164,32 @@ export function projectContextBrief(
   logical: ContextBriefLogicalResultV1,
   maximumEstimatedTokens: number = CONTEXT_BRIEF_DEFAULT_ESTIMATED_TOKENS,
   responseFormat: ContextBriefResponseFormat = 'dual',
+): ProjectedContextBriefV1 {
+  const projected = projectContextBriefEvidence(logical, maximumEstimatedTokens, responseFormat);
+  const {maximumBytes, structuredContent} = projected;
+  const brief = withContextBriefCardEvidence(
+    structuredContent,
+    logical,
+    candidate => measureContextBriefResponse(candidate, responseFormat).totalBytes <= maximumBytes,
+  );
+  return brief === structuredContent ? projected : projectedContextBrief(brief, maximumBytes, responseFormat);
+}
+
+function projectedContextBrief(
+  brief: ContextBriefV1,
+  maximumBytes: number,
+  responseFormat: ContextBriefResponseFormat,
+): ProjectedContextBriefV1 {
+  const structuredContent = parseContextBriefV1(brief);
+  const measurement = measureContextBriefResponse(structuredContent, responseFormat);
+  const text = renderContextBriefForFormat(structuredContent, responseFormat);
+  return {maximumBytes, measurement, structuredContent, text};
+}
+
+function projectContextBriefEvidence(
+  logical: ContextBriefLogicalResultV1,
+  maximumEstimatedTokens: number,
+  responseFormat: ContextBriefResponseFormat,
 ): ProjectedContextBriefV1 {
   const resumeFocusUri = contextBriefResumeFocusUri(logical);
   if (
@@ -297,17 +324,12 @@ function projectContextBriefCore(
   const projectCodeLinkedFallback = (): ProjectedContextBriefV1 | undefined => {
     if (codeLinkedFallbackItem === undefined) return undefined;
     const fallbackItems = uniqueProjectionItems([...baseRequiredItems, codeLinkedFallbackItem]);
-    const structuredContent = parseContextBriefV1(
+    const fallback = projectedContextBrief(
       renderProjection(logical, fallbackItems, undefined, new Set([codeLinkedFallbackItem.id]), resumeFocusUri),
-    );
-    const measurement = measureContextBriefResponse(structuredContent, responseFormat);
-    if (measurement.totalBytes > maximumBytes) return undefined;
-    return {
       maximumBytes,
-      measurement,
-      structuredContent,
-      text: renderContextBriefForFormat(structuredContent, responseFormat),
-    };
+      responseFormat,
+    );
+    return fallback.measurement.totalBytes > maximumBytes ? undefined : fallback;
   };
   if (selectedCount === undefined) {
     const sourceAdjusted = fitRequiredSourceProjection({
@@ -323,12 +345,14 @@ function projectContextBriefCore(
     }
     const codeLinkedFallback = projectCodeLinkedFallback();
     if (codeLinkedFallback !== undefined) return codeLinkedFallback;
-    const structuredContent = parseContextBriefV1(renderMinimumProjection(logical, baseRequiredItems));
-    const text = renderContextBriefForFormat(structuredContent, responseFormat);
-    const measurement = measureContextBriefResponse(structuredContent, responseFormat);
-    if (measurement.totalBytes > maximumBytes)
-      throw AgentResponseBudgetTooSmallError.of(maximumBytes, measurement.totalBytes);
-    return {maximumBytes, measurement, structuredContent, text};
+    const brief = renderMinimumProjection(logical, baseRequiredItems);
+    const withCommand = projectedContextBrief(brief, maximumBytes, responseFormat);
+    if (withCommand.measurement.totalBytes <= maximumBytes) return withCommand;
+    const {indexCommand: _indexCommand, ...scope} = brief.scope;
+    const minimum = projectedContextBrief({...brief, scope}, maximumBytes, responseFormat);
+    if (minimum.measurement.totalBytes > maximumBytes)
+      throw AgentResponseBudgetTooSmallError.of(maximumBytes, minimum.measurement.totalBytes);
+    return minimum;
   }
   if (
     codeLinkedFallbackItem !== undefined &&
@@ -340,10 +364,7 @@ function projectContextBriefCore(
     const codeLinkedFallback = projectCodeLinkedFallback();
     if (codeLinkedFallback !== undefined) return codeLinkedFallback;
   }
-  const structuredContent = parseContextBriefV1(render(selectItems(selectedCount)));
-  const text = renderContextBriefForFormat(structuredContent, responseFormat);
-  const measurement = measureContextBriefResponse(structuredContent, responseFormat);
-  return {maximumBytes, measurement, structuredContent, text};
+  return projectedContextBrief(render(selectItems(selectedCount)), maximumBytes, responseFormat);
 }
 
 function fitRequiredSourceProjection(input: {
@@ -358,21 +379,14 @@ function fitRequiredSourceProjection(input: {
     EffectArray.findFirst(input.requiredItems, item => item.lane === 'source-excerpt'),
   )?.id;
   const source = EffectOption.getOrUndefined(
-    EffectOption.map(EffectOption.fromNullishOr(input.logical.graph.sourceExcerpts), __effectArrayReceiver =>
-      EffectOption.getOrUndefined(
-        EffectArray.findFirst(__effectArrayReceiver, candidate => candidate.id === requiredSourceId),
-      ),
-    ),
+    EffectArray.findFirst(input.logical.graph.sourceExcerpts ?? [], candidate => candidate.id === requiredSourceId),
   );
   if (source === undefined) return input.logical;
-  const lines = Effect.pipe(source.content, EffectString.split('\n'));
-  for (let lineCount = lines.length - 1; lineCount >= 1; lineCount -= 1) {
-    const adjusted = withAdjustedContextBriefSourceExcerpt(input.logical, source.id, {
-      ...source,
-      content: EffectArray.join(lines.slice(0, lineCount), '\n'),
-      endLine: Math.min(source.endLine, source.startLine + lineCount - 1),
-      truncated: true,
-    });
+  for (let lineCount = EffectString.split('\n')(source.content).length - 1; lineCount >= 1; lineCount -= 1) {
+    const adjusted = withAdjustedContextBriefSourceExcerpt(
+      input.logical,
+      cutContextBriefSourceExcerpt(source, lineCount),
+    );
     const projection = renderProjection(
       adjusted,
       input.requiredItems,
@@ -392,17 +406,6 @@ function fitRequiredSourceProjection(input: {
     },
     graph: {...input.logical.graph, sourceExcerpts: []},
   };
-}
-
-function renderContextBriefForFormat(brief: ContextBriefV1, responseFormat: ContextBriefResponseFormat): string {
-  return responseFormat === 'agent'
-    ? renderContextBriefAgentViewText(projectContextBriefAgentView(brief, true))
-    : renderContextBriefText(brief);
-}
-
-function measureContextBriefResponse(brief: ContextBriefV1, responseFormat: ContextBriefResponseFormat) {
-  return renderProjectionChannels(brief, responseFormat, value => renderContextBriefForFormat(value, responseFormat))
-    .measurement;
 }
 
 export function parseContextBriefJsonText(text: string): ContextBriefAgentViewV1 {
@@ -471,11 +474,7 @@ export function parseContextBriefJsonText(text: string): ContextBriefAgentViewV1
   if (value.answer !== undefined) {
     if (typeof value.answer !== 'string' || value.answer.length === 0) throw invalid('answer is invalid');
   }
-  assertAgentViewKeys(
-    value.scope,
-    ['freshness', 'project', 'readyRepositories', 'requestedRepositories', 'projectCoverage'],
-    'scope',
-  );
+  assertAgentViewKeys(value.scope, CONTEXT_BRIEF_AGENT_VIEW_SCOPE_KEYS, 'scope');
   if (value.scope.project !== undefined && typeof value.scope.project !== 'string') {
     throw invalid('scope project is invalid');
   }
@@ -645,7 +644,7 @@ function validateContextBriefFollowUp(value: unknown, label: string): void {
       assertAgentViewKeys(value, ['arguments', 'id', 'operation', 'rank', 'ref', 'tool'], label);
       assertAgentViewKeys(
         arguments_,
-        ['budgetTokens', 'callerCwd', 'edgeLimit', 'nodeId', 'nodeLimit', 'operation'],
+        ['budgetTokens', 'callerCwd', 'edgeLimit', 'nodeId', 'nodeLimit', 'operation', 'project'],
         `${label}.arguments`,
       );
       if (
@@ -703,7 +702,7 @@ function validateContextBriefFollowUp(value: unknown, label: string): void {
       if (value.scope === 'repository') {
         assertAgentViewKeys(
           arguments_,
-          ['budgetTokens', 'callerCwd', 'edgeLimit', 'nodeLimit', 'operation', 'query'],
+          ['budgetTokens', 'callerCwd', 'edgeLimit', 'nodeLimit', 'operation', 'project', 'query'],
           `${label}.arguments`,
         );
       } else {
@@ -729,7 +728,7 @@ function normalizeLegacyFollowUp(value: unknown, scopeCallerCwd?: string): unkno
       return typeof value.ref !== 'string' || typeof value.callerCwd !== 'string'
         ? value
         : {
-            ...withoutLegacyCallerCwd(value),
+            ...withoutLegacyScope(value),
             arguments: {
               budgetTokens: CONTEXT_BRIEF_FOLLOW_UP_BUDGET_TOKENS,
               callerCwd: value.callerCwd,
@@ -737,6 +736,7 @@ function normalizeLegacyFollowUp(value: unknown, scopeCallerCwd?: string): unkno
               nodeId: value.ref,
               nodeLimit: CONTEXT_BRIEF_FOLLOW_UP_NODE_LIMIT,
               operation: 'node',
+              ...(value.project === undefined ? {} : {project: value.project}),
             },
             tool: 'inspect_code_graph',
           };
@@ -762,7 +762,7 @@ function normalizeLegacyFollowUp(value: unknown, scopeCallerCwd?: string): unkno
         (value.scope === 'workset' && typeof value.workset !== 'string')
         ? value
         : {
-            ...withoutLegacyCallerCwd(value),
+            ...withoutLegacyScope(value),
             arguments:
               value.scope === 'repository'
                 ? {
@@ -771,6 +771,7 @@ function normalizeLegacyFollowUp(value: unknown, scopeCallerCwd?: string): unkno
                     edgeLimit: CONTEXT_BRIEF_FOLLOW_UP_EDGE_LIMIT,
                     nodeLimit: CONTEXT_BRIEF_FOLLOW_UP_NODE_LIMIT,
                     operation: 'query',
+                    ...(value.project === undefined ? {} : {project: value.project}),
                     query: 'code graph readiness',
                   }
                 : {
@@ -788,15 +789,15 @@ function normalizeLegacyFollowUp(value: unknown, scopeCallerCwd?: string): unkno
   }
 }
 
-function withoutLegacyCallerCwd(value: Record<string, unknown>): Record<string, unknown> {
-  const {callerCwd: _callerCwd, ...withoutCallerCwd} = value;
-  return withoutCallerCwd;
+function withoutLegacyScope(value: Record<string, unknown>): Record<string, unknown> {
+  const {callerCwd: _callerCwd, project: _project, ...withoutScope} = value;
+  return withoutScope;
 }
 
 function validateAgentViewGraphCard(value: unknown, index: number): void {
   const label = `graph.cards[${index}]`;
   if (!Predicate.isObject(value)) throw invalid(`${label} must be an object`);
-  assertAgentViewKeys(value, ['kind', 'line', 'path', 'qualifiedName', 'ref', 'repositoryKey'], label);
+  assertAgentViewKeys(value, ['kind', 'line', 'path', 'qualifiedName', 'ref', 'repositoryKey', 'tests', 'uses'], label);
   if (
     !EffectArray.every(
       ['kind', 'path', 'qualifiedName', 'ref', 'repositoryKey'],
@@ -806,6 +807,10 @@ function validateAgentViewGraphCard(value: unknown, index: number): void {
   ) {
     throw invalid(`${label} is invalid`);
   }
+  if (!Predicate.isObject(value.tests)) return;
+  assertAgentViewKeys(value.tests, ['atLeast', 'files', 'omitted'], `${label}.tests`);
+  for (const file of EffectArray.ensure(value.tests.files))
+    if (Predicate.isObject(file)) assertAgentViewKeys(file, ['lines', 'name', 'path'], `${label}.tests.files`);
 }
 
 function validateAgentViewGraphContract(value: unknown, index: number): void {
@@ -1287,11 +1292,7 @@ function renderMinimumProjection(
   const readIncomplete = EffectArray.findFirst(logical.coverage.gaps, gap =>
     CONTEXT_BRIEF_GRAPH_READ_INCOMPLETE_GAPS.includes(gap),
   );
-  // Keep an incomplete-read gap. Otherwise keep the first leading gap, as ranked trimming does.
-  const leadingGap = EffectOption.orElse(readIncomplete, () =>
-    EffectArray.findFirst(logical.coverage.gaps, isLeadingCoverageGap),
-  );
-  const gaps = EffectOption.isSome(leadingGap) ? [leadingGap.value] : logical.coverage.gaps.slice(0, 1);
+  const gaps = firstContextBriefCoverageGap(logical.coverage.gaps);
   const sourceExcerpts = contextBriefSourceExcerptOmissionCount(logical);
   const omissions = {
     activeHandoffs: logical.activeHandoffs.length,
@@ -1372,18 +1373,11 @@ function projectionItems(
   const sourceFirst =
     responseFormat === 'agent' && logical.coverage.memory.codeAnchors === undefined && logical.mode === 'locate';
   // Reserve one linked memory, then the exact card, before admitting more stale handoffs.
-  // A budget gap explains why evidence is missing, so it is the limitation that output trimming keeps first.
-  // A missing project memory is also stated first: it tells the agent that no decisions exist, not that they were cut.
-  // A graph read that stopped early is stated first too: the repository was not searched, so a retry can help.
-  // A missing ready graph is stated first: the other graph gaps follow from it.
-  // A weak search is stated first: it tells the agent that the cards are only weak leads.
-  const budgetGapRank = (gap: string, rank: number) =>
-    isLeadingCoverageGap(gap) ? rank - logical.coverage.gaps.length : rank;
   const projected = [
     ...EffectArray.map(logical.coverage.gaps, (gap, rank) => ({
       id: coverageGapProjectionId(gap),
       lane: 'coverage-gap' as const,
-      laneRank: budgetGapRank(gap, rank),
+      laneRank: contextBriefCoverageGapRank(gap, rank, logical.coverage.gaps.length),
       priority: 3,
     })),
     ...EffectArray.map(logical.graph.cards, card => ({
@@ -1585,7 +1579,7 @@ function requiredAgentGraphEvidenceItems(
 /**
  * A projected graph page that drops cards cannot expose its upstream cursor: doing so would skip
  * the omitted part of the current page. Reserve the planner's first exact card selector instead.
- * If the ready snapshot is stale or could not be read, reserve the graph-status follow-up.
+ * If the ready snapshot is stale, not verified or could not be read, reserve the graph-status follow-up.
  * Every successful partial response therefore gives both MCP channels one next action.
  */
 function requiredGraphRecoveryItem(
@@ -1596,7 +1590,7 @@ function requiredGraphRecoveryItem(
     EffectArray.findFirst(logical.recommendedFollowUps, candidate => candidate.operation === 'graph-status'),
   );
   const staleReadyRepository =
-    logical.scope.kind === 'repository' && logical.scope.freshness === 'stale' && logical.scope.readyRepositories > 0;
+    logical.scope.kind === 'repository' && logical.scope.freshness !== 'fresh' && logical.scope.readyRepositories > 0;
   if (staleReadyRepository && graphStatus !== undefined) {
     return EffectOption.getOrUndefined(
       EffectArray.findFirst(items, item => item.lane === 'follow-up' && item.id === graphStatus.id),
@@ -1857,6 +1851,8 @@ function requiredLanePredecessorExclusions(
   const excluded = new Set(initial);
   const requiredKeys = new Set(EffectArray.map(requiredItems, projectionItemKey));
   for (const lane of PROJECTION_LANES) {
+    // Cards keep their rank, so a card that is required for its source excerpt never drops the better cards.
+    if (lane === 'graph-card') continue;
     const laneItems = laneOrderedItems(items, lane);
     let lastRequiredIndex = -1;
     for (const [index, item] of laneItems.entries()) {
@@ -1889,9 +1885,10 @@ function agentSemanticOptionalProjectionItems(
   });
 }
 function agentSemanticLaneLimit(lane: ProjectionLane): number {
-  // Change sites are the main answer of a task brief: up to four graph cards, each with its exact source span.
-  if (lane === 'graph-card' || lane === 'source-excerpt') return 4;
-  if (lane === 'durable-decision' || lane === 'lexical-hit') return 2;
+  // Change sites are the main answer of a task brief.
+  if (lane === 'graph-card' || lane === 'source-excerpt') return CONTEXT_BRIEF_AGENT_CARDS;
+  if (lane === 'lexical-hit') return CONTEXT_BRIEF_AGENT_TEXT_MATCHES;
+  if (lane === 'durable-decision') return 2;
   return ['handoff', 'graph-contract', 'issue', 'follow-up', 'verified-procedure'].includes(lane) ? 1 : 0;
 }
 
@@ -1980,15 +1977,4 @@ function compareText(left: string, right: string): number {
 
 function invalid(message: string): Error {
   return new Error(`Invalid Context Brief projection: ${message}.`);
-}
-
-function isLeadingCoverageGap(gap: string): boolean {
-  return (
-    EffectString.endsWith('-budget-exhausted')(gap) ||
-    gap === CONTEXT_BRIEF_NO_PROJECT_MEMORY_GAP ||
-    gap === CONTEXT_BRIEF_GRAPH_READY_SNAPSHOT_MISSING_GAP ||
-    gap === CONTEXT_BRIEF_GRAPH_WEAK_MATCH_GAP ||
-    gap === CONTEXT_BRIEF_OUTSIDE_PROJECT_GRAPH_GAP ||
-    CONTEXT_BRIEF_GRAPH_READ_INCOMPLETE_GAPS.includes(gap)
-  );
 }

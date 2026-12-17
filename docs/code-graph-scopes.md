@@ -46,14 +46,59 @@ threadnote graph index --project editor
 Commands and agent tools select a scope from the working directory:
 
 - With one configured scope, every folder of the repository uses that scope.
-- With several scopes, a folder inside one scope root uses that scope. At the repository root, or in a folder that no
-  scope covers, Threadnote does not guess. It lists the configured scopes and asks you to select one with
-  `--project <name>` (the MCP tools take `project`).
+- With several scopes, a folder inside one scope root uses that scope.
+- At the repository root, or in a folder that no scope covers, a context brief, the pre-finish check and contract
+  evidence select the project from the paths in the request. The output names the project and the path. The rules are
+  [below](#select-from-the-request).
+- If the paths do not select one project, Threadnote does not guess. It lists the projects and asks you to select one
+  with `--project <name>` (the MCP tools take `project`). The CLI also prints the command for each project.
+- Other commands, such as `graph query` and `graph index`, do not use paths to select a scope.
+- `threadnote graph status` at the repository root shows each scope: its roots, its ready snapshot, and the index
+  command if the snapshot is missing or stale. With `--json` you must select one scope.
 - To keep a full-repository graph next to the scopes, create a project without a scope:
   `threadnote project create <name> --path <repository>`.
 - A scope selects code only. Memories stay with the repository: a context brief or `recall_context` with the scope as
   its project recalls the repository's memories and the memories stored under the scope name. Only a project without a
   scope limits memory recall to that project.
+
+### Select from the request
+
+| Request           | Paths that select the project, in this order                                            |
+| ----------------- | --------------------------------------------------------------------------------------- |
+| Context brief     | The code refs, then paths in the task, then files whose text matches the task.          |
+| Pre-finish check  | The changed files.                                                                      |
+| Contract evidence | The file in `--path` or in `--symbol path#symbol`. A symbol without a path is not used. |
+
+- The first group that has a path decides. If that group does not select one project, Threadnote stops. It does not use
+  a later group.
+- A path in the task counts only if the file or folder exists, or if your changes deleted it.
+- The project whose root is nearest to the file gets the file. A full-repository project, or a scope with the root `.`,
+  is selected only when no other root contains any of the paths.
+- A scope also covers the dependencies of its roots. A file that is only a dependency does not select a scope, because
+  many scopes can use it.
+- A brief in `resume` mode does not use text matches. If the text search does not finish and selects nothing, the error
+  says so.
+
+### Select for a memory citation
+
+The project of a memory can be a graph project or only a name for memories. For each code reference of a memory:
+
+1. If the memory project is a graph project, Threadnote uses that graph.
+2. If not, the working directory (`callerCwd`) selects the project.
+3. If the working directory selects none of several projects, the project that contains the cited file is used, with the
+   same nearest-root rule as above. A `cgs_` reference uses the file of that symbol in the ready graphs.
+
+- A full-repository project beside one scope is also a choice: outside the root of the scope, a file that the root does
+  not contain uses the full-repository project.
+- Cited files can be in several projects. Each citation then comes from the project of its file. All of those graphs
+  must be ready: a save for later can have the files of only one project.
+- A file that no root contains is an error that lists the projects. Set the project, or run the command in a folder of
+  the project that covers the file. No reference is dropped.
+- The output names the graph project: `Code citations: graph project <name>.` If the memory project is no graph project,
+  the same line says so, for example `Code citations: graph project alpha ("mono" is only a memory label).` Use this to
+  find a misspelled name. A failed save gives the same note. There is no note in a repository without a configured
+  project.
+- Later reads validate a citation with the project that captured it, from each folder of the repository.
 
 ## Change or remove a scope
 

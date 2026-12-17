@@ -8,8 +8,7 @@ description: Audit and maintain a local Threadnote memory corpus, or resolve one
 # Threadnote health
 
 Use for a requested maintenance session or a scoped health decision packet. Incomplete coverage during an ordinary coding
-task does not authorize a corpus rewrite. Use `threadnote-context` for initial routing, `threadnote-code-graph` for unfamiliar
-source relationships, and `threadnote-memory` to retrieve evidence and leave a private handoff.
+task does not authorize a corpus rewrite. Use `threadnote-context` for initial routing and `threadnote-memory` to retrieve evidence and leave a private handoff.
 
 ## Maintain the selected corpus
 
