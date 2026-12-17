@@ -58,12 +58,15 @@ const scenario = (mode: Mode, objectFormat: 'sha1' | 'sha256') =>
     } satisfies RepositoryIdentity;
     const before = structuredClone(identity);
     const prefix = '00:00:00.000000 trace.c:1 setup: ';
-    const setup = `${prefix}git_common_dir: ${mode === 'common' ? other : common}\n${prefix}worktree: ${mode === 'root' ? other : repoRoot}\n`;
+    const setup = `${prefix}git_common_dir: ${mode === 'common' ? other : common}\n${prefix}worktree: ${mode === 'root' ? other : repoRoot}\n${prefix}cwd: ${repoRoot}\n`;
     const observed = CommandExecutor.of({
       ...command,
       execute: (_executable, args) => {
         expect(args).toContain('--no-optional-locks');
         expect(args).toContain('--porcelain=v2');
+        // A started monitor would trace a second setup, and a submodule can configure Git to ignore its changes.
+        expect(args).toContain('core.fsmonitor=false');
+        expect(args).toContain('--ignore-submodules=none');
         const fields = {executable: 'git', args, message: 'Synthetic optional probe failure'};
         if (Effect2.pipe(mode, EffectString.endsWith('limit')))
           return CommandOutputLimitExceeded.make({...fields, maxOutputBytes: 65_536});

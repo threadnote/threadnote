@@ -24,6 +24,28 @@ const GIT_BRANCH_BYTES_MAXIMUM = 1_024;
 const REPOSITORY_METADATA_BYTES_MAXIMUM =
   GIT_TEXT_OUTPUT_BYTES_MAXIMUM + GIT_DIRECTORY_OUTPUT_BYTES_MAXIMUM + GIT_BRANCH_BYTES_MAXIMUM + 129;
 const REPOSITORY_STATUS_OBSERVATION_BYTES_MAXIMUM = 64 * 1_024;
+/** Each initialized submodule adds about one KiB of setup trace, and the limit applies to each output stream. */
+const REPOSITORY_READ_FENCE_STATUS_BYTES_MAXIMUM = 1_048_576;
+/** A started file system monitor would trace a second setup of the same worktree. */
+const REPOSITORY_READ_FENCE_GIT_ARGUMENTS = ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-C'] as const;
+const REPOSITORY_READ_FENCE_STATUS_ARGUMENTS = [
+  'status',
+  '--porcelain=v2',
+  '-z',
+  '--branch',
+  '--untracked-files=normal',
+  // The configuration of a submodule must not hide its changes.
+  '--ignore-submodules=none',
+] as const;
+/**
+ * The line that Git itself prints for a setup field. Before 2.36 a build can omit `file:line`, and a long build path
+ * leaves no space after it. The expression is anchored because each printed path can contain the text of a field.
+ * A Git that was built in a folder with a space is refused.
+ */
+const REPOSITORY_READ_FENCE_SETUP_FIELD =
+  /^\d{2}:\d{2}:\d{2}\.\d{6} (?:\S+?:\d+)? *setup: (git_common_dir|worktree|cwd): (.*)$/su;
+/** The fields of one block in the order in which Git prints them. */
+const REPOSITORY_READ_FENCE_SETUP_BLOCK = ['git_common_dir', 'worktree', 'cwd'] as const;
 
 export const CODE_GRAPH_WORKTREE_REGISTRY_LIMITS = {
   maxOutputBytes: 8 * 1_048_576,
@@ -509,10 +531,10 @@ const readRepositoryReadFenceWorktree = Effect.fn('codeGraph.readRepositoryReadF
   const system = yield* SystemInfo;
   return yield* runCommandEffect(
     'git',
-    ['--no-optional-locks', '-C', cwd, 'status', '--porcelain=v2', '-z', '--branch', '--untracked-files=normal'],
+    [...REPOSITORY_READ_FENCE_GIT_ARGUMENTS, cwd, ...REPOSITORY_READ_FENCE_STATUS_ARGUMENTS],
     {
       env: repositoryReadFenceTraceEnvironment(system.environment()),
-      maxOutputBytes: REPOSITORY_STATUS_OBSERVATION_BYTES_MAXIMUM,
+      maxOutputBytes: REPOSITORY_READ_FENCE_STATUS_BYTES_MAXIMUM,
       timeoutMs: 10_000,
     },
   ).pipe(
@@ -526,13 +548,12 @@ const readRepositoryWorktreeWithCache = Effect.fn('codeGraph.readRepositoryWorkt
   observedMetadata?: RepositoryWorktreeCacheMetadata,
 ) {
   const system = yield* SystemInfo;
-  const statusArguments = ['status', '--porcelain=v2', '-z', '--branch', '--untracked-files=normal'];
   const commandOptions = {
     env: repositoryReadFenceTraceEnvironment(system.environment()),
-    maxOutputBytes: REPOSITORY_STATUS_OBSERVATION_BYTES_MAXIMUM,
+    maxOutputBytes: REPOSITORY_READ_FENCE_STATUS_BYTES_MAXIMUM,
     timeoutMs: 10_000,
   };
-  const plain = () => runCommandEffect('git', ['--no-optional-locks', '-C', cwd, ...statusArguments], commandOptions);
+  const plain = () => readRepositoryReadFenceWorktree(cwd);
   const cached = Effect.gen(function* () {
     const {repoRoot, gitCommonDirectory, sourceIndex} = observedMetadata!;
     const identity = {
@@ -544,16 +565,15 @@ const readRepositoryWorktreeWithCache = Effect.fn('codeGraph.readRepositoryWorkt
       identity,
       sourceIndex,
       cwd,
-      statusArguments,
+      REPOSITORY_READ_FENCE_STATUS_ARGUMENTS,
       commandOptions,
       cache!,
       runCommandEffect(
         'git',
         [
-          '--no-optional-locks',
-          '-C',
+          ...REPOSITORY_READ_FENCE_GIT_ARGUMENTS,
           cwd,
-          ...EffectArray.map(statusArguments, argument =>
+          ...EffectArray.map(REPOSITORY_READ_FENCE_STATUS_ARGUMENTS, argument =>
             argument === '--untracked-files=normal' ? '--untracked-files=no' : argument,
           ),
         ],
@@ -587,7 +607,7 @@ const readRepositoryWorktreeWithCache = Effect.fn('codeGraph.readRepositoryWorkt
         EffectArray.map(records, record => `${record}\0`),
         '',
       );
-    if (new TextEncoder().encode(stdout).byteLength > REPOSITORY_STATUS_OBSERVATION_BYTES_MAXIMUM)
+    if (new TextEncoder().encode(stdout).byteLength > REPOSITORY_READ_FENCE_STATUS_BYTES_MAXIMUM)
       return yield* CodeGraphRepositoryError.make({message: 'Combined repository status exceeded its read bound.'});
     return {...result.tracked, stdout};
   });
@@ -643,11 +663,9 @@ const parseRepositoryReadFenceWorktree = Effect.fn('codeGraph.parseRepositoryRea
         CodeGraphRepositoryError.make({message: 'Repository read fence could not be revalidated.'}),
       ),
     );
-  const commonPath = path.isAbsolute(setup.gitCommonDirectory)
-    ? setup.gitCommonDirectory
-    : path.resolve(repoRoot, setup.gitCommonDirectory);
+  // Git prints a relative directory against its own folder, which `core.worktree` can separate from the worktree.
   const gitCommonDirectory = yield* fs
-    .realPath(commonPath)
+    .realPath(path.resolve(setup.cwd, setup.gitCommonDirectory))
     .pipe(
       Effect.mapError(() =>
         CodeGraphRepositoryError.make({message: 'Repository read fence could not be revalidated.'}),
@@ -656,41 +674,40 @@ const parseRepositoryReadFenceWorktree = Effect.fn('codeGraph.parseRepositoryRea
   return {...worktree, gitCommonDirectory, repoRoot};
 });
 
+/**
+ * The first block is the requested process, which prints it before it starts a child. Git also starts a child in each
+ * initialized submodule: its block never supplies the location and must name a worktree inside the requested one.
+ */
 export function parseRepositoryReadFenceSetupObservation(
   output: string,
-): {readonly gitCommonDirectory: string; readonly worktree: string} | undefined {
-  const markers = {
-    gitCommonDirectory: 'setup: git_common_dir: ',
-    worktree: 'setup: worktree: ',
-  } as const;
-  const matches = {gitCommonDirectory: [] as string[], worktree: [] as string[]};
-  const markerKeys: (keyof typeof markers)[] = ['gitCommonDirectory', 'worktree'];
-  for (const line of Effect2.pipe(output, EffectString.split(/\r?\n/u))) {
-    for (const key of markerKeys) {
-      const index = Effect2.pipe(
-        line,
-        EffectString.indexOf(markers[key]),
-        Effect2.Option.getOrElse(() => -1),
-      );
-      if (index >= 0) matches[key].push(Effect2.pipe(line, EffectString.slice(index + markers[key].length)));
-    }
-  }
-  if (matches.gitCommonDirectory.length !== 1 || matches.worktree.length !== 1) return undefined;
-  const gitCommonDirectory = matches.gitCommonDirectory[0];
-  const worktree = matches.worktree[0];
+): {readonly cwd: string; readonly gitCommonDirectory: string; readonly worktree: string} | undefined {
+  const fields = EffectArray.flatMap(Effect2.pipe(output, EffectString.split(/\r?\n/u)), line => {
+    const match = REPOSITORY_READ_FENCE_SETUP_FIELD.exec(line);
+    return match === null ? [] : [{name: match[1], value: match[2]}];
+  });
+  const order = REPOSITORY_READ_FENCE_SETUP_BLOCK;
   if (
-    gitCommonDirectory.length === 0 ||
-    worktree.length === 0 ||
-    gitCommonDirectory === '(null)' ||
-    worktree === '(null)' ||
-    hasControlCharacter(gitCommonDirectory) ||
-    hasControlCharacter(worktree) ||
-    /\p{Bidi_Control}/u.test(gitCommonDirectory) ||
-    /\p{Bidi_Control}/u.test(worktree)
+    fields.length === 0 ||
+    fields.length % order.length !== 0 ||
+    EffectArray.some(fields, ({name, value}, index) => name !== order[index % order.length] || !isExactSetupPath(value))
   ) {
     return undefined;
   }
-  return {gitCommonDirectory, worktree};
+  const [gitCommonDirectory, worktree, cwd] = EffectArray.map(fields, field => field.value);
+  const inside = Effect2.pipe(worktree, EffectString.endsWith('/')) ? worktree : `${worktree}/`;
+  const childOutside = EffectArray.some(
+    fields.slice(order.length),
+    ({name, value}) =>
+      name === 'worktree' && (value === inside || !Effect2.pipe(value, EffectString.startsWith(inside))),
+  );
+  return childOutside ? undefined : {cwd, gitCommonDirectory, worktree};
+}
+
+/** Git escapes with a backslash and prints `/` on Windows, so a backslash or a replaced byte is not the exact path. */
+function isExactSetupPath(value: string): boolean {
+  return (
+    value.length > 0 && value !== '(null)' && !hasControlCharacter(value) && !/[\\\uFFFD\p{Bidi_Control}]/u.test(value)
+  );
 }
 
 function repositoryReadFenceTraceEnvironment(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
