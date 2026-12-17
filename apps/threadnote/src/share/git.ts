@@ -45,10 +45,13 @@ export const GIT_RAW_CHANGES = ['--raw', '--no-renames', '--no-abbrev', '--no-ex
 /** Files in the Git directory that keep a commit reachable after its branch moved. */
 export const GIT_TEMPORARY_HEADS = ['FETCH_HEAD', 'ORIG_HEAD', 'REBASE_HEAD', 'AUTO_MERGE'] as const;
 
+/** Far above each real share, so only a hostile one reaches it, before it fills the memory of this process. */
+export const SHARE_GIT_MAX_OUTPUT_BYTES = 256 * 1024 * 1024;
+
 /**
- * Runs a Git command whose answer decides what a sync keeps, removes or pushes. There is no output limit, and a failure
- * stops the sync: an empty answer would look like "no change" or "no old history". `accepted` names exit codes that are
- * an answer, such as 1 for "none".
+ * Runs a Git command whose answer decides what a sync keeps, removes or pushes. A failure, and also more output than
+ * `SHARE_GIT_MAX_OUTPUT_BYTES`, stops the sync: an empty answer would look like "no change" or "no old history".
+ * `accepted` names exit codes that are an answer, such as 1 for "none".
  */
 export const gitRequired = Effect.fn('share.gitRequired')(function* (
   worktree: string,
@@ -62,7 +65,7 @@ export const gitRequired = Effect.fn('share.gitRequired')(function* (
   const {accepted = [], input, ...rest} = options;
   const result = yield* runCommand('git', ['-C', worktree, ...args], {
     allowFailure: true,
-    maxOutputBytes: 0,
+    maxOutputBytes: SHARE_GIT_MAX_OUTPUT_BYTES,
     ...rest,
     ...(input === undefined ? {} : {input: new TextEncoder().encode(input)}),
   });

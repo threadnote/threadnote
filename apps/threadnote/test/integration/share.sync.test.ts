@@ -3369,7 +3369,7 @@ describe('share sync after the remote history was rewritten', () => {
       Effect.gen(function* () {
         const other = yield* otherRemote(root, false);
         // A remote that does not answer changes nothing.
-        expect(yield* failureOf(runShareSetUrlEffect(config, join(root, 'missing.git'), {}))).toContain('missing.git');
+        expect(yield* failureOf(runShareSetUrlEffect(config, join(root, 'missing.git'), {}))).toContain('ls-remote');
         expect(yield* gitIn(worktree, 'remote', 'get-url', 'origin')).toBe(remote);
         yield* runShareSetUrlEffect(config, other, {});
         yield* gitIn(join(root, 'other'), 'push', '--quiet', 'origin', 'HEAD:main');
@@ -3407,12 +3407,12 @@ describe('share sync after the remote history was rewritten', () => {
         const directory = join(root, 'failing-git');
         yield* fs.makeDirectory(directory);
         for (const read of [
-          'symbolic-ref --quiet HEAD',
-          'for-each-ref --format=%(upstream)',
-          'for-each-ref --format=%(objectname) refs/remotes',
+          'rev-parse --absolute-git-dir',
+          'for-each-ref --format=%(HEAD)',
           'merge-base --fork-point',
           'reflog show',
           'merge-base --all',
+          'merge-base --independent',
           'rev-list --count',
           'ls-tree -l',
           'cat-file blob',
@@ -3591,6 +3591,328 @@ describe('share sync after the remote history was rewritten', () => {
         expect(output).toContain('Git recorded conflict resolutions');
       }),
   );
+
+  /** A memory with enough lines that its text also stays in the free pages of an index, synced and indexed. */
+  const indexedNote = ({config, seed, sync}: Effect.Success<typeof rewriteFixture>) =>
+    Effect.gen(function* () {
+      const path = noteFile('big-note');
+      const text = note(
+        'big-note',
+        EffectArray.join(
+          EffectArray.makeBy(600, index => `qwyjibo line ${index}`),
+          '\n',
+        ),
+      );
+      yield* commitIn(seed, 'big', {[path]: text});
+      yield* gitIn(seed, 'push', 'origin', 'main');
+      yield* sync();
+      yield* loadRecallIndexData(config, {includeInactive: false});
+      yield* loadRecallIndexData(config, {includeInactive: true});
+      return {path, text};
+    });
+
+  for (const before of ['deleted', 'edited', 'left alone'] as const)
+    rewriteTest(`no purged text stays in the search indexes when the memory was ${before} before its purge`, fixture =>
+      Effect.gen(function* () {
+        const {config, gitdir, home, purge, seed, stored, sync} = fixture;
+        const {path, text} = yield* indexedNote(fixture);
+        const clean = note('big-note', 'A clean text.');
+        if (before === 'deleted') yield* gitIn(seed, 'rm', '--quiet', path);
+        if (before === 'edited') yield* writeIn(seed, path, clean);
+        if (before !== 'left alone') {
+          yield* commitIn(seed, before);
+          yield* gitIn(seed, 'push', 'origin', 'main');
+          yield* sync();
+          yield* loadRecallIndexData(config, {includeInactive: false});
+        }
+        expect(yield* leaksIn(join(home, 'indexes'), ['qwyjibo'])).not.toEqual([]);
+        // A damaged record only repeats the cleanup.
+        yield* writeIn(gitdir, 'threadnote-share-cleaned-purges', 'index');
+        if (before === 'left alone') {
+          // The server could not rewrite the history.
+          yield* gitIn(seed, 'rm', '--quiet', path);
+          yield* commitIn(seed, 'cloud: purge a memory', {[SHARE_PURGE_TOMBSTONE_FILE]: tombstonesOf([text], path)});
+          yield* gitIn(seed, 'push', 'origin', 'main');
+        } else {
+          yield* purge(tombstonesOf([text], path), path);
+          if (before === 'edited') {
+            yield* commitIn(seed, 'the clean memory', {[path]: clean});
+            yield* gitIn(seed, 'push', 'origin', 'main');
+          }
+        }
+        yield* sync();
+        expect(yield* leaksIn(join(home, 'indexes'), ['qwyjibo'])).toEqual([]);
+        if (before === 'edited') expect(yield* stored(path)).toContain('A clean text.');
+        // Nothing is left to do, so the next sync does not compact again.
+        const index = join(home, 'indexes', 'lexical', 'marker.sqlite');
+        yield* writeIn(dirname(index), 'marker.sqlite', 'no database');
+        expect(yield* sync()).not.toContain('search indexes');
+      }),
+    );
+
+  rewriteTest('the indexes are cleaned again after the store took the place of a purged memory', fixture =>
+    Effect.gen(function* () {
+      const {home, purge, seed, sync} = fixture;
+      const {path, text} = yield* indexedNote(fixture);
+      yield* purge(tombstonesOf([text], path), path);
+      // The store refuses this text, so it still has the purged one.
+      const refused = EffectArray.join(['AKIA', 'ABCDEFGHIJKLMNOP'], '');
+      yield* commitIn(seed, 'refused', {[path]: note('big-note', refused, 'another-memory')});
+      yield* gitIn(seed, 'push', 'origin', 'main');
+      expect(yield* sync()).toContain('could not be ingested');
+      yield* commitIn(seed, 'accepted', {[path]: note('big-note', 'A clean text.', 'another-memory')});
+      yield* gitIn(seed, 'push', 'origin', 'main');
+      yield* sync();
+      expect(yield* leaksIn(home, ['qwyjibo'])).toEqual([]);
+    }),
+  );
+
+  rewriteTest(
+    'entries that are no backup, or cannot be read, do not stop the cleanup of the conflict backups',
+    ({config, home, purge, stored, sync}) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const teamsFile = join(config.agentContextHome, 'share', 'teams.json');
+        const teams = decodeShareTeamsFile(yield* fs.readFileString(teamsFile));
+        const others = {...teams.teams, other: {...teams.teams.default, name: 'other'}};
+        yield* fs.writeFileString(teamsFile, JSON.stringify({...teams, teams: others}));
+        const root = join(home, 'share', 'conflict-backups');
+        const at = (time: string, team: string) => join(root, time, team, LEAKED);
+        yield* writeIn(root, '.DS_Store', 'x');
+        yield* writeIn(join(root, '2026-01-01'), '.DS_Store', 'x');
+        yield* writeIn(join(at('2026-01-01', 'default'), 'shared.md'), 'x', 'A directory.');
+        // The store normalizes a memory, so a backup of its copy has other bytes than the purged file.
+        const copy = `${yield* stored(LEAKED)}\n\n`;
+        expect(PURGED_VERSIONS).not.toContain(copy);
+        yield* writeIn(at('2026-01-01', 'default'), 'local.md', copy);
+        const unreadable = join(at('2026-01-02', 'default'), 'local.md');
+        yield* writeIn(dirname(unreadable), 'local.md', NEWER_LEAKED_NOTE);
+        yield* fs.chmod(unreadable, 0o000);
+        // The name of this team before `share rename`, and a team of its own.
+        yield* writeIn(at('2026-01-02', 'earlier-name'), 'previous.md', LEAKED_NOTE);
+        yield* writeIn(at('2026-01-02', 'other'), 'previous.md', LEAKED_NOTE);
+        // The superuser reads each file.
+        const locked = Exit.isFailure(yield* Effect.exit(fs.readFile(unreadable)));
+        yield* purge();
+        const output = yield* sync({team: 'default'});
+        expect(/Could not check or delete these conflict backups/u.test(output)).toBe(locked);
+        expect(output).not.toMatch(/search indexes|DS_Store/u);
+        yield* fs.chmod(unreadable, 0o600).pipe(Effect.ignore);
+        expect(yield* leaksIn(root, [SECRET, NEWER_SECRET])).toHaveLength(locked ? 2 : 1);
+        expect(yield* sync({team: 'default'})).not.toContain('conflict backups');
+        const left = yield* leaksIn(root, [SECRET, NEWER_SECRET]);
+        expect(left).toHaveLength(1);
+        expect(left[0]).toContain('/other/');
+      }),
+  );
+
+  for (const trigger of ['manual', 'automatic'] as const)
+    rewriteTest(
+      `a directory that becomes a link out of the share brings no private file in, ${trigger} sync`,
+      ({config, home, root, seed, stored, sync}) =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const shared = 'durable/projects/linked/notes.md';
+          yield* writeIn(root, 'private/notes.md', note('notes', 'My private text.'));
+          yield* commitIn(seed, 'shared', {[shared]: note('notes', 'A shared text.')});
+          yield* gitIn(seed, 'push', 'origin', 'main');
+          yield* sync();
+          expect(yield* stored(shared)).toContain('A shared text.');
+          yield* fs.remove(join(seed, dirname(shared)), {recursive: true});
+          yield* fs.symlink(join(root, 'private'), join(seed, dirname(shared)));
+          yield* commitIn(seed, 'link');
+          yield* gitIn(seed, 'push', 'origin', 'main');
+          if (trigger === 'manual') yield* sync();
+          else {
+            yield* refreshSharedReposInBackground(config, true);
+            expect((yield* syncSharedReposBeforeAgentReadEffect(config)).syncedTeams).toEqual(['default']);
+          }
+          expect(yield* leaksIn(join(home, 'data'), ['My private text.'])).toEqual([]);
+          expect(yield* leaksIn(join(home, 'indexes'), ['My private text.'])).toEqual([]);
+          expect(yield* stored(shared)).toBeUndefined();
+        }),
+    );
+
+  for (const [from, to] of [
+    ['Cased-note', 'cased-note'],
+    ['other-note', 'Other-note'],
+  ] as const)
+    rewriteTest(`a rename from ${from} to ${to} stops no sync`, ({home, onRemote, seed, sync, worktree}) =>
+      Effect.gen(function* () {
+        // The old code failed on a file system that ignores the case; the result is the same on each one.
+        const fs = yield* FileSystem.FileSystem;
+        const names = Effect.map(
+          fs.readDirectory(
+            dirname(canonicalResourceFile(home, `threadnote://user/denys/memories/shared/default/${noteFile('any')}`)),
+          ),
+          EffectArray.filter(name => EffectString.toLowerCase(name) === EffectString.toLowerCase(`${from}.md`)),
+        );
+        const text = note(from, 'A note.');
+        yield* commitIn(seed, 'note', {[noteFile(from)]: text});
+        yield* gitIn(seed, 'push', 'origin', 'main');
+        yield* sync();
+        expect(yield* names).toEqual([`${from}.md`]);
+        yield* gitIn(seed, 'mv', noteFile(from), noteFile(to));
+        yield* writeIn(seed, noteFile(to), note(to, 'Another note with nothing in common.', 'new-identity'));
+        yield* commitIn(seed, 'rename');
+        yield* gitIn(seed, 'push', 'origin', 'main');
+        yield* writeIn(worktree, noteFile('mine'), note('mine', 'Mine.'));
+        expect(yield* sync()).not.toContain('could not be ingested');
+        expect(yield* names).toEqual([`${to}.md`]);
+        expect(yield* onRemote(noteFile('mine'))).toContain('Mine.');
+        // A crash after the ingest leaves the list, and the store has the new name already.
+        const pending = join(home, 'share', 'auto-sync-pending-reindexes.json');
+        const change = (name: string, status: string) => ({
+          path: join(worktree, noteFile(name)),
+          relativePath: noteFile(name),
+          status,
+        });
+        yield* fs.writeFileString(
+          pending,
+          JSON.stringify({teams: {default: [change(from, 'removed'), change(to, 'added')]}, version: 1}),
+        );
+        clearAutoShareStateForTest();
+        expect(yield* sync()).not.toContain('could not be ingested');
+        expect(yield* names).toEqual([`${to}.md`]);
+        expect(yield* fs.exists(pending)).toBe(false);
+      }),
+    );
+
+  rewriteTest('the store follows an edit that Git puts into a file that the laptop renamed', fixture =>
+    Effect.gen(function* () {
+      const {onRemote, seed, stored, sync, worktree} = fixture;
+      const renamed = noteFile('renamed-note');
+      yield* gitIn(worktree, 'mv', noteFile('moved-note'), renamed);
+      yield* gitIn(worktree, 'commit', '--quiet', '-m', 'rename');
+      yield* sync({push: false});
+      yield* commitIn(seed, 'edit', {
+        [noteFile('moved-note')]: `${note('moved-note', 'A note that moves.')}\nAn edit.\n`,
+      });
+      yield* gitIn(seed, 'push', 'origin', 'main');
+      yield* sync();
+      expect(yield* onRemote(renamed)).toContain('An edit.');
+      expect(yield* stored(renamed)).toContain('An edit.');
+      expect(yield* stored(noteFile('moved-note'))).toBeUndefined();
+    }),
+  );
+
+  rewriteTest('the store gets the changes of a colleague after the user resolved a conflict', fixture =>
+    Effect.gen(function* () {
+      const {seed, stored, sync, worktree} = fixture;
+      const edited = noteFile('edited-note');
+      const other = noteFile('after-note');
+      yield* commitIn(seed, 'colleague', {
+        [edited]: note('edited-note', 'From a colleague.'),
+        [other]: note('after-note', 'A new version.'),
+      });
+      yield* gitIn(seed, 'push', 'origin', 'main');
+      yield* commitIn(worktree, 'laptop', {[edited]: note('edited-note', 'From the laptop.')});
+      expect(yield* failureOf(sync())).toContain('reported conflicts');
+      yield* writeIn(worktree, edited, note('edited-note', 'From both.'));
+      yield* gitIn(worktree, 'add', edited);
+      yield* gitIn(worktree, '-c', 'core.editor=true', 'rebase', '--continue');
+      yield* sync();
+      expect(yield* stored(edited)).toContain('From both.');
+      expect(yield* stored(other)).toContain('A new version.');
+    }),
+  );
+
+  rewriteTest('commits with old dates are no rewritten history', ({remote, seed, stored, sync, worktree}) =>
+    Effect.gen(function* () {
+      const date = '2001-01-01T00:00:00Z';
+      for (let index = 0; index < 40; index++)
+        yield* runCommand('git', ['commit', '--quiet', '--allow-empty', '-m', `old ${index}`], {
+          cwd: seed,
+          env: {...process.env, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date},
+        });
+      yield* gitIn(seed, 'push', 'origin', 'main');
+      yield* gitIn(worktree, 'fetch', '--quiet');
+      // The case that Git's own list gets wrong.
+      expect(yield* gitIn(worktree, 'rev-list', 'HEAD', '^origin/main')).not.toBe('');
+      expect(yield* sync()).not.toMatch(/rewritten|old history/u);
+      expect(yield* gitIn(worktree, 'rev-parse', 'HEAD')).toBe(yield* gitIn(remote, 'rev-parse', 'main'));
+      expect(yield* stored(noteFile('before-note'))).toContain('Before.');
+    }),
+  );
+
+  rewriteTest('a remote URL that changes during an open rebase removes nothing', fixture =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const {config, gitdir, root, seed, stored, sync, worktree} = fixture;
+      const edited = noteFile('edited-note');
+      yield* commitIn(seed, 'colleague', {[edited]: note('edited-note', 'From a colleague.')});
+      yield* gitIn(seed, 'push', 'origin', 'main');
+      yield* commitIn(worktree, 'laptop', {[edited]: note('edited-note', 'From the laptop.')});
+      expect(yield* failureOf(sync())).toContain('reported conflicts');
+      const other = yield* otherRemote(root, true);
+      yield* runShareSetUrlEffect(config, other, {});
+      // The URL can hold a password, and the Git configuration already has it once.
+      expect(yield* fs.readFileString(join(gitdir, 'threadnote-share-remote'))).not.toContain('other.git');
+      yield* gitIn(worktree, 'rebase', '--abort');
+      expect(yield* sync()).not.toContain('rewritten');
+      expect(yield* stored(noteFile('before-note'))).toContain('Before.');
+      expect(yield* gitIn(other, 'ls-tree', '-r', '--name-only', 'main')).toContain(noteFile('before-note'));
+    }),
+  );
+
+  rewriteTest('a manual sync does not follow another remote, and can add the memories to it', fixture =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const {config, root, stored, sync, worktree} = fixture;
+      const other = yield* otherRemote(root, true);
+      // What `share set-url` of an older version leaves: the new URL in the settings, and the old positions.
+      yield* gitIn(worktree, 'remote', 'set-url', 'origin', other);
+      yield* gitIn(worktree, 'fetch', '--quiet', 'origin');
+      const teamsFile = join(config.agentContextHome, 'share', 'teams.json');
+      const teams = decodeShareTeamsFile(yield* fs.readFileString(teamsFile));
+      const moved = {...teams, teams: {default: {...teams.teams.default, remote: other}}};
+      yield* fs.writeFileString(teamsFile, JSON.stringify(moved));
+      const head = yield* gitIn(worktree, 'rev-parse', 'HEAD');
+      expect(yield* failureOf(sync())).toMatch(/no common commit.*another remote.*share set-url/u);
+      expect(yield* gitIn(worktree, 'rev-parse', 'HEAD')).toBe(head);
+      expect(yield* stored(noteFile('before-note'))).toContain('Before.');
+      // The step that the message names.
+      yield* runShareSetUrlEffect(config, other, {});
+      yield* sync();
+      expect(yield* stored(noteFile('before-note'))).toContain('Before.');
+      expect(yield* gitIn(other, 'ls-tree', '-r', '--name-only', 'main')).toContain(noteFile('before-note'));
+    }),
+  );
+
+  for (const history of ['related', 'without a common commit'] as const)
+    rewriteTest(
+      `a purge whose tombstone file is gone does not come back over a new URL, history ${history}`,
+      ({config, expectPurged, onRemote, purge, remote, root, seed, stored, sync, worktree}) =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const renamed = join(root, 'renamed.git');
+          yield* fs.symlink(remote, renamed);
+          yield* commitIn(worktree, 'laptop', {[noteFile('kept-note')]: note('kept-note', 'Kept.')});
+          yield* purge();
+          const tombstones = yield* fs.readFileString(join(seed, SHARE_PURGE_TOMBSTONE_FILE));
+          yield* gitIn(seed, 'rm', '--quiet', SHARE_PURGE_TOMBSTONE_FILE);
+          yield* gitIn(seed, 'commit', '--quiet', '-m', 'remove the file');
+          if (history !== 'related') {
+            yield* gitIn(seed, 'checkout', '--quiet', '--orphan', 'root');
+            yield* gitIn(seed, 'commit', '--quiet', '-m', 'one commit');
+            yield* gitIn(seed, 'branch', '--force', 'main');
+            yield* gitIn(seed, 'checkout', '--quiet', 'main');
+          }
+          yield* gitIn(seed, 'push', '--force', 'origin', 'main');
+          yield* runShareSetUrlEffect(config, renamed, {});
+          // Also the second try, which knows the new remote already.
+          for (const attempt of [1, 2])
+            expect(yield* failureOf(sync()), `attempt ${attempt}`).toContain('has no purge record');
+          expect(yield* gitLeaks(remote, 'reachable')).toEqual([]);
+          expect(yield* stored(noteFile('before-note'))).toContain('Before.');
+          yield* commitIn(seed, 'restore the file', {[SHARE_PURGE_TOMBSTONE_FILE]: tombstones});
+          yield* gitIn(seed, 'push', 'origin', 'main');
+          if (history !== 'related') return;
+          yield* sync();
+          yield* expectPurged;
+          expect(yield* onRemote(noteFile('kept-note'))).toContain('Kept.');
+        }),
+    );
 });
 
 function decodeShareTeamsFile(text: string): ShareTeamsFile {

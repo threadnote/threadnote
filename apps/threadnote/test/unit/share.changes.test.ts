@@ -3,6 +3,7 @@ import {mkdir, mkdtemp, rm, symlink, writeFile} from '@threadnote/testing/node-f
 import {tmpdir} from '@threadnote/testing/node-os';
 import {dirname, join} from '@threadnote/testing/node-path';
 import {describe, expect, it} from 'vitest';
+import {isShareFile} from '@threadnote/threadnote/share/core';
 import {listChangedFiles, mergeChanges} from '@threadnote/threadnote/share/index';
 import type {ChangedFile} from '@threadnote/threadnote/share/index';
 import {runCommand as runCommandEffect} from '@threadnote/threadnote/utils';
@@ -22,6 +23,27 @@ const GIT_ENV_KEYS = [
   'GIT_ALTERNATE_OBJECT_DIRECTORIES',
   'GIT_QUARANTINE_PATH',
 ] as const;
+
+describe('isShareFile', () => {
+  it('refuses a file that is a link or is read through a link, and a path outside the share', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'threadnote-share-file-'));
+    try {
+      const share = join(root, 'share');
+      await mkdir(join(share, 'directory'), {recursive: true});
+      await mkdir(join(root, 'private'));
+      await writeFile(join(root, 'private', 'note.md'), 'private');
+      await writeFile(join(share, 'directory', 'note.md'), 'shared');
+      await symlink(join(root, 'private'), join(share, 'linked'));
+      await symlink(join(root, 'private', 'note.md'), join(share, 'directory', 'link.md'));
+      const answer = (path: string) => runEffect(isShareFile(share, join(share, path)));
+      expect(await answer('directory/note.md')).toBe(true);
+      for (const path of ['linked/note.md', 'directory/link.md', 'directory', 'absent.md', '../private/note.md'])
+        expect(await answer(path), path).toBe(false);
+    } finally {
+      await rm(root, {force: true, recursive: true});
+    }
+  });
+});
 
 describe('mergeChanges', () => {
   const make = (relativePath: string, status: ChangedFile['status']): ChangedFile => ({

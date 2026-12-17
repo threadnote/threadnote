@@ -1,4 +1,4 @@
-import {Array as EffectArray, Schema} from 'effect';
+import {Array as EffectArray, Schema, String as EffectString} from 'effect';
 import {access, mkdir, mkdtemp, readFile, rm, symlink, writeFile} from '@threadnote/testing/node-fs-promises';
 import {tmpdir} from '@threadnote/testing/node-os';
 import {join} from '@threadnote/testing/node-path';
@@ -39,11 +39,13 @@ const ok = (stdout = ''): CommandResult => ({exitCode: 0, stderr: '', stdout});
 /** Git in the share of `makeRuntime`; a command without an answer here prints nothing. */
 const gitAnswer = (args: readonly string[]) =>
   ok(
-    args.includes('--git-path')
-      ? join(args[1], '..', '..', 'teams', 'default.gitdir', args.at(-1) ?? '')
+    args.includes('--absolute-git-dir')
+      ? join(args[1], '..', '..', 'teams', 'default.gitdir')
       : args[2] === 'config'
         ? 'git@example.com:old/memories.git\n'
-        : '',
+        : args[2] === 'for-each-ref'
+          ? `*${EffectString.repeat(40)('a')} refs/heads/main refs/remotes/origin/main\n ${EffectString.repeat(40)('a')} refs/remotes/origin/main \n`
+          : '',
   );
 const sharedMemory = 'MEMORY\nkind: durable\nstatus: active\nvisibility: shared\n\nBody\n';
 
@@ -345,8 +347,12 @@ describe('share administration', () => {
     const inspections = EffectArray.filter(commands, ([, args]) => args[2] === 'rev-list');
     expect(fetches).toHaveLength(1);
     expect(inspections).toHaveLength(1);
+    // The Git directory, the URL, the refs, the fetch, and what the remote has new.
+    expect(firstReader).toBeLessThanOrEqual(5);
     // The other readers run no Git command at all.
     expect(commands).toHaveLength(firstReader);
+    // No output of Git can fill the memory of this process.
+    expect(EffectArray.map(commands, ([, , options]) => options?.maxOutputBytes)).not.toContain(0);
     await expect(
       readFile(join(config.agentContextHome, 'share', 'fetch-receipts', 'default.json'), 'utf8'),
     ).resolves.toContain('"succeeded":true');

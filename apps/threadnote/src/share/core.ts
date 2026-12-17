@@ -894,6 +894,21 @@ const isRegularFileNoSymlink = Effect.fn('share.isRegularFileNoSymlink')(functio
 });
 
 /**
+ * True for a regular file below `root` when no directory between them is a link. Anyone who pushes to a share can put a
+ * link in it, and a read through it would take a private file of the user for a shared one.
+ */
+const isShareFile = Effect.fn('share.isShareFile')(function* (root: string, filePath: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const top = path.resolve(root);
+  for (let parent = path.dirname(path.resolve(filePath)); parent !== top; parent = path.dirname(parent)) {
+    if (parent === path.dirname(parent)) return false;
+    if (Option.isSome(yield* fs.readLink(parent).pipe(Effect.option))) return false;
+  }
+  return yield* isRegularFileNoSymlink(filePath);
+});
+
+/**
  * Removes personal lifecycle, candidate, session, evidence, and relation
  * provenance from the header block before a memory is published to a team's
  * shared git repo. Shared writers must call
@@ -1149,15 +1164,16 @@ const ingestSingleFile = Effect.fn('share.ingestSingleFile')(function* (
   initialMode: 'create' | 'replace',
   options: {readonly quiet?: boolean} = {},
 ) {
-  const content = yield* readSharedInboundFileContent(uri, filePath);
+  const content = yield* readSharedInboundFileContent(uri, yield* pathDirname(filePath), filePath);
   yield* writeMemoryFile(config, ov, uri, content, initialMode, false, options);
 });
 
 const readSharedInboundFileContent = Effect.fn('share.readSharedInboundFileContent')(function* (
   uri: string,
+  root: string,
   filePath: string,
 ) {
-  if (!(yield* isRegularFileNoSymlink(filePath))) {
+  if (!(yield* isShareFile(root, filePath))) {
     return yield* ShareOperationError.make({message: `Refusing to ingest non-regular shared file: ${filePath}`});
   }
   return yield* prepareSharedInboundContentEffect(uri, yield* readFile(filePath, 'utf8'));
@@ -1453,6 +1469,7 @@ export {
   ingestSingleFile,
   isInTeamNamespace,
   isRegularFileNoSymlink,
+  isShareFile,
   loadPendingReindexes,
   mkdir,
   normalizeTeamName,

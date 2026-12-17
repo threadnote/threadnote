@@ -74,7 +74,7 @@ import {
 } from './core.js';
 
 import {gitOutput, publishShareGitChange, SHARE_GIT_NO_ATTRIBUTES} from './git.js';
-import {fetchSharePositions} from './remote_positions.js';
+import {fetchSharePositions, openShareClone} from './remote_positions.js';
 import {ingestSharedWorktree} from './sync.js';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
@@ -671,9 +671,10 @@ export const runShareSetUrl = Effect.fn('share.runShareSetUrl')(function* (
   yield* runCommand(git, ['-C', team.config.worktree, 'ls-remote', '--quiet', '--', remoteUrl]);
   yield* runCommand(git, ['-C', team.config.worktree, 'remote', 'set-url', DEFAULT_GIT_REMOTE_NAME, '--', remoteUrl]);
   yield* fetchSharePositions(
-    team.config.worktree,
+    yield* openShareClone(team.config.worktree),
     team.config.remote,
     runCommand(git, ['-C', team.config.worktree, 'fetch', DEFAULT_GIT_REMOTE_NAME]),
+    true,
   );
   const teamsFile = yield* readTeamsFile(config);
   const updatedTeam: ShareTeamConfig = {...team.config, remote: remoteUrl};

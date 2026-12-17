@@ -1,72 +1,96 @@
-import {Array as EffectArray, Effect, FileSystem, Path, Schema, String as EffectString} from 'effect';
+import {
+  Array as EffectArray,
+  Effect,
+  FileSystem,
+  Option,
+  Path,
+  Record as EffectRecord,
+  String as EffectString,
+} from 'effect';
+import * as PlatformError from 'effect/PlatformError';
+import {sha256HexSync} from '@threadnote/platform/sha256';
 import {expireRecallIndexValidation, loadRecallIndexData} from '@threadnote/recall/index';
+import {parseResourceId} from '@threadnote/store/resource-id';
+import {ResourceStore} from '@threadnote/store/resource-store';
+import {uriSegment} from '@threadnote/workspace/manifest';
 import {compactTeamMemoryIndexes} from '../team_memory_server/index_compaction.js';
 import type {ShareRuntime} from '../types.js';
+import {type ChangedFile, type ResolvedTeam, readTeamsFile, resourceStoreLocation, SHARED_SEGMENT} from './core.js';
 import {
-  type ChangedFile,
-  NATIVE_RESOURCE_BACKEND,
-  type ResolvedTeam,
-  resourceExistsStrict,
-  workfileToResourceUri,
-} from './core.js';
-import {
+  type SharePurgedVersion,
   sharePurgedVersion,
   sharePurgeFileDigest,
   sharePurgePathHash,
   type SharePurgeTombstone,
 } from './purge_tombstone.js';
-import {gitPath} from './remote_positions.js';
-
-/** In the Git directory: the paths of the purged memories that a sync removes, until no text of them is left. */
-const PURGED_PATHS_FILE = 'threadnote-share-purged-paths';
-const PathList = Schema.fromJsonString(Schema.Array(Schema.String));
-const CONFLICT_BACKUP_FILES = ['local.md', 'shared.md', 'previous.md'];
-
-const readPurgedPaths = Effect.fn('share.readPurgedPaths')(function* (worktree: string) {
-  const fs = yield* FileSystem.FileSystem;
-  const file = yield* gitPath(worktree, PURGED_PATHS_FILE);
-  const paths = (yield* fs.exists(file)) ? yield* Schema.decodeEffect(PathList)(yield* fs.readFileString(file)) : [];
-  return {file, paths};
-});
-
-/** Records the purged paths before the store loses them, so a crash or a failure does not end the cleanup. */
-export const recordPurgedPaths = Effect.fn('share.recordPurgedPaths')(function* (
-  worktree: string,
-  added: readonly string[],
-) {
-  if (added.length === 0) return;
-  const fs = yield* FileSystem.FileSystem;
-  const {file, paths} = yield* readPurgedPaths(worktree);
-  yield* fs.writeFileString(file, JSON.stringify([...new Set([...paths, ...added])]));
-});
+import {readGitFile, type ShareClone, writeGitFile} from './remote_positions.js';
 
 /**
- * Deletes each conflict backup file of a purged path that holds a purged version of it. Returns the directories of that
- * path with another text, which can be work of the user.
+ * In the Git directory: for each cleanup step, a hash of the tombstones that it is done for. A step runs when its line
+ * is not there, so a crash, a failure, a damaged file and an upgrade each only repeat it.
+ */
+const CLEANED_FILE = 'threadnote-share-cleaned-purges';
+const CONFLICT_BACKUP_FILES = ['local.md', 'shared.md', 'previous.md'];
+/** The most names in one line of a report. */
+const MAX_REPORTED_NAMES = 20;
+
+/** A bounded list of names. */
+export const named = (names: readonly string[]) =>
+  `${EffectArray.join(EffectArray.take(names, MAX_REPORTED_NAMES), ', ')}${names.length > MAX_REPORTED_NAMES ? ` and ${names.length - MAX_REPORTED_NAMES} more` : ''}`;
+
+type PurgedVersions = ReadonlyMap<string, readonly SharePurgedVersion[]>;
+
+const isNotFound = (error: unknown) => error instanceof PlatformError.PlatformError && error.reason._tag === 'NotFound';
+
+/**
+ * Deletes each conflict backup file of a purged path that holds a purged version of it. `kept` names the directories of
+ * such a path with another text, which can be work of the user. `unchecked` names what can hold a purged text, but could
+ * not be read or deleted. Everything that is no backup is ignored.
  */
 const removePurgedBackups = Effect.fn('share.removePurgedBackups')(function* (
   config: ShareRuntime,
   team: string,
-  purged: readonly {readonly relativePath: string; readonly uri: string}[],
-  tombstones: readonly SharePurgeTombstone[],
+  root: string,
+  purged: PurgedVersions,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const root = path.join(config.agentContextHome, 'share', 'conflict-backups');
-  if (!(yield* fs.exists(root))) return [];
-  const byPath = new Map(EffectArray.map(tombstones, entry => [entry.pathHash, entry.versions]));
   const kept = new Set<string>();
-  for (const time of yield* fs.readDirectory(root))
-    for (const {relativePath, uri} of purged) {
-      const directory = path.join(root, time, team, ...EffectString.split('/')(relativePath));
-      const versions = byPath.get(sharePurgePathHash(relativePath)) ?? [];
-      for (const name of CONFLICT_BACKUP_FILES) {
+  const unchecked = new Set<string>();
+  const attempt = <A>(target: string, effect: Effect.Effect<A, unknown>) =>
+    effect.pipe(
+      Effect.asSome,
+      Effect.catch(error =>
+        Effect.sync(() => {
+          if (!isNotFound(error)) unchecked.add(target);
+          return Option.none<A>();
+        }),
+      ),
+    );
+  /** The entries of a directory; none of something else. */
+  const entries = Effect.fnUntraced(function* (directory: string) {
+    const info = yield* attempt(directory, fs.lstat(directory));
+    if (Option.isNone(info) || info.value.type !== 'Directory') return [];
+    return Option.getOrElse(yield* attempt(directory, fs.readDirectory(directory)), (): string[] => []);
+  });
+  const visit: (directory: string, segments: readonly string[]) => Effect.Effect<void> = Effect.fnUntraced(
+    function* (directory, segments) {
+      const names = yield* entries(directory);
+      const relativePath = EffectArray.join(segments, '/');
+      const versions = names.length === 0 ? undefined : purged.get(sharePurgePathHash(relativePath));
+      for (const name of names) {
         const file = path.join(directory, name);
-        if (!(yield* fs.exists(file))) continue;
-        const content = yield* fs.readFile(file);
-        const digest = sharePurgeFileDigest(content);
+        if (versions === undefined || !CONFLICT_BACKUP_FILES.includes(name)) {
+          yield* visit(file, [...segments, name]);
+          continue;
+        }
+        const info = yield* attempt(file, fs.lstat(file));
+        if (Option.isNone(info) || info.value.type !== 'File') continue;
+        const content = yield* attempt(file, fs.readFile(file));
+        if (Option.isNone(content)) continue;
+        const digest = sharePurgeFileDigest(content.value);
         // The store normalizes a memory, so its copy can differ from the purged file in the metadata only.
-        const {contentHash} = sharePurgedVersion(uri, content);
+        const {contentHash} = sharePurgedVersion(`${root}${relativePath}`, content.value);
         if (
           EffectArray.some(
             versions,
@@ -74,77 +98,137 @@ const removePurgedBackups = Effect.fn('share.removePurgedBackups')(function* (
               version.fileDigest === digest || (contentHash !== undefined && version.contentHash === contentHash),
           )
         )
-          yield* fs.remove(file);
+          yield* attempt(file, fs.remove(file));
         else kept.add(directory);
       }
-    }
-  return [...kept];
+    },
+  );
+  // A team that was renamed has its older backups under its earlier name. Those of the other teams are not ours.
+  const others = new Set(EffectRecord.keys((yield* readTeamsFile(config)).teams));
+  const backups = path.join(config.agentContextHome, 'share', 'conflict-backups');
+  for (const time of yield* entries(backups))
+    for (const name of yield* entries(path.join(backups, time)))
+      if (name === team || !others.has(name)) yield* visit(path.join(backups, time, name), []);
+  return {kept: [...kept], unchecked: [...unchecked]};
 });
 
 /**
- * Removes the text of the memories that this clone lost to a purge from the files of Threadnote outside Git: the pages
- * of the search indexes, and the conflict backups. Returns the lines to report. Does nothing unless a sync recorded a
- * purged path, and the record stays until this worked. `failed` names the changes that the store did not take, so it can
- * still hold the text.
+ * Removes the purged text from the pages of the search indexes. The purged version need not be the last one that this
+ * clone had: an older version leaves its text in the free pages, so each new purge compacts the indexes.
+ */
+const compactIndexes = Effect.fn('share.compactIndexesAfterPurge')(function* (
+  config: ShareRuntime,
+  root: string,
+  purged: PurgedVersions,
+) {
+  const services = yield* Effect.context<Effect.Services<ReturnType<typeof loadRecallIndexData>>>();
+  const store = yield* ResourceStore;
+  const rootSegments = parseResourceId(root).segments.length;
+  const hasPurge = (uri: string) =>
+    EffectString.startsWith(root)(uri) &&
+    purged.has(sharePurgePathHash(EffectArray.join(parseResourceId(uri).segments.slice(rootSegments), '/')));
+  // A new memory at the purged path is in the store, and its index rows stay.
+  const stored = new Set(
+    EffectArray.filter(
+      EffectArray.map(
+        yield* store
+          .list(resourceStoreLocation(config), root, {recursive: true})
+          .pipe(Effect.catchTag('ResourceNotFound', () => Effect.succeed([]))),
+        ({uri}) => uri,
+      ),
+      hasPurge,
+    ),
+  );
+  const refresh = (uris: readonly string[]) =>
+    Effect.andThen(
+      expireRecallIndexValidation(config.agentContextHome, true, uris),
+      loadRecallIndexData(config, {allowedUriScopes: [], includeInactive: true, memoryIds: [], validateNow: true}),
+    ).pipe(Effect.provideContext(services));
+  // Its rows can still have the text of the version before.
+  if (stored.size > 0) yield* refresh([...stored]);
+  yield* compactTeamMemoryIndexes(
+    config.agentContextHome,
+    uri => hasPurge(uri) && !stored.has(uri),
+    refresh,
+    new Set(),
+    hasPurge,
+  );
+});
+
+/**
+ * Removes the text of purged memories from the files of Threadnote outside Git: the pages of the search indexes, and the
+ * conflict backups. Runs once for each new state of the tombstones, whatever this clone had of the memory, and again
+ * until it worked. `failed` names the changes that the store did not take: it can still hold a purged text, so the
+ * indexes are done only when no such change is left. Returns the lines to report.
  */
 export const removePurgedLeftovers = Effect.fn('share.removePurgedLeftovers')(function* (
   config: ShareRuntime,
   team: ResolvedTeam,
+  clone: ShareClone,
   tombstones: readonly SharePurgeTombstone[],
   failed: readonly ChangedFile[],
 ) {
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const services = yield* Effect.context<Effect.Services<ReturnType<typeof loadRecallIndexData>>>();
-  const {worktree} = team.config;
-  const remove = Effect.gen(function* () {
-    const {file, paths} = yield* readPurgedPaths(worktree);
-    if (paths.length === 0) return [];
-    const purged = yield* Effect.forEach(paths, relativePath =>
-      Effect.map(
-        workfileToResourceUri(config, team.config, path.join(worktree, ...EffectString.split('/')(relativePath))),
-        uri => ({relativePath, uri}),
-      ),
-    );
-    const kept = yield* removePurgedBackups(config, team.name, purged, tombstones);
-    // A new memory at the purged path is in the store, and its index rows stay.
-    const gone = new Set(
-      EffectArray.map(
-        yield* Effect.filter(purged, ({uri}) =>
-          Effect.map(resourceExistsStrict(NATIVE_RESOURCE_BACKEND, config, uri), exists => !exists),
-        ),
-        ({uri}) => uri,
-      ),
-    );
-    yield* compactTeamMemoryIndexes(
-      config.agentContextHome,
-      uri => gone.has(uri),
-      uris =>
-        Effect.andThen(
-          expireRecallIndexValidation(config.agentContextHome, true, uris),
-          loadRecallIndexData(config, {
-            allowedUriScopes: [],
-            includeInactive: true,
-            memoryIds: [],
-            validateNow: true,
-          }),
-        ).pipe(Effect.provideContext(services)),
-    );
-    const left = EffectArray.filter(paths, relativePath =>
-      EffectArray.some(failed, change => change.relativePath === relativePath),
-    );
-    yield* left.length === 0 ? fs.remove(file) : fs.writeFileString(file, JSON.stringify(left));
-    return kept.length === 0
-      ? []
-      : [
-          `Conflict backups of a purged memory of shared team "${team.name}" hold another text, so they stay: ${EffectArray.join(kept, ', ')}. Delete them when you do not need them.`,
-        ];
-  });
-  return yield* remove.pipe(
-    Effect.catch(error =>
-      Effect.succeed([
-        `Could not remove the text of a purged memory of shared team "${team.name}" from the search indexes and the conflict backups; the next \`threadnote share sync\` tries again. ${error instanceof Error ? error.message : String(error)}`,
-      ]),
-    ),
+  if (tombstones.length === 0) return [];
+  const root = `threadnote://user/${uriSegment(config.user)}/memories/${SHARED_SEGMENT}/${team.name}/`;
+  const purged: PurgedVersions = new Map(EffectArray.map(tombstones, entry => [entry.pathHash, entry.versions]));
+  const hashOf = (value: unknown) => sha256HexSync(JSON.stringify(value));
+  const purges = hashOf(
+    EffectArray.map(tombstones, ({pathHash, purgedAt, versions}) => [
+      pathHash,
+      purgedAt,
+      EffectArray.map(versions, version => version.fileDigest),
+    ]),
   );
+  const waiting = EffectArray.filter(
+    EffectArray.map(failed, change => change.relativePath),
+    relativePath => purged.has(sharePurgePathHash(relativePath)),
+  );
+  const index = `index ${hashOf([purges, waiting])}`;
+  const backups = `backups ${hashOf([purges, team.name])}`;
+  const before = yield* readGitFile(clone, CLEANED_FILE).pipe(Effect.orElseSucceed(() => [] as readonly string[]));
+  const done = new Set(EffectArray.filter(before, line => line === index || line === backups));
+  const report: string[] = [];
+  const retry = `the next \`threadnote share sync\` tries again`;
+  const step = <E, R>(line: string, what: string, effect: Effect.Effect<boolean, E, R>) =>
+    done.has(line)
+      ? Effect.void
+      : effect.pipe(
+          Effect.map(worked => {
+            if (worked) done.add(line);
+          }),
+          Effect.catch(error =>
+            Effect.sync(() => {
+              report.push(
+                `Could not remove the text of a purged memory of shared team "${team.name}" from the ${what}; ${retry}. ${error instanceof Error ? error.message : String(error)}`,
+              );
+            }),
+          ),
+        );
+  yield* step(index, 'search indexes', Effect.as(compactIndexes(config, root, purged), true));
+  yield* step(
+    backups,
+    'conflict backups',
+    Effect.map(removePurgedBackups(config, team.name, root, purged), ({kept, unchecked}) => {
+      if (kept.length > 0)
+        report.push(
+          `Conflict backups of a purged memory of shared team "${team.name}" hold another text, so they stay: ${named(kept)}. Delete them when you do not need them.`,
+        );
+      if (unchecked.length > 0)
+        report.push(
+          `Could not check or delete these conflict backups, which can hold the text of a purged memory of shared team "${team.name}": ${named(unchecked)}; ${retry}.`,
+        );
+      return unchecked.length === 0;
+    }),
+  );
+  if (done.size !== before.length)
+    yield* writeGitFile(clone, CLEANED_FILE, [...done]).pipe(
+      Effect.catch(error =>
+        Effect.sync(() => {
+          report.push(
+            `Could not record the cleanup of shared team "${team.name}"; ${retry}. ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }),
+      ),
+    );
+  return report;
 });

@@ -40,11 +40,11 @@ describe('read-only shared teams', () => {
     vi.mocked(utils.maybeRun).mockReturnValue(succeedUndefined);
     vi.mocked(utils.runCommand).mockImplementation((_executable, args) => {
       if (args.includes('--porcelain')) return Effect.succeed(ok());
-      if (args.includes('--git-path'))
-        return Effect.succeed(ok(`${args[1]}/../../teams/reference.gitdir/${args.at(-1)}\n`));
-      if (args.includes('symbolic-ref')) return Effect.succeed(ok('refs/heads/main\n'));
+      if (args.includes('--absolute-git-dir')) return Effect.succeed(ok(`${args[1]}/../../teams/reference.gitdir\n`));
       if (args.includes('for-each-ref'))
-        return Effect.succeed(ok(args.at(-2) === '--format=%(upstream)' ? 'refs/remotes/origin/main\n' : 'abc123\n'));
+        return Effect.succeed(
+          ok('*abc123 refs/heads/main refs/remotes/origin/main\n abc123 refs/remotes/origin/main \n'),
+        );
       if (args.includes('rev-list')) return Effect.succeed(ok('0\n'));
       if (args.includes('rev-parse')) return Effect.succeed(ok('abc123\n'));
       return Effect.succeed(ok());

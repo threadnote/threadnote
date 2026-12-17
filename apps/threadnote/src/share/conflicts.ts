@@ -36,7 +36,7 @@ import {
   canonicalResourceInput,
   establishedSharedMemoryIdentity,
   ensureSharedDirectoryChain,
-  isRegularFileNoSymlink,
+  isShareFile,
   loadPendingReindexes,
   mkdir,
   pathJoin,
@@ -637,7 +637,7 @@ const inspectShareConflict = Effect.fn('share.inspectShareConflict')(function* (
   const ov = NATIVE_RESOURCE_BACKEND;
   const uri = yield* workfileToResourceUri(config, team.config, change.path);
   const localContent = yield* readOptionalMemoryContent(config, ov, uri);
-  const shared = yield* readOptionalSharedConflictContent(uri, change);
+  const shared = yield* readOptionalSharedConflictContent(team.config.worktree, uri, change);
   const previous = yield* readOptionalPreviousConflictContent(team.config.worktree, uri, change);
   const establishedMemoryId = establishedSharedMemoryIdentity(uri, localContent, previous.content);
   const identityConflict =
@@ -669,15 +669,16 @@ const inspectShareConflict = Effect.fn('share.inspectShareConflict')(function* (
 });
 
 const readOptionalSharedConflictContent = Effect.fn('share.readOptionalSharedConflictContent')(function* (
+  worktree: string,
   uri: string,
   change: ChangedFile,
 ) {
   const result = yield* Effect.result(
     Effect.gen(function* () {
-      if (change.status === 'removed' || !(yield* isRegularFileNoSymlink(change.path))) {
+      if (change.status === 'removed' || !(yield* isShareFile(worktree, change.path))) {
         return {content: undefined, error: undefined};
       }
-      return {content: yield* readSharedInboundFileContent(uri, change.path), error: undefined};
+      return {content: yield* readSharedInboundFileContent(uri, worktree, change.path), error: undefined};
     }),
   );
   if (Result.isSuccess(result)) {
