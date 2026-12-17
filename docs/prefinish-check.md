@@ -285,8 +285,7 @@ JSON keeps them and also states whether symbol vectors are present. The check no
 
 ## Claude Code Stop hook
 
-Threadnote installs a `Stop` hook for a connected Claude Code by default; see [Agent hooks run by
-default](security.md#agent-hooks-run-by-default). `threadnote install-hooks claude --apply` installs it by hand. When
+Threadnote installs a `Stop` hook for a connected Claude Code [by default](security.md#agent-hooks-run-by-default). When
 Claude ends a turn, the hook reads what changed in the worktree since the session started. It can give Claude one short
 message: unchanged files use an unchanged declaration that [shares a literal](#declarations-that-share-a-literal) with a
 changed one. The message has the places, the shared text and both declarations, at most 1,000 bytes and no source lines.
@@ -332,19 +331,13 @@ The hook uses it to find the changes:
   also left out, with its places. When no place is left, the hook is silent.
 
 `threadnote install-hooks claude --remove --apply` removes the hook together with the other managed Claude hooks. Your
-own `Stop` hooks stay. Install, repair and update do not add the managed hooks again. [Security](security.md) describes
-the stored files and the Git commands.
+own `Stop` hooks stay. [Security](security.md) describes the stored files and the Git commands.
 
 ## Codex and Cursor stop hooks
 
-Threadnote installs the same check for a connected Codex or Cursor by default. `threadnote install-hooks <codex|cursor>
---apply` installs it by hand. The rules, the limits, the time limits and the message are the same as for [Claude
-Code](#claude-code-stop-hook).
-
-`threadnote install`, `mcp-install`, `repair` and an update, also an automatic one, add missing Threadnote entries to
-`~/.codex/hooks.json` and `~/.cursor/hooks.json` and refresh old ones. They keep your own hooks. They change nothing for
-an agent whose hooks you removed or turned off. An install, a repair and a removal refuse a hook file that is a symbolic
-link or that its owner cannot write. They keep the mode of an existing file.
+Threadnote installs the same check for a connected Codex or Cursor [by
+default](security.md#agent-hooks-run-by-default). The rules, the limits, the time limits and the message are the same as
+for [Claude Code](#claude-code-stop-hook). The entries are in `~/.codex/hooks.json` and `~/.cursor/hooks.json`.
 
 | Host and surface                                          | Support       | Evidence                                         |
 | --------------------------------------------------------- | ------------- | ------------------------------------------------ |

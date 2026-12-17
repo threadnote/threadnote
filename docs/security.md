@@ -55,20 +55,28 @@ To turn the hooks off:
 - `threadnote mcp-install <agent> --no-hooks --apply` connects one agent without hooks.
 - `threadnote install --no-hooks` applies to all agents. The two `--no-hooks` options keep existing hooks.
 
-Each command records your choice in `~/.threadnote/integrations/hooks.json`. Install, repair and update then neither add
-nor refresh hooks for that agent. The file stays after `threadnote uninstall`, unless you erase the home. When Threadnote
-cannot read it, the automatic step changes no hooks and prints a warning. To turn hooks on again, run
+Each command records your choice in `~/.threadnote/integrations/hooks.json`. The choice applies to your account, so all
+Threadnote homes use it. Install, repair and update then neither add nor refresh hooks for that agent. The file stays
+after `threadnote uninstall`, unless you erase the home. To turn hooks on again, run
 `threadnote install-hooks <agent> --apply`, or `threadnote install --with-hooks` for all connected agents.
+
+Do not delete the hooks by hand. Threadnote records no choice then, and the next repair or update adds them again. Use the
+removal command.
+
+When the choice file is damaged or is a symbolic link, the automatic step changes no hooks and prints a warning, and a
+command for one agent fails. `threadnote install --with-hooks` and `threadnote install --no-hooks` replace the file for
+all agents.
 
 Earlier versions did not record a removal. The first update to this version therefore adds the hooks again. Remove them
 once more to keep them off.
 
-`threadnote doctor` shows the hook state of each connected agent. `threadnote update --status` lists the installed hooks
-with the removal command, because an automatic update shows no output.
+`threadnote doctor` and `threadnote update --status` show the hook state of each connected agent and the command that
+changes it. An automatic update shows no output, so it sends one desktop notification when it adds hooks to an agent.
 
 Threadnote changes only its own entries. It does not change a file that is not valid JSON or that its owner cannot write.
-The automatic step also refuses a symbolic link. For a linked `~/.claude/settings.json`, run `install-hooks claude`
-yourself: it changes the target and keeps the link.
+The automatic step also refuses a hook file that is a symbolic link. It accepts a file in a linked directory. For a
+linked `~/.claude/settings.json`, run `threadnote install-hooks claude --apply` yourself: it changes the target and keeps
+the link.
 
 ### Data that the hooks store
 
@@ -84,6 +92,29 @@ in a trusted workspace](./prefinish-check.md#codex-and-cursor-stop-hooks), run t
 turn; both fail open when `threadnote` is missing. Cursor-family captures write their own session boundary. For those
 hosts, a `matched` record means that the host sent a session id, not that Threadnote observed a session start. See
 [Test-run capture](./test-run-capture.md).
+
+Before a compaction, `threadnote pre-compact-hook` and `cursor-hook preCompact` store a snapshot as a private handoff
+memory on your computer. Each project has one, with the topic `auto-precompact`. The next snapshot replaces it, and it
+does not expire. To delete it, use `threadnote forget`. Agents can find it with recall.
+
+The snapshot has the repository name and path, the branch, the commit, the names of the changed and untracked files, the
+Git status and the diff statistics. It has no file content. The host decides what else it has:
+
+- Claude Code: the session id and a trace. For the trace, the hook reads at most the last 4 MiB of the transcript. It
+  stores the number of events, up to 12 tool names, and the start of up to five recent user prompts, 160 characters each.
+  Threadnote removes secrets that it recognizes. When it finds a credential that it must not store, it drops the trace.
+- Cursor: the session id. The hook does not read the transcript.
+- omp: nothing else.
+
+Some hooks add text to the conversation, so this text goes to the model provider of the agent:
+
+- The session start hooks add the addresses of recalled memories for the repository, not their text. They can also queue
+  a synchronization of the local indexes and the shared memory repositories in the background. They can start an
+  automatic update, unless you turned automatic updates off.
+- `code-brief-hook` runs before Claude edits an existing file. It adds up to two memories that cite this file: the
+  address, the recorded outcome, and an excerpt or the action card.
+- `codex-resume-hook` uses your prompt to find one handoff to continue, and adds at most 800 estimated tokens from it. It
+  stores a hash of this text, so that it does not add the same text again.
 
 For the stop hooks of Claude Code, Codex, Cursor desktop, Cursor Cloud and the interactive Cursor CLI
 (`threadnote prefinish-hook`), the session partition also holds the HEAD commit and the time of the session start (for

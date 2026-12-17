@@ -488,7 +488,7 @@ threadnote install --with-hooks`,
           },
           {
             type: 'paragraph',
-            text: 'Threadnote installs hooks by default. Install, mcp-install, repair and update, also an automatic update, add missing managed user hooks for each connected agent and refresh existing ones. An agent is connected when the personal ~/.threadnote home has a user-scope MCP registration for it. Threadnote adds no hooks automatically for a project registration or on Windows. A removal and --no-hooks record your choice in ~/.threadnote/integrations/hooks.json, and then install, repair and update do not touch the hooks of that agent. --no-hooks keeps existing hooks. Earlier versions did not record a removal, so the first update adds the hooks again. Run threadnote doctor to see the state, and threadnote update --status after an automatic update. Each hook runs threadnote from the PATH of the agent.',
+            text: 'Threadnote adds and refreshes the user hooks of each connected agent by default, also in an automatic update. A removal and --no-hooks record your choice, and later installs, repairs and updates respect it. --no-hooks keeps existing hooks. Run threadnote doctor to see the state. [Agent hooks run by default](https://github.com/threadnote/threadnote/blob/main/docs/security.md#agent-hooks-run-by-default) lists the hooks, the data that they store, and how to turn them off.',
           },
           {
             type: 'paragraph',
