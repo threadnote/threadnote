@@ -1283,7 +1283,8 @@ export const runForget = Effect.fn('runForget')(function* (config: RuntimeConfig
       yield* discardDeferredCodeAnchorIntentsWithin(config, canonicalUri);
     }),
   );
-  const pending = yield* dropForgottenFromRecall(config, canonicalUri);
+  if (options.deferRecallIndexRefresh === true) return;
+  const pending = yield* dropForgottenFromRecall(config, [canonicalUri]);
   if (pending !== undefined) yield* Console.warn(pending);
 });
 

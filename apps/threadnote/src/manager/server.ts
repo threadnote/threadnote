@@ -1,3 +1,4 @@
+import {finishBulkForget, forgetMemoryFolder} from './memory/forget.js';
 import {SecureRandom} from 'effect/crypto';
 import {shareSummaries} from './share_summaries.js';
 import {parseDoctorChecksFromOutput} from './doctor_output.js';
@@ -244,14 +245,6 @@ const readdir = Effect.fn('manager.readdir')(function* (target: string, includeN
       Effect.map(info => ({name, isDirectory: info.isDirectory, isFile: info.isFile})),
     ),
   );
-});
-
-const rm = Effect.fn('manager.rm')(function* (
-  target: string,
-  options?: {readonly force?: boolean; readonly recursive?: boolean},
-) {
-  const fs = yield* FileSystem.FileSystem;
-  yield* fs.remove(target, options);
 });
 
 interface ManagerTreeNode {
@@ -1387,10 +1380,7 @@ const removeManagedFolder = Effect.fn('manager.removeManagedFolder')(function* (
     throw ManagerOperationError.make({message: 'Refusing to remove a folder outside the memories tree.'});
   }
   const fileUris = yield* fileUrisUnderFolder(config, path);
-  for (const fileUri of fileUris) {
-    yield* runForget(config, fileUri, {});
-  }
-  yield* rm(path, {force: true, recursive: true});
+  yield* forgetMemoryFolder(config, path, fileUris);
   yield* Console.log(`Removed folder: ${uri}`);
   yield* Console.log(`Forgot ${fileUris.length} file${fileUris.length === 1 ? '' : 's'}.`);
 });
@@ -1429,7 +1419,8 @@ const runBulk = Effect.fn('manager.runBulk')(function* (
         if (action === 'archive') {
           output = (yield* runCaptured(() => runArchive(config, uri, {}), runEffect)).output;
         } else if (action === 'forget') {
-          output = (yield* runCaptured(() => runForget(config, uri, {}), runEffect)).output;
+          output = (yield* runCaptured(() => runForget(config, uri, {deferRecallIndexRefresh: true}), runEffect))
+            .output;
         } else if (action === 'publish') {
           output = (yield* runCaptured(
             () => runSharePublish(config, uri, {team: optionalString(body.team)}),
@@ -1452,7 +1443,7 @@ const runBulk = Effect.fn('manager.runBulk')(function* (
       results.push({error: errorMessage(outcome.failure), ok: false, uri});
     }
   }
-  return {results};
+  return {results: action === 'forget' ? yield* finishBulkForget(config, results) : results};
 });
 function createConsolidation(context: ApiContext, body: Record<string, unknown>) {
   return Effect.gen(function* () {

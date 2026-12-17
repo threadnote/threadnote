@@ -1405,12 +1405,14 @@ export function resourceStoreLocation(config: Pick<RuntimeConfig, 'account' | 'a
 export function runNativeRemoveTool(config: RuntimeConfig, uri: string, recursive: boolean) {
   return Effect.gen(function* () {
     const removed = yield* forgetResourceWithRetry(config, uri, recursive);
-    const pending = removed ? yield* dropForgottenFromRecall(config, uri) : undefined;
+    const pending = removed ? yield* dropForgottenFromRecall(config, [uri]) : undefined;
     return {
       content: [
         {
           type: 'text',
-          text: pending ?? (removed ? `Removed: ${uri}` : `Resource not found: ${uri}`),
+          text: removed
+            ? EffectArray.join([`Removed: ${uri}`, ...(pending === undefined ? [] : [pending])], '\n')
+            : `Resource not found: ${uri}`,
         },
       ],
       isError: false,

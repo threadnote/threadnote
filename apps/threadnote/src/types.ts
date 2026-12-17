@@ -305,6 +305,8 @@ export interface PackOptions {
 }
 
 export interface ForgetOptions {
+  /** The caller removes several memories and refreshes the search indexes once after the last one. */
+  readonly deferRecallIndexRefresh?: boolean;
   readonly dryRun?: boolean;
   /** Reviewed consolidation source revision, checked under the mutation lock. */
   readonly expectedRevision?: string;

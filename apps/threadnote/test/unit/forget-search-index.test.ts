@@ -93,3 +93,16 @@ it.effect('forget says that the index still has the words when it cannot refresh
     expect(observed.output).toContain('threadnote index rebuild');
   }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
 );
+
+it.effect('forget queues a refresh when it cannot refresh the index of archived memories', () =>
+  Effect.gen(function* () {
+    const f = yield* fixture;
+    // A database of a newer schema is not damaged, so no recovery replaces it.
+    const db = new Database(f.database(true));
+    db.run("UPDATE metadata SET value = '999' WHERE key = 'schema_version'");
+    db.close();
+    const observed = yield* captureConsole(runForget(f.config, ARCHIVED, {}));
+    expect(observed.output).toContain('index of archived memories');
+    expect(observed.output).not.toContain('index rebuild');
+  }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
+);
