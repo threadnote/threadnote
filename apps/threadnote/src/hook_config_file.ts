@@ -1,12 +1,5 @@
 import {SecureRandom} from 'effect/crypto';
-import {Console, Effect, FileSystem, Option, Path} from 'effect';
-import type {HooksInstallOptions} from './types.js';
-
-/** The automatic step prints one line itself, and the file content can hold user data. */
-export const hookLog =
-  (options: HooksInstallOptions) =>
-  (text: string): Effect.Effect<void> =>
-    options.automatic === true ? Effect.void : Console.log(text);
+import {Effect, FileSystem, Option, Path} from 'effect';
 
 /**
  * The hook file of one host, which the user and the host also write. `current` is the content, or `undefined` without a

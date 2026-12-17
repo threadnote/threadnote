@@ -1,9 +1,10 @@
-import {Array as EffectArray, Console, Effect, FileSystem, Path, Predicate, Schema} from 'effect';
+import {Array as EffectArray, Console, Effect, FileSystem, Option, Path, Predicate, Schema} from 'effect';
 import {errorMessage} from '@threadnote/platform/errors';
 import {expandPath} from '@threadnote/platform/paths';
 import {SystemInfo} from '@threadnote/platform/system';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {resolveAgentHostPaths} from './agent_integration/host_paths.js';
+import {atomicAgentWrite} from './agent_integration/index.js';
 import {
   isUserMcpReceipt,
   readAgentIntegrationRegistry,
@@ -13,10 +14,12 @@ import {hasCurrentCodexHooks, hasManagedCodexHooks} from './codex/hooks.js';
 import {CLAUDE_SETTINGS_PATH, CODEX_HOOKS_PATH, CURSOR_HOOKS_PATH, THREADNOTE_MCP_NAME} from './constants.js';
 import {hasCurrentCursorHooks, hasManagedCursorHooks} from './cursor/hooks.js';
 import {hasCurrentClaudeHooks, hasManagedClaudeHooks, runHooksInstall} from './hooks.js';
+import {captureConsole} from './effect/console.js';
 import {resolveCodexSetupHome} from './mcp/codex_broker_rotation.js';
 import {resolveComposerAttach} from './mcp/composer_attach.js';
 import {isPersonalThreadnoteHome, runVerifiedMcpInstall} from './mcp/install.js';
 import {hasCurrentOmpHooks, hasManagedOmpHooks} from './omp_hooks.js';
+import {notifyHooksAddedByAutomaticUpdate} from './release/auto_update.js';
 import {withSetupMutationLock} from './setup/lock.js';
 import type {AgentClient, DoctorCheck, HooksInstallOptions, McpInstallOptions} from './types.js';
 
@@ -24,10 +27,7 @@ import type {AgentClient, DoctorCheck, HooksInstallOptions, McpInstallOptions} f
 export const HOOK_CLIENTS = ['claude', 'codex', 'cursor', 'omp'] as const satisfies readonly AgentClient[];
 export type HookClient = (typeof HOOK_CLIENTS)[number];
 
-const isHookClient = (client: AgentClient): client is HookClient =>
-  EffectArray.some(HOOK_CLIENTS, candidate => candidate === client);
-const includesClient = (names: readonly string[], client: HookClient) =>
-  EffectArray.some(names, name => name === client);
+const includesClient = (names: readonly string[], client: string) => EffectArray.some(names, name => name === client);
 
 export const hookFilePath = Effect.fn('hooks.filePath')(function* (client: HookClient, hostRoot?: string) {
   switch (client) {
@@ -63,65 +63,77 @@ class HookOptOutError extends Schema.TaggedError<HookOptOutError, {readonly bran
   {message: Schema.String},
 ) {}
 
-const hookOptOutPath = Effect.fn('hooks.optOutPath')(function* (config: RuntimeConfig) {
-  return (yield* Path.Path).join(config.agentContextHome, 'integrations', 'hooks.json');
+/** The choice of the user of this account. It applies to each Threadnote home, so it is always in the personal one. */
+const hookOptOutPath = Effect.gen(function* () {
+  return (yield* Path.Path).join((yield* SystemInfo).homeDirectory, '.threadnote', 'integrations', 'hooks.json');
 });
 
-/** The agents for which the user turned automatic hooks off. An unreadable or invalid file is an error. */
-export const readHookOptOuts = Effect.fn('hooks.readOptOuts')(function* (config: RuntimeConfig) {
+/** The file content and its agents. A link and an invalid file are an error, because they hide a choice of the user. */
+const readHookOptOutFile = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
-  const file = yield* hookOptOutPath(config);
-  if (!(yield* fs.exists(file))) return [];
-  const invalid = () => HookOptOutError.make({message: `${file} is not a valid hook settings file.`});
-  const content = yield* fs.readFileString(file);
-  const parsed = yield* Effect.try({try: (): unknown => JSON.parse(content), catch: invalid});
-  if (
-    !Predicate.isObject(parsed) ||
-    parsed.version !== 1 ||
-    !EffectArray.isArray(parsed.optOut) ||
-    !EffectArray.every(parsed.optOut, Predicate.isString)
-  )
-    return yield* invalid();
-  return parsed.optOut;
+  const file = yield* hookOptOutPath;
+  return yield* Effect.gen(function* () {
+    if (Option.isSome(yield* fs.readLink(file).pipe(Effect.option))) return yield* Effect.fail('link');
+    if (!(yield* fs.exists(file))) return {content: undefined, optOut: []};
+    const content = yield* fs.readFileString(file);
+    const parsed = yield* Effect.try({try: (): unknown => JSON.parse(content), catch: () => 'invalid'});
+    return Predicate.isObject(parsed) &&
+      parsed.version === 1 &&
+      EffectArray.isArray(parsed.optOut) &&
+      EffectArray.every(parsed.optOut, Predicate.isString)
+      ? {content, optOut: parsed.optOut}
+      : yield* Effect.fail('invalid');
+  }).pipe(
+    Effect.mapError(() =>
+      HookOptOutError.make({
+        message:
+          `${file} is not a valid hook settings file. To replace it for all agents, run ` +
+          'threadnote install --with-hooks or threadnote install --no-hooks.',
+      }),
+    ),
+  );
 });
 
-export const hooksAreOff = (config: RuntimeConfig, client: string) =>
-  readHookOptOuts(config).pipe(Effect.map(names => EffectArray.some(names, name => name === client)));
+/** The agents for which the user turned automatic hooks off. */
+export const readHookOptOuts = Effect.map(readHookOptOutFile, file => file.optOut);
 
-/** Records a user choice. The caller holds the setup mutation lock. An invalid file is written again. */
-const setHookOptOut = Effect.fn('hooks.setOptOut')(function* (
-  config: RuntimeConfig,
-  clients: readonly HookClient[],
-  off: boolean,
-) {
-  const recorded = yield* readHookOptOuts(config).pipe(Effect.orElseSucceed(() => undefined));
-  const others = EffectArray.filter(recorded ?? [], name => !EffectArray.some(clients, client => client === name));
+export const hooksAreOff = (client: string) => Effect.map(readHookOptOuts, names => includesClient(names, client));
+
+/** The caller holds the setup mutation lock. Only a choice for all agents replaces an invalid file. */
+const setHookOptOut = Effect.fn('hooks.setOptOut')(function* (clients: readonly HookClient[], off: boolean) {
+  const fs = yield* FileSystem.FileSystem;
+  const file = yield* hookOptOutPath;
+  const recorded = yield* clients.length < HOOK_CLIENTS.length
+    ? readHookOptOutFile
+    : readHookOptOutFile.pipe(
+        Effect.catch(() => fs.remove(file, {force: true}).pipe(Effect.as({content: undefined, optOut: []}))),
+      );
+  const others = EffectArray.filter(recorded.optOut, name => !includesClient(clients, name));
   const optOut = off ? [...others, ...clients] : others;
-  if (recorded !== undefined && recorded.length === optOut.length) return;
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const file = yield* hookOptOutPath(config);
-  const temporary = path.join(path.dirname(file), `.hooks.${(yield* SystemInfo).processId}.tmp`);
-  yield* fs.makeDirectory(path.dirname(file), {recursive: true, mode: 0o700});
-  yield* fs
-    .writeFileString(temporary, `${JSON.stringify({version: 1, optOut}, undefined, 2)}\n`, {mode: 0o600})
-    .pipe(
-      Effect.andThen(fs.rename(temporary, file)),
-      Effect.ensuring(fs.remove(temporary, {force: true}).pipe(Effect.ignore)),
-    );
+  if (recorded.content !== undefined && recorded.optOut.length === optOut.length) return;
+  yield* atomicAgentWrite(file, `${JSON.stringify({version: 1, optOut}, undefined, 2)}\n`, 0o600, recorded);
 });
+
+const hookClients = (agent: AgentClient | undefined) =>
+  EffectArray.filter(HOOK_CLIENTS, client => agent === undefined || agent === client);
+
+/** Records `--no-hooks` or `--with-hooks` before the command changes anything, so that a later failure keeps it. */
+export const recordHookChoice = (config: RuntimeConfig, choice: 'off' | 'on', agent?: AgentClient) => {
+  const clients = hookClients(agent);
+  return clients.length === 0
+    ? Effect.void
+    : withSetupMutationLock(config.agentContextHome, setHookOptOut(clients, choice === 'off'));
+};
 
 export const turnOnCommand = (client: string) => `threadnote install-hooks ${client} --apply`;
 const removalCommand = (client: HookClient) => `threadnote install-hooks ${client} --remove --apply`;
 
 interface HookDefaultsOptions {
-  /** One agent; without it, each agent with hooks. */
+  /** One agent; without it, each agent with hooks. A preview for one agent shows the result of its installation. */
   readonly agent?: AgentClient;
-  /** A choice that this command records before the step. */
+  /** The choice of this command, which `recordHookChoice` stored, except in a preview. */
   readonly choice?: 'off' | 'on';
   readonly dryRun: boolean;
-  /** The preview of an installation that would connect `agent`, so a missing receipt does not stop the preview. */
-  readonly previewInstall?: boolean;
   /** Also names the agents that are opted out. */
   readonly reportOptOut?: boolean;
 }
@@ -134,29 +146,31 @@ export const applyHookDefaults = Effect.fn('hooks.applyDefaults')(function* (
   config: RuntimeConfig,
   options: HookDefaultsOptions,
 ) {
-  const {choice, dryRun} = options;
-  const clients = EffectArray.filter(HOOK_CLIENTS, client => options.agent === undefined || options.agent === client);
+  const {agent, choice, dryRun} = options;
+  const clients = hookClients(agent);
   if (clients.length === 0) return;
+  const added: HookClient[] = [];
   const step = Effect.gen(function* () {
-    if (choice !== undefined && !dryRun) yield* setHookOptOut(config, clients, choice === 'off');
-    const off = choice === 'off' ? clients : choice === 'on' ? [] : yield* readHookOptOuts(config);
+    const off = choice === 'off' ? clients : choice === 'on' ? [] : yield* readHookOptOuts;
     const registry = yield* readAgentIntegrationRegistry(config);
     for (const client of clients) {
-      const receipt = options.previewInstall
-        ? {
-            hostRoot: client === 'codex' ? yield* resolveCodexSetupHome() : undefined,
-            name: THREADNOTE_MCP_NAME,
-            repair: true,
-          }
-        : registry?.hosts[client]?.mcp;
-      yield* (
-        includesClient(off, client)
-          ? choice === 'off'
-            ? reportRemainingHooks(client, receipt)
-            : Effect.void
-          : applyHookDefault(config, client, receipt, dryRun)
-      ).pipe(Effect.catch(error => Console.warn(`WARN The ${client} hooks were not changed: ${errorMessage(error)}`)));
+      // A preview of an installation has no receipt yet.
+      const receipt =
+        dryRun && agent !== undefined && choice !== 'off'
+          ? {
+              hostRoot: client === 'codex' ? yield* resolveCodexSetupHome() : undefined,
+              name: THREADNOTE_MCP_NAME,
+              repair: true,
+            }
+          : registry?.hosts[client]?.mcp;
+      yield* Effect.gen(function* () {
+        if (!includesClient(off, client)) {
+          if (yield* applyHookDefault(config, client, receipt, dryRun)) added.push(client);
+        } else if (choice === 'off') yield* reportRemainingHooks(client, receipt);
+      }).pipe(Effect.catch(error => Console.warn(`WARN The ${client} hooks were not changed: ${errorMessage(error)}`)));
     }
+    if (choice === 'on' && !EffectArray.some(clients, client => registry?.hosts[client] !== undefined))
+      yield* Console.log(`No agent with hooks is connected. To install hooks for one: ${turnOnCommand('<agent>')}`);
     const named = EffectArray.filter(clients, client => includesClient(off, client));
     if (options.reportOptOut && named.length > 0)
       yield* Console.log(
@@ -167,6 +181,7 @@ export const applyHookDefaults = Effect.fn('hooks.applyDefaults')(function* (
   yield* (dryRun ? step : withSetupMutationLock(config.agentContextHome, step)).pipe(
     Effect.catch(error => Console.warn(`WARN Agent hooks were not changed: ${errorMessage(error)}`)),
   );
+  if (!dryRun) yield* notifyHooksAddedByAutomaticUpdate(added);
 });
 
 const reportRemainingHooks = Effect.fn('hooks.reportRemaining')(function* (
@@ -177,6 +192,7 @@ const reportRemainingHooks = Effect.fn('hooks.reportRemaining')(function* (
     yield* Console.log(`The existing ${client} hooks stay. To remove them: ${removalCommand(client)}`);
 });
 
+/** Returns whether it added hooks to an agent that had none. */
 const applyHookDefault = Effect.fn('hooks.applyDefault')(function* (
   config: RuntimeConfig,
   client: HookClient,
@@ -184,23 +200,24 @@ const applyHookDefault = Effect.fn('hooks.applyDefault')(function* (
   dryRun: boolean,
 ) {
   const hostRoot = client === 'omp' ? receipt?.hostRoot : undefined;
-  if (yield* hasCurrentHooks(client, hostRoot)) return;
+  if (yield* hasCurrentHooks(client, hostRoot)) return false;
   const managed = yield* hasManagedHooks(client, hostRoot);
-  if (!managed && !(yield* canAddHooks(config, client, receipt))) return;
-  const changed = yield* runHooksInstall(config, client, {
-    apply: !dryRun,
-    automatic: true,
-    dryRun,
-    hostRoot,
-    setupLockHeld: true,
-  });
-  if (!changed) return;
+  if (!managed && !(yield* canAddHooks(config, client, receipt))) return false;
+  // The output of the installer can hold file content of the user.
+  yield* captureConsole(
+    runHooksInstall(config, client, {apply: !dryRun, automatic: true, dryRun, hostRoot, setupLockHeld: true}),
+  );
   const action = dryRun ? `Would ${managed ? 'update' : 'add'}` : managed ? 'Updated' : 'Added';
   yield* Console.log(
     `${action} Threadnote hooks for ${client}. To remove them: ${removalCommand(client)}` +
       (client === 'codex' ? '. Codex runs a new or changed hook only after you review it with /hooks.' : ''),
   );
+  return !managed;
 });
+
+/** The receipt that the first repair writes for a user entry from before the registry: it has only these two fields. */
+const isMigratedUserReceipt = ({name, repair, ...others}: AgentIntegrationMcpReceipt) =>
+  name === THREADNOTE_MCP_NAME && !repair && JSON.stringify(others) === '{}';
 
 /** Threadnote adds user hooks only to an agent that the personal home manages in its user configuration. */
 const canAddHooks = Effect.fn('hooks.canAdd')(function* (
@@ -215,7 +232,7 @@ const canAddHooks = Effect.fn('hooks.canAdd')(function* (
     system.platform === 'win32' ||
     receipt === undefined ||
     receipt.cwd !== undefined ||
-    !isUserMcpReceipt(receipt) ||
+    !(isUserMcpReceipt(receipt) || isMigratedUserReceipt(receipt)) ||
     !isPersonalThreadnoteHome(config.agentContextHome, system.homeDirectory, (...parts) => path.resolve(...parts))
   )
     return false;
@@ -229,12 +246,11 @@ interface HookState {
   readonly detail: string;
   /** The automatic step should have kept these hooks current, but they are not. */
   readonly needsAttention: boolean;
-  readonly state: 'installed' | 'missing' | 'off' | 'outdated' | 'refused';
 }
 
 /** The live hook state of each connected agent, and of each other agent that has managed hooks. It writes nothing. */
 export const readHookStates = Effect.fn('hooks.readStates')(function* (config: RuntimeConfig) {
-  const off = yield* readHookOptOuts(config);
+  const off = yield* readHookOptOuts;
   const registry = yield* readAgentIntegrationRegistry(config);
   const {platform} = yield* SystemInfo;
   const states: HookState[] = [];
@@ -251,26 +267,26 @@ export const readHookStates = Effect.fn('hooks.readStates')(function* (config: R
           client,
           detail: managed ? `not updated, by your choice; ${turnOn}; ${remove}` : `off, by your choice; ${turnOn}`,
           needsAttention: false,
-          state: 'off',
         } satisfies HookState;
       if (yield* hasCurrentHooks(client, hostRoot))
-        return {client, detail: `installed; ${remove}`, needsAttention: false, state: 'installed'} satisfies HookState;
-      const automatic = managed ? platform !== 'win32' : yield* canAddHooks(config, client, receipt);
+        return {client, detail: `installed; ${remove}`, needsAttention: false} satisfies HookState;
+      // The automatic step also refreshes old hooks on Windows, but it adds none there.
+      const automatic = managed || (yield* canAddHooks(config, client, receipt));
       // A preview finds a file that the automatic step refuses.
-      if (automatic) yield* runHooksInstall(config, client, {automatic: true, dryRun: true, hostRoot});
-      const state = managed ? ('outdated' as const) : ('missing' as const);
+      if (automatic) yield* captureConsole(runHooksInstall(config, client, {automatic: true, dryRun: true, hostRoot}));
       return {
         client,
-        detail: automatic ? `${state}; run threadnote repair` : `${state}; ${turnOn}`,
-        needsAttention: automatic,
-        state,
+        detail: managed
+          ? `outdated; run threadnote repair; ${remove}`
+          : `missing; ${automatic ? 'run threadnote repair' : turnOn}`,
+        needsAttention: automatic && platform !== 'win32',
       } satisfies HookState;
     }).pipe(
       Effect.catch(error =>
         Effect.succeed(
           receipt === undefined
             ? undefined
-            : ({client, detail: errorMessage(error), needsAttention: true, state: 'refused'} satisfies HookState),
+            : ({client, detail: errorMessage(error), needsAttention: true} satisfies HookState),
         ),
       ),
     );
@@ -296,15 +312,11 @@ export const hooksDoctorCheck = (config: RuntimeConfig) =>
     ),
   );
 
-/** An automatic update has no visible output, so `update --status` names the installed hooks. */
-export const printInstalledHooks = (config: RuntimeConfig) =>
+/** An automatic update has no visible output, so `update --status` shows the hooks and how to change them. */
+export const printHookStates = (config: RuntimeConfig) =>
   readHookStates(config).pipe(
     Effect.flatMap(
-      Effect.forEach(
-        ({client, detail, state}) =>
-          state === 'installed' ? Console.log(`Agent hooks for ${client}: ${detail}`) : Effect.void,
-        {discard: true},
-      ),
+      Effect.forEach(({client, detail}) => Console.log(`Agent hooks for ${client}: ${detail}`), {discard: true}),
     ),
     Effect.catch(error => Console.warn(`WARN Agent hooks were not checked: ${errorMessage(error)}`)),
   );
@@ -334,16 +346,18 @@ export const runHooksCommand = Effect.fn('hooks.command')(function* (
   if (!apply) return yield* changeHooks;
   // `--project` selects another file only for Cursor. The other agents always use the user file.
   const isUserFile = agent !== 'cursor' || (options.project === undefined && options.target !== 'cloud');
+  const clients = isUserFile ? hookClients(agent) : [];
   yield* withSetupMutationLock(
     config.agentContextHome,
-    !isHookClient(agent) || !isUserFile
+    clients.length === 0
       ? changeHooks
       : Effect.gen(function* () {
-          if (remove) yield* setHookOptOut(config, [agent], true);
+          // An invalid file fails the command here, before the hooks change.
+          yield* remove ? setHookOptOut(clients, true) : readHookOptOuts;
           yield* changeHooks;
           if (remove)
             yield* Console.log(`Threadnote does not add these hooks again. To turn them on: ${turnOnCommand(agent)}`);
-          else yield* setHookOptOut(config, [agent], false);
+          else yield* setHookOptOut(clients, false);
         }),
   );
 });
@@ -354,16 +368,12 @@ export const runMcpInstallCommand = Effect.fn('hooks.mcpInstallCommand')(functio
   agent: AgentClient,
   {hooks, ...options}: McpInstallOptions & {readonly hooks: boolean},
 ) {
+  const dryRun = options.apply !== true;
+  if (!hooks && !dryRun) yield* recordHookChoice(config, 'off', agent);
   yield* runVerifiedMcpInstall(config, agent, options);
   const isUserInstall = !options.project && options.scope === 'user' && resolveComposerAttach(options) === undefined;
   if (hooks && !isUserInstall) return;
-  yield* applyHookDefaults(config, {
-    agent,
-    choice: hooks ? undefined : 'off',
-    dryRun: options.apply !== true,
-    previewInstall: isUserInstall && options.apply !== true,
-    reportOptOut: true,
-  });
+  yield* applyHookDefaults(config, {agent, choice: hooks ? undefined : 'off', dryRun, reportOptOut: true});
 });
 
 /** Uninstall removes each managed hook. A file that Threadnote refuses to change does not stop it. */

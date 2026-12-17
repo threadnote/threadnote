@@ -138,7 +138,6 @@ export function makeAgentsCommand(withRuntime: CliRuntimeRunner) {
               yield* applyHookDefaults(config, {
                 agent: adapter.legacyClient,
                 dryRun: !apply,
-                previewInstall: !apply,
                 reportOptOut: true,
               });
           }),

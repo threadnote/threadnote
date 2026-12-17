@@ -1,5 +1,5 @@
 import {Array as EffectArray} from 'effect';
-import {Effect, FileSystem, Path, Schema} from 'effect';
+import {Console, Effect, FileSystem, Path, Schema} from 'effect';
 import {
   CURSOR_HOOKS_PATH,
   HOOK_CURSOR_BASELINE_COMMAND,
@@ -9,7 +9,7 @@ import {
   THREADNOTE_HOOK_MARKER,
   THREADNOTE_HOOK_MARKER_VALUE,
 } from '../constants.js';
-import {hookLog, openHookConfigFile} from '../hook_config_file.js';
+import {openHookConfigFile} from '../hook_config_file.js';
 import {expandPath, getInvocationCwd} from '@threadnote/platform/paths';
 import {isJsonObject, parseJsonConfigObject} from '../utils.js';
 import type {HooksInstallOptions} from '../types.js';
@@ -76,10 +76,8 @@ export function cursorHooksAreCurrent(input: JsonObject, target: CursorHookTarge
   return JSON.stringify(input) === JSON.stringify(withCursorHooks(input, target));
 }
 
-/** Returns whether the file changed, or would change without `apply`. */
 export const runCursorHooksInstall = Effect.fn('hooks.installCursor')(function* (options: HooksInstallOptions) {
   const path = yield* Path.Path;
-  const log = hookLog(options);
   const target = options.target ?? 'desktop';
   if (target === 'cloud' && !options.project) {
     return yield* CursorHooksConfigError.make({
@@ -111,13 +109,13 @@ export const runCursorHooksInstall = Effect.fn('hooks.installCursor')(function* 
   const remove = options.remove === true;
   const apply = options.apply === true && options.dryRun !== true;
   const next = withCursorHooks(parsed, target, remove);
-  yield* log(
+  yield* Console.log(
     target === 'cloud'
       ? 'Cursor hosted Cloud: managed project preCompact command hook, Shell test-run capture (postToolUse, postToolUseFailure), and the pre-finish check (beforeSubmitPrompt, stop). sessionStart, sessionEnd, and workspaceOpen are unavailable; hooks begin only in a writable environment.'
       : 'Cursor desktop: managed sessionStart and preCompact command hooks and Shell test-run capture (postToolUse, postToolUseFailure), and the pre-finish check (beforeSubmitPrompt, stop). workspaceOpen is supported by Cursor but is not used by Threadnote.',
   );
   if (!remove) {
-    yield* log(
+    yield* Console.log(
       target === 'cloud'
         ? 'The pre-finish check also needs the code graph: run `threadnote graph index --no-vectors` in the cloud environment before the agent edits. Without it the check is silent.'
         : options.project
@@ -125,22 +123,21 @@ export const runCursorHooksInstall = Effect.fn('hooks.installCursor')(function* 
           : "Cursor runs these user hooks beside the hooks in a project's .cursor/hooks.json, so that file needs no change on desktop.",
     );
   }
-  yield* log(
+  yield* Console.log(
     'Local user hooks do not carry into Cloud VMs. For hosted Cloud use --target cloud --project <repository>; commit .cursor/hooks.json and provision threadnote on the VM PATH. Cloud session recall remains instruction-driven.',
   );
   if (JSON.stringify(parsed) === JSON.stringify(next)) {
-    yield* log(`Cursor hooks already ${remove ? 'absent' : 'managed'} in ${configPath}.`);
-    return false;
+    yield* Console.log(`Cursor hooks already ${remove ? 'absent' : 'managed'} in ${configPath}.`);
+    return;
   }
-  yield* log(`${apply ? 'Updating' : 'Would update'} ${configPath}:`);
-  yield* log(remove ? '  - threadnote-managed Cursor hooks' : JSON.stringify(next, undefined, 2));
+  yield* Console.log(`${apply ? 'Updating' : 'Would update'} ${configPath}:`);
+  yield* Console.log(remove ? '  - threadnote-managed Cursor hooks' : JSON.stringify(next, undefined, 2));
   if (!apply) {
-    yield* log('\nRe-run with --apply to actually modify the file.');
-    return true;
+    yield* Console.log('\nRe-run with --apply to actually modify the file.');
+    return;
   }
   yield* file.replace(`${JSON.stringify(next, undefined, 2)}\n`);
-  yield* log(`${remove ? 'Removed' : 'Installed'} threadnote-managed Cursor hooks.`);
-  return true;
+  yield* Console.log(`${remove ? 'Removed' : 'Installed'} threadnote-managed Cursor hooks.`);
 });
 
 export const hasManagedCursorHooks = Effect.fn('hooks.hasManagedCursorHooks')(function* () {

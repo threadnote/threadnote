@@ -1,4 +1,5 @@
-import type {Effect} from 'effect';
+import {Effect} from 'effect';
+import {SystemInfo} from '@threadnote/platform/system';
 import {Argument, Command} from 'effect/cli';
 import type {AgentClient, HookRunnerOptions, HooksInstallOptions} from '../types.js';
 import type {CursorHookEvent} from '../cursor/hooks.js';
@@ -80,6 +81,29 @@ export const makeCodexResumeHookCommand = <E, R>(
     'Inject one bounded current continuation before a Codex turn',
     handler,
   );
+
+/**
+ * Agents start hooks without a user request, so a repository must not choose a program for them. These settings apply to
+ * each Git command of this process and of its children, and they have priority over the repository configuration.
+ */
+export const hookRuntime =
+  (withRuntime: CliRuntimeRunner): CliRuntimeRunner =>
+  effect =>
+    withRuntime(config =>
+      Effect.gen(function* () {
+        const system = yield* SystemInfo;
+        const first = Number(system.environment().GIT_CONFIG_COUNT ?? 0) || 0;
+        for (const [offset, [key, value]] of [
+          ['core.fsmonitor', 'false'],
+          ['core.hooksPath', '/dev/null'],
+        ].entries()) {
+          system.setEnvironmentVariable(`GIT_CONFIG_KEY_${first + offset}`, key);
+          system.setEnvironmentVariable(`GIT_CONFIG_VALUE_${first + offset}`, value);
+        }
+        system.setEnvironmentVariable('GIT_CONFIG_COUNT', String(first + 2));
+        yield* effect(config);
+      }),
+    );
 
 /** These hooks run after each shell call or turn, so they write no production log entry. */
 export const UNLOGGED = {productionLog: {mode: 'never'}} as const;

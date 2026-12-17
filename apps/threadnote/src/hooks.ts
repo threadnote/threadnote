@@ -8,13 +8,14 @@ import {
   HOOK_PREFINISH_COMMAND,
   HOOK_PREFINISH_HOST_TIMEOUT_SECONDS,
   HOOK_CLAUDE_SESSION_START_COMMAND,
+  HOOK_SESSION_START_COMMAND,
   HOOK_TEST_RUN_COMMAND,
   THREADNOTE_HOOK_MARKER,
   THREADNOTE_HOOK_MARKER_VALUE,
 } from './constants.js';
 import {runCursorHooksInstall} from './cursor/hooks.js';
 import {runCodexHooksInstall} from './codex/hooks.js';
-import {hookLog, openHookConfigFile} from './hook_config_file.js';
+import {openHookConfigFile} from './hook_config_file.js';
 import {runOmpHooksInstall} from './omp_hooks.js';
 import {parseAgentClient} from './mcp/index.js';
 import {captureConsole} from './effect/console.js';
@@ -88,7 +89,7 @@ const MANAGED_HOOKS: readonly ManagedHookEntry[] = [
 
 export {parseAgentClient as parseHookClient};
 
-/** Returns whether the hook file changed, or would change without `apply`. It does not touch the opt-out. */
+/** Changes the hook file of one agent. It does not touch the opt-out. */
 export function runHooksInstall(config: RuntimeConfig, agent: AgentClient, options: HooksInstallOptions) {
   const operation = Effect.gen(function* () {
     switch (agent) {
@@ -101,8 +102,7 @@ export function runHooksInstall(config: RuntimeConfig, agent: AgentClient, optio
       case 'omp':
         return yield* runOmpHooksInstall(options);
       case 'copilot':
-        yield* printNoHooksSupported('copilot', options.remove === true);
-        return false;
+        return yield* printNoHooksSupported('copilot', options.remove === true);
     }
   });
   const apply = options.apply === true && options.dryRun !== true;
@@ -120,13 +120,14 @@ class ClaudeHooksConfigError extends Schema.TaggedError<ClaudeHooksConfigError, 
 
 const runClaudeHooksInstall = Effect.fn('hooks.installClaude')(function* (options: HooksInstallOptions) {
   const fs = yield* FileSystem.FileSystem;
-  const log = hookLog(options);
   const settingsPath = yield* expandPath(CLAUDE_SETTINGS_PATH);
-  // A direct command keeps the link and changes its target. The automatic step leaves the link to the refusal below.
-  const path =
-    options.automatic !== true && Option.isSome(yield* fs.readLink(settingsPath).pipe(Effect.option))
-      ? yield* fs.realPath(settingsPath)
-      : settingsPath;
+  const linked = Option.isSome(yield* fs.readLink(settingsPath).pipe(Effect.option));
+  if (linked && options.automatic === true)
+    return yield* ClaudeHooksConfigError.make({
+      message: `${settingsPath} is a symbolic link. To change its target, run threadnote install-hooks claude --apply.`,
+    });
+  // A direct command keeps the link and changes its target.
+  const path = linked ? yield* fs.realPath(settingsPath) : settingsPath;
   const file = yield* openHookConfigFile('Claude', path, message => ClaudeHooksConfigError.make({message}));
   const parsed = parseJsonConfigObject(file.current ?? '{}');
   if (
@@ -142,24 +143,23 @@ const runClaudeHooksInstall = Effect.fn('hooks.installClaude')(function* (option
   const remove = options.remove === true;
   const apply = options.apply === true && options.dryRun !== true;
   const next = remove ? withoutThreadnoteHooks(parsed) : withThreadnoteHooks(parsed);
-  if (JSON.stringify(parsed) === JSON.stringify(next)) {
-    yield* log(`Claude hooks already ${remove ? 'absent' : 'managed'} in ${path}.`);
-    return false;
+  if (remove ? JSON.stringify(parsed) === JSON.stringify(next) : threadnoteHooksAreCurrent(parsed)) {
+    yield* Console.log(`Claude hooks already ${remove ? 'absent' : 'managed'} in ${path}.`);
+    return;
   }
 
-  yield* log(`${apply ? 'Updating' : 'Would update'} ${path}:`);
+  yield* Console.log(`${apply ? 'Updating' : 'Would update'} ${path}:`);
   for (const entry of MANAGED_HOOKS) {
-    yield* log(`  ${remove ? '-' : '+'} ${entry.event}: ${entry.command}`);
+    yield* Console.log(`  ${remove ? '-' : '+'} ${entry.event}: ${entry.command}`);
   }
 
   if (!apply) {
-    yield* log('\nRe-run with --apply to actually modify the file.');
-    return true;
+    yield* Console.log('\nRe-run with --apply to actually modify the file.');
+    return;
   }
 
   yield* file.replace(`${JSON.stringify(next, undefined, 2)}\n`);
-  yield* log(`${remove ? 'Removed' : 'Installed'} threadnote-managed Claude hooks.`);
-  return true;
+  yield* Console.log(`${remove ? 'Removed' : 'Installed'} threadnote-managed Claude hooks.`);
 });
 
 export function withThreadnoteHooks(input: JsonObject): JsonObject {
@@ -182,8 +182,19 @@ export function withThreadnoteHooks(input: JsonObject): JsonObject {
   return {...input, hooks};
 }
 
+/** Claude Code drops the marker when it saves its settings, so a missing marker alone is no reason to write the file. */
 export function threadnoteHooksAreCurrent(input: JsonObject): boolean {
-  return JSON.stringify(input) === JSON.stringify(withThreadnoteHooks(input));
+  if (!isJsonObject(input.hooks)) return false;
+  const hooks = EffectRecord.map(input.hooks, groups =>
+    EffectArray.isArray(groups)
+      ? EffectArray.map(groups, group =>
+          isJsonObject(group) && isManagedThreadnoteEntry(group)
+            ? {[THREADNOTE_HOOK_MARKER]: THREADNOTE_HOOK_MARKER_VALUE, ...group}
+            : group,
+        )
+      : groups,
+  );
+  return JSON.stringify({...input, hooks}) === JSON.stringify(withThreadnoteHooks(input));
 }
 
 function withoutThreadnoteHooks(input: JsonObject): JsonObject {
@@ -209,8 +220,25 @@ function withoutThreadnoteHooks(input: JsonObject): JsonObject {
   return {...input, hooks};
 }
 
+/** Every command that Threadnote writes to the Claude settings, or wrote there in an earlier version. */
+const CLAUDE_HOOK_COMMANDS: readonly string[] = [
+  ...EffectArray.map(MANAGED_HOOKS, entry => entry.command),
+  HOOK_SESSION_START_COMMAND,
+  'threadnote test-run-hook',
+];
+
+/** A group with the marker, or one with only Threadnote commands. A group that also has a user hook is not managed. */
 function isManagedThreadnoteEntry(value: unknown): boolean {
-  return isJsonObject(value) && value[THREADNOTE_HOOK_MARKER] === THREADNOTE_HOOK_MARKER_VALUE;
+  if (!isJsonObject(value)) return false;
+  if (value[THREADNOTE_HOOK_MARKER] === THREADNOTE_HOOK_MARKER_VALUE) return true;
+  return (
+    EffectArray.isArray(value.hooks) &&
+    value.hooks.length > 0 &&
+    EffectArray.every(
+      value.hooks,
+      hook => isJsonObject(hook) && EffectArray.some(CLAUDE_HOOK_COMMANDS, command => command === hook.command),
+    )
+  );
 }
 
 function ensureMutableObject(value: unknown): Record<string, unknown> {

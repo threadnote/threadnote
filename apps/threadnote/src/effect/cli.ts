@@ -21,7 +21,7 @@ import {Argument, CliError, Command, Flag} from 'effect/cli';
 import {THREADNOTE_MCP_NAME} from '../constants.js';
 import {makeComposerAttachFlags} from './composer/attach_flags.js';
 import {runPreCompactHook} from '../hooks.js';
-import {applyHookDefaults, runHooksCommand, runMcpInstallCommand} from '../hook_defaults.js';
+import {applyHookDefaults, recordHookChoice, runHooksCommand, runMcpInstallCommand} from '../hook_defaults.js';
 import {
   runDevelopmentInstallMaintenance,
   runDoctor,
@@ -290,10 +290,11 @@ const install = Command.make(
       Effect.gen(function* () {
         if (options.withHooks && !options.hooks)
           return yield* applicationError('install', new Error('Use either --with-hooks or --no-hooks, not both.'));
+        const choice = options.withHooks ? 'on' : options.hooks ? undefined : 'off';
+        if (choice && !options.dryRun) yield* recordHookChoice(config, choice);
         yield* runInstall(config, options);
         if (!options.dryRun) yield* initializeAutoUpdatePolicy('automatic');
         yield* maybeRunPostUpdateAfterRepair(config, {dryRun: options.dryRun});
-        const choice = options.withHooks ? 'on' : options.hooks ? undefined : 'off';
         yield* applyHookDefaults(config, {choice, dryRun: options.dryRun, reportOptOut: true});
         yield* maybeNotifyUpdate(config, {dryRun: options.dryRun});
       }),
@@ -1225,21 +1226,22 @@ const mcpInstall = Command.make(
 const installHooks = hooksCli.makeInstallHooksCommand((agent, options) =>
   withRuntimeEffect(config => runHooksCommand(config, agent, options)),
 );
+const withHookRuntime = hooksCli.hookRuntime(withRuntimeEffect);
 const cursorHook = hooksCli.makeCursorHookCommand((event, options) =>
-  withRuntimeEffect(config => runCursorHook(config, event, options)),
+  withHookRuntime(config => runCursorHook(config, event, options)),
 );
 
 const preCompactHook = hooksCli.makePreCompactHookCommand(options =>
-  withRuntimeEffect(config => runPreCompactHook(config, options)),
+  withHookRuntime(config => runPreCompactHook(config, options)),
 );
 
-const sessionStartHook = hooksCli.makeSessionStartHookCommand(withRuntimeEffect);
+const sessionStartHook = hooksCli.makeSessionStartHookCommand(withHookRuntime);
 
 const codeBriefHook = hooksCli.makeCodeBriefHookCommand(options =>
-  withRuntimeEffect(config => runCodeBriefEditHook(config, options)),
+  withHookRuntime(config => runCodeBriefEditHook(config, options)),
 );
 const codexResumeHook = hooksCli.makeCodexResumeHookCommand(options =>
-  withRuntimeEffect(config => runCodexResumeHook(config, options)),
+  withHookRuntime(config => runCodexResumeHook(config, options)),
 );
 const remember = Command.make(
   'remember',
@@ -1927,8 +1929,8 @@ const topLevelCommandRegistrations = [
   registerTopLevelCommand('session-start-hook', sessionStartHook),
   registerTopLevelCommand('code-brief-hook', codeBriefHook),
   registerTopLevelCommand('codex-resume-hook', codexResumeHook),
-  registerTopLevelCommand('prefinish-hook', hooksCli.makePrefinishHookCommand(withRuntimeEffect), hooksCli.UNLOGGED),
-  registerTopLevelCommand('test-run-hook', hooksCli.makeTestRunHookCommand(withRuntimeEffect), hooksCli.UNLOGGED),
+  registerTopLevelCommand('prefinish-hook', hooksCli.makePrefinishHookCommand(withHookRuntime), hooksCli.UNLOGGED),
+  registerTopLevelCommand('test-run-hook', hooksCli.makeTestRunHookCommand(withHookRuntime), hooksCli.UNLOGGED),
   registerTopLevelCommand('remember', remember),
   registerTopLevelCommand('finalize-code-refs', finalizeCodeRefs),
   registerTopLevelCommand('migrate', migrateHome, {productionLog: {mode: 'requires-apply'}}),

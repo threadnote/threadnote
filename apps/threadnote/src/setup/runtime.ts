@@ -122,7 +122,7 @@ const inspectReversible = Effect.fn('setup.inspectReversible')(function* (
     const hookPath = yield* setupHookPath(adapter.hooks.client, hostRoot);
     // An unreadable opt-out counts as off; `ensureHooks` warns about it.
     const [off, current, present] = yield* Effect.all([
-      hooksAreOff(config, adapter.hooks.client).pipe(Effect.orElseSucceed(() => true)),
+      hooksAreOff(adapter.hooks.client).pipe(Effect.orElseSucceed(() => true)),
       hasCurrentHooks(adapter.hooks.client, hostRoot),
       hasManagedHooks(adapter.hooks.client, hostRoot),
     ]);
@@ -317,7 +317,7 @@ const ensureHooks = Effect.fn('setup.ensureHooks')(function* (
   const registry = adapter.hooks.client === 'omp' ? yield* readAgentIntegrationRegistry(config) : undefined;
   const hostRoot = registry?.hosts.omp?.mcp.hostRoot;
   const hookPath = yield* setupHookPath(adapter.hooks.client, hostRoot);
-  const off = yield* hooksAreOff(config, adapter.hooks.client).pipe(
+  const off = yield* hooksAreOff(adapter.hooks.client).pipe(
     Effect.catch(error => Console.warn(`WARN ${errorMessage(error)}`).pipe(Effect.as(true))),
   );
   if (off) {
@@ -325,7 +325,9 @@ const ensureHooks = Effect.fn('setup.ensureHooks')(function* (
       `${adapter.catalog.displayName} hooks are off, so setup does not change them. ` +
         `To turn them on: ${turnOnCommand(adapter.hooks.client)}`,
     );
+    // `setup --undo` needs the hash to accept a file that setup left as it was.
     return {
+      afterHash: yield* fileHash(hookPath),
       ownership: 'preexisting',
       status: 'already-current',
       subsystemReceiptRef: hookPath,

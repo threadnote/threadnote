@@ -592,8 +592,13 @@ describe('setup orchestration', () => {
           yield* productionSetupDependencies.inspectReversible(config, adapter, home, 'surface.hooks'),
         ).toMatchObject(outcome);
         expect(yield* productionSetupDependencies.ensureHooks(config, adapter, true)).toMatchObject(outcome);
+        expect(yield* fs.exists(`${home}/.cursor/hooks.json`)).toBe(false);
+        // Undo accepts a hook file only with the hash that setup recorded.
+        yield* fs.makeDirectory(`${home}/.cursor`);
+        yield* fs.writeFileString(`${home}/.cursor/hooks.json`, '{"version":1,"hooks":{}}');
+        const operation = yield* productionSetupDependencies.ensureHooks(config, adapter, true);
+        expect(operation.afterHash).toBe(yield* sha256Hex('{"version":1,"hooks":{}}'));
       }).pipe(Effect.provideService(SystemInfo, system));
-      expect(yield* fs.exists(`${home}/.cursor/hooks.json`)).toBe(false);
     }).pipe(Effect.scoped, run),
   );
 

@@ -1,10 +1,12 @@
 import {BunFileSystem, BunPath} from '@effect/platform-bun';
 import {it as effectIt} from '@effect/vitest';
-import {Array as EffectArray, Effect, FileSystem, Layer, Path} from 'effect';
+import {Array as EffectArray, DateTime, Effect, FileSystem, Layer, Path} from 'effect';
 import type {SecureRandom} from 'effect/crypto';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import {describe, expect} from 'vitest';
+import {CommandExecutor} from '@threadnote/platform/command';
+import {isJsonObject} from '@threadnote/platform/json';
 import {SystemInfo} from '@threadnote/platform/system';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {
@@ -22,6 +24,7 @@ import {
   hooksDoctorCheck,
   readHookOptOuts,
   readHookStates,
+  recordHookChoice,
   removeManagedHooks,
   runHooksCommand,
 } from '@threadnote/threadnote/hook_defaults';
@@ -30,6 +33,16 @@ import type {AgentClient} from '@threadnote/threadnote/types';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 import {TestSystemInfoLayer} from '../helpers/system-layer.js';
 
+/** No test may show a real notification. */
+const notifier = (sent: string[]) =>
+  CommandExecutor.of({
+    execute: (_, args) =>
+      Effect.suspend(() => {
+        sent.push(EffectArray.join(args, ' '));
+        return Effect.die('the notifier failed');
+      }),
+    executeStreaming: () => Effect.die('unexpected command'),
+  });
 const TestLayer = Layer.mergeAll(BunFileSystem.layer, BunPath.layer, TestSystemInfoLayer);
 const userReceipt = {name: 'threadnote', repair: true, toolset: 'core'} satisfies AgentIntegrationMcpReceipt;
 const allConnected = {
@@ -57,13 +70,23 @@ const fixture = Effect.gen(function* () {
     manifestPath: path.join(home, 'manifest.yaml'),
     user: 'tester',
   };
+  const notifications: string[] = [];
+  const installRoot = path.join(home, 'install');
+  const optOutFile = path.join(home, '.threadnote', 'integrations', 'hooks.json');
   const at =
     (platform: NodeJS.Platform = 'linux') =>
     <A, E, R>(effect: Effect.Effect<A, E, R>) =>
       effect.pipe(
+        Effect.provideService(CommandExecutor, notifier(notifications)),
         Effect.provideService(
           SystemInfo,
-          SystemInfo.of({...base, environment: () => ({}), homeDirectory: home, platform}),
+          SystemInfo.of({
+            ...base,
+            environment: () => ({THREADNOTE_INSTALL_ROOT: installRoot}),
+            homeDirectory: home,
+            platform,
+            stdoutIsTTY: false,
+          }),
         ),
       );
   const provide = at();
@@ -98,7 +121,23 @@ const fixture = Effect.gen(function* () {
   const command = (agent: AgentClient, remove = false) =>
     runHooksCommand(config, agent, {apply: true, remove}).pipe(provide, captureConsole);
   const current = Effect.filter(HOOK_CLIENTS, client => provide(hasCurrentHooks(client)));
-  return {at, command, config, connect, current, files, fs, home, path, provide, step, write};
+  return {
+    at,
+    command,
+    config,
+    connect,
+    current,
+    files,
+    fs,
+    home,
+    installRoot,
+    notifications,
+    optOutFile,
+    path,
+    provide,
+    step,
+    write,
+  };
 });
 
 type ExampleServices = Effect.Services<typeof fixture> | SecureRandom.SecureRandom;
@@ -145,7 +184,7 @@ describe('hook defaults', () => {
       yield* f.connect({
         claude: {...userReceipt, cwd: f.home, scope: 'project'},
         codex: {...userReceipt, hostRoot: `${f.home}/other-codex`},
-        cursor: {name: 'threadnote', repair: false},
+        cursor: {artifactProfile: 'cursor-cloud-personal', external: true, name: 'threadnote', repair: false},
         omp: {...userReceipt, external: true},
       });
       yield* f.step();
@@ -175,35 +214,122 @@ describe('hook defaults', () => {
       yield* f.provide(
         runHooksCommand(f.config, 'cursor', {apply: true, project: `${f.home}/project`, target: 'cloud'}),
       );
-      expect(yield* f.provide(readHookOptOuts(f.config))).toEqual(['cursor']);
-      expect((yield* f.fs.stat(`${f.config.agentContextHome}/integrations/hooks.json`)).mode & 0o777).toBe(0o600);
+      expect(yield* f.provide(readHookOptOuts)).toEqual(['cursor']);
+      expect((yield* f.fs.stat(f.optOutFile)).mode & 0o777).toBe(0o600);
       expect(yield* f.step({reportOptOut: true})).toContain('threadnote install-hooks cursor --apply');
       expect(yield* f.current).toEqual(['claude', 'codex', 'omp']);
 
-      // An opted-out agent gets no refresh.
+      // An opted-out agent gets no refresh, also from another Threadnote home.
       const old = JSON.stringify({version: 1, hooks: {stop: [{_threadnote: 'managed', command: 'threadnote old'}]}});
       yield* f.write(f.files.cursor, old);
       expect(yield* f.step()).toBe('');
+      const other = {...f.config, agentContextHome: `${f.home}/other-home`};
+      yield* f.provide(applyHookDefaults(other, {dryRun: false}));
       expect(yield* f.fs.readFileString(f.files.cursor)).toBe(old);
 
       yield* f.command('cursor');
-      expect(yield* f.provide(readHookOptOuts(f.config))).toEqual([]);
+      expect(yield* f.provide(readHookOptOuts)).toEqual([]);
       expect(yield* f.current).toEqual([...HOOK_CLIENTS]);
 
       const off = yield* f.step({choice: 'off', dryRun: true});
       expect(off).toContain('threadnote install-hooks omp --remove --apply');
-      expect(yield* f.provide(readHookOptOuts(f.config))).toEqual([]);
+      expect(yield* f.provide(readHookOptOuts)).toEqual([]);
+      yield* f.provide(recordHookChoice(f.config, 'off'));
       yield* f.step({choice: 'off'});
-      expect(yield* f.provide(readHookOptOuts(f.config))).toEqual([...HOOK_CLIENTS]);
+      expect(yield* f.provide(readHookOptOuts)).toEqual([...HOOK_CLIENTS]);
       expect(yield* f.current).toEqual([...HOOK_CLIENTS]);
       yield* f.fs.remove(f.files.cursor);
+      yield* f.provide(recordHookChoice(f.config, 'on'));
       yield* f.step({choice: 'on'});
       expect(yield* f.current).toEqual([...HOOK_CLIENTS]);
+    }),
+  );
 
-      yield* f.write(`${f.config.agentContextHome}/integrations/hooks.json`, '{broken');
-      yield* f.fs.remove(f.files.cursor);
-      expect(yield* f.step()).toContain('WARN');
-      expect(yield* f.fs.exists(f.files.cursor)).toBe(false);
+  example(
+    'never drops a choice that it cannot read, and replaces the file only for all agents',
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      yield* f.connect(allConnected);
+      const missing = `${f.home}/missing.json`;
+      for (const damage of [f.write(f.optOutFile, '{broken'), f.fs.symlink(missing, f.optOutFile)]) {
+        yield* f.fs.remove(f.optOutFile, {force: true});
+        yield* damage;
+        expect(yield* f.step()).toContain('WARN');
+        expect(String(yield* Effect.flip(f.command('cursor')))).toContain(f.optOutFile);
+        expect(String(yield* Effect.flip(f.command('cursor', true)))).toContain(f.optOutFile);
+        const single = f.provide(recordHookChoice(f.config, 'off', 'cursor'));
+        expect(String(yield* Effect.flip(single))).toContain(f.optOutFile);
+        expect(yield* f.current).toEqual([]);
+      }
+      yield* f.provide(recordHookChoice(f.config, 'off'));
+      expect(yield* f.provide(readHookOptOuts)).toEqual([...HOOK_CLIENTS]);
+      expect(yield* f.fs.exists(missing)).toBe(false);
+    }),
+  );
+
+  example(
+    'recognizes Claude hooks after Claude Code dropped the marker',
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      yield* f.connect({claude: userReceipt});
+      const ownHook = {hooks: [{type: 'command', command: 'own-hook'}], matcher: 'Bash'};
+      const mixed = {hooks: [{type: 'command', command: 'threadnote pre-compact-hook'}, ...ownHook.hooks], matcher: ''};
+      const own = {hooks: {Stop: [ownHook], PreCompact: [mixed]}};
+      const managed = withThreadnoteHooks(own);
+      const stripped = EffectString.replaceAll('"_threadnote":"managed",', '')(JSON.stringify(managed));
+      expect(stripped).not.toContain('_threadnote');
+      yield* f.write(f.files.claude, stripped);
+      expect(yield* f.step()).toBe('');
+      expect(yield* f.fs.readFileString(f.files.claude)).toBe(stripped);
+
+      const read = Effect.map(f.fs.readFileString(f.files.claude), (content): unknown => JSON.parse(content));
+      const old = {hooks: [{type: 'command', command: 'threadnote session-start-hook'}], matcher: ''};
+      const once = withThreadnoteHooks({}).hooks;
+      const doubled = EffectRecord.map(isJsonObject(once) ? once : {}, groups => {
+        const marked = EffectArray.isArray(groups) ? groups : [];
+        return [
+          ownHook,
+          ...marked,
+          ...EffectArray.map(marked, group => (isJsonObject(group) ? {...group, _threadnote: undefined} : group)),
+          old,
+        ];
+      });
+      yield* f.write(f.files.claude, JSON.stringify({hooks: doubled}));
+      yield* f.step();
+      expect(yield* read).toEqual(withThreadnoteHooks({hooks: EffectRecord.map(doubled, () => [ownHook])}));
+
+      yield* f.write(f.files.claude, stripped);
+      yield* f.command('claude', true);
+      expect(yield* read).toEqual(own);
+    }),
+  );
+
+  example(
+    'notifies once about hooks that an automatic update adds, and a failing notifier changes nothing',
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      // The first repair writes this receipt for an entry from before the registry.
+      yield* f.connect({claude: {name: 'threadnote', repair: false}, cursor: userReceipt});
+      yield* f.command('cursor');
+      const state = f.path.join(f.installRoot, 'auto-update.json');
+      const startedAt = DateTime.formatIso(yield* DateTime.now);
+      const running = {attempt: 1, fromVersion: '6.0.0-beta.3', startedAt};
+      yield* f.write(state, JSON.stringify({policy: 'automatic', running, version: 1}));
+      yield* f.step({dryRun: true});
+      expect(f.notifications).toEqual([]);
+      yield* f.step();
+      yield* f.step();
+      expect(yield* f.current).toEqual(['claude', 'cursor']);
+      expect(f.notifications).toHaveLength(1);
+      expect(f.notifications[0]).toContain('claude');
+      expect(f.notifications[0]).not.toContain('cursor');
+
+      // A repair of the user has no running update.
+      yield* f.fs.remove(state);
+      yield* f.fs.remove(f.files.claude);
+      yield* f.step();
+      expect(yield* f.current).toEqual(['claude', 'cursor']);
+      expect(f.notifications).toHaveLength(1);
     }),
   );
 
@@ -281,7 +407,11 @@ describe('hook defaults', () => {
       const states = (platform?: NodeJS.Platform) =>
         f
           .at(platform)(readHookStates(f.config))
-          .pipe(Effect.map(found => EffectRecord.fromIterableWith(found, ({client, state}) => [client, state])));
+          .pipe(
+            Effect.map(found =>
+              EffectRecord.fromIterableWith(found, ({client, detail}) => [client, /^\w+/u.exec(detail)?.[0]]),
+            ),
+          );
       const status = (platform?: NodeJS.Platform) =>
         f
           .at(platform)(hooksDoctorCheck(f.config))
@@ -295,7 +425,7 @@ describe('hook defaults', () => {
         f.files.cursor,
         JSON.stringify({version: 1, hooks: {stop: [{_threadnote: 'managed', command: 'threadnote old'}]}}),
       );
-      expect(yield* states()).toEqual({claude: 'missing', codex: 'refused', cursor: 'outdated'});
+      expect(yield* states()).toEqual({claude: 'missing', codex: 'Refusing', cursor: 'outdated'});
       expect(yield* status()).toBe('warn');
       expect(yield* states('win32')).toMatchObject({claude: 'missing', codex: 'missing'});
       expect(yield* status('win32')).toBe('ok');
@@ -305,7 +435,7 @@ describe('hook defaults', () => {
       yield* f.command('codex', true);
       expect(yield* states()).toEqual({claude: 'installed', codex: 'off', cursor: 'installed'});
       expect(yield* status()).toBe('ok');
-      yield* f.write(`${f.config.agentContextHome}/integrations/hooks.json`, '{"version":2}');
+      yield* f.write(f.optOutFile, '{"version":2}');
       expect(yield* status()).toBe('warn');
     }),
   );

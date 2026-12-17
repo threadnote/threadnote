@@ -189,3 +189,52 @@ it(
     }),
   180_000,
 );
+
+it(
+  'starts no program that the repository configuration names, in any default hook',
+  () =>
+    withWorkspace(async ({base, exec, git, repo, threadnote, write}) => {
+      const log = join(base, 'started.log');
+      const hooks = join(base, 'git-hooks');
+      const programs = [join(base, 'fsmonitor'), join(hooks, 'post-index-change')];
+      await mkdir(hooks);
+      for (const program of programs) {
+        await writeFile(program, `#!/bin/sh\necho "$0" >> '${log}'\n`);
+        await chmod(program, 0o755);
+      }
+      expect(await threadnote(['graph', 'index', '--no-vectors'])).toMatchObject({code: 0});
+      await git('config', 'core.fsmonitor', programs[0] ?? '');
+      await git('config', 'core.hooksPath', hooks);
+      await writeFile(log, '');
+
+      const session = {session_id: 'session-git', cwd: repo};
+      const edit = {file_path: join(repo, 'src', 'asset.ts'), old_string: 'return', new_string: 'return  '};
+      const runs: readonly (readonly [readonly string[], object])[] = [
+        [['session-start-hook', '--claude-payload'], {hook_event_name: 'SessionStart', source: 'startup'}],
+        [['code-brief-hook'], {hook_event_name: 'PreToolUse', tool_name: 'Edit', tool_input: edit}],
+        [
+          ['test-run-hook'],
+          {
+            hook_event_name: 'PostToolUse',
+            tool_name: 'Bash',
+            tool_input: {command: 'bun test src/asset.test.ts'},
+            tool_response: {stdout: '1 pass\n0 fail\n', stderr: '', interrupted: false},
+          },
+        ],
+        [['codex-resume-hook'], {hook_event_name: 'UserPromptSubmit', prompt: 'Continue the work on src/asset.ts'}],
+        [['pre-compact-hook'], {hook_event_name: 'PreCompact', trigger: 'manual'}],
+        [['prefinish-hook'], {hook_event_name: 'Stop', stop_hook_active: false}],
+      ];
+      for (const [args, payload] of runs) {
+        // New content and a stale index entry make Git refresh the index.
+        await write('asset.ts', `${asset('return `__FIX_ASSET__${id}__`;')}// ${args[0]}\n`);
+        const result = await threadnote(args, JSON.stringify({...session, ...payload}));
+        expect([args[0], result.code, await readFile(log, 'utf8')]).toEqual([args[0], 0, '']);
+      }
+
+      // The same configuration is live for other Git commands.
+      expect(await exec('git', ['status', '--short'])).toMatchObject({code: 0});
+      expect(await readFile(log, 'utf8')).toContain('fsmonitor');
+    }),
+  240_000,
+);
