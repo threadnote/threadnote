@@ -1,3 +1,4 @@
+import {dropForgottenFromRecall} from './forget_index.js';
 import {
   readReadyRecallSections,
   requireRecallRefinementRead,
@@ -1282,6 +1283,8 @@ export const runForget = Effect.fn('runForget')(function* (config: RuntimeConfig
       yield* discardDeferredCodeAnchorIntentsWithin(config, canonicalUri);
     }),
   );
+  const pending = yield* dropForgottenFromRecall(config, canonicalUri);
+  if (pending !== undefined) yield* Console.warn(pending);
 });
 
 export const runFinalizeCodeRefs = Effect.fn('runFinalizeCodeRefs')(function* (

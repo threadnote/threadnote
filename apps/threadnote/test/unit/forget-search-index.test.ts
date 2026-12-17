@@ -1,0 +1,95 @@
+import {expect, it} from '@effect/vitest';
+import {Database} from 'bun:sqlite';
+import {Effect, FileSystem, Path} from 'effect';
+import {TestClock} from 'effect/testing';
+import {formatMemoryDocument} from '@threadnote/memory/document';
+import {loadRecallIndexData, recallIndexDatabaseFilename} from '@threadnote/recall/index';
+import {ResourceStore} from '@threadnote/store/resource-store';
+import {captureConsole} from '@threadnote/threadnote/effect/console';
+import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
+import {runNativeRemoveTool} from '@threadnote/threadnote/mcp/server/memory';
+import {runForget} from '@threadnote/threadnote/memory/index';
+import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {provideTestLayer} from '../helpers/effect-layer.js';
+
+const SECRET_WORD = 'quagmirezebra';
+const MEMORIES = 'threadnote://user/tester/memories';
+const ACTIVE = `${MEMORIES}/durable/projects/demo/private-note.md`;
+const ARCHIVED = `${MEMORIES}/durable/archived/demo/old-private-note.md`;
+
+const fixture = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const home = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-forget-index-'});
+  const config: RuntimeConfig = {
+    account: 'local',
+    agentContextHome: home,
+    agentId: 'threadnote',
+    manifestPath: path.join(home, 'seed-manifest.yaml'),
+    user: 'tester',
+  };
+  const store = yield* ResourceStore;
+  for (const [uri, status] of [
+    [ACTIVE, 'active'],
+    [ARCHIVED, 'archived'],
+  ] as const)
+    yield* store.write(
+      {account: 'local', home, user: 'tester'},
+      uri,
+      formatMemoryDocument(
+        'MEMORY',
+        {
+          kind: 'durable',
+          project: 'demo',
+          sourceAgentClient: 'codex',
+          status,
+          timestamp: '2026-01-01T00:00:00.000Z',
+          topic: status,
+        },
+        `The ${SECRET_WORD} plan.`,
+      ),
+      {mode: 'create'},
+    );
+  yield* loadRecallIndexData(config, {includeInactive: false});
+  yield* loadRecallIndexData(config, {includeInactive: true});
+  const database = (includeInactive: boolean) =>
+    path.join(home, 'indexes', 'lexical', recallIndexDatabaseFilename(includeInactive));
+  /** Read the stored rows directly, because a recall could repair the index first. */
+  const indexed = (includeInactive: boolean) =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => new Database(database(includeInactive))),
+      db =>
+        Effect.sync(() => ({
+          documents: db.query<{uri: string}, []>('SELECT uri FROM documents').all(),
+          words: db.query<{term: string}, [string]>('SELECT term FROM postings WHERE term = ?').all(SECRET_WORD),
+        })),
+      db => Effect.sync(() => db.close()),
+    );
+  return {config, database, fs, indexed};
+});
+
+for (const surface of ['cli', 'mcp'] as const)
+  it.effect(`${surface} forget removes the words from both search indexes in the same call`, () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const forget = (uri: string) =>
+        surface === 'cli' ? runForget(f.config, uri, {}) : runNativeRemoveTool(f.config, uri, false);
+      expect((yield* f.indexed(false)).words).not.toEqual([]);
+      expect((yield* f.indexed(true)).words).not.toEqual([]);
+      yield* forget(ACTIVE);
+      expect(yield* f.indexed(false)).toEqual({documents: [], words: []});
+      expect((yield* f.indexed(true)).documents).toEqual([{uri: ARCHIVED}]);
+      yield* forget(ARCHIVED);
+      expect(yield* f.indexed(true)).toEqual({documents: [], words: []});
+    }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
+  );
+
+it.effect('forget says that the index still has the words when it cannot refresh it', () =>
+  Effect.gen(function* () {
+    const f = yield* fixture;
+    yield* f.fs.writeFileString(f.database(false), 'not a database');
+    const observed = yield* captureConsole(runForget(f.config, ACTIVE, {}));
+    expect(observed.output).toContain('still in the local search index');
+    expect(observed.output).toContain('threadnote index rebuild');
+  }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
+);
