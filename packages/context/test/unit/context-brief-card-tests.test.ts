@@ -93,7 +93,7 @@ describe('Context Brief card tests', () => {
     });
   });
 
-  it('takes the own compound name of a card only from the test beside its file', () => {
+  it('takes the own compound name of a card only from a test file with the same stem', () => {
     const service = card('c', 'OrderService', 'orders/OrderService.java', {
       qualifiedName: 'com.acme.orders.OrderService',
     });
@@ -101,6 +101,10 @@ describe('Context Brief card tests', () => {
     expect(textTests([service], name('test/OrderServiceTest.java', 'test/CartTest.java', 'orders/Cart.java'))).toEqual({
       c: ['test/OrderServiceTest.java'],
     });
+    const same = (file: string, test: string) =>
+      textTests([card('1', 'loadPage', file)], mentions(test, 'loadPage', 1))['1'];
+    expect(same('src/latest.ts', 'test/latest.test.ts')).toHaveLength(1);
+    expect(same('src/buildSpec.ts', 'test/buildSpec.test.ts')).toHaveLength(1);
     const local = card('e', 'builtUrl', 'src/css.ts', {kind: 'variable', qualifiedName: 'emitCss.builtUrl'});
     // A symbol of a test file does not name its own file.
     const helper = card('0', 'makeServer', 'test/load.test.ts');
@@ -122,29 +126,19 @@ describe('Context Brief card tests', () => {
     ).toEqual({a: []});
   });
 
-  it('names tests from the text only for a card without a test in the graph, the nearest first', () => {
-    const texts = {
-      files: EffectArray.map(['test/far.test.ts', 'src/node/near.test.ts', 'test/build.test.ts'], path => ({
-        lines: [2],
-        name: 'renderBuiltUrl',
-        path,
-      })),
-      ref: output.ref,
-    };
-    const paths = (uses: ContextBriefGraphEvidenceV1['incomingUses']) =>
-      EffectArray.map(
-        contextBriefCardTests(output, {...graph([output], uses), textTests: [texts]}).files,
-        file => file.path,
-      );
-    expect(paths([testPlaces(output.ref, 'src/cli.ts')])).toEqual([
-      'test/build.test.ts',
-      'src/node/near.test.ts',
-      'test/far.test.ts',
+  it('joins graph uses and text matches: the same stem first, then a graph use, then the nearest file', () => {
+    const texts = ['test/far.test.ts', 'src/node/near.test.ts', 'test/use.test.ts', 'test/build.test.ts'];
+    const textTests = [
+      {files: EffectArray.map(texts, path => ({lines: [2], name: 'renderBuiltUrl', path})), ref: output.ref},
+    ];
+    const incomingUses = [testPlaces(output.ref, 'src/cli.ts', 'test/use.test.ts')];
+    expect(contextBriefCardTests(output, {incomingUses, textTests})).toEqual([
+      {lines: [2], name: 'renderBuiltUrl', path: 'test/build.test.ts'},
+      {lines: [9], path: 'test/use.test.ts'},
+      {lines: [2], name: 'renderBuiltUrl', path: 'src/node/near.test.ts'},
+      {lines: [2], name: 'renderBuiltUrl', path: 'test/far.test.ts'},
     ]);
-    const used = [testPlaces(output.ref, 'src/cli.ts', 'test/use.test.ts')];
-    expect(paths(used)).toEqual(['test/use.test.ts']);
-    expect(contextBriefTestScan(graph([output], used), task).names).toEqual([]);
-    expect(contextBriefTestScan(graph([output, caller], used), task)).toEqual({
+    expect(contextBriefTestScan(graph([output, caller], incomingUses), task)).toEqual({
       names: ['renderBuiltUrl', 'toOutputPath', 'emitAssets'],
       paths: [output.symbol.path, caller.symbol.path],
     });
@@ -208,7 +202,9 @@ describe('Context Brief card tests', () => {
       expect(result.text).toContain(
         '\n   tests at least (not proof of coverage): test/a.test.ts:5,6,7,8 (text: renderBuiltUrl); test/b.test.ts:5,6,7,8 (text: renderBuiltUrl); +7 more\n',
       );
+      expect(JSON.stringify(result.structuredContent.graph.cards)).not.toContain('endLine');
       const view = projectContextBriefAgentView(result.structuredContent);
+      expect(JSON.stringify(view.graph?.cards)).not.toContain('endLine');
       expect(parseContextBriefJsonText(JSON.stringify(view)).graph?.cards).toEqual(view.graph?.cards);
       const [first] = view.graph?.cards ?? [];
       const file = first?.tests?.files[0];
@@ -216,16 +212,6 @@ describe('Context Brief card tests', () => {
         const cards = [{...first, tests: {files}}];
         expect(() => parseContextBriefJsonText(JSON.stringify({...view, graph: {...view.graph, cards}}))).toThrow();
       }
-    }),
-  );
-
-  it.effect('names a test that uses the symbol once, not also among the uses', () =>
-    Effect.gen(function* () {
-      const uses = testPlaces(output.ref, 'src/cli.ts', 'test/a.test.ts');
-      const {text} = yield* brief(undefined, {incomingUses: [uses]});
-      expect(text).toContain(
-        '\n   used in: src/cli.ts:9\n   tests (not proof of coverage): test/a.test.ts:9 (graph use)\n',
-      );
     }),
   );
 
