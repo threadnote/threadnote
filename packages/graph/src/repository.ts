@@ -656,6 +656,12 @@ const parseRepositoryReadFenceWorktree = Effect.fn('codeGraph.parseRepositoryRea
   return {...worktree, gitCommonDirectory, repoRoot};
 });
 
+/**
+ * Read the location that the requested Git process opened. The process prints its block before it starts a child, so
+ * only the first block is the observation. In each initialized submodule Git starts a child that inherits the trace
+ * and prints a block of its own. Such a block never supplies the location. Each one must name a worktree inside the
+ * requested one; any other block, order or unsafe value makes the observation invalid.
+ */
 export function parseRepositoryReadFenceSetupObservation(
   output: string,
 ): {readonly gitCommonDirectory: string; readonly worktree: string} | undefined {
@@ -663,8 +669,8 @@ export function parseRepositoryReadFenceSetupObservation(
     gitCommonDirectory: 'setup: git_common_dir: ',
     worktree: 'setup: worktree: ',
   } as const;
-  const matches = {gitCommonDirectory: [] as string[], worktree: [] as string[]};
-  const markerKeys: (keyof typeof markers)[] = ['gitCommonDirectory', 'worktree'];
+  const markerKeys = ['gitCommonDirectory', 'worktree'] as const;
+  const fields: {readonly key: keyof typeof markers; readonly value: string}[] = [];
   for (const line of Effect2.pipe(output, EffectString.split(/\r?\n/u))) {
     for (const key of markerKeys) {
       const index = Effect2.pipe(
@@ -672,25 +678,31 @@ export function parseRepositoryReadFenceSetupObservation(
         EffectString.indexOf(markers[key]),
         Effect2.Option.getOrElse(() => -1),
       );
-      if (index >= 0) matches[key].push(Effect2.pipe(line, EffectString.slice(index + markers[key].length)));
+      if (index >= 0) fields.push({key, value: Effect2.pipe(line, EffectString.slice(index + markers[key].length))});
     }
   }
-  if (matches.gitCommonDirectory.length !== 1 || matches.worktree.length !== 1) return undefined;
-  const gitCommonDirectory = matches.gitCommonDirectory[0];
-  const worktree = matches.worktree[0];
   if (
-    gitCommonDirectory.length === 0 ||
-    worktree.length === 0 ||
-    gitCommonDirectory === '(null)' ||
-    worktree === '(null)' ||
-    hasControlCharacter(gitCommonDirectory) ||
-    hasControlCharacter(worktree) ||
-    /\p{Bidi_Control}/u.test(gitCommonDirectory) ||
-    /\p{Bidi_Control}/u.test(worktree)
+    fields.length === 0 ||
+    fields.length % markerKeys.length !== 0 ||
+    EffectArray.some(
+      fields,
+      ({key, value}, index) => key !== markerKeys[index % markerKeys.length] || !isSafeSetupValue(value),
+    )
   ) {
     return undefined;
   }
-  return {gitCommonDirectory, worktree};
+  const [gitCommonDirectory, worktree, ...children] = EffectArray.map(fields, field => field.value);
+  const inside = Effect2.pipe(worktree, EffectString.endsWith('/')) ? worktree : `${worktree}/`;
+  const childOutside = EffectArray.some(
+    children,
+    (value, index) =>
+      index % markerKeys.length === 1 && (value === inside || !Effect2.pipe(value, EffectString.startsWith(inside))),
+  );
+  return childOutside ? undefined : {gitCommonDirectory, worktree};
+}
+
+function isSafeSetupValue(value: string): boolean {
+  return value.length > 0 && value !== '(null)' && !hasControlCharacter(value) && !/\p{Bidi_Control}/u.test(value);
 }
 
 function repositoryReadFenceTraceEnvironment(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
