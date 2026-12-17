@@ -235,7 +235,7 @@ const fixture = Effect.gen(function* () {
 vi.setConfig({testTimeout: 60_000});
 const WAITS = {admissionMilliseconds: 500, readyMilliseconds: 3_000, resultMilliseconds: 1_000};
 /** For a real worker that answers or exits. The waits end at once when it does. */
-const WORKER_WAITS = {admissionMilliseconds: 500, readyMilliseconds: 25_000, resultMilliseconds: 20_000};
+const WORKER_WAITS = CurrentHandoffSaveWaits.defaultValue();
 /** For a real worker that never sends its result, so each test reaches the result wait. */
 const HELD_WORKER_WAITS = {...WORKER_WAITS, resultMilliseconds: 1_000};
 const workerExit = (child: {readonly exited: Promise<number>}) =>
@@ -655,10 +655,13 @@ for (const hold of ['journal', 'metadata', 'prepared', 'authorized', 'uri-lock',
               // The waits use the test clock, so a slow worker cannot miss them. They end only after it reached its stage.
               yield* TestClock.withLive(heldStage(home));
               yield* TestClock.adjust(preGo ? WAITS.readyMilliseconds : WAITS.resultMilliseconds);
-              if (preGo) yield* TestClock.withLive(workerExit(child!));
-              while (parent.pollUnsafe() === undefined) {
-                yield* TestClock.withLive(Effect.sleep(10));
-                yield* TestClock.adjust(10);
+              if (preGo) {
+                yield* TestClock.withLive(workerExit(child!));
+                // The recovery of the lock that the stopped worker held can sleep.
+                while (parent.pollUnsafe() === undefined) {
+                  yield* TestClock.withLive(Effect.sleep(10));
+                  yield* TestClock.adjust(10);
+                }
               }
               const result = yield* Fiber.join(parent);
               // Only work of the index remains, and the file is verified.
@@ -1368,6 +1371,7 @@ effectIt.effect('simultaneous separate homes progress independently and cannot i
         ],
         {concurrency: 2},
       );
+      yield* Effect.forEach([first, second], ({home}) => heldStage(home));
       const ids = yield* Effect.forEach(results, result =>
         Schema.decodeUnknownEffect(
           Schema.Struct({
