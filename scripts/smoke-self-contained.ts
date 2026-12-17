@@ -520,7 +520,7 @@ const readLargeOutputThroughPlatformPipe = Effect.fn('smokeSelfContained.readLar
         }),
       catch: cause => scriptError(cause, 'Standalone pipeline failed.'),
     }).pipe(
-      Effect.onExit(() =>
+      Effect.onExit(pipeline =>
         Effect.gen(function* () {
           const receipts = yield* Effect.forEach(
             [
@@ -555,7 +555,12 @@ const readLargeOutputThroughPlatformPipe = Effect.fn('smokeSelfContained.readLar
             )
           )
             return yield* ScriptError.make({
-              message: `Standalone pipeline endpoints failed: ${JSON.stringify(outcomes)}`,
+              message:
+                `Standalone pipeline endpoints failed: ${JSON.stringify(outcomes)}` +
+                // The home is synthetic and the memory goes to the consumer, so this text holds no user data.
+                (Exit.isSuccess(pipeline)
+                  ? `; consumer: ${EffectString.slice(0, 500)(pipeline.value.stdout)}; stderr: ${EffectString.slice(0, 2_000)(pipeline.value.stderr)}`
+                  : ''),
             });
         }),
       ),
