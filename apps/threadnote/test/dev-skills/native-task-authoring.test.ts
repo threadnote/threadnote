@@ -38,6 +38,7 @@ import {
   NativeAuthoringPlanDocumentSchema,
   nativeAuthoringDigest,
 } from '@threadnote/workflow-automations/authoring';
+import {nativeAuthoringExamples} from '@threadnote/workflow-automations/authoring-example';
 import {applyDevSkills, statusDevSkills} from '../../src/dev_skills/index.js';
 import {DevSkillsSource, loadDevSkillsBundleAt} from '../../src/dev_skills/manifest.js';
 import {EffectMcpServerAdapter} from '../../src/effect/ai/mcp.js';
@@ -2917,6 +2918,81 @@ effectIt.effect(
         )(sha256HexSync(workflowTitleSlug(f.path.basename(f.repo)) + '\n' + workflowTitleSlug(featureNames[1])));
       expect(yield* readNativeWorkflowState(f.config, detailRunId)).toBeUndefined();
     }).pipe(TestClock.withLive, provideNative),
+);
+
+effectIt.effect('a refused start returns the content format and a callable next', () =>
+  Effect.gen(function* () {
+    const f = yield* setupWithCleanup(undefined, false);
+    const config = {...f.config, codeGraph: 'off' as const};
+    const author = (input: object) =>
+      runNativeTaskAuthoring(config, {callerCwd: f.repo, ...input}).pipe(
+        Effect.provideService(SystemInfo, f.scoped),
+        Effect.map(object),
+      );
+    const refuse = (input: object) =>
+      author({
+        command: 'start',
+        featureName: 'Calculator',
+        installationTarget: 'codex',
+        ...input,
+      }).pipe(Effect.flip, Effect.filterOrFail(Schema.is(WorkflowAutomationError)));
+    const unnamed = yield* refuse({kind: 'spec'});
+    expect(unnamed).toMatchObject({
+      code: 'invalid-request',
+      example: nativeAuthoringExamples.spec,
+      next: {
+        tool: 'workflow_task_author',
+        arguments: {command: 'start', featureName: 'Calculator', kind: 'spec', contentFile: '<contentFile>'},
+      },
+    });
+    const relative = yield* refuse({kind: 'spec', contentFile: 'spec.json'});
+    expect(relative.message).toContain(f.path.join(f.repo, 'spec.json'));
+    const contentFile = f.path.join(f.root, 'calculator.json');
+    yield* f.fs.writeFileString(contentFile, '{"context":{}}');
+    const empty = yield* refuse({kind: 'plan', contentFile});
+    expect(empty).toMatchObject({code: 'invalid-content', example: nativeAuthoringExamples.plan});
+    expect(empty.next?.arguments).toMatchObject({command: 'start', contentFile});
+    for (const field of [
+      'title',
+      'objective',
+      'context.codeRefs',
+      'context.evidenceRefs',
+      'phases',
+      'decisions',
+      'review',
+    ])
+      expect(empty.message).toContain(field);
+
+    yield* f.fs.writeFileString(f.path.join(f.repo, 'README.md'), '# Fixture\n');
+    yield* f.fs.writeFileString(contentFile, JSON.stringify(nativeAuthoringExamples.spec));
+    const start = {command: 'start', featureName: 'Calculator', installationTarget: 'codex', contentFile};
+    const spec = yield* author({...start, kind: 'spec'});
+    expect(spec).toMatchObject({status: 'draft'});
+    yield* f.fs.writeFileString(contentFile, JSON.stringify(nativeAuthoringExamples.plan));
+    expect(yield* refuse({kind: 'plan', contentFile})).toMatchObject({
+      code: 'spec-ref-required',
+      next: {tool: 'workflow_task_view', arguments: {runId: spec.runId}},
+    });
+
+    // A later phase can edit the file that an earlier phase creates, but not the reverse.
+    const [create] = nativeAuthoringExamples.plan.phases;
+    const edit = {
+      ...create,
+      id: 'edit',
+      dependsOn: ['calculator'],
+      affectedPaths: ['src/calculator.ts'],
+      newPaths: [],
+      acceptance: [{...create.acceptance[0], id: 'edited'}],
+    };
+    const writePhases = (phases: readonly object[]) =>
+      f.fs.writeFileString(contentFile, JSON.stringify({...nativeAuthoringExamples.plan, phases}));
+    yield* writePhases([edit, create]);
+    expect(yield* refuse({featureName: 'Two phases', kind: 'plan', contentFile})).toMatchObject({
+      code: 'source-path-unavailable',
+    });
+    yield* writePhases([create, edit]);
+    expect(yield* author({...start, featureName: 'Two phases', kind: 'plan'})).toMatchObject({status: 'draft'});
+  }).pipe(TestClock.withLive, provideNative),
 );
 
 effectIt.effect('pins a plain threadnote:// evidence URI to its memory identity and revision', () =>

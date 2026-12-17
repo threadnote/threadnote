@@ -2,6 +2,8 @@ import {
   nativeWorkflowPolicies,
   nativeWorkflowPolicyOf,
   nativeNext,
+  nativeNextCommand,
+  nativeNextPlaceholder,
   nativeRefusal,
   resolveNativeWorkflowPolicy,
   withNativeNext,
@@ -14,6 +16,7 @@ import {
   Option as O,
   Path,
   Predicate,
+  Result,
   Schema,
   Struct,
   String as S,
@@ -25,12 +28,12 @@ import {ResourceStore} from '@threadnote/store/resource-store';
 import {parseMemoryDocument} from '@threadnote/memory/document';
 import {WorkflowAutomationError} from '@threadnote/workflow-automations/contracts';
 import {
-  NativeAuthoringSpecDocumentSchema,
   NativeAuthoringMetadataKeys,
+  NativeSpecBusinessContentSchema as specContent,
   NativePlanBusinessContentSchema as planContent,
   decodeNativeAuthoringDocument,
   canonicalAuthoringJson,
-  nativeAuthoringSchemaDiagnostic,
+  nativeAuthoringSchemaDiagnostics,
   nativeAuthoringDigest,
   validateNativeAuthoring,
   type NativeAuthoringDocument,
@@ -41,6 +44,7 @@ import {
   NativePlanIntentPolicyVersion,
   nativeAuthoringSchemaDetail,
 } from '@threadnote/workflow-automations/authoring';
+import {nativeAuthoringExamples} from '@threadnote/workflow-automations/authoring-example';
 import {readNativeWorkflowState} from './store.js';
 import {runWorkflowAutomation} from './index.js';
 import {nativeDeliveryName} from './task_action_helpers.js';
@@ -71,8 +75,7 @@ const fail = (code: string, message: string) => WorkflowAutomationError.make({co
 const text = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096));
 const kind = Schema.Literals(['spec', 'plan']);
 const metadata = NativeAuthoringMetadataKeys;
-const specContent = Schema.Struct(Struct.omit(NativeAuthoringSpecDocumentSchema.fields, [...metadata, 'kind']));
-const evidenceRefsSchema = NativeAuthoringSpecDocumentSchema.fields.context.fields.evidenceRefs;
+const evidenceRefsSchema = specContent.fields.context.fields.evidenceRefs;
 const maximumEvidenceRefs = 16;
 /** Bindings are caller text: a hint prints only names that are safe to copy into a shell. */
 const hintableBranch = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,255}$/u;
@@ -185,19 +188,37 @@ const inputMembers = [
 ] as const;
 const inputSchema = Schema.Union(inputMembers);
 export type NativeTaskAuthoringInput = typeof inputSchema.Type;
+/** Says how to use the example that a refusal returns. */
+const exampleHint = (documentKind: 'spec' | 'plan') =>
+  'Write your content as JSON in a file, in the shape of `example`.' +
+  (documentKind === 'plan'
+    ? ' With specRef, omit requirements; each acceptance uses requirementIds and scenarioIds of the spec, and together they cover all of them.'
+    : '');
 const genericRequestRefusal =
   'Provide a typed task-authoring action and business content file; omit protocol, source and binding metadata.';
-/** Names the requested command and its first failing field, decoded against that command's own shape. */
+/**
+ * Names the requested command and its failing fields, decoded against that command's own shape. A start without a
+ * content file also returns an example of the file.
+ */
 const requestRefusal = (input: unknown) => {
   const command = Predicate.isObject(input) ? input.command : undefined;
   const member = A.findFirst(inputMembers, item => item.fields.command.literal === command);
   if (O.isNone(member) || typeof command !== 'string') return fail('invalid-request', genericRequestRefusal);
-  const decoded = Schema.decodeUnknownExit(member.value, {onExcessProperty: 'error'})(input);
+  const decoded = Schema.decodeUnknownExit(member.value, {errors: 'all', onExcessProperty: 'error'})(input);
   const error = decoded._tag === 'Failure' ? O.getOrUndefined(Cause.findErrorOption(decoded.cause)) : undefined;
-  const diagnostic = error === undefined ? undefined : nativeAuthoringSchemaDiagnostic(error);
-  return diagnostic === undefined
-    ? fail('invalid-request', genericRequestRefusal)
-    : fail('invalid-request', `Invalid ${command} request: ${diagnostic}`);
+  const diagnostics = nativeAuthoringSchemaDiagnostics(error);
+  if (diagnostics.length === 0) return fail('invalid-request', genericRequestRefusal);
+  const message = `Invalid ${command} request: ${A.join(diagnostics, '\n')}`;
+  return command === 'start' &&
+    Predicate.isObject(input) &&
+    input.contentFile === undefined &&
+    (input.kind === 'spec' || input.kind === 'plan')
+    ? WorkflowAutomationError.make({
+        code: 'invalid-request',
+        message: `${message}\n${exampleHint(input.kind)}`,
+        example: nativeAuthoringExamples[input.kind],
+      })
+    : fail('invalid-request', message);
 };
 const object = (value: unknown): Record<string, unknown> => {
   if (!Predicate.isObject(value)) throw fail('invalid-readback', 'The native authoring response is malformed.');
@@ -293,19 +314,26 @@ const decodeBusinessContent = (config: RuntimeConfig, project: string, documentK
   Effect.gen(function* () {
     const raw = yield* pinEvidenceRefUris(config, project, input);
     const evidenceIssue = evidenceRefsIssue(raw);
-    if (evidenceIssue) return yield* fail('invalid-content', evidenceIssue);
     return yield* Schema.decodeUnknownEffect(documentKind === 'spec' ? specContent : planContent, {
+      errors: 'all',
       onExcessProperty: 'error',
       reportInput: true,
     })(raw).pipe(
       Effect.mapError(error => {
         const detail = nativeAuthoringSchemaDetail(error);
+        const diagnostics = nativeAuthoringSchemaDiagnostics(error);
+        const issues = evidenceIssue
+          ? [evidenceIssue, ...A.filter(diagnostics, item => !S.startsWith('context.evidenceRefs')(item))]
+          : diagnostics;
         return WorkflowAutomationError.make({
           code: 'invalid-content',
-          message:
-            nativeAuthoringSchemaDiagnostic(error) ??
-            'Business content must match spec/plan fields; omit format, id, project, source, spec export and compact-origin metadata.',
+          message: `${
+            issues.length
+              ? A.join(issues, '\n')
+              : 'Business content must match spec/plan fields; omit format, id, project, source, spec export and compact-origin metadata'
+          }\n${exampleHint(documentKind)}`,
           ...(detail === undefined ? {} : {detail}),
+          example: nativeAuthoringExamples[documentKind],
         });
       }),
     );
@@ -326,9 +354,11 @@ const businessSourceOrigins = (content: BusinessContent) => {
     ...A.map(content.context.codeRefs, (sourcePath, index) => [sourcePath, `context.codeRefs[${index}]`] as const),
     ...('phases' in content
       ? A.flatMap(content.phases, (phase, phaseIndex) =>
-          A.map(
-            phase.affectedPaths,
-            (sourcePath, pathIndex) => [sourcePath, `phases[${phaseIndex}].affectedPaths[${pathIndex}]`] as const,
+          A.filterMap(phase.affectedPaths, (sourcePath, pathIndex) =>
+            // An earlier phase creates this file, so it has no source to inspect yet.
+            A.some(content.phases.slice(0, phaseIndex), earlier => earlier.newPaths.includes(sourcePath))
+              ? Result.failVoid
+              : Result.succeed([sourcePath, `phases[${phaseIndex}].affectedPaths[${pathIndex}]`] as const),
           ),
         )
       : []),
@@ -409,18 +439,21 @@ export const runNativeTaskAuthoring = (config: RuntimeConfig, input: unknown) =>
     const runId =
       suppliedJob?.runId ?? supplied?.runId ?? 'task-' + S.slice(0, 48)(sha256HexSync(project + '\n' + featureId));
     let stored = yield* readNativeWorkflowState(config, runId);
+    /** The run exists, and its task view returns the current references that the refused call needs. */
+    const viewRefusal = (code: string, message: string) =>
+      nativeRefusal(code, message, {next: nativeNext.view({runId, callerCwd: checkout})});
     if (
       request.command === 'start' &&
       stored &&
       graphProject !== undefined &&
       graphProject !== stored.state.graphProject
     )
-      return yield* fail(
+      return yield* viewRefusal(
         'graph-scope-conflict',
         'This run already has an immutable graph scope. Start a new task with a new feature name and graphProject or --graph-project, or make the manifest unambiguous.',
       );
     if (stored && stored.state.project === project && featureId && stored.state.featureId !== featureId)
-      return yield* fail(
+      return yield* viewRefusal(
         'binding-drift',
         `The specRef belongs to feature ${stored.state.featureId}. Start the plan with featureName ${stored.state.featureId}.`,
       );
@@ -521,7 +554,7 @@ export const runNativeTaskAuthoring = (config: RuntimeConfig, input: unknown) =>
           !stored ||
           ref.generationHash !== sha256HexSync(stored.state.generation)
         )
-          return yield* fail(
+          return yield* viewRefusal(
             'invalid-spec-ref',
             'specRef applies only to a plan; use the opaque ready spec reference for this same feature.',
           );
@@ -529,7 +562,7 @@ export const runNativeTaskAuthoring = (config: RuntimeConfig, input: unknown) =>
         const specCurrent = yield* call('current-authoring', {documentKind: 'spec', detail: 'document'});
         const specRoot = object(object(specCurrent.currentAuthoring).root);
         if (specRoot.revision !== artifact.revision || root.readiness !== 'ready')
-          return yield* fail(
+          return yield* viewRefusal(
             'stale-spec-ref',
             'The specification changed; review and approve its exact current content first.',
           );
@@ -561,7 +594,7 @@ export const runNativeTaskAuthoring = (config: RuntimeConfig, input: unknown) =>
         );
         const approvedDrift = nativeSourceDrift(approvedSpec.source, actualSpecSource, approvedOrigins);
         if (approvedDrift !== undefined)
-          return yield* fail(
+          return yield* viewRefusal(
             'source-drift',
             `${approvedDrift} changed in the approved spec source; explicitly update and approve its exact current content before transfer.`,
           );
@@ -994,17 +1027,23 @@ export const runNativeTaskAuthoring = (config: RuntimeConfig, input: unknown) =>
           item => item.status === 'verified' && item.intent.artifactKey === 'author-root-spec',
         )
       )
-        return yield* fail(
+        return yield* viewRefusal(
           'spec-ref-required',
           'This run already has a specification. Start its plan with specRef set to the current ready spec ref; workflow_task_view returns that ref.',
         );
       const contentPath = path.isAbsolute(request.contentFile)
         ? request.contentFile
         : path.join(checkout, request.contentFile);
-      const bytes = yield* fs.stat(contentPath);
+      const unreadable = () =>
+        fail(
+          'content-file-unavailable',
+          `contentFile: no readable file at ${contentPath}. A relative path starts at the checkout root; an absolute path always works.`,
+        );
+      const bytes = yield* fs.stat(contentPath).pipe(Effect.mapError(unreadable));
       if (bytes.size > 1_000_000n)
         return yield* fail('content-too-large', 'Business content files are limited to 1000000 bytes.');
       const raw = yield* fs.readFileString(contentPath).pipe(
+        Effect.mapError(unreadable),
         Effect.flatMap(value =>
           Effect.try({
             try: () => JSON.parse(value),
@@ -1050,7 +1089,7 @@ export const runNativeTaskAuthoring = (config: RuntimeConfig, input: unknown) =>
           return result(existing, true);
       }
       if (request.command === 'start' && existing && !stored?.state.authoringSave)
-        return yield* fail(
+        return yield* viewRefusal(
           'task-intent-conflict',
           `Read this task and save an explicit revision; start cannot replace existing content. ${
             stored?.state.cycle
@@ -1208,14 +1247,35 @@ export const runNativeTaskAuthoring = (config: RuntimeConfig, input: unknown) =>
     Effect.mapError(error => withAuthoringNext(nativeWorkflowError(error), input)),
   );
 
-/** Every authoring refusal names its next legal command: reread the current authoring card. */
+/** The refused start again: an unknown required value is a placeholder. */
+const authoringStartNext = (input: Readonly<Record<string, unknown>>, staleSpecRef: boolean) => {
+  const given = (name: string) => {
+    const value = input[name];
+    return typeof value === 'string' && !(staleSpecRef && name === 'specRef') ? value : undefined;
+  };
+  const names = [
+    ...['callerCwd', 'featureName', 'kind', 'contentFile', 'installationTarget'],
+    ...A.filter(['specRef', 'saveMode', 'graphProject', 'workflowProfile'], name => input[name] !== undefined),
+  ];
+  const fields = Record.fromEntries(A.map(names, name => [name, given(name) ?? nativeNextPlaceholder(name)] as const));
+  return nativeNextCommand(
+    'workflow_task_author',
+    'start',
+    {command: 'task-author --operation start', flags: fields},
+    {command: 'start', ...fields},
+  );
+};
+
+/** Every authoring refusal names its next legal command: a start repeats, any other command rereads the current card. */
 const withAuthoringNext = (error: WorkflowAutomationError, input: unknown) =>
   error.next !== undefined || !Predicate.isObject(input) || typeof input.callerCwd !== 'string'
     ? error
     : withNativeNext(
         error,
-        nativeNext.authoringRead(
-          input.callerCwd,
-          typeof input.authoringRef === 'string' ? input.authoringRef : '<authoringRef>',
-        ),
+        input.command === 'start'
+          ? authoringStartNext(input, error.code === 'stale-authoring-ref' || error.code === 'binding-drift')
+          : nativeNext.authoringRead(
+              input.callerCwd,
+              typeof input.authoringRef === 'string' ? input.authoringRef : '<authoringRef>',
+            ),
       );

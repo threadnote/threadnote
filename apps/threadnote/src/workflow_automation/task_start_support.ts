@@ -40,6 +40,13 @@ export const missingCompactBaseBranch = (
   ),
 });
 
+/** The step after a compact draft. It shows the branch that the confirm binds while the user can still change it. */
+export const compactDraftNext = (branch: string | undefined) =>
+  'Present the complete packet and collect a real user response for its exact intentHash. ' +
+  (branch
+    ? `The confirm binds the work to the checked-out branch, now ${branch}. For another branch, run git switch -c <branch> before the confirm, or send bindings.`
+    : 'This checkout is on a detached HEAD; switch to the branch for the work before the confirm.');
+
 /** Names the phase IDs that compact-confirm bindings must cover. */
 export const phaseBindingsInput = (phaseIds: ReadonlyArray<string>) =>
   `An exact branch/base-branch binding for every phase, keyed by phase ID: ${EffectArray.join(phaseIds, ', ')}`;

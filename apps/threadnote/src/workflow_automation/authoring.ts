@@ -210,7 +210,7 @@ const inspectSource = Effect.fn('workflowAutomation.authoring.inspectSource')(fu
     const unavailable = () =>
       fail(
         'source-path-unavailable',
-        `${label}: file is missing or inaccessible. If the change creates this file, declare it in newPaths instead of affectedPaths.`,
+        `${label}: file is missing or inaccessible. If the change creates this file, declare it in newPaths instead of affectedPaths. A plan phase may list in affectedPaths a file from newPaths of an earlier phase.`,
       );
     const actual = yield* fs.realPath(path.join(root, relative)).pipe(Effect.mapError(() => unavailable()));
     if (!Effect2.pipe(actual, EffectString.startsWith(root + path.sep)))
@@ -851,7 +851,9 @@ export const runNativeAuthoring = <R>(
           state.bindingId,
           inspectWorkflowJournal(config, state.bindingId),
         );
-        yield* verifySource(journal.state.binding.repo, document);
+        // Admission verified this exact root. After it, the phases change the source that the root cites.
+        if (state.cycle?.state.plan.source.root.revision !== loaded.artifact.revision)
+          yield* verifySource(journal.state.binding.repo, document);
       }
       return yield* exportAuthoring(request, document, loaded.root, loaded.artifact, state);
     }

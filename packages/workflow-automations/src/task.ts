@@ -94,6 +94,7 @@ export interface NativeTaskView {
     readonly id: string;
     readonly title: string;
     readonly status: string;
+    readonly branch: string;
     readonly scope: readonly string[];
     readonly acceptance: readonly string[];
     readonly acceptanceRefs: readonly string[];
@@ -850,6 +851,7 @@ function projectNativeTaskCoreView(
             id: phase.id,
             title: phase.title,
             status: cycle.phases[phase.id].status,
+            branch: phase.branch,
             scope: page(scope, offset),
             acceptance: page(acceptance, offset),
             acceptanceRefs: page(acceptanceRefs, offset),
