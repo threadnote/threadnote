@@ -16,7 +16,7 @@ import type {JsonObject} from '@threadnote/platform/json';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {
   type AgentIntegrationMcpReceipt,
-  isLocalCodexMcpReceipt,
+  isUserMcpReceipt,
   readAgentIntegrationRegistry,
   withAgentIntegrationLock,
 } from '../agent_integration/registry.js';
@@ -370,7 +370,7 @@ export const inspectRegisteredCodexMcp = Effect.fn('mcp.inspectRegisteredCodex')
   config: CodexOwner,
   receipt: AgentIntegrationMcpReceipt | undefined,
 ) {
-  if (!receipt || !isLocalCodexMcpReceipt(receipt) || !receipt.hostRoot) return {state: 'unpinned'} as const;
+  if (!receipt || !isUserMcpReceipt(receipt) || !receipt.hostRoot) return {state: 'unpinned'} as const;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const hostRoot = receipt.hostRoot;
@@ -500,7 +500,7 @@ export const reconcileRegisteredCodexMcpInTransaction = Effect.fn('mcp.reconcile
     ) {
       return skipped('the Codex receipt belongs to a non-local integration');
     }
-    if (!isLocalCodexMcpReceipt(receipt) || !receipt.hostRoot) {
+    if (!isUserMcpReceipt(receipt) || !receipt.hostRoot) {
       return deferred('run threadnote mcp-install codex --apply to register the intended home');
     }
     if (options.dryRun === true) {
@@ -561,7 +561,7 @@ export const verifyRegisteredCodexMcp = Effect.fn('mcp.verifyRegisteredCodex')(f
     const receipt = (yield* readAgentIntegrationRegistry(config))?.hosts.codex?.mcp;
     return (
       receipt !== undefined &&
-      isLocalCodexMcpReceipt(receipt) &&
+      isUserMcpReceipt(receipt) &&
       receipt.name === target.name &&
       receipt.hostRoot === target.hostRoot
     );

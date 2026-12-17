@@ -173,6 +173,7 @@ import {
   sha256,
   trimTrailingSlash,
 } from '../utils.js';
+import {gitTouchedFiles, SNAPSHOT_SUBMODULES, snapshotGit} from '../hook_git.js';
 import {
   InvalidRecallScoreThreshold,
   recallScoreThresholdPolicy,
@@ -1908,8 +1909,8 @@ const buildHandoff = Effect.fn('memory.buildHandoff')(function* (options: Handof
   const repoRoot = (yield* gitValue(['rev-parse', '--show-toplevel'])) ?? (yield* getInvocationCwd());
   const branch = (yield* gitValue(['branch', '--show-current'], repoRoot)) ?? 'unknown';
   const commit = (yield* gitValue(['rev-parse', 'HEAD'], repoRoot)) ?? 'unknown';
-  const status = (yield* gitValue(['status', '--short'], repoRoot)) ?? '';
-  const diffStat = (yield* gitValue(['diff', '--stat', 'HEAD'], repoRoot)) ?? '';
+  const status = (yield* snapshotGit(['status', '--short', ...SNAPSHOT_SUBMODULES], repoRoot)) ?? '';
+  const diffStat = (yield* snapshotGit(['diff', '--stat', ...SNAPSHOT_SUBMODULES, 'HEAD'], repoRoot)) ?? '';
   const touchedFiles = yield* gitTouchedFiles(repoRoot);
   const repoName = (yield* resolveRepoName(repoRoot)) ?? path.basename(repoRoot);
   const topicBranch = branch && branch !== 'unknown' ? branch : 'current';
@@ -1971,21 +1972,6 @@ const buildHandoff = Effect.fn('memory.buildHandoff')(function* (options: Handof
     '\n',
   );
   return {bodyText, metadata};
-});
-
-const gitTouchedFiles = Effect.fn('memory.gitTouchedFiles')(function* (cwd: string) {
-  const changedFiles = yield* gitValue(['diff', '--name-only', 'HEAD'], cwd);
-  const untrackedFiles = yield* gitValue(['ls-files', '--others', '--exclude-standard'], cwd);
-  const files = new Set<string>();
-  for (const value of [changedFiles, untrackedFiles]) {
-    for (const line of Effect2.pipe(value ?? '', EffectString.split('\n'))) {
-      const trimmed = Effect2.pipe(line, EffectString.trim);
-      if (trimmed) {
-        files.add(trimmed);
-      }
-    }
-  }
-  return EffectArray.join([...files].sort(), '\n');
 });
 
 function formatBlock(value: string, emptyValue: string): string {

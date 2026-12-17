@@ -1,4 +1,5 @@
-import type {Effect} from 'effect';
+import {Effect} from 'effect';
+import {protectHookGit} from '../hook_git.js';
 import {Argument, Command} from 'effect/cli';
 import type {AgentClient, HookRunnerOptions, HooksInstallOptions} from '../types.js';
 import type {CursorHookEvent} from '../cursor/hooks.js';
@@ -80,6 +81,12 @@ export const makeCodexResumeHookCommand = <E, R>(
     'Inject one bounded current continuation before a Codex turn',
     handler,
   );
+
+/** The runtime of each hook: no Git command of the hook starts a program that the repository chooses. */
+export const hookRuntime =
+  (withRuntime: CliRuntimeRunner): CliRuntimeRunner =>
+  effect =>
+    withRuntime(config => Effect.andThen(protectHookGit, effect(config)));
 
 /** These hooks run after each shell call or turn, so they write no production log entry. */
 export const UNLOGGED = {productionLog: {mode: 'never'}} as const;

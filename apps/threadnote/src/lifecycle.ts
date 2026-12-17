@@ -14,7 +14,6 @@ import {recallEmbeddingWorkerControlState} from './recall/embedding_worker_proce
 import {Array as EffectArray} from 'effect';
 import {queueAutomaticModelSetup} from './models/setup_lifecycle.js';
 import {stopModelSetup} from './models/setup.js';
-import {hasManagedCursorHooks} from './cursor/hooks.js';
 import {Cause, Clock, Console, Effect, FileSystem, Option, Path, Result, Schema} from 'effect';
 import {
   repairRegisteredAgentAdapters,
@@ -33,10 +32,9 @@ import {type AgentIntegrationRegistry, withAgentIntegrationLock} from './agent_i
 import {startProgress, withProgressLine} from './cli_ui.js';
 import {commandShimCheck, installCommandShim, removeCommandShim} from './command-shim.js';
 import {sha256FileHex} from '@threadnote/platform/digest';
-import {hasManagedClaudeHooks, repairCodexAndCursorHooks, runHooksInstall} from './hooks.js';
+import {applyHookDefaults, hooksDoctorCheck, removeManagedHooks} from './hook_defaults.js';
 import {removeOwnedDevSkills, withDevSkillsRemovalLease} from './dev_skills/index.js';
 import type {DevSkillsMutationLease} from './dev_skills/index.js';
-import {hasManagedOmpHooks} from './omp_hooks.js';
 import {localAiDoctorCheck} from './effect/local-ai.js';
 import {SystemInfo} from '@threadnote/platform/system';
 import {ensurePrivateHome, privateHomeDirectories, reportPrivateHome} from './home_privacy.js';
@@ -584,6 +582,7 @@ export const collectDoctorChecks = Effect.fn('lifecycle.collectDoctorChecks')(fu
     yield* safeDoctorCheck('deferred code anchors', deferredCodeAnchorDoctorCheck(config)),
   );
   checks.push(...(yield* safeDoctorChecks('agent integrations', agentAdapterDoctorChecks(config, inferredMcpClients))));
+  checks.push(yield* hooksDoctorCheck(config));
   if (Effect2.pipe(config.agentContextHome, EffectString.endsWith('.openviking'))) {
     checks.push({
       detail: 'THREADNOTE_HOME still targets a legacy .openviking directory; run `threadnote migrate`',
@@ -849,14 +848,7 @@ export const runRepair = Effect.fn('lifecycle.repair')(function* (config: Runtim
     ) {
       yield* Console.log('No agent integrations are registered; skipping host-specific repair.');
     }
-    if (yield* hasManagedClaudeHooks()) {
-      yield* runHooksInstall(config, 'claude', {apply: !dryRun, dryRun});
-    }
-    yield* repairCodexAndCursorHooks(config, dryRun);
-    const ompHostRoot = registry?.hosts.omp?.mcp.hostRoot;
-    if (yield* hasManagedOmpHooks(ompHostRoot)) {
-      yield* runHooksInstall(config, 'omp', {apply: !dryRun, dryRun, hostRoot: ompHostRoot});
-    }
+    yield* applyHookDefaults(config, {dryRun});
   }
   let completion: CodeGraphRepairCompletion | undefined;
   yield* withProgressLine(
@@ -1147,22 +1139,7 @@ const runUninstallInTransaction = Effect.fn('lifecycle.uninstallInTransaction')(
     return yield* LifecycleOperationError.make({message: message});
   }
   yield* removeMcpSnippets(config, dryRun);
-  if (yield* hasManagedClaudeHooks()) {
-    yield* runHooksInstall(config, 'claude', {apply: !dryRun, dryRun, remove: true, setupLockHeld: !dryRun});
-  }
-  if (yield* hasManagedCursorHooks()) {
-    yield* runHooksInstall(config, 'cursor', {apply: !dryRun, dryRun, remove: true, setupLockHeld: !dryRun});
-  }
-  const ompHostRoot = registry?.hosts.omp?.mcp.hostRoot;
-  if (yield* hasManagedOmpHooks(ompHostRoot)) {
-    yield* runHooksInstall(config, 'omp', {
-      apply: !dryRun,
-      dryRun,
-      hostRoot: ompHostRoot,
-      remove: true,
-      setupLockHeld: !dryRun,
-    });
-  }
+  yield* removeManagedHooks(config, registry?.hosts.omp?.mcp.hostRoot, dryRun);
   yield* removeRegisteredAgentAdaptersInTransaction(config, dryRun, true);
   const workflows = yield* removeOwnedDevSkills(config, {dryRun, lease});
   for (const workflow of workflows) {
