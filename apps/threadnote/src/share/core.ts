@@ -1,5 +1,5 @@
 import {Array as EffectArray} from 'effect';
-import {Console, DateTime, Effect, FileSystem, Option, Path, Predicate, Result, Schema} from 'effect';
+import {Console, DateTime, Effect, FileSystem, Option, Path, PlatformError, Predicate, Result, Schema} from 'effect';
 
 import {SystemInfo} from '@threadnote/platform/system';
 import {assertSafeRelativePath as assertPlatformSafeRelativePath} from '@threadnote/platform/paths';
@@ -889,9 +889,21 @@ export function resourceUriToWorktreeRelative(config: ShareRuntime, uri: string,
 }
 
 const isRegularFileNoSymlink = Effect.fn('share.isRegularFileNoSymlink')(function* (path: string) {
-  const stat = yield* lstat(path).pipe(Effect.option);
-  return Option.isSome(stat) && stat.value.isFile();
+  const fs = yield* FileSystem.FileSystem;
+  if (Option.isSome(yield* fs.readLink(path).pipe(Effect.option))) return false;
+  return yield* fs.stat(path).pipe(
+    Effect.map(info => info.type === 'File'),
+    // Any other error does not tell that there is no file, and the caller could remove its memory.
+    Effect.catchIf(isAbsent, () => Effect.succeed(false)),
+  );
 });
+
+/** True for an error that says that a path does not exist. */
+const isAbsent = (error: unknown) => {
+  if (!(error instanceof PlatformError.PlatformError)) return false;
+  const {cause} = error.reason;
+  return error.reason._tag === 'NotFound' || (Predicate.hasProperty(cause, 'code') && cause.code === 'ENOTDIR');
+};
 
 /**
  * True for a regular file below `root` when no directory between them is a link. Anyone who pushes to a share can put a

@@ -980,6 +980,29 @@ describe('team memory writer over a local bare Git remote', () => {
           }),
         );
 
+        // A directory that cannot be read does not mean that its memories are gone.
+        const projects = `${fixture.worktree}/durable/projects`;
+        yield* fs.writeFileString(storeSyncMarkerOf(fixture), '{"from":');
+        yield* Effect.acquireUseRelease(
+          fs.chmod(projects, 0o000),
+          () =>
+            Effect.scoped(
+              Effect.gen(function* () {
+                yield* Effect.exit(startWriter(fixture));
+                expect(yield* fs.exists(storeFileOf(fixture))).toBe(true);
+                expect(yield* fs.exists(storeSyncMarkerOf(fixture))).toBe(true);
+              }),
+            ),
+          () => Effect.orDie(fs.chmod(projects, 0o755)),
+        );
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            yield* startWriter(fixture);
+            expect(yield* fs.exists(storeSyncMarkerOf(fixture))).toBe(false);
+            expect(yield* fs.exists(storeFileOf(fixture))).toBe(true);
+          }),
+        );
+
         // A torn unresolved remote file list loses the list, so the store follows all of HEAD again.
         const unresolvedFile = `${fixture.home}/threadnote/team-memory/unresolved-remote/${SHARE}.json`;
         yield* fs.remove(storeFileOf(fixture));
