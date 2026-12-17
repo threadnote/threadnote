@@ -1,5 +1,6 @@
-import {Console, Effect, FileSystem, Path, Schema} from 'effect';
+import {Console, Effect, FileSystem, Schema} from 'effect';
 import {resolveAgentHostPaths} from './agent_integration/host_paths.js';
+import {hookLog, openHookConfigFile} from './hook_config_file.js';
 import {readFileIfExists} from './utils.js';
 import type {HooksInstallOptions} from './types.js';
 import * as EffectString from 'effect/String';
@@ -55,52 +56,59 @@ class OmpHooksConfigError extends Schema.TaggedError<OmpHooksConfigError, {reado
   },
 ) {}
 
-export const runOmpHooksInstall = Effect.fn('hooks.installOmp')(function* (options: HooksInstallOptions) {
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const hookPath = (yield* resolveAgentHostPaths('omp', options.hostRoot))!.hookPath;
-  const remove = options.remove === true;
-  const apply = options.apply === true && options.dryRun !== true;
-  const current = yield* readFileIfExists(hookPath);
+const isOwned = (content: string) => Effect2.pipe(content, EffectString.startsWith(OMP_HOOK_FILE_MARKER));
 
-  if (remove) {
-    if (current === undefined) {
-      yield* Console.log(`No managed omp hook found: ${hookPath}`);
-      return;
-    }
-    if (!Effect2.pipe(current, EffectString.startsWith(OMP_HOOK_FILE_MARKER))) {
-      yield* Console.log(`WARN ${hookPath} is not managed by Threadnote; not removing it`);
-      return;
-    }
-    if (!apply) {
-      yield* Console.log(`Would remove threadnote-managed omp hook: ${hookPath}`);
-      return;
-    }
-    yield* fs.remove(hookPath);
-    yield* Console.log(`Removed threadnote-managed omp hook: ${hookPath}`);
-    return;
-  }
-
-  if (current !== undefined && !Effect2.pipe(current, EffectString.startsWith(OMP_HOOK_FILE_MARKER))) {
+/** The hook file that an install can write: it refuses a link and a file that Threadnote does not own. */
+const openOwnedOmpHook = Effect.fn('hooks.openOwnedOmp')(function* (hookPath: string) {
+  const file = yield* openHookConfigFile('omp', hookPath, message => OmpHooksConfigError.make({message}));
+  if (file.current !== undefined && !isOwned(file.current))
     return yield* OmpHooksConfigError.make({
       message: `${hookPath} exists and is not managed by Threadnote; not modifying it.`,
     });
+  return file;
+});
+
+/** Returns whether the file changed, or would change without `apply`. */
+export const runOmpHooksInstall = Effect.fn('hooks.installOmp')(function* (options: HooksInstallOptions) {
+  const fs = yield* FileSystem.FileSystem;
+  const log = hookLog(options);
+  const hookPath = (yield* resolveAgentHostPaths('omp', options.hostRoot))!.hookPath;
+  const remove = options.remove === true;
+  const apply = options.apply === true && options.dryRun !== true;
+
+  if (remove) {
+    const current = yield* readFileIfExists(hookPath);
+    if (current === undefined) {
+      yield* log(`No managed omp hook found: ${hookPath}`);
+      return false;
+    }
+    if (!isOwned(current)) {
+      yield* log(`WARN ${hookPath} is not managed by Threadnote; not removing it`);
+      return false;
+    }
+    if (!apply) {
+      yield* log(`Would remove threadnote-managed omp hook: ${hookPath}`);
+      return true;
+    }
+    yield* fs.remove(hookPath);
+    yield* log(`Removed threadnote-managed omp hook: ${hookPath}`);
+    return true;
   }
+
+  const {current, replace} = yield* openOwnedOmpHook(hookPath);
   if (current === OMP_HOOK_MODULE) {
-    yield* Console.log(`omp session hooks already current: ${hookPath}`);
-    return;
+    yield* log(`omp session hooks already current: ${hookPath}`);
+    return false;
   }
   if (!apply) {
-    yield* Console.log(
-      `${current === undefined ? 'Would write' : 'Would update'} threadnote omp session hooks: ${hookPath}`,
-    );
-    yield* Console.log('  + session_start: threadnote session-start-hook');
-    yield* Console.log('  + session_before_compact: threadnote pre-compact-hook');
-    return;
+    yield* log(`${current === undefined ? 'Would write' : 'Would update'} threadnote omp session hooks: ${hookPath}`);
+    yield* log('  + session_start: threadnote session-start-hook');
+    yield* log('  + session_before_compact: threadnote pre-compact-hook');
+    return true;
   }
-  yield* fs.makeDirectory(path.dirname(hookPath), {recursive: true, mode: 0o700});
-  yield* fs.writeFileString(hookPath, OMP_HOOK_MODULE, {mode: 0o644});
-  yield* Console.log(`${current === undefined ? 'Wrote' : 'Updated'} threadnote omp session hooks: ${hookPath}`);
+  yield* replace(OMP_HOOK_MODULE);
+  yield* log(`${current === undefined ? 'Wrote' : 'Updated'} threadnote omp session hooks: ${hookPath}`);
+  return true;
 });
 
 export const relocateManagedOmpHook = Effect.fn('hooks.relocateManagedOmp')(function* (
@@ -110,30 +118,23 @@ export const relocateManagedOmpHook = Effect.fn('hooks.relocateManagedOmp')(func
 ) {
   if (previousHostRoot === nextHostRoot) return;
   const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
   const previousPath = (yield* resolveAgentHostPaths('omp', previousHostRoot))!.hookPath;
   const nextPath = (yield* resolveAgentHostPaths('omp', nextHostRoot))!.hookPath;
   const previous = yield* readFileIfExists(previousPath);
-  if (previous === undefined || !Effect2.pipe(previous, EffectString.startsWith(OMP_HOOK_FILE_MARKER))) return;
-  const next = yield* readFileIfExists(nextPath);
-  if (next !== undefined && !Effect2.pipe(next, EffectString.startsWith(OMP_HOOK_FILE_MARKER))) {
-    return yield* OmpHooksConfigError.make({
-      message: `${nextPath} exists and is not managed by Threadnote; not modifying it.`,
-    });
-  }
+  if (previous === undefined || !isOwned(previous)) return;
+  const next = yield* openOwnedOmpHook(nextPath);
   if (dryRun) {
     yield* Console.log(`Would move threadnote-managed omp hook: ${previousPath} -> ${nextPath}`);
     return;
   }
-  yield* fs.makeDirectory(path.dirname(nextPath), {recursive: true, mode: 0o700});
-  if (next !== OMP_HOOK_MODULE) yield* fs.writeFileString(nextPath, OMP_HOOK_MODULE, {mode: 0o644});
+  if (next.current !== OMP_HOOK_MODULE) yield* next.replace(OMP_HOOK_MODULE);
   yield* fs.remove(previousPath);
   yield* Console.log(`Moved threadnote-managed omp hook: ${previousPath} -> ${nextPath}`);
 });
 
 export const hasManagedOmpHooks = Effect.fn('hooks.hasManagedOmpHooks')(function* (hostRoot?: string) {
   const current = yield* readFileIfExists((yield* resolveAgentHostPaths('omp', hostRoot))!.hookPath);
-  return current !== undefined && Effect2.pipe(current, EffectString.startsWith(OMP_HOOK_FILE_MARKER));
+  return current !== undefined && isOwned(current);
 });
 
 export const hasCurrentOmpHooks = Effect.fn('hooks.hasCurrentOmpHooks')(function* (hostRoot?: string) {

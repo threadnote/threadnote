@@ -225,8 +225,17 @@ export function runThreadnoteUpdateCommand(config: RuntimeConfig, options: Updat
   if (mode === 'policy') {
     return runAutoUpdatePolicyCommand(options.auto === 'on' ? 'automatic' : 'notify', options.dryRun);
   }
-  if (mode === 'status') return runAutoUpdateStatusCommand(options.json === true);
+  if (mode === 'status') {
+    if (options.json === true) return runAutoUpdateStatusCommand(true);
+    return runAutoUpdateStatusCommand(false).pipe(Effect.andThen(printInstalledHooksLazily(config)));
+  }
   return runUpdateLazily(config, options);
+}
+
+function printInstalledHooksLazily(config: RuntimeConfig) {
+  return fromPromise('load agent hooks', () => import('../hook_defaults.js')).pipe(
+    Effect.flatMap(hooks => hooks.printInstalledHooks(config)),
+  );
 }
 
 function runUpdateLazily(config: RuntimeConfig, options: UpdateOptions) {

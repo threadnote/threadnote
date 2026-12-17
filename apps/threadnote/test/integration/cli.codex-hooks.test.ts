@@ -66,6 +66,15 @@ it('installs, refreshes, and removes only the managed Codex hooks', async () => 
     const removal = await run(['install-hooks', 'codex', '--remove', '--apply']);
     expect(removal.stdout).toContain('new review');
     expect(JSON.parse(await readFile(hooksPath, 'utf8'))).toEqual(original);
+    const optOuts = async () =>
+      JSON.parse(await readFile(join(root, 'threadnote-home', 'integrations', 'hooks.json'), 'utf8')).optOut;
+    expect(await optOuts()).toEqual(['codex']);
+    await run(['install-hooks', 'codex', '--apply']);
+    expect(await optOuts()).toEqual([]);
+    await expect(run(['install', '--with-hooks', '--no-hooks', '--no-model-setup'])).rejects.toMatchObject({
+      stderr: expect.stringContaining('--no-hooks'),
+    });
+    expect(await readdir(join(root, 'threadnote-home'))).not.toContain('layout.json');
   } finally {
     await rm(root, {recursive: true, force: true});
   }

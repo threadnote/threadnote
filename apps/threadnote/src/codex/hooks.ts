@@ -1,12 +1,12 @@
 import {Array as EffectArray} from 'effect';
-import {Console, Effect, FileSystem, Schema} from 'effect';
+import {Effect, FileSystem, Schema} from 'effect';
 import {
   CODEX_HOOKS_PATH,
   HOOK_CODEX_PREFINISH_COMMAND,
   HOOK_CODEX_RESUME_COMMAND,
   HOOK_PREFINISH_HOST_TIMEOUT_SECONDS,
 } from '../constants.js';
-import {openHookConfigFile} from '../hook_config_file.js';
+import {hookLog, openHookConfigFile} from '../hook_config_file.js';
 import {expandPath} from '@threadnote/platform/paths';
 import {isJsonObject, parseJsonConfigObject} from '../utils.js';
 import type {HooksInstallOptions} from '../types.js';
@@ -93,7 +93,9 @@ export function codexHooksAreCurrent(input: JsonObject): boolean {
   return JSON.stringify(input) === JSON.stringify(withCodexHooks(input));
 }
 
+/** Returns whether the file changed, or would change without `apply`. */
 export const runCodexHooksInstall = Effect.fn('hooks.installCodex')(function* (options: HooksInstallOptions) {
+  const log = hookLog(options);
   const configPath = yield* expandPath(CODEX_HOOKS_PATH);
   const file = yield* openHookConfigFile('Codex', configPath, message => CodexHooksConfigError.make({message}));
   const parsed = parseJsonConfigObject(file.current ?? '{}');
@@ -112,25 +114,26 @@ export const runCodexHooksInstall = Effect.fn('hooks.installCodex')(function* (o
   const apply = options.apply === true && options.dryRun !== true;
   const next = withCodexHooks(parsed, remove);
   if (JSON.stringify(parsed) === JSON.stringify(next)) {
-    yield* Console.log(`Codex hooks already ${remove ? 'absent' : 'managed'} in ${configPath}.`);
-    return;
+    yield* log(`Codex hooks already ${remove ? 'absent' : 'managed'} in ${configPath}.`);
+    return false;
   }
-  yield* Console.log(`${apply ? 'Updating' : 'Would update'} ${configPath}:`);
+  yield* log(`${apply ? 'Updating' : 'Would update'} ${configPath}:`);
   for (const {description, entry, event} of MANAGED_CODEX_HOOKS) {
-    yield* Console.log(remove ? `  - ${event}: ${entry.command}` : `  + ${event}: ${entry.command} (${description})`);
+    yield* log(remove ? `  - ${event}: ${entry.command}` : `  + ${event}: ${entry.command} (${description})`);
   }
-  yield* Console.log(
+  yield* log(
     remove
       ? 'Codex can ask for a new review of your hooks that come after the removed ones.'
       : 'Codex skips a new or changed hook until you review it: use /hooks in the Codex CLI, or Settings > Hooks in the app.',
   );
   if (!apply) {
-    yield* Console.log('\nRe-run with --apply to actually modify the file.');
-    return;
+    yield* log('\nRe-run with --apply to actually modify the file.');
+    return true;
   }
 
   yield* file.replace(`${JSON.stringify(next, undefined, 2)}\n`);
-  yield* Console.log(`${remove ? 'Removed' : 'Installed'} threadnote-managed Codex hooks.`);
+  yield* log(`${remove ? 'Removed' : 'Installed'} threadnote-managed Codex hooks.`);
+  return true;
 });
 
 export const hasManagedCodexHooks = Effect.fn('hooks.hasManagedCodexHooks')(function* () {

@@ -1,5 +1,5 @@
 import {Array as EffectArray} from 'effect';
-import {Console, Effect, FileSystem, Path, Result, Stdio, Stream} from 'effect';
+import {Console, Effect, FileSystem, Option, Path, Result, Schema, Stdio, Stream} from 'effect';
 import {
   CLAUDE_SETTINGS_PATH,
   HOOK_CODE_BRIEF_COMMAND,
@@ -12,8 +12,9 @@ import {
   THREADNOTE_HOOK_MARKER,
   THREADNOTE_HOOK_MARKER_VALUE,
 } from './constants.js';
-import {hasManagedCursorHooks, runCursorHooksInstall} from './cursor/hooks.js';
-import {hasManagedCodexHooks, runCodexHooksInstall} from './codex/hooks.js';
+import {runCursorHooksInstall} from './cursor/hooks.js';
+import {runCodexHooksInstall} from './codex/hooks.js';
+import {hookLog, openHookConfigFile} from './hook_config_file.js';
 import {runOmpHooksInstall} from './omp_hooks.js';
 import {parseAgentClient} from './mcp/index.js';
 import {captureConsole} from './effect/console.js';
@@ -29,7 +30,6 @@ import {checkForThreadnoteUpdate} from './release/check.js';
 import {expandPath} from '@threadnote/platform/paths';
 import {exists, isJsonObject, parseJsonConfigObject, resolveRepoName} from './utils.js';
 import {getThreadnoteVersion} from '@threadnote/workspace/runtime-version';
-import {errorMessage} from '@threadnote/platform/errors';
 import {withSetupMutationLock} from './setup/lock.js';
 import {readAutoUpdateStatus, triggerAutoUpdateIfEnabled} from './release/auto_update.js';
 import {markSessionBaseline} from './context_check/session_baseline.js';
@@ -88,26 +88,21 @@ const MANAGED_HOOKS: readonly ManagedHookEntry[] = [
 
 export {parseAgentClient as parseHookClient};
 
+/** Returns whether the hook file changed, or would change without `apply`. It does not touch the opt-out. */
 export function runHooksInstall(config: RuntimeConfig, agent: AgentClient, options: HooksInstallOptions) {
   const operation = Effect.gen(function* () {
-    const apply = options.apply === true && options.dryRun !== true;
-    const remove = options.remove === true;
     switch (agent) {
       case 'claude':
-        yield* runClaudeHooksInstall({apply, remove});
-        return;
+        return yield* runClaudeHooksInstall(options);
       case 'codex':
-        yield* runCodexHooksInstall(options);
-        return;
+        return yield* runCodexHooksInstall(options);
       case 'cursor':
-        yield* runCursorHooksInstall(options);
-        return;
+        return yield* runCursorHooksInstall(options);
       case 'omp':
-        yield* runOmpHooksInstall(options);
-        return;
+        return yield* runOmpHooksInstall(options);
       case 'copilot':
-        yield* printNoHooksSupported('copilot', remove);
-        return;
+        yield* printNoHooksSupported('copilot', options.remove === true);
+        return false;
     }
   });
   const apply = options.apply === true && options.dryRun !== true;
@@ -116,55 +111,56 @@ export function runHooksInstall(config: RuntimeConfig, agent: AgentClient, optio
     : withSetupMutationLock(config.agentContextHome, operation);
 }
 
-/**
- * Updates the user hook files of Codex and Cursor that already have managed entries, so that an existing install gets
- * new ones. A file that Threadnote refuses to change gives a warning and does not stop the repair.
- */
-export const repairCodexAndCursorHooks = Effect.fn('hooks.repairCodexAndCursor')(function* (
-  config: RuntimeConfig,
-  dryRun: boolean,
-) {
-  for (const [client, managed] of [
-    ['codex', hasManagedCodexHooks()],
-    ['cursor', hasManagedCursorHooks()],
-  ] as const)
-    yield* Effect.gen(function* () {
-      if (yield* managed) yield* runHooksInstall(config, client, {apply: !dryRun, dryRun});
-    }).pipe(Effect.catch(error => Console.warn(`WARN ${client} hooks were not repaired: ${errorMessage(error)}`)));
+class ClaudeHooksConfigError extends Schema.TaggedError<ClaudeHooksConfigError, {readonly brand: unique symbol}>()(
+  'ClaudeHooksConfigError',
+  {
+    message: Schema.String,
+  },
+) {}
+
+const runClaudeHooksInstall = Effect.fn('hooks.installClaude')(function* (options: HooksInstallOptions) {
+  const fs = yield* FileSystem.FileSystem;
+  const log = hookLog(options);
+  const settingsPath = yield* expandPath(CLAUDE_SETTINGS_PATH);
+  // A direct command keeps the link and changes its target. The automatic step leaves the link to the refusal below.
+  const path =
+    options.automatic !== true && Option.isSome(yield* fs.readLink(settingsPath).pipe(Effect.option))
+      ? yield* fs.realPath(settingsPath)
+      : settingsPath;
+  const file = yield* openHookConfigFile('Claude', path, message => ClaudeHooksConfigError.make({message}));
+  const parsed = parseJsonConfigObject(file.current ?? '{}');
+  if (
+    !parsed ||
+    (parsed.hooks !== undefined && !isJsonObject(parsed.hooks)) ||
+    (isJsonObject(parsed.hooks) &&
+      EffectArray.some(EffectRecord.values(parsed.hooks), entries => !EffectArray.isArray(entries)))
+  ) {
+    return yield* ClaudeHooksConfigError.make({
+      message: `Refusing to modify invalid Claude settings at ${path}. Expected JSON with an object of hook event arrays.`,
+    });
+  }
+  const remove = options.remove === true;
+  const apply = options.apply === true && options.dryRun !== true;
+  const next = remove ? withoutThreadnoteHooks(parsed) : withThreadnoteHooks(parsed);
+  if (JSON.stringify(parsed) === JSON.stringify(next)) {
+    yield* log(`Claude hooks already ${remove ? 'absent' : 'managed'} in ${path}.`);
+    return false;
+  }
+
+  yield* log(`${apply ? 'Updating' : 'Would update'} ${path}:`);
+  for (const entry of MANAGED_HOOKS) {
+    yield* log(`  ${remove ? '-' : '+'} ${entry.event}: ${entry.command}`);
+  }
+
+  if (!apply) {
+    yield* log('\nRe-run with --apply to actually modify the file.');
+    return true;
+  }
+
+  yield* file.replace(`${JSON.stringify(next, undefined, 2)}\n`);
+  yield* log(`${remove ? 'Removed' : 'Installed'} threadnote-managed Claude hooks.`);
+  return true;
 });
-
-function runClaudeHooksInstall(options: {readonly apply: boolean; readonly remove: boolean}) {
-  return Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const pathService = yield* Path.Path;
-    const path = yield* expandPath(CLAUDE_SETTINGS_PATH);
-    const existingRaw = (yield* fs.exists(path)) ? yield* fs.readFileString(path) : '{}';
-    const parsed = parseJsonConfigObject(existingRaw) ?? {};
-    const next = options.remove ? withoutThreadnoteHooks(parsed) : withThreadnoteHooks(parsed);
-    const before = JSON.stringify(parsed);
-    const after = JSON.stringify(next);
-    if (before === after) {
-      yield* Console.log(`Claude hooks already ${options.remove ? 'absent' : 'managed'} in ${path}.`);
-      return;
-    }
-
-    yield* Console.log(`${options.apply ? 'Updating' : 'Would update'} ${path}:`);
-    for (const entry of MANAGED_HOOKS) {
-      yield* Console.log(`  ${options.remove ? '-' : '+'} ${entry.event}: ${entry.command}`);
-    }
-
-    if (!options.apply) {
-      yield* Console.log('\nRe-run with --apply to actually modify the file.');
-      return;
-    }
-
-    yield* fs.makeDirectory(pathService.dirname(path), {recursive: true});
-    const serialized = `${JSON.stringify(next, undefined, 2)}\n`;
-    yield* fs.writeFileString(path, serialized, {mode: 0o600});
-    yield* fs.chmod(path, 0o600);
-    yield* Console.log(`${options.remove ? 'Removed' : 'Installed'} threadnote-managed Claude hooks.`);
-  });
-}
 
 export function withThreadnoteHooks(input: JsonObject): JsonObject {
   const hooks: Record<string, unknown> = ensureMutableObject(input.hooks);

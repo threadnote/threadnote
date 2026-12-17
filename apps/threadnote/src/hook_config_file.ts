@@ -1,5 +1,12 @@
 import {SecureRandom} from 'effect/crypto';
-import {Effect, FileSystem, Option, Path} from 'effect';
+import {Console, Effect, FileSystem, Option, Path} from 'effect';
+import type {HooksInstallOptions} from './types.js';
+
+/** The automatic step prints one line itself, and the file content can hold user data. */
+export const hookLog =
+  (options: HooksInstallOptions) =>
+  (text: string): Effect.Effect<void> =>
+    options.automatic === true ? Effect.void : Console.log(text);
 
 /**
  * The hook file of one host, which the user and the host also write. `current` is the content, or `undefined` without a
@@ -9,7 +16,7 @@ import {Effect, FileSystem, Option, Path} from 'effect';
  * project file has the default mode, because other accounts can use the checkout.
  */
 export const openHookConfigFile = Effect.fn('hooks.openConfigFile')(function* <E>(
-  host: 'Codex' | 'Cursor',
+  host: 'Claude' | 'Codex' | 'Cursor' | 'omp',
   configPath: string,
   refuse: (message: string) => Effect.Effect<never, E>,
   isProject = false,

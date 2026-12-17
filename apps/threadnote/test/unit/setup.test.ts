@@ -50,6 +50,7 @@ import {CodeGraphIndexer} from '@threadnote/graph/indexer';
 import type {CodeGraphIndexOptions} from '@threadnote/graph/indexer/types';
 import {resolveRepositoryIdentity} from '@threadnote/graph/repository';
 import type {CodeGraphIndexSummary} from '@threadnote/graph/types';
+import {runHooksCommand} from '@threadnote/threadnote/hook_defaults';
 import {runOmpHooksInstall} from '@threadnote/threadnote/omp_hooks';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {readLocalValueEvents} from '@threadnote/threadnote/value_report/events';
@@ -569,6 +570,31 @@ describe('setup orchestration', () => {
         expect(yield* fs.exists(`${hostB}/hooks/pre/threadnote.ts`)).toBe(true);
       }),
     ).pipe(run),
+  );
+
+  effectIt.effect('accepts hooks that the user turned off, and does not create or own them', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const home = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-setup-hooks-off-'});
+      const system = SystemInfo.of({...(yield* SystemInfo), environment: () => ({}), homeDirectory: home});
+      const config: RuntimeConfig = {
+        account: 'local',
+        agentContextHome: `${home}/.threadnote`,
+        agentId: 'threadnote',
+        manifestPath: `${home}/manifest.yaml`,
+        user: 'tester',
+      };
+      const adapter = getAgentAdapter('cursor-desktop')!;
+      const outcome = {ownership: 'preexisting', status: 'already-current'};
+      yield* Effect.gen(function* () {
+        yield* runHooksCommand(config, 'cursor', {apply: true, remove: true});
+        expect(
+          yield* productionSetupDependencies.inspectReversible(config, adapter, home, 'surface.hooks'),
+        ).toMatchObject(outcome);
+        expect(yield* productionSetupDependencies.ensureHooks(config, adapter, true)).toMatchObject(outcome);
+      }).pipe(Effect.provideService(SystemInfo, system));
+      expect(yield* fs.exists(`${home}/.cursor/hooks.json`)).toBe(false);
+    }).pipe(Effect.scoped, run),
   );
 
   effectIt.effect('targets the explicitly resolved repository for project-scoped surfaces', () =>

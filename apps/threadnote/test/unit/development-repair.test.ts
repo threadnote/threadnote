@@ -847,6 +847,26 @@ describe('development installer repair isolation', () => {
     }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
   );
 
+  effectIt.effect('adds missing hooks in an ordinary repair for any MCP selection, and not in other repairs', () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      yield* writeAgentIntegrationPayload(f.fs, f.path, f.releaseRoot);
+      const registry = JSON.parse(f.registryContent);
+      yield* f.fs.writeFileString(
+        f.registry,
+        JSON.stringify({...registry, hosts: {cursor: {...registry.hosts.copilot, artifacts: {}}}}),
+      );
+      const hooks = f.path.join(f.user, '.cursor', 'hooks.json');
+      const repair = (options: Parameters<typeof runRepair>[1]) =>
+        captureConsole(f.provide(runRepair(f.config, {mcp: 'none', postUpdate: false, ...options})));
+      yield* repair({coreOnly: true});
+      yield* f.provide(runDevelopmentInstallRepair(f.config, version));
+      expect(yield* f.fs.exists(hooks)).toBe(false);
+      expect((yield* repair({})).output).toContain('threadnote install-hooks cursor --remove --apply');
+      expect(yield* f.fs.exists(hooks)).toBe(true);
+    }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
+  );
+
   effectIt.effect('preserves customized markerless Copilot instructions', () =>
     Effect.scoped(
       Effect.gen(function* () {

@@ -16,11 +16,12 @@ import {guidanceCommandMetadata, makeGuidanceCommand} from './guidance_cli.js';
 import {makeDevelopmentInstallRepairCommand} from './development_install_cli.js';
 import {makeRepairCommand, reportRecallCatchingUp} from './repair_cli.js';
 import {runCursorHook} from '../cursor/hook_runner.js';
-import {Array as EffectArray, Console, Effect, Schema} from 'effect';
+import {Array as EffectArray, Effect, Schema} from 'effect';
 import {Argument, CliError, Command, Flag} from 'effect/cli';
 import {THREADNOTE_MCP_NAME} from '../constants.js';
 import {makeComposerAttachFlags} from './composer/attach_flags.js';
-import {runHooksInstall, runPreCompactHook} from '../hooks.js';
+import {runPreCompactHook} from '../hooks.js';
+import {applyHookDefaults, runHooksCommand, runMcpInstallCommand} from '../hook_defaults.js';
 import {
   runDevelopmentInstallMaintenance,
   runDoctor,
@@ -65,7 +66,6 @@ import {runRecallFeedback} from '../recall/feedback_commands.js';
 import {makeCloseoutCommand} from './closeout_cli.js';
 import {wakeContextMaintenance} from '../memory/context/maintenance.js';
 import {runProcedurePublish, runProcedureStatus, runProcedureVerify} from '../procedure/commands.js';
-import {runVerifiedMcpInstall} from '../mcp/index.js';
 import {runObsidianInboxScan} from '@threadnote/integration-obsidian/inbox';
 import {runObsidianOpen} from '../integrations/obsidian/open.js';
 import {
@@ -282,23 +282,19 @@ const install = Command.make(
     dryRun: boolean('dry-run', 'Print the actions without making changes'),
     force: boolean('force', 'Re-assert the Threadnote-owned layout and configuration'),
     start: negatedBoolean('start', 'Skip the local runtime readiness message'),
-    withHooks: boolean(
-      'with-hooks',
-      'Also install agent-side hooks for deterministic handoff snapshots and context preload',
-    ),
+    hooks: negatedBoolean('hooks', 'Never add or update agent hooks automatically; existing hooks stay'),
+    withHooks: boolean('with-hooks', 'Turn automatic agent hooks on again after --no-hooks or a hook removal'),
   },
   options =>
     withRuntimeEffect(config =>
       Effect.gen(function* () {
+        if (options.withHooks && !options.hooks)
+          return yield* applicationError('install', new Error('Use either --with-hooks or --no-hooks, not both.'));
         yield* runInstall(config, options);
         if (!options.dryRun) yield* initializeAutoUpdatePolicy('automatic');
         yield* maybeRunPostUpdateAfterRepair(config, {dryRun: options.dryRun});
-        if (options.withHooks) {
-          for (const agent of ['claude', 'codex', 'cursor', 'copilot', 'omp'] as const) {
-            yield* Console.log(`\n--- ${agent} hooks ---`);
-            yield* runHooksInstall(config, agent, {apply: !options.dryRun, dryRun: options.dryRun});
-          }
-        }
+        const choice = options.withHooks ? 'on' : options.hooks ? undefined : 'off';
+        yield* applyHookDefaults(config, {choice, dryRun: options.dryRun, reportOptOut: true});
         yield* maybeNotifyUpdate(config, {dryRun: options.dryRun});
       }),
     ),
@@ -1214,6 +1210,7 @@ const mcpInstall = Command.make(
     apply: boolean('apply', 'Actually modify the selected agent config'),
     devSkills: devSkillsFlag(),
     dryRun: boolean('dry-run', 'Preview only, even with --apply; preview is the default'),
+    hooks: negatedBoolean('hooks', 'Never add or update the hooks of this agent automatically; existing hooks stay'),
     noDevSkills: boolean('no-dev-skills', 'Persist disabled development workflow enrollment'),
     ...makeComposerAttachFlags(),
     name: defaultString('name', 'MCP server name', THREADNOTE_MCP_NAME),
@@ -1222,11 +1219,11 @@ const mcpInstall = Command.make(
     toolset: agentToolsetFlag(),
   },
   ({agent, dryRun, ...options}) =>
-    withRuntimeEffect(config => runVerifiedMcpInstall(config, agent, {...options, apply: options.apply && !dryRun})),
+    withRuntimeEffect(config => runMcpInstallCommand(config, agent, {...options, apply: options.apply && !dryRun})),
 ).pipe(Command.withDescription('Install the Threadnote MCP config, instructions, and skills for one supported agent'));
 
 const installHooks = hooksCli.makeInstallHooksCommand((agent, options) =>
-  withRuntimeEffect(config => runHooksInstall(config, agent, options)),
+  withRuntimeEffect(config => runHooksCommand(config, agent, options)),
 );
 const cursorHook = hooksCli.makeCursorHookCommand((event, options) =>
   withRuntimeEffect(config => runCursorHook(config, event, options)),
