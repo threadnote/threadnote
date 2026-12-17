@@ -3,11 +3,11 @@ import * as EffectString from 'effect/String';
 
 const GRAPH_PACKAGES = ['packages/graph/test/', 'packages/semantic/test/'];
 const GRAPH_TEST_NAME =
-  /\/(?:[^/]*[.-])?(?:code-graph|manager-graph|prefinish|worksets?)[.-][^/]*$|\/semantic[.-][^/]*$/u;
+  /\/(?:[^/]*[.-])?(?:code-graph|manager-graph|context-prefinish|prefinish-stop-check)[.-][^/]*$|\/semantic[.-][^/]*$/u;
 
 /**
  * True for a test file that tests only the code graph or a feature built on it. A test of memories or briefs that also
- * reads a graph is not one.
+ * reads a graph is not one, and neither is a test of project lists or hook safety.
  *
  * @param {string} path
  */

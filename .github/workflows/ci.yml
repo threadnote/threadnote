@@ -84,8 +84,8 @@ jobs:
       - id: base
         name: Choose the selection base
         env:
-          # A manual qualification run on 6.0.0 selects the full inventory.
-          EVENT_BASE: ${{ github.event.pull_request.base.sha || github.event.before || (github.ref_name == '6.0.0' && '0000000000000000000000000000000000000000' || 'origin/main') }}
+          # A manual run on main or 6.0.0 selects the full inventory.
+          EVENT_BASE: ${{ github.event.pull_request.base.sha || github.event.before || ((github.ref_name == 'main' || github.ref_name == '6.0.0') && '0000000000000000000000000000000000000000' || 'origin/main') }}
           GH_TOKEN: ${{ github.token }}
         run: |
           base="$EVENT_BASE"

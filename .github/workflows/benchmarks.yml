@@ -98,9 +98,10 @@ jobs:
     name: Native TypeScript asset · linux-x64
     needs: classify-platform-benchmark
     if: >-
-      ${{ always() && (github.event_name != 'pull_request' || needs.classify-platform-benchmark.result != 'success' ||
-      (vars.CODE_GRAPH_CI == 'true' && needs.classify-platform-benchmark.outputs.run_code_graph_pr != 'false') ||
-      needs.classify-platform-benchmark.outputs.run_recall_pr != 'false') }}
+      ${{ always() && ((vars.CODE_GRAPH_CI == 'true' && (github.event_name != 'pull_request' ||
+      needs.classify-platform-benchmark.outputs.run_code_graph_pr != 'false')) ||
+      (github.event_name == 'pull_request' && (needs.classify-platform-benchmark.result != 'success' ||
+      needs.classify-platform-benchmark.outputs.run_recall_pr != 'false'))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     outputs:
@@ -163,6 +164,7 @@ jobs:
       - run: bun install --frozen-lockfile
 
       - name: Restore the verified native TypeScript asset
+        if: vars.CODE_GRAPH_CI == 'true'
         # Restored from this workflow's per-host asset job and re-verified; a miss fails here, never a misleading
         # regression. Windows has no reviewed pin: the action exports nothing there.
         timeout-minutes: 5

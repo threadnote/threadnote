@@ -20,6 +20,9 @@ describe('graph lane', () => {
       'apps/threadnote/test/unit/recall-semantic-preflight.test.ts',
       'apps/threadnote/test/unit/context-brief-graph-evidence.test.ts',
       'apps/threadnote/test/unit/workflow-automation-graph.test.ts',
+      'apps/threadnote/test/unit/manager-worksets.test.ts',
+      'apps/threadnote/test/unit/manifest.worksets.test.ts',
+      'apps/threadnote/test/integration/cli.prefinish-hook.test.ts',
     ])
       expect(isGraphTest(path), path).toBe(false);
   });
