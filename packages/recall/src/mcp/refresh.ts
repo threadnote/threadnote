@@ -15,6 +15,7 @@ import {
   currentRecallCorpusGeneration,
   expireRecallIndexValidation,
   loadRecallIndexData,
+  RECALL_NOT_BUILT_REASON,
   RECALL_NOT_INITIALIZED_REASON,
   RecallIndexSourceChanged,
   recallIndexStatus,
@@ -262,8 +263,9 @@ const refreshRecallLexicalIndex = Effect.fn('recall.refreshDerivedLexicalIndex')
   config: McpRecallRefreshConfig,
   forceRefresh = false,
   metadataOnly = false,
+  includeInactive = false,
 ) {
-  const lexicalStatus = yield* recallIndexStatus(config, false);
+  const lexicalStatus = yield* recallIndexStatus(config, includeInactive);
   // A first build in another process creates the schema before it marks it initialized; this build completes it.
   // Only this caller refreshes that state: the shared disposition keeps the embedding worker from retrying it.
   if (lexicalStatus.reason !== RECALL_NOT_INITIALIZED_REASON && lexicalRefreshDisposition(lexicalStatus) === 'unsafe') {
@@ -273,7 +275,7 @@ const refreshRecallLexicalIndex = Effect.fn('recall.refreshDerivedLexicalIndex')
   }
   return yield* loadRecallIndexData(config, {
     forceRefresh,
-    includeInactive: false,
+    includeInactive,
     ...(metadataOnly ? {memoryIds: []} : {}),
   });
 });
@@ -284,12 +286,13 @@ const refreshRecallLexicalIndexAfterRaces = Effect.fn('recall.refreshDerivedLexi
   config: McpRecallRefreshConfig,
   forceRefresh: boolean,
   metadataOnly: boolean,
+  includeInactive = false,
 ) {
   const started = yield* Clock.currentTimeMillis;
   // Another writer or the sync worker changed canonical memories during this build. That is a race, not damage:
   // rebuild from the new cut a few times, but only while the failures are quick.
   const attempt = (retry: number): ReturnType<typeof refreshRecallLexicalIndex> =>
-    refreshRecallLexicalIndex(config, forceRefresh, metadataOnly).pipe(
+    refreshRecallLexicalIndex(config, forceRefresh, metadataOnly, includeInactive).pipe(
       Effect.catchIf(
         error => Schema.is(RecallIndexSourceChanged)(error),
         error =>
@@ -305,10 +308,38 @@ const refreshRecallLexicalIndexAfterRaces = Effect.fn('recall.refreshDerivedLexi
   return yield* attempt(0);
 });
 
+/**
+ * Bring the index that also holds archived memories up to date after a deletion. It exists only after a recall that
+ * included archived memories. When the refresh fails, the background worker gets a durable request for it.
+ */
+export const refreshArchivedRecallIndex = Effect.fn('recall.refreshArchivedIndex')(function* (
+  config: McpRecallRefreshConfig,
+) {
+  return yield* Effect.gen(function* () {
+    const status = yield* recallIndexStatus(config, true);
+    if (status.reason !== RECALL_NOT_BUILT_REASON && status.reason !== RECALL_NOT_INITIALIZED_REASON)
+      yield* refreshRecallLexicalIndexAfterRaces(config, false, true, true);
+    return 'current' as const;
+  }).pipe(
+    Effect.catchCauseIf(
+      cause => !Cause.hasInterrupts(cause),
+      () =>
+        requestRecallLexicalRefresh({...config, includeInactive: true}).pipe(
+          Effect.timeout('3 seconds'),
+          Effect.as('queued' as const),
+          Effect.catchCauseIf(
+            cause => !Cause.hasInterrupts(cause),
+            () => Effect.succeed('pending' as const),
+          ),
+        ),
+    ),
+  );
+});
+
 export function lexicalRefreshDisposition(status: RecallIndexStatus): 'current' | 'refreshable' | 'unsafe' {
   if (status.ready && status.generation) return 'current';
   if (
-    status.reason === 'not built; run `threadnote repair`' ||
+    status.reason === RECALL_NOT_BUILT_REASON ||
     status.reason === 'canonical documents changed; run `threadnote repair`' ||
     status.reason === RECALL_LOGICAL_SCOPE_CHANGED_REASON ||
     status.reason === RECALL_INVENTORY_POLICY_CHANGED_REASON

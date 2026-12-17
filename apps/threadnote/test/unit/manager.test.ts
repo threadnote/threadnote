@@ -1,3 +1,4 @@
+import {Database} from 'bun:sqlite';
 import {Array as EffectArray} from 'effect';
 import {TestError} from '@threadnote/testing/test-error';
 import {testHttpFetch} from '@threadnote/testing/http-fetch';
@@ -72,7 +73,7 @@ import {readMemoryWithRelocations} from '@threadnote/memory/relocation';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
-import {loadRecallIndexData} from '@threadnote/recall/index';
+import {loadRecallIndexData, recallIndexDatabaseFilename} from '@threadnote/recall/index';
 import {runtimeConfigForTest} from '@threadnote/workspace/test/helpers/runtime-config';
 import {Option as EffectOption} from 'effect';
 
@@ -4063,6 +4064,7 @@ describe('manager http API', () => {
       'projects',
       'threadnote',
     );
+    await runEffect(loadRecallIndexData(config, {includeInactive: false}));
     const server = await startServer(config, 'secret');
     try {
       const response = await testHttpFetch(`${server.url}/api/folder/remove`, {
@@ -4086,6 +4088,15 @@ describe('manager http API', () => {
         'threadnote://user/denys/memories/durable/projects/threadnote/manager-ui.md',
       ]);
       await expect(stat(projectPath)).rejects.toMatchObject({code: 'ENOENT'});
+      // The folder route refreshes the search index once, after the last file.
+      const index = new Database(
+        join(config.agentContextHome, 'indexes', 'lexical', recallIndexDatabaseFilename(false)),
+      );
+      try {
+        expect(index.query("SELECT uri FROM documents WHERE uri LIKE '%/projects/threadnote/%'").all()).toEqual([]);
+      } finally {
+        index.close();
+      }
     } finally {
       await server.close();
     }

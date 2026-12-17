@@ -1,3 +1,4 @@
+import {dropForgottenFromRecall} from '../../memory/forget_index.js';
 import {CurrentHandoffSaveObserver, personalHandoffReplacement} from '../../memory/handoff_save_contract.js';
 import * as MigrationSchema from 'effect/Schema';
 import {Array as EffectArray} from 'effect';
@@ -1404,11 +1405,14 @@ export function resourceStoreLocation(config: Pick<RuntimeConfig, 'account' | 'a
 export function runNativeRemoveTool(config: RuntimeConfig, uri: string, recursive: boolean) {
   return Effect.gen(function* () {
     const removed = yield* forgetResourceWithRetry(config, uri, recursive);
+    const pending = removed ? yield* dropForgottenFromRecall(config, [uri]) : undefined;
     return {
       content: [
         {
           type: 'text',
-          text: removed ? `Removed: ${uri}` : `Resource not found: ${uri}`,
+          text: removed
+            ? EffectArray.join([`Removed: ${uri}`, ...(pending === undefined ? [] : [pending])], '\n')
+            : `Resource not found: ${uri}`,
         },
       ],
       isError: false,
