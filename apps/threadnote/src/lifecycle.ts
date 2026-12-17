@@ -34,6 +34,7 @@ import {commandShimCheck, installCommandShim, removeCommandShim} from './command
 import {sha256FileHex} from '@threadnote/platform/digest';
 import {applyHookDefaults, hooksDoctorCheck, removeManagedHooks} from './hook_defaults.js';
 import {removeOwnedDevSkills, withDevSkillsRemovalLease} from './dev_skills/index.js';
+import {readHomeIndex} from './dev_skills/registry.js';
 import type {DevSkillsMutationLease} from './dev_skills/index.js';
 import {localAiDoctorCheck} from './effect/local-ai.js';
 import {SystemInfo} from '@threadnote/platform/system';
@@ -58,7 +59,8 @@ import {
 } from './mcp/index.js';
 import {reconcileActivatedCodexMcp} from './mcp/codex_broker_activation.js';
 import {legacyProcessDoctorCheck} from './process/diagnostics.js';
-import {maybeRunPostUpdateAfterRepair} from './release/index.js';
+import {prepareReleaseDevSkills, refreshReleaseDevSkills} from './release/dev_skills_update.js';
+import {maybeRunPostUpdateAfterRepair, showCodeGraphOffNotice} from './release/index.js';
 import {imageProjectionDoctorCheck} from './image_projection/config.js';
 import {
   TELEMETRY_CONSENT_VERSION,
@@ -900,19 +902,38 @@ export const runRepair = Effect.fn('lifecycle.repair')(function* (config: Runtim
   return {recall};
 });
 
+/** The steps of `threadnote install` after the home is ready. The installer scripts run that command. */
+export const finishInstall = Effect.fn('lifecycle.finishInstall')(function* (config: RuntimeConfig, dryRun: boolean) {
+  yield* refreshAgentsAfterInstall(config, dryRun);
+  yield* maybeRunPostUpdateAfterRepair(config, {dryRun});
+  if (!dryRun) yield* showCodeGraphOffNotice(config);
+});
+
 /**
  * An installation over an earlier version also updates the instructions and skills of connected agents, as an update
  * does. A failure gives a warning, because the installation itself is complete.
  */
-export const refreshAgentsAfterInstall = Effect.fn('lifecycle.refreshAgentsAfterInstall')(
+const refreshAgentsAfterInstall = Effect.fn('lifecycle.refreshAgentsAfterInstall')(
   function* (config: RuntimeConfig, dryRun: boolean) {
-    if ((yield* readAgentIntegrationRegistry(config)) === undefined) return;
-    yield* repairAgentIntegrations(config, dryRun);
-    yield* repairRegisteredAgentAdapters(config, dryRun, {skipCodexMcp: true});
+    if ((yield* readAgentIntegrationRegistry(config)) !== undefined) {
+      yield* repairAgentIntegrations(config, dryRun);
+      yield* repairRegisteredAgentAdapters(config, dryRun, {skipCodexMcp: true});
+    }
+    if (dryRun || EffectRecord.keys((yield* readHomeIndex(config)).index?.targets ?? {}).length === 0) return;
+    const prepared = yield* withStandaloneInstallationLock(
+      Effect.gen(function* () {
+        const active = yield* activeInstalledRelease();
+        return active && (yield* prepareReleaseDevSkills(config, active.releaseRoot, active.version));
+      }),
+      false,
+    );
+    if (prepared !== undefined) yield* refreshReleaseDevSkills(config, prepared);
   },
   effect =>
     Effect.catch(effect, cause =>
-      Console.warn(`WARN Agent instructions were not updated: ${errorMessage(cause)}. Run: threadnote repair`),
+      Console.warn(
+        `WARN The instructions and skills of your agents are not up to date: ${errorMessage(cause)}. Run: threadnote update`,
+      ),
     ),
 );
 

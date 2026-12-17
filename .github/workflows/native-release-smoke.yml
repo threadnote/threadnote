@@ -606,6 +606,15 @@ jobs:
           THREADNOTE_OLD_RELEASE_ARCHIVE="$predecessor_root/threadnote-darwin-arm64.tar.gz" \
           THREADNOTE_OLD_RELEASE_METADATA="$THREADNOTE_UPGRADE_RECEIPT_DIR/predecessor-release-api.json" \
             bun --bun vitest run --config vitest.e2e.config.ts apps/threadnote/test/e2e/model-setup-upgrade.e2e.ts
+      - name: Update from the last Threadnote 5 release and go back
+        if: ${{ !cancelled() && steps.restore.outcome == 'success' && inputs.runner == 'macos-15' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          THREADNOTE_UPGRADE_CANDIDATE_ARCHIVE: ${{ github.workspace }}/artifacts/threadnote-darwin-arm64.tar.gz
+          THREADNOTE_UPGRADE_FROM_5_ARCHIVE: ${{ runner.temp }}/threadnote-5/threadnote-darwin-arm64.tar.gz
+        run: |
+          gh release download v5.5.2 --repo threadnote/threadnote --pattern threadnote-darwin-arm64.tar.gz --dir "$RUNNER_TEMP/threadnote-5"
+          bun --bun vitest run --config vitest.e2e.config.ts apps/threadnote/test/e2e/upgrade-from-5.e2e.ts
       - name: Preserve predecessor upgrade receipts
         if: always() && inputs.runner == 'macos-15'
         uses: actions/upload-artifact@v7

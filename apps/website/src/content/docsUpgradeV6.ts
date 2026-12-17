@@ -4,7 +4,7 @@ export const upgradeFromThreadnote5DocsArticle: DocsArticle = {
   id: 'upgrade-from-5',
   title: 'Upgrade from Threadnote 5',
   summary:
-    'Update in place, keep your data and agent connections, and learn the 6.0 changes: a smaller default toolset, faster graph indexing and Context Brief first.',
+    'Update in place and keep your data and agent connections. Learn what changes in 6.0: memory first, an optional code graph, workflow records outside memory, and the way back to 5.x.',
   keywords: [
     'upgrade from 5',
     'Threadnote 5.x',
@@ -12,12 +12,15 @@ export const upgradeFromThreadnote5DocsArticle: DocsArticle = {
     'toolset',
     'coding toolset',
     'dev skills',
-    'wait-vectors',
+    'code graph off',
+    'workflow records',
+    'downgrade',
+    'go back',
   ],
   body: [
     {
       type: 'paragraph',
-      text: 'Threadnote 6 is an in-place upgrade for 5.x users. Your memories, resources, team shares, verified models, code graphs and registered agent connections stay in `~/.threadnote`. You do not need to run setup again or recreate your MCP configuration.',
+      text: 'Threadnote 6 is an in-place upgrade for 5.x users. Your memories, resources, team shares, verified models, code graph indexes and registered agent connections stay in `~/.threadnote`. You do not need to run setup again or recreate your MCP configuration.',
     },
     {
       type: 'heading',
@@ -32,12 +35,44 @@ threadnote update --check
 # Install the latest stable release:
 threadnote update
 
+# Or install the newest beta:
+threadnote update --beta
+
 # Confirm that local data and integrations are healthy:
 threadnote doctor`,
     },
     {
       type: 'paragraph',
-      text: 'The update verifies the release, activates it atomically and repairs Threadnote-owned agent integrations. Restart your agent host after the update so that it loads the new tool list and instructions.',
+      text: 'The update verifies the release, activates it atomically and repairs Threadnote-owned agent integrations. The installer script also works over an existing 5.x installation: it updates the instructions, skills and hooks of your connected agents. Restart your agent host after the update so that it loads the new tool list and instructions.',
+    },
+    {
+      type: 'heading',
+      text: 'The code graph is off by default',
+    },
+    {
+      type: 'paragraph',
+      text: 'Threadnote 6 puts memory first. The code graph is optional and off, so agents get no graph tools, no graph skill and no graph instructions, and nothing builds an index in the background. If your home has an index, the update tells you this one time. Threadnote keeps the index. Run `threadnote graph enable` to turn the graph on and `threadnote graph disable` to turn it off, then restart your agent hosts.',
+    },
+    {
+      type: 'heading',
+      text: 'Workflow records move out of memory',
+    },
+    {
+      type: 'paragraph',
+      text: 'Development workflows saved internal records next to your memories. The update offers to move them into their own folder, so that recall and health checks read only your notes. It deletes nothing, and the `threadnote://` addresses stay the same. `threadnote update --yes` and an automatic background update move the records without a question.',
+    },
+    {
+      type: 'paragraph',
+      text: 'Without a terminal for the question, for example with `curl … | sh`, Threadnote prints the command instead. Until you move the records, Threadnote 6 reads them in both places and `threadnote doctor` shows a warning.',
+    },
+    {
+      type: 'code',
+      language: 'sh',
+      code: `# Show the counts:
+threadnote migrate-workflow-records
+
+# Move the records:
+threadnote migrate-workflow-records --apply`,
     },
     {
       type: 'heading',
@@ -46,8 +81,8 @@ threadnote doctor`,
     {
       type: 'list',
       items: [
-        'A new agent install uses the `coding` toolset: Context Brief, the code-graph tools, and memory recall, read and write. It gives the agent less to read on every turn.',
-        'The `core` toolset adds lifecycle, review, publication, workflow and more semantic tools. The `full` toolset adds maintenance tools and is the only toolset with the Obsidian tools.',
+        'A new agent install uses the `coding` toolset: Context Brief, and memory recall, read and write. It gives the agent less to read on every turn.',
+        'The `core` toolset adds lifecycle, review, publication and workflow tools. The `full` toolset adds maintenance tools and is the only toolset with the Obsidian tools.',
         'An existing connection keeps the toolset that its install recorded. If an agent lacks a tool it used in 5.x, reinstall its connection with `--toolset core` or `--toolset full`.',
         'To change a toolset, run `threadnote mcp-install <agent> --toolset coding|core|full`, read the preview, then add `--apply`.',
       ],
@@ -66,19 +101,31 @@ threadnote doctor`,
     },
     {
       type: 'heading',
-      text: 'Graph indexing returns sooner',
-    },
-    {
-      type: 'paragraph',
-      text: '`threadnote graph index` now returns when the structural graph is ready. Symbol, dependency and impact queries work from that point. Embedding vectors for semantic graph search continue in the background; `threadnote graph status` shows their progress. Add `--wait-vectors` when a script must wait for the vectors, or `--no-vectors` to skip them.',
-    },
-    {
-      type: 'heading',
       text: 'Context Brief is the first step',
     },
     {
       type: 'paragraph',
-      text: 'The updated agent instructions start every reported problem or change request with `context_brief`, before repository search. In Claude Code, the tool is always loaded, so the agent can call it without a tool search. Agents then use the skills for deeper context, current code relationships and memory closeout.',
+      text: 'The updated agent instructions start every reported problem or change request with `context_brief`, before repository search. In Claude Code, the tool is always loaded, so the agent can call it without a tool search. Agents then use the skills for deeper context and memory closeout. `threadnote install`, `threadnote update` and `mcp-install` also add the Threadnote hooks to connected agents; add `--no-hooks` to the install commands to keep them out.',
+    },
+    {
+      type: 'heading',
+      text: 'Go back to 5.x',
+    },
+    {
+      type: 'paragraph',
+      text: 'From a 6.0 beta, run `threadnote update --stable` while the newest stable release is 5.x. Your notes, shares and agent connections stay. Threadnote moves the workflow records back first, because 5.x finds them only next to your memories. If they cannot move, the update stops and version 6 stays active.',
+    },
+    {
+      type: 'paragraph',
+      text: 'After the stable 6.0 release, `threadnote update` does not install an older version. Move the records back yourself, turn off automatic updates so that 5.x does not update to 6 again, then install the 5.x version that you want:',
+    },
+    {
+      type: 'code',
+      language: 'sh',
+      code: `threadnote migrate-workflow-records --undo --apply
+threadnote update --auto off
+curl -fsSL https://raw.githubusercontent.com/threadnote/threadnote/main/scripts/install.sh | THREADNOTE_VERSION=5.5.2 sh
+threadnote repair`,
     },
     {
       type: 'heading',

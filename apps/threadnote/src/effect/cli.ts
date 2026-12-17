@@ -24,8 +24,8 @@ import {THREADNOTE_MCP_NAME} from '../constants.js';
 import {makeComposerAttachFlags} from './composer/attach_flags.js';
 import {applyHookDefaults, recordHookChoice, runHooksCommand, runMcpInstallCommand} from '../hook_defaults.js';
 import {
+  finishInstall,
   runDevelopmentInstallMaintenance,
-  refreshAgentsAfterInstall,
   runDoctor,
   runInstall,
   runStart,
@@ -111,7 +111,7 @@ import {
 } from './share.js';
 import {makeShareReconcileCommand, runShareReconcile} from '../share/reconcile.js';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
-import {maybeNotifyUpdate, maybeRunPostUpdateAfterRepair, runPostUpdate, showCodeGraphOffNotice} from '../release/index.js';
+import {maybeNotifyUpdate, runPostUpdate} from '../release/index.js';
 import {runVersion} from '../release/version/command.js';
 import {runManage} from '../manager/index.js';
 import {makeMemoryPreviewCommand} from '../preview/dispatch.js';
@@ -299,9 +299,7 @@ const install = Command.make(
         if (choice && !options.dryRun) yield* recordHookChoice(config, choice);
         yield* runInstall(config, options);
         if (!options.dryRun) yield* initializeAutoUpdatePolicy('automatic');
-        yield* refreshAgentsAfterInstall(config, options.dryRun);
-        yield* maybeRunPostUpdateAfterRepair(config, {dryRun: options.dryRun});
-        if (!options.dryRun) yield* showCodeGraphOffNotice(config);
+        yield* finishInstall(config, options.dryRun);
         yield* applyHookDefaults(config, {choice, dryRun: options.dryRun, reportOptOut: true});
         yield* maybeNotifyUpdate(config, {dryRun: options.dryRun});
       }),
