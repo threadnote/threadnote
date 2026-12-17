@@ -9,6 +9,7 @@ import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import {expect, it} from 'vitest';
 
+const SLOW_TIME_LIMITS = join(process.cwd(), 'apps', 'threadnote', 'test', 'helpers', 'slow-time-limits.ts');
 const TEST_COMMAND = 'bun test src/subject.test.ts';
 const execFilePromise = promisify(execFile);
 
@@ -186,7 +187,8 @@ async function runHook(
     [process.execPath, join(process.cwd(), 'apps', 'threadnote', 'src', 'standalone.ts'), ...command],
     {
       cwd: repository,
-      env: {...process.env, ...environment, NO_COLOR: '1'},
+      // Each time limit takes much longer, also in the read workers, so the speed of the host does not matter.
+      env: {...process.env, ...environment, BUN_OPTIONS: `--preload=${SLOW_TIME_LIMITS}`, NO_COLOR: '1'},
       stdin: 'pipe',
       stdout: 'pipe',
       stderr: 'pipe',

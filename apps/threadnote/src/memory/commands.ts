@@ -173,7 +173,7 @@ import {
   sha256,
   trimTrailingSlash,
 } from '../utils.js';
-import {gitTouchedFiles, SNAPSHOT_SUBMODULES, snapshotGit} from '../hook_git.js';
+import {gitTouchedFiles, HANDOFF_SUBMODULES, handoffGit} from '../hook_git.js';
 import {
   InvalidRecallScoreThreshold,
   recallScoreThresholdPolicy,
@@ -1909,8 +1909,8 @@ const buildHandoff = Effect.fn('memory.buildHandoff')(function* (options: Handof
   const repoRoot = (yield* gitValue(['rev-parse', '--show-toplevel'])) ?? (yield* getInvocationCwd());
   const branch = (yield* gitValue(['branch', '--show-current'], repoRoot)) ?? 'unknown';
   const commit = (yield* gitValue(['rev-parse', 'HEAD'], repoRoot)) ?? 'unknown';
-  const status = (yield* snapshotGit(['status', '--short', ...SNAPSHOT_SUBMODULES], repoRoot)) ?? '';
-  const diffStat = (yield* snapshotGit(['diff', '--stat', ...SNAPSHOT_SUBMODULES, 'HEAD'], repoRoot)) ?? '';
+  const status = (yield* handoffGit(['status', '--short', ...HANDOFF_SUBMODULES], repoRoot)) ?? '';
+  const diffStat = (yield* handoffGit(['diff', '--stat', ...HANDOFF_SUBMODULES, 'HEAD'], repoRoot)) ?? '';
   const touchedFiles = yield* gitTouchedFiles(repoRoot);
   const repoName = (yield* resolveRepoName(repoRoot)) ?? path.basename(repoRoot);
   const topicBranch = branch && branch !== 'unknown' ? branch : 'current';
@@ -1966,8 +1966,6 @@ const buildHandoff = Effect.fn('memory.buildHandoff')(function* (options: Handof
       '',
       'next_step:',
       options.nextStep ?? `- ${DEFAULT_HANDOFF_NEXT_STEP}`,
-      ...(options.sessionId ? ['', `session_id: ${options.sessionId}`] : []),
-      ...(options.trace ? ['', 'trace (auto-captured, heuristic):', options.trace] : []),
     ],
     '\n',
   );

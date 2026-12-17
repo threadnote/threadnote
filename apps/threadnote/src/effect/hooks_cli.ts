@@ -1,8 +1,7 @@
-import {Effect} from 'effect';
+import {Console, Effect} from 'effect';
 import {protectHookGit} from '../hook_git.js';
 import {Argument, Command} from 'effect/cli';
 import type {AgentClient, HookRunnerOptions, HooksInstallOptions} from '../types.js';
-import type {CursorHookEvent} from '../cursor/hooks.js';
 import {boolean, optionalChoice, optionalString} from './cli/flags.js';
 import type {CliRuntimeRunner} from './cli_runtime_contract.js';
 import {readHookJson, runClaudeSessionStartHook, runSessionStartHook} from '../hooks.js';
@@ -31,31 +30,27 @@ export function makeInstallHooksCommand<E, R>(
   ).pipe(Command.withDescription('Install deterministic agent lifecycle hooks'));
 }
 
-export function makeCursorHookCommand<E, R>(
-  handler: (event: CursorHookEvent, options: HookRunnerOptions) => Effect.Effect<void, E, R>,
-) {
+export function makeCursorHookCommand<E, R>(handler: (options: HookRunnerOptions) => Effect.Effect<void, E, R>) {
   return Command.make(
     'cursor-hook',
     {
       event: Argument.Literals('event', ['sessionStart', 'preCompact']),
-      dryRun: boolean('dry-run', 'Preview the hook action without storing memory'),
+      dryRun: boolean('dry-run', 'Preview the session recall without running it'),
     },
-    ({event, ...options}) => handler(event, options),
+    // Committed project files can still call preCompact. Cursor expects a JSON response.
+    ({event, ...options}) => (event === 'preCompact' ? Console.log('{}') : handler(options)),
   ).pipe(Command.withDescription('Run a managed Cursor JSON lifecycle hook'), Command.unlisted);
 }
 
-export function makePreCompactHookCommand<E, R>(
-  handler: (options: HookRunnerOptions & {readonly sourceAgentClient?: 'omp'}) => Effect.Effect<void, E, R>,
-) {
-  return Command.make(
-    'pre-compact-hook',
-    {
-      dryRun: boolean('dry-run', 'Print the handoff payload without writing it'),
-      sourceAgentClient: optionalChoice('source-agent-client', ['omp'], 'Source host for a state-only snapshot'),
-    },
-    handler,
-  ).pipe(Command.withDescription('Store a handoff snapshot before context compaction'), Command.unlisted);
-}
+/** Settings from earlier versions can still call this command, so it accepts the same flags and does nothing. */
+export const preCompactHookCommand = Command.make(
+  'pre-compact-hook',
+  {
+    dryRun: boolean('dry-run', 'Accepted for compatibility'),
+    sourceAgentClient: optionalChoice('source-agent-client', ['omp'], 'Accepted for compatibility'),
+  },
+  () => Effect.void,
+).pipe(Command.withDescription('Do nothing; kept for the settings of earlier versions'), Command.unlisted);
 
 export function makeDiagnosticHookCommand<E, R>(
   name: string,
@@ -88,7 +83,7 @@ export const hookRuntime =
   effect =>
     withRuntime(config => Effect.andThen(protectHookGit, effect(config)));
 
-/** These hooks run after each shell call or turn, so they write no production log entry. */
+/** These hooks do nothing, or run after each shell call or turn, so they write no production log entry. */
 export const UNLOGGED = {productionLog: {mode: 'never'}} as const;
 
 /** The PostToolUse Bash observer; it reads the hook payload itself and prints nothing. */

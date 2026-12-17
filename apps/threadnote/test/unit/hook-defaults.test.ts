@@ -6,7 +6,7 @@ import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import {describe, expect} from 'vitest';
 import {CommandExecutor} from '@threadnote/platform/command';
-import {isJsonObject} from '@threadnote/platform/json';
+import {isJsonObject, type JsonObject} from '@threadnote/platform/json';
 import {SystemInfo} from '@threadnote/platform/system';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {
@@ -310,21 +310,84 @@ describe('hook defaults', () => {
 
       // Claude Code also drops the marker of a group that got a hook of the user.
       const kept = {hooks: [{type: 'command', command: 'own-c'}], matcher: ''};
-      const mixed = {...kept, hooks: [{type: 'command', command: 'threadnote pre-compact-hook'}, ...kept.hooks]};
-      yield* f.write(f.files.claude, JSON.stringify({hooks: {PreCompact: [mixed]}}));
+      const mixed = {...kept, hooks: [{type: 'command', command: 'threadnote session-start-hook'}, ...kept.hooks]};
+      yield* f.write(f.files.claude, JSON.stringify({hooks: {SessionStart: [mixed]}}));
       expect(yield* f.provide(hasManagedClaudeHooks())).toBe(true);
       yield* f.step();
-      expect(yield* read).toEqual(withThreadnoteHooks({hooks: {PreCompact: [kept]}}));
+      expect(yield* read).toEqual(withThreadnoteHooks({hooks: {SessionStart: [kept]}}));
       const repaired = yield* f.fs.readFileString(f.files.claude);
       expect(yield* f.step()).toBe('');
       expect(yield* f.fs.readFileString(f.files.claude)).toBe(repaired);
-      yield* f.write(f.files.claude, JSON.stringify({hooks: {PreCompact: [mixed]}}));
+      yield* f.write(f.files.claude, JSON.stringify({hooks: {SessionStart: [mixed]}}));
       yield* f.command('claude', true);
-      expect(yield* read).toEqual({hooks: {PreCompact: [kept]}});
+      expect(yield* read).toEqual({hooks: {SessionStart: [kept]}});
 
       yield* f.write(f.files.claude, stripped);
       yield* f.command('claude', true);
       expect(yield* read).toEqual(own);
+    }),
+  );
+
+  example(
+    'reports and removes an old pre-compaction entry, and then changes nothing',
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      yield* f.connect(allConnected);
+      yield* f.step();
+      const read = (file: string) =>
+        Effect.map(f.fs.readFileString(file), (content): JsonObject => JSON.parse(content));
+      const claude = yield* read(f.files.claude);
+      const cursor = yield* read(f.files.cursor);
+      const omp = yield* f.fs.readFileString(f.files.omp);
+      const withEvent = (settings: JsonObject, event: string, entries: readonly unknown[]) => {
+        const hooks = isJsonObject(settings.hooks) ? settings.hooks : {};
+        return {...settings, hooks: {[event]: entries, ...hooks}};
+      };
+      const hook = {type: 'command', command: 'threadnote pre-compact-hook'};
+      const unmarked = {matcher: '', hooks: [hook]};
+      const marked = {_threadnote: 'managed', ...unmarked};
+      const own = {matcher: 'auto', hooks: [{type: 'command', command: 'own-compact'}]};
+      const old = {_threadnote: 'managed', command: 'threadnote cursor-hook preCompact', timeout: 15};
+
+      for (const [entries, kept] of [
+        [[marked], undefined],
+        [[unmarked], undefined],
+        [
+          [own, marked, {...own, hooks: [hook, ...own.hooks]}],
+          [own, own],
+        ],
+      ] as const) {
+        yield* f.write(f.files.claude, JSON.stringify(withEvent(claude, 'PreCompact', entries)));
+        yield* f.write(f.files.cursor, JSON.stringify(withEvent(cursor, 'preCompact', [old])));
+        yield* f.write(f.files.omp, `${omp}// pi.on('session_before_compact')\n`);
+        expect(yield* f.current).toEqual(['codex']);
+        const states = yield* f.provide(readHookStates(f.config));
+        for (const {client, detail} of states)
+          expect([client, EffectString.startsWith('outdated')(detail)]).toEqual([client, client !== 'codex']);
+        expect(yield* f.provide(hooksDoctorCheck(f.config))).toMatchObject({status: 'warn'});
+
+        expect(linesWith(yield* f.step(), 'Updated ')).toBe(3);
+        expect(yield* read(f.files.claude)).toEqual(
+          kept === undefined ? claude : withEvent(claude, 'PreCompact', kept),
+        );
+        expect(yield* read(f.files.cursor)).toEqual(cursor);
+        expect(yield* f.fs.readFileString(f.files.omp)).toBe(omp);
+        expect(yield* f.step()).toBe('');
+        expect(yield* f.provide(hooksDoctorCheck(f.config))).toMatchObject({status: 'ok'});
+      }
+
+      // An empty array of the user stays.
+      const empty = JSON.stringify(withEvent(claude, 'PreCompact', []));
+      yield* f.write(f.files.claude, empty);
+      expect(yield* f.step()).toBe('');
+      expect(yield* f.fs.readFileString(f.files.claude)).toBe(empty);
+      // The direct commands also remove the entry.
+      yield* f.write(f.files.claude, JSON.stringify(withEvent(claude, 'PreCompact', [unmarked])));
+      yield* f.command('claude');
+      expect(yield* read(f.files.claude)).toEqual(claude);
+      yield* f.write(f.files.claude, JSON.stringify({hooks: {PreCompact: [own, unmarked]}}));
+      yield* f.command('claude', true);
+      expect(yield* read(f.files.claude)).toEqual({hooks: {PreCompact: [own]}});
     }),
   );
 

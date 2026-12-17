@@ -28,17 +28,16 @@ effectIt.effect('reads Cursor conversation identity and workspace roots from rea
       JSON.stringify({
         conversation_id: 'cursor-id',
         workspace_roots: ['/repo/one', '/repo/two'],
-        transcript_path: '/repo/session.txt',
       }),
     );
     expect(payload).toEqual({
       sessionId: 'cursor-id',
       workspaceRoots: ['/repo/one', '/repo/two'],
-      transcriptPath: '/repo/session.txt',
     });
-    expect(yield* read(JSON.stringify({session_id: 'claude-id', transcript_path: '/claude/transcript.jsonl'}))).toEqual(
-      {sessionId: 'claude-id', transcriptPath: '/claude/transcript.jsonl', workspaceRoots: undefined},
-    );
+    expect(yield* read(JSON.stringify({session_id: 'claude-id'}))).toEqual({
+      sessionId: 'claude-id',
+      workspaceRoots: undefined,
+    });
   }),
 );
 
@@ -54,6 +53,6 @@ effectIt.effect('ignores invalid root arrays without leaking unrelated payload f
       yield* read(
         JSON.stringify({workspace_roots: ['/repo', 3], conversation_id: 5, user_email: 'ignored@example.com'}),
       ),
-    ).toEqual({workspaceRoots: undefined, sessionId: undefined, transcriptPath: undefined});
+    ).toEqual({workspaceRoots: undefined, sessionId: undefined});
   }),
 );

@@ -3,8 +3,6 @@ import {Console, Effect, FileSystem, Option, Path, Result, Schema, Stdio, Stream
 import {
   CLAUDE_SETTINGS_PATH,
   HOOK_CODE_BRIEF_COMMAND,
-  HOOK_AUTO_PRECOMPACT_TOPIC,
-  HOOK_PRE_COMPACT_COMMAND,
   HOOK_PREFINISH_COMMAND,
   HOOK_PREFINISH_HOST_TIMEOUT_SECONDS,
   HOOK_CLAUDE_SESSION_START_COMMAND,
@@ -21,18 +19,15 @@ import {runOmpHooksInstall} from './omp_hooks.js';
 import {parseAgentClient} from './mcp/index.js';
 import {compactMcpUtf8Text, encodedMcpBytes} from './text/utf8.js';
 import {SystemInfo} from '@threadnote/platform/system';
-import {runHandoff} from './memory/index.js';
 import {selectProjectMemoryPointers, type ProjectMemoryPointer} from './memory/project_pointers.js';
 import {deferRecallReadMaintenance} from './recall/read_maintenance.js';
 import {compactPersonalMemoryReferences} from './mcp/server/common.js';
-import {applyScrubber} from './share/index.js';
-import {distillTrace} from './trace.js';
 import type {AgentClient, HookRunnerOptions, HooksInstallOptions} from './types.js';
 import type {JsonObject} from '@threadnote/platform/json';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {checkForThreadnoteUpdate} from './release/check.js';
 import {expandPath, getInvocationCwd} from '@threadnote/platform/paths';
-import {exists, isJsonObject, parseJsonConfigObject, resolveRepoName} from './utils.js';
+import {exists, isJsonObject, parseJsonConfigObject} from './utils.js';
 import {getThreadnoteVersion} from '@threadnote/workspace/runtime-version';
 import {withSetupMutationLock} from './setup/lock.js';
 import {readAutoUpdateStatus, triggerAutoUpdateIfEnabled} from './release/auto_update.js';
@@ -42,7 +37,7 @@ import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
 
-type HookEvent = 'PostToolUse' | 'PostToolUseFailure' | 'PreCompact' | 'PreToolUse' | 'SessionStart' | 'Stop';
+type HookEvent = 'PostToolUse' | 'PostToolUseFailure' | 'PreToolUse' | 'SessionStart' | 'Stop';
 
 interface ManagedHookEntry {
   readonly event: HookEvent;
@@ -59,11 +54,6 @@ const MANAGED_HOOKS: readonly ManagedHookEntry[] = [
     command: HOOK_CODE_BRIEF_COMMAND,
     description: 'Show current code-linked memory before editing a cited file.',
     matcher: 'Edit|Write',
-  },
-  {
-    event: 'PreCompact',
-    command: HOOK_PRE_COMPACT_COMMAND,
-    description: 'Auto-store a handoff snapshot before context compaction so the next turn can recall it.',
   },
   {
     event: 'SessionStart',
@@ -89,6 +79,9 @@ const MANAGED_HOOKS: readonly ManagedHookEntry[] = [
     timeout: HOOK_PREFINISH_HOST_TIMEOUT_SECONDS,
   },
 ];
+
+/** Earlier versions installed this entry. An installation removes it. */
+const RETIRED_HOOK = {event: 'PreCompact', command: 'threadnote pre-compact-hook'} as const;
 
 export {parseAgentClient as parseHookClient};
 
@@ -152,6 +145,8 @@ const runClaudeHooksInstall = Effect.fn('hooks.installClaude')(function* (option
   }
 
   yield* Console.log(`${apply ? 'Updating' : 'Would update'} ${path}:`);
+  if (isJsonObject(parsed.hooks) && hasRetiredHook(parsed.hooks))
+    yield* Console.log(`  - ${RETIRED_HOOK.event}: ${RETIRED_HOOK.command}`);
   for (const entry of MANAGED_HOOKS) {
     yield* Console.log(`  ${remove ? '-' : '+'} ${entry.event}: ${entry.command}`);
   }
@@ -167,6 +162,11 @@ const runClaudeHooksInstall = Effect.fn('hooks.installClaude')(function* (option
 
 export function withThreadnoteHooks(input: JsonObject): JsonObject {
   const hooks: Record<string, unknown> = ensureMutableObject(input.hooks);
+  if (hasRetiredHook(hooks)) {
+    const groups = userGroups(ensureMutableArray(hooks[RETIRED_HOOK.event]));
+    if (groups.length > 0) hooks[RETIRED_HOOK.event] = groups;
+    else delete hooks[RETIRED_HOOK.event];
+  }
   for (const entry of MANAGED_HOOKS) {
     const list = userGroups(ensureMutableArray(hooks[entry.event]));
     list.push({
@@ -184,6 +184,9 @@ export function withThreadnoteHooks(input: JsonObject): JsonObject {
   }
   return {...input, hooks};
 }
+
+const hasRetiredHook = (hooks: JsonObject) =>
+  EffectArray.some(ensureMutableArray(hooks[RETIRED_HOOK.event]), isManagedThreadnoteEntry);
 
 /** Claude Code drops the marker when it saves its settings, so a missing marker alone is no reason to write the file. */
 export function threadnoteHooksAreCurrent(input: JsonObject): boolean {
@@ -226,6 +229,7 @@ function withoutThreadnoteHooks(input: JsonObject): JsonObject {
 /** Every command that Threadnote writes to the Claude settings, or wrote there in an earlier version. */
 const CLAUDE_HOOK_COMMANDS: readonly string[] = [
   ...EffectArray.map(MANAGED_HOOKS, entry => entry.command),
+  RETIRED_HOOK.command,
   HOOK_SESSION_START_COMMAND,
   'threadnote test-run-hook',
 ];
@@ -313,47 +317,6 @@ export const hasCurrentClaudeHooks = Effect.fn('hooks.hasCurrentClaudeHooks')(fu
   const parsed = parseJsonConfigObject(yield* fs.readFileString(path));
   return parsed !== undefined && threadnoteHooksAreCurrent(parsed);
 });
-
-export function runPreCompactHook(
-  config: RuntimeConfig,
-  options: HookRunnerOptions & {
-    readonly sourceAgentClient?: 'claude' | 'cursor' | 'omp';
-    readonly sessionId?: string;
-  } = {},
-) {
-  // Hooks must never block compaction. Anything that throws here gets swallowed
-  // and the process still exits 0 — the worst-case is a missed snapshot.
-  return Effect.gen(function* () {
-    const project = (yield* resolveRepoName()) ?? 'general';
-    const sourceAgentClient = options.sourceAgentClient ?? 'claude';
-    // Only Claude passes a compatible transcript; other hosts use state-only snapshots.
-    const {sessionId, trace}: TraceContext =
-      sourceAgentClient === 'claude' ? yield* captureTraceContext() : {sessionId: options.sessionId};
-    yield* runHandoff(config, {
-      blockers: '- none recorded',
-      dryRun: options.dryRun === true,
-      nextStep:
-        'Continue from this auto-snapshot. A manual `threadnote handoff` will produce a richer write-up if you have more context.',
-      project,
-      sessionId,
-      sourceAgentClient,
-      task: `Auto-snapshot captured at ${
-        sourceAgentClient === 'claude'
-          ? 'Claude PreCompact'
-          : `${sourceAgentClient === 'cursor' ? 'Cursor' : 'OMP'} preCompact`
-      } (deterministic safety net before context compaction).`,
-      tests: '- not recorded (auto-snapshot)',
-      topic: HOOK_AUTO_PRECOMPACT_TOPIC,
-      trace,
-    });
-  }).pipe(
-    Effect.catch(error =>
-      Console.error(
-        `threadnote pre-compact-hook: snapshot skipped (${error instanceof Error ? error.message : String(error)})`,
-      ),
-    ),
-  );
-}
 
 /**
  * The Claude-installed SessionStart entry: it reads Claude's stdin payload within the hook read bounds, writes the
@@ -485,38 +448,6 @@ export function boundSessionStartOutput(output: string): string {
   return compactMcpUtf8Text(output, SESSION_START_OUTPUT_MAXIMUM_BYTES);
 }
 
-interface TraceContext {
-  readonly sessionId?: string;
-  readonly trace?: string;
-}
-
-/**
- * Reads Claude's PreCompact stdin payload and distills the referenced
- * transcript into a short, scrubbed trace. Entirely best-effort: any failure
- * (no stdin, unreadable transcript, unstable format, secret blocker) yields an
- * empty context so the pre-compact snapshot still writes its state-only
- * handoff. Never throws.
- */
-const captureTraceContext = Effect.fn('hooks.captureTraceContext')(() =>
-  Effect.gen(function* () {
-    const payload = yield* readHookPayload();
-    if (!payload) {
-      return {} satisfies TraceContext;
-    }
-    const rawTrace = payload.transcriptPath ? yield* distillTrace(payload.transcriptPath) : undefined;
-    return {
-      sessionId: payload.sessionId,
-      trace: rawTrace ? scrubTrace(rawTrace) : undefined,
-    } satisfies TraceContext;
-  }),
-);
-
-/** Redacts soft leaks; drops the trace on a hard credential blocker. */
-function scrubTrace(trace: string): string | undefined {
-  const result = applyScrubber(trace, {redact: true});
-  return result.blocker ? undefined : result.cleaned;
-}
-
 /** The raw hook JSON object from stdin, within the hook read bounds; `undefined` when absent or invalid. */
 export const readHookJson = Effect.fn('hooks.readJson')(function* () {
   const system = yield* SystemInfo;
@@ -567,7 +498,6 @@ export const readHookPayload = Effect.fn('hooks.readPayload')(function* () {
       EffectArray.every(parsed.workspace_roots, root => typeof root === 'string')
         ? parsed.workspace_roots
         : undefined,
-    transcriptPath: typeof parsed.transcript_path === 'string' ? parsed.transcript_path : undefined,
   };
 });
 
