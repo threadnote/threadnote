@@ -106,7 +106,8 @@ stays until you remove or install the hooks. For a committed `.cursor/hooks.json
 `threadnote install-hooks cursor --project <repository> --apply` again, with `--target cloud` for hosted Cloud.
 
 Existing snapshots stay and do not expire, and agents can find them with recall. The name of an archived snapshot does
-not contain `auto-precompact`, but each snapshot has the line `topic: auto-precompact`. This command lists all of them:
+not contain `auto-precompact`, but each snapshot has the line `topic: auto-precompact`. This command lists
+all of them. With another Threadnote home, use its path:
 
 ```sh
 grep -rl '^topic: auto-precompact' ~/.threadnote/data
@@ -118,9 +119,9 @@ To delete one, put `threadnote://` before the part of its path that starts with 
 threadnote forget threadnote://user/<user>/memories/handoffs/active/<project>/auto-precompact.md
 ```
 
-The local search index drops the text at the next recall, or at once with `threadnote index rebuild`. For an archived
-snapshot, only a recall with `--include-archived` does this. An unused part of an index file can keep old text for
-longer.
+The local search index drops the text soon after the next recall, or at once with `threadnote index rebuild`. For an
+archived snapshot, only a recall with `--include-archived` does this. An unused part of an index file can keep old text
+for longer.
 
 Some hooks add text to the conversation, so this text goes to the model provider of the agent:
 
