@@ -1189,10 +1189,15 @@ describe('generation-bound maintenance citation evidence', () => {
           yield* git(['config', 'user.name', 'Test']);
           yield* git(['config', 'user.email', 'test@example.invalid']);
           yield* fs.writeFileString(path.join(repo, 'source.ts'), 'export const supported = true;\n');
+          yield* fs.writeFileString(path.join(repo, '.gitignore'), 'ignored.ts\n');
+          yield* fs.writeFileString(path.join(repo, 'ignored.ts'), 'export const ignored = true;\n');
           yield* git(['add', '.']);
           yield* git(['commit', '--quiet', '-m', 'fixture']);
           const config = runtimeConfigForTest({agentContextHome: home, codeGraph: 'off'});
-          const citations = yield* captureMemoryCodeCitations(config, {callerCwd: repo, refs: ['source.ts']});
+          const citations = yield* captureMemoryCodeCitations(config, {
+            callerCwd: repo,
+            refs: ['source.ts', 'ignored.ts'],
+          });
           const records = [recordWithCitations(0, citations)];
           const collect = (mode: 'worker' | 'foreground') =>
             collectContextMaintenanceCitationEvidence(config, 'fixture', records, [candidate(records[0], 0)], repo, {
@@ -1203,11 +1208,12 @@ describe('generation-bound maintenance citation evidence', () => {
               Effect.map(validations =>
                 EffectArray.flatMap(validations, validation =>
                   EffectArray.map(validation.receipts, ({status: state}) => state),
-                ),
+                ).sort(),
               ),
             );
           yield* fs.writeFileString(path.join(repo, 'source.ts'), 'export const supported = false;\n');
-          expect(yield* collect('worker')).toEqual(['changed']);
+          // Git does not report a change of the ignored file, so only the worker, which reads it, gives its state.
+          expect(yield* collect('worker')).toEqual(['changed', 'exact']);
           expect(yield* collect('foreground')).toEqual(['changed']);
           // The stored receipt is not valid for another state of the checkout.
           yield* fs.writeFileString(path.join(repo, 'source.ts'), 'export const supported = true;\n');

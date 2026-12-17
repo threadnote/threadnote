@@ -4,6 +4,7 @@ import React, {createContext, useContext} from 'react';
 import {ManagerLiveProjectScope} from './live/provider.js';
 import type {StateResponse} from './ui/contracts.js';
 
+/** The default applies only to a view that is rendered without the shell. */
 const CodeGraphContext = createContext(true);
 
 /** True while this Threadnote home has the code graph on. A view shows no graph control or wording otherwise. */

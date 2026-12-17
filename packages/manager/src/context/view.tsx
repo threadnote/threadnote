@@ -898,17 +898,19 @@ export function ContextBriefResult(props: {
   return (
     <div className="context-brief-result" aria-label="Context Brief result">
       <div className="context-metrics">
-        <Metric
-          label="Freshness"
-          value={brief.scope.freshness}
-          tone={brief.scope.freshness === 'fresh' ? 'ok' : 'warn'}
-        />
         {codeGraph ? (
-          <Metric
-            label="Repositories"
-            value={`${brief.scope.readyRepositories}/${brief.scope.requestedRepositories} ready`}
-            tone={brief.coverage.graph.complete ? 'ok' : 'warn'}
-          />
+          <>
+            <Metric
+              label="Freshness"
+              value={brief.scope.freshness}
+              tone={brief.scope.freshness === 'fresh' ? 'ok' : 'warn'}
+            />
+            <Metric
+              label="Repositories"
+              value={`${brief.scope.readyRepositories}/${brief.scope.requestedRepositories} ready`}
+              tone={brief.coverage.graph.complete ? 'ok' : 'warn'}
+            />
+          </>
         ) : null}
         <Metric
           label="Memory"
@@ -988,9 +990,9 @@ export function ContextBriefResult(props: {
               </div>
             ) : null}
           </section>
-        ) : (
-          <MatchingFiles files={brief.graph.lexical ?? []} />
-        )}
+        ) : brief.graph.lexical?.length ? (
+          <MatchingFiles files={brief.graph.lexical} />
+        ) : null}
 
         <section className="context-evidence-column">
           <SectionHeading count={brief.durableDecisions.length + brief.activeHandoffs.length} title="Memory evidence" />
@@ -1066,7 +1068,6 @@ function MatchingFiles(props: {readonly files: NonNullable<ContextBriefV1['graph
   return (
     <section className="context-evidence-column">
       <SectionHeading count={props.files.length} title="Matching files" />
-      {props.files.length === 0 ? <SmallEmpty text="No file matches the words of this task." /> : null}
       {EffectArray.map(props.files, file => (
         <article className="context-graph-card" key={`${file.path}:${file.line}`}>
           <code>

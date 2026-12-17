@@ -533,7 +533,7 @@ export function WorksetsPanel(): React.ReactElement {
       cancelLabel: 'Keep workset',
       confirmLabel: 'Delete definition',
       detail: definition.name,
-      message: 'This removes the manifest definition. Repository graphs are not deleted.',
+      message: `This removes the manifest definition. ${codeGraph ? 'Repository graphs' : 'Repositories'} are not deleted.`,
       title: 'Delete workset definition?',
       tone: 'danger',
     });
@@ -1679,9 +1679,9 @@ function ContextBriefPanel(props: {
       {brief ? (
         <>
           <div className="worksets-metrics">
-            <Metric label="Scope freshness" value={brief.scope.freshness} />
             {brief.scope.codeGraph === 'off' ? null : (
               <>
+                <Metric label="Scope freshness" value={brief.scope.freshness} />
                 <Metric
                   label="Ready repositories"
                   value={`${brief.scope.readyRepositories}/${brief.scope.requestedRepositories}`}

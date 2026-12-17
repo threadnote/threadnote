@@ -277,8 +277,7 @@ export function ManifestProjectsPanel(props: ManifestProjectsPanelProps): React.
       cancelLabel: 'Keep project',
       confirmLabel: 'Confirm project deletion',
       detail: `${project.name} · referenced by ${referenceLabel}${affectedWorksets}`,
-      message:
-        'Referencing Worksets will keep this project name as an unresolved member. Resources and repository graphs are not deleted.',
+      message: `Referencing Worksets will keep this project name as an unresolved member. ${codeGraph ? 'Resources and repository graphs' : 'Resources and repository files'} are not deleted.`,
       title: 'Delete manifest project?',
       tone: 'danger',
     });
