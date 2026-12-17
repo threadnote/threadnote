@@ -74,7 +74,8 @@ describe('read-only shared teams', () => {
           Schema.Struct({teams: Schema.Struct({reference: Schema.Struct({access: Schema.String})})}),
         )(JSON.parse(yield* fs.readFileString(path.join(home, 'share', 'teams.json'))));
         expect(stored.teams.reference.access).toBe('read-only');
-        expect(vi.mocked(utils.runCommand)).not.toHaveBeenCalled();
+        // Only the record of the remote address.
+        for (const [, args] of vi.mocked(utils.runCommand).mock.calls) expect(args[2]).toBe('config');
       }),
     ).pipe(provideTestLayer(ApplicationLayer)),
   );

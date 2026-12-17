@@ -15,7 +15,14 @@ import {ResourceStore} from '@threadnote/store/resource-store';
 import {uriSegment} from '@threadnote/workspace/manifest';
 import {compactTeamMemoryIndexes} from '../team_memory_server/index_compaction.js';
 import type {ShareRuntime} from '../types.js';
-import {type ChangedFile, type ResolvedTeam, readTeamsFile, resourceStoreLocation, SHARED_SEGMENT} from './core.js';
+import {
+  type ChangedFile,
+  type ResolvedTeam,
+  readTeamsFile,
+  resourceStoreLocation,
+  SHARED_SEGMENT,
+  shownPath,
+} from './core.js';
 import {
   type SharePurgedVersion,
   sharePurgedVersion,
@@ -36,7 +43,7 @@ const MAX_REPORTED_NAMES = 20;
 
 /** A bounded list of names. */
 export const named = (names: readonly string[]) =>
-  `${EffectArray.join(EffectArray.take(names, MAX_REPORTED_NAMES), ', ')}${names.length > MAX_REPORTED_NAMES ? ` and ${names.length - MAX_REPORTED_NAMES} more` : ''}`;
+  `${EffectArray.join(EffectArray.map(EffectArray.take(names, MAX_REPORTED_NAMES), shownPath), ', ')}${names.length > MAX_REPORTED_NAMES ? ` and ${names.length - MAX_REPORTED_NAMES} more` : ''}`;
 
 type PurgedVersions = ReadonlyMap<string, readonly SharePurgedVersion[]>;
 

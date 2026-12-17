@@ -1,14 +1,7 @@
-import {Array as EffectArray, Console, Effect, FileSystem, Order, Path, String as EffectString} from 'effect';
+import {Array as EffectArray, Console, Effect, FileSystem, Path, String as EffectString} from 'effect';
 import {runBinaryCommandEffect} from '@threadnote/platform/command';
-import {sha256HexSync} from '@threadnote/platform/sha256';
 import {isShareableMemoryChange} from './conflicts.js';
-import {
-  type ChangedFile,
-  DEFAULT_GIT_REMOTE_NAME,
-  isShareFile,
-  SHAREABLE_MEMORY_KIND_DIRS,
-  ShareOperationError,
-} from './core.js';
+import {type ChangedFile, DEFAULT_GIT_REMOTE_NAME, isShareFile, shownPath, ShareOperationError} from './core.js';
 import {
   GIT_LOG_CONFIG,
   GIT_RAW_CHANGES,
@@ -31,12 +24,9 @@ import {
 } from './purge_tombstone.js';
 import {named} from './purged_leftovers.js';
 import {
-  acceptEarlierPositions,
   expireReflog,
-  moveEarlierPositions,
+  notContained,
   readGitFile,
-  readRemotePositions,
-  type RemoteRecord,
   type ShareClone,
   shareBranches,
   writeGitFile,
@@ -81,8 +71,6 @@ interface RawChange {
 
 /** What the local clone knows about the share branch and its remote. */
 export interface ShareHistory {
-  /** The remote-tracking ref of the share branch. */
-  readonly ref: string;
   readonly head: string;
   readonly upstream: string;
   /** The last commit of `head` that the remote branch is known to have had. */
@@ -99,8 +87,6 @@ export interface ShareHistory {
   readonly unpushedRange: readonly string[];
   /** The bases that the remote branch has. */
   readonly remoteBases: readonly string[];
-  /** The positions that the remotes at earlier URLs had. */
-  readonly remote: RemoteRecord;
 }
 
 const lines = (text: string | undefined) =>
@@ -120,24 +106,14 @@ const rawChanges = (text: string) =>
 
 const isFileMode = (mode: string) => EffectString.startsWith('100')(mode);
 
-/**
- * The newest of these commits that `commit` does not contain. Unlike `rev-list ^commit`, this does not trust the commit
- * dates: with wrong ones, that command also lists commits that `commit` contains.
- */
-const notContained = (worktree: string, commit: string, others: readonly string[]) =>
-  others.length === 0
-    ? Effect.succeed([])
-    : Effect.map(gitRequired(worktree, ['merge-base', '--independent', commit, ...others]), text =>
-        EffectArray.filter(lines(text), line => line !== commit),
-      );
 const mergeBases = (worktree: string, commit: string, others: readonly string[]) =>
   Effect.map(gitRequired(worktree, ['merge-base', '--all', commit, ...others], {accepted: [1]}), lines);
 
 /**
  * Compares the local branch with every position that the remote branch is known to have had: the reflog of the
  * remote-tracking ref, because an earlier fetch can have moved it, and `upstreamBefore`, its value before the fetch of
- * this sync. A commit in one of these positions was shared, so it is no local work. A position of another remote URL
- * does not count. `undefined` without an upstream branch.
+ * this sync. A commit in one of these positions was shared, so it is no local work. `assertShareRemote` makes
+ * sure that all of them belong to one history. `undefined` without an upstream branch.
  */
 export const inspectShareHistory = Effect.fn('share.inspectHistory')(function* (
   clone: ShareClone,
@@ -146,7 +122,6 @@ export const inspectShareHistory = Effect.fn('share.inspectHistory')(function* (
   const {worktree} = clone;
   const {head, ref, tip: upstream} = yield* shareBranches(clone);
   if (head === undefined || ref === undefined || upstream === undefined) return undefined;
-  const remote = yield* readRemotePositions(clone);
   // The fork point also reads the value from before the first entry of the reflog, which is the one of the clone.
   const forkPoint = yield* gitRequired(worktree, ['merge-base', '--fork-point', ref, 'HEAD'], {accepted: [1]});
   const reflog = yield* gitRequired(worktree, [
@@ -160,11 +135,21 @@ export const inspectShareHistory = Effect.fn('share.inspectHistory')(function* (
   ]);
   const positions = EffectArray.filter(
     [...new Set([upstreamBefore ?? '', EffectString.trim(forkPoint), ...lines(reflog)])],
-    commit =>
-      GIT_COMMIT_ID.test(commit) &&
-      commit !== upstream &&
-      !EffectArray.some(remote.waiting, entry => entry.ref === ref && entry.commit === commit),
+    commit => GIT_COMMIT_ID.test(commit) && commit !== upstream,
   );
+  // The usual sync: the remote has everything, so one command answers all that follows.
+  if ((yield* notContained(worktree, upstream, [head, ...positions])).length === 0)
+    return {
+      base: head,
+      baseKnown: true,
+      head,
+      oldCommits: [],
+      remoteBases: [head],
+      rewritten: false,
+      unpushed: 0,
+      unpushedRange: [head, `^${head}`],
+      upstream,
+    } satisfies ShareHistory;
   const bases = yield* mergeBases(worktree, head, [upstream, ...positions]);
   const gone = yield* notContained(worktree, upstream, positions);
   // The end of the old history is named too: the walk would pass it when the commit dates are wrong.
@@ -188,8 +173,6 @@ export const inspectShareHistory = Effect.fn('share.inspectHistory')(function* (
     baseKnown: base !== undefined && (base === upstream || positions.includes(base)),
     head,
     oldCommits,
-    ref,
-    remote,
     remoteBases,
     rewritten: goneBases.length > 0,
     unpushed: Number(EffectString.trim(unpushed)),
@@ -395,9 +378,8 @@ const commitKeptChanges = Effect.fn('share.commitKeptChanges')(function* (
 });
 
 /**
- * What a normal rebase can change in the store: the commit that this sync made, and every file that differs from the
- * remote. It is listed before the rebase, so a failed read stops the sync while the next one still sees the changes.
- * The caller takes the status of each file from HEAD after the rebase: a local file is no deletion, and a colleague's
+ * What a normal rebase can change in the store: the unpushed commits, and every file that differs from the remote. It is
+ * listed before the rebase, so a failed read stops the sync while the next one still sees the changes. The caller takes the status of each file from HEAD after the rebase: a local file is no deletion, and a colleague's
  * edit can end up in a file that a local commit renamed.
  */
 const normalChanges = Effect.fn('share.normalChanges')(function* (
@@ -405,19 +387,17 @@ const normalChanges = Effect.fn('share.normalChanges')(function* (
   {base, head, upstream}: ShareHistory,
   beforeRev: string,
 ) {
-  const committed = beforeRev === head ? [] : yield* listChangedFiles(worktree, beforeRev, head);
+  // From the base, so a commit of an earlier sync that did not finish, and one by hand, reach the store too.
+  const from = base ?? beforeRev;
+  const committed = from === head ? [] : yield* listChangedFiles(worktree, from, head);
   return base === upstream
     ? committed
     : mergeChanges(committed, yield* listChangedFiles(worktree, beforeRev, upstream));
 });
 
-/** The regular files of a commit with their content IDs, for the paths below these directories. */
-const filesOf = Effect.fn('share.filesOf')(function* (
-  worktree: string,
-  commit: string,
-  directories: readonly string[] = [],
-) {
-  const tree = yield* gitRequired(worktree, ['ls-tree', '-r', '-z', commit, '--', ...directories]);
+/** The regular files of a commit with their content IDs. */
+const filesOf = Effect.fn('share.filesOf')(function* (worktree: string, commit: string) {
+  const tree = yield* gitRequired(worktree, ['ls-tree', '-r', '-z', commit]);
   return new Map(
     EffectArray.flatMap(EffectString.split('\0')(tree), entry => {
       const [, blob, path] = /^100\d{3} blob ([0-9a-f]+)\t([^]+)$/u.exec(entry) ?? [];
@@ -471,109 +451,29 @@ export const changesAtHead = Effect.fn('share.changesAtHead')(function* (
 const versionKey = (change: RawChange) => `${change.blob}\0${change.path}`;
 
 /**
- * The file versions that a push would bring to the remote, that a remote at an earlier URL had, and that this one lacks
- * without a purge record for them. One of them can be a purged memory whose record is not complete. The own commits of
- * the user, which no remote had, do not count. That is also so for a push to a wrong URL, when the clone is back at a
- * URL that lost nothing without a record.
- */
-const unprovenVersions = Effect.fn('share.unprovenVersions')(function* (
-  worktree: string,
-  {head, ref, remote, unpushedRange, upstream}: ShareHistory,
-  tombstones: readonly SharePurgeTombstone[],
-) {
-  const all = [...remote.earlier, ...remote.known];
-  const objects = yield* gitRequired(worktree, ['cat-file', '--batch-check=%(objectname) %(objecttype)'], {
-    input: EffectArray.join(
-      EffectArray.flatMap(all, ({commit, fetched}) => [`${commit}\n`, `${fetched}\n`]),
-      '',
-    ),
-  });
-  const here = new Set(
-    EffectArray.map(
-      EffectArray.filter(lines(objects), EffectString.endsWith(' commit')),
-      line => EffectString.split(' ')(line)[0],
-    ),
-  );
-  const bases = yield* mergeBases(worktree, head, [upstream]);
-  if (bases.length === 0) {
-    // A purge of the first commit leaves no common commit, but the other memories are the same. Without one, the remote
-    // is another share, and `share set-url` merges the memories of both.
-    const mine = yield* filesOf(worktree, head, SHAREABLE_MEMORY_KIND_DIRS);
-    const theirs = yield* filesOf(worktree, upstream, SHAREABLE_MEMORY_KIND_DIRS);
-    if (!EffectArray.some([...theirs], ([path, blob]) => mine.get(path) === blob)) return [];
-  }
-  const log = [...GIT_LOG_CONFIG, 'log', '-m', ...RAW_OPTIONS, '--format='];
-  const versionsFrom = Effect.fnUntraced(function* (positions: readonly string[]) {
-    // Without one of the positions, each commit can be one that a remote had.
-    const shared = EffectArray.every(positions, commit => here.has(commit))
-      ? yield* mergeBases(worktree, head, positions)
-      : [head];
-    const lacking = yield* notContained(worktree, upstream, shared);
-    if (lacking.length === 0) return [];
-    const changes = rawChanges(yield* gitRequired(worktree, [...log, ...lacking, ...unpushedRange.slice(1)]));
-    const purged = yield* locallyPurgedPaths(worktree, purgedVersionsOf(tombstones), changes);
-    const onRemote = new Set(
-      EffectArray.map(
-        rawChanges(yield* gitRequired(worktree, [...log, upstream, ...EffectArray.map(bases, base => `^${base}`)])),
-        versionKey,
-      ),
-    );
-    return EffectArray.filter(
-      [...new Map(EffectArray.map(changes, change => [versionKey(change), change])).values()],
-      change =>
-        !ABSENT_BLOB.test(change.blob) &&
-        change.path !== SHARE_PURGE_TOMBSTONE_FILE &&
-        !purged.has(change.path) &&
-        !onRemote.has(versionKey(change)),
-    );
-  });
-  const own = EffectArray.filter(all, entry => entry.url === remote.url && entry.ref === ref);
-  const back = own.length > 0 && (yield* versionsFrom(EffectArray.map(own, entry => entry.commit))).length === 0;
-  return yield* versionsFrom(EffectArray.map(all, entry => (back ? entry.fetched : entry.commit)));
-});
-
-/**
  * Stops the sync when the history says that this clone cannot follow the remote safely, before anything changed:
  * - The remote has another history without a common commit and without a new purge. That is rather another remote, and
  *   to follow it would remove every memory here.
  * - The tombstone file is damaged, and the clone does not know what the remote had.
- * - After a change of the URL, a push would add `unprovenVersions`. `approval` is the digest of exactly that list; only
- *   the user can give it, in a manual sync.
  */
 const assertSafeToFollow = Effect.fn('share.assertSafeToFollow')(function* (
   {clone, name}: {readonly clone: ShareClone; readonly name: string},
   history: ShareHistory,
   tombstones: readonly SharePurgeTombstone[] | undefined,
-  approval: string | undefined,
 ) {
   const {worktree} = clone;
   const stop = (message: string) =>
     ShareOperationError.make({message: `${message} Threadnote stopped and changed no memory.`});
-  const restore = `ask the share administrator to restore the current purge record from the server, then run \`threadnote share sync --team ${name}\` again.`;
   const unrelated = Effect.map(mergeBases(worktree, history.head, [history.upstream]), bases => bases.length === 0);
   if (history.rewritten && (yield* unrelated) && !(yield* isPurgeRewrite(worktree, history))) {
-    const address = `\`threadnote share set-url <address> --team ${name}\``;
     return yield* stop(
-      `The remote of shared team "${name}" has no common commit with this clone and no new purge record. Probably its address now names another remote. Look at \`git -C ${worktree} remote get-url ${DEFAULT_GIT_REMOTE_NAME}\`. If the address is wrong, set the right one with ${address}. If the share moved to this remote, run the same command with this address: then the next sync adds your memories to it and removes none.`,
+      `The remote of shared team "${name}" has no common commit with this clone and no new purge record. Probably its address now names another repository. Look at \`git -C ${worktree} remote get-url ${DEFAULT_GIT_REMOTE_NAME}\`. Restore the repository there, or initialize the team again from it.`,
     );
   }
   if (tombstones === undefined && !history.baseKnown && history.unpushed > 0)
     return yield* stop(
-      `The purge tombstone file of shared team "${name}" is damaged on the remote, and this clone does not know which of its commits the remote already had, for example after a change of the remote URL. A push could bring a purged memory back. Do not delete ${SHARE_PURGE_TOMBSTONE_FILE}: ${restore}`,
+      `The purge tombstone file of shared team "${name}" is damaged on the remote, and this clone does not know which of its commits the remote already had. A push could bring a purged memory back. Do not delete ${SHARE_PURGE_TOMBSTONE_FILE}: ask the share administrator to restore the current purge record from the server, then run \`threadnote share sync --team ${name}\` again.`,
     );
-  if (history.remote.earlier.length === 0) return;
-  const unproven = history.unpushed === 0 ? [] : yield* unprovenVersions(worktree, history, tombstones ?? []);
-  if (unproven.length > 0) {
-    const digest = sha256HexSync(
-      EffectArray.join(EffectArray.sort(EffectArray.map(unproven, versionKey), Order.String), '\n'),
-    );
-    const paths = [...new Set(EffectArray.map(unproven, change => change.path))];
-    if (approval !== digest)
-      return yield* stop(
-        `A sync of shared team "${name}" would add ${unproven.length} version(s) of ${paths.length} file(s) that the remote at an earlier address had, that this remote lacks, and that no purge record names: ${named(paths)}. This remote can be behind, or somebody purged one of these memories and its purge record is not complete. If one was purged, ${restore} If all of them belong on this remote, run \`threadnote share sync --team ${name} --approval ${digest}\`.`,
-      );
-  }
-  yield* acceptEarlierPositions(clone);
 });
 
 /**
@@ -591,7 +491,6 @@ export const prepareShareReplay = Effect.fn('share.prepareReplay')(function* <E,
   team: {readonly clone: ShareClone; readonly name: string},
   history: ShareHistory,
   options: {
-    readonly approval?: string | undefined;
     /** HEAD before this sync committed anything: the version that the store has. */
     readonly beforeRev: string;
     readonly message: string;
@@ -604,7 +503,7 @@ export const prepareShareReplay = Effect.fn('share.prepareReplay')(function* <E,
   const {head, upstream} = history;
   const path = yield* Path.Path;
   const readable = yield* committedTombstones(worktree, upstream);
-  yield* assertSafeToFollow(team, history, readable, options.approval);
+  yield* assertSafeToFollow(team, history, readable);
   const tombstones = readable ?? [];
   const local =
     history.unpushed === 0
@@ -732,7 +631,7 @@ export const prepareShareReplay = Effect.fn('share.prepareReplay')(function* <E,
   }
   for (const change of dropped)
     yield* options.report(
-      `Dropped the local change of ${change.path} in shared team "${team.name}": that memory was purged.`,
+      `Dropped the local change of ${shownPath(change.path)} in shared team "${team.name}": that memory was purged.`,
     );
   if (kept.length !== own.length)
     yield* options.report(
@@ -813,7 +712,6 @@ export const removeOldShareHistory = Effect.fn('share.removeOldHistory')(functio
       [branch, ref, `refs/remotes/${DEFAULT_GIT_REMOTE_NAME}/HEAD`],
       old,
     );
-    yield* moveEarlierPositions(clone, old, tip);
     for (const name of GIT_TEMPORARY_HEADS) yield* fs.remove(path.join(gitDir, name), {force: true});
     // Not `--all`: the stash is a reflog, and the other branches are the user's own.
     for (const name of ['HEAD', branch, ...EffectArray.map(tracking, entry => entry.ref)])

@@ -48,6 +48,8 @@ import {
   ensureSharedDirectoryChain,
   ensureSharedGitignore,
   isShareFile,
+  shownPath,
+  shownText,
   isSharedArtifactUri,
   loadPendingReindexes,
   mkdir,
@@ -88,7 +90,14 @@ import {
 } from './git.js';
 import type {SharePurgeTombstone} from './purge_tombstone.js';
 import {removePurgedLeftovers} from './purged_leftovers.js';
-import {fetchSharePositions, openShareClone, type ShareClone} from './remote_positions.js';
+import {
+  assertShareRemote,
+  assertShareRemoteUnchanged,
+  FETCH_NO_SUBMODULES,
+  openShareClone,
+  type ShareClone,
+  shareBranches,
+} from './remote_positions.js';
 import {
   changesAtHead,
   inspectShareHistory,
@@ -105,9 +114,6 @@ import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
 import {parseResourceId} from '@threadnote/store/resource-id';
 import {ResourceStore} from '@threadnote/store/resource-store';
-
-/** Git reads `.gitmodules` for a fetch otherwise, and a damaged one, which anyone can push, stops every later fetch. */
-const FETCH_NO_SUBMODULES = '--no-recurse-submodules';
 
 export const refreshSharedReposInBackground = Effect.fn('share.refreshSharedReposInBackground')(function* (
   config: ShareRuntime,
@@ -260,15 +266,10 @@ const fetchShareUpdateStatuses = Effect.fn('share.fetchShareUpdateStatuses')(fun
     git ??= yield* requiredExecutable('git');
     const fetchArguments = ['-C', team.worktree, 'fetch', FETCH_NO_SUBMODULES, DEFAULT_GIT_REMOTE_NAME];
     const gitPath = git;
-    const fetchResult = yield* openShareClone(team.worktree).pipe(
-      Effect.flatMap(clone =>
-        fetchSharePositions(
-          clone,
-          team.remote,
-          runCommand(gitPath, fetchArguments, {allowFailure: true, timeoutMs: AUTO_SHARE_GIT_TIMEOUT_MILLISECONDS}),
-        ),
+    const fetchResult = yield* assertShareRemoteUnchanged({name, worktree: team.worktree}).pipe(
+      Effect.andThen(
+        runCommand(gitPath, fetchArguments, {allowFailure: true, timeoutMs: AUTO_SHARE_GIT_TIMEOUT_MILLISECONDS}),
       ),
-      Effect.map(({result}) => result),
       // A read must not fail because of it.
       Effect.catch(error =>
         Effect.succeed({exitCode: 1, stderr: error instanceof Error ? error.message : String(error), stdout: ''}),
@@ -481,7 +482,10 @@ const runShareSyncForTeam = Effect.fn('share.runShareSyncForTeam')(function* (
     ? ''
     : Effect2.pipe(yield* gitRequired(worktree, ['rev-parse', '--verify', 'HEAD^{commit}']), EffectString.trim);
 
-  if (!dryRun) yield* restoreSharePurgeTombstones(worktree);
+  if (!dryRun) {
+    yield* assertShareRemote({name: team.name, worktree}, team.config.remote);
+    yield* restoreSharePurgeTombstones(worktree);
+  }
   if (!dryRun && !readOnly) {
     // Don't push here — sync's final push step (below) will deliver any
     // .gitignore housekeeping commit, avoiding a double-push round trip.
@@ -537,12 +541,9 @@ const runShareSyncForTeam = Effect.fn('share.runShareSyncForTeam')(function* (
   const state = autoShareState(config);
   const prepare = Effect.gen(function* () {
     const clone = yield* openShareClone(worktree);
-    const {upstreamBefore} = yield* fetchSharePositions(
-      clone,
-      team.config.remote,
-      Effect.map(fetch, result => result ?? {exitCode: 1}),
-    );
-    const history = yield* inspectShareHistory(clone, upstreamBefore);
+    const {tip} = yield* shareBranches(clone);
+    yield* fetch;
+    const history = yield* inspectShareHistory(clone, tip);
     if (history === undefined) {
       return yield* ShareOperationError.make({
         message: `Shared team "${team.name}" has no upstream branch in ${worktree}, so it cannot sync. Finish any Git operation there, or set the upstream branch, then re-run \`threadnote share sync\`.`,
@@ -554,7 +555,6 @@ const runShareSyncForTeam = Effect.fn('share.runShareSyncForTeam')(function* (
       });
     }
     return yield* prepareShareSync(config, team, clone, state, history, {
-      approval: options.approval,
       beforeRev,
       report: line => Console.warn(`share sync: ${line}`),
       ...(options.message === undefined ? {} : {message: options.message}),
@@ -648,7 +648,6 @@ const prepareShareSync = Effect.fn('share.prepareSync')(function* (
   state: AutoShareState,
   history: ShareHistory,
   options: {
-    readonly approval?: string | undefined;
     readonly beforeRev: string;
     readonly message?: string;
     readonly report: (line: string) => Effect.Effect<void>;
@@ -657,7 +656,6 @@ const prepareShareSync = Effect.fn('share.prepareSync')(function* (
   yield* loadPendingReindexes(config, state);
   const pending = state.pendingReindexes.get(team.name) ?? [];
   const prepared = yield* prepareShareReplay({clone, name: team.name}, history, {
-    approval: options.approval,
     beforeRev: options.beforeRev,
     message: options.message ?? `share: sync ${DateTime.formatIso(yield* DateTime.now)}`,
     persist: changes => keepPendingChanges(config, team.name, state, mergeChanges(pending, changes)),
@@ -705,6 +703,7 @@ const runShareSyncQuiet = Effect.fn('share.runShareSyncQuiet')(function* (
     };
   }
 
+  yield* assertShareRemoteUnchanged({name: team.name, worktree});
   const clone = yield* openShareClone(worktree);
   const history = yield* inspectShareHistory(clone);
   if (history === undefined) {
@@ -973,7 +972,9 @@ const applyChangesToCanonicalStore = Effect.fn('share.applyChangesToCanonicalSto
       const err = applyResult.failure;
       const message = err instanceof Error ? err.message : String(err);
       if (options.quiet !== true) {
-        yield* Console.warn(`share sync: ${changeLabel}: ingest failed — will retry on the next sync. ${message}`);
+        yield* Console.warn(
+          `share sync: ${shownPath(changeLabel)}: ingest failed — will retry on the next sync. ${shownText(message)}`,
+        );
       }
       failed.push(normalizedChange);
     }
@@ -1129,7 +1130,7 @@ const assertRestoredSharedMemoryIdentityAvailable = Effect.fn('share.assertResto
     const rawContent = yield* gitFileContent(team.worktree, head, relativePath);
     if (rawContent === undefined) {
       return yield* ShareOperationError.make({
-        message: `Cannot verify stable memory_id ownership for shared file ${relativePath}. Inspect the shared worktree and retry.`,
+        message: `Cannot verify stable memory_id ownership for shared file ${shownPath(relativePath)}. Inspect the shared worktree and retry.`,
       });
     }
     const candidatePath = yield* pathJoin(team.worktree, ...Effect2.pipe(relativePath, EffectString.split('/')));

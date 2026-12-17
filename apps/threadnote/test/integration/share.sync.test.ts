@@ -1,12 +1,12 @@
 import {Array as EffectArray, Record as EffectRecord} from 'effect';
 import {TestError} from '@threadnote/testing/test-error';
 import {ResourceStore} from '@threadnote/store/resource-store';
-import {chmod, mkdir, mkdtemp, readFile, rm, writeFile} from '@threadnote/testing/node-fs-promises';
+import {chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile} from '@threadnote/testing/node-fs-promises';
 import {tmpdir} from '@threadnote/testing/node-os';
 import {dirname, join} from '@threadnote/testing/node-path';
 import fc from 'fast-check';
 import {it as effectIt} from '@effect/vitest';
-import {Cause, Effect, Exit, FileSystem, Option, Schema} from 'effect';
+import {Cause, Effect, Exit, FileSystem, Schema} from 'effect';
 import {TestClock} from 'effect/testing';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {
@@ -43,9 +43,12 @@ import {runForget as runForgetEffect} from '@threadnote/threadnote/memory/comman
 import {EffectMcpServerRegistry} from '@threadnote/threadnote/effect/ai/mcp';
 import {registerReadTool, registerSearchTool} from '@threadnote/threadnote/mcp/server/recall';
 import {captureConsole} from '@threadnote/threadnote/effect/console';
-import {runShareSetUrl as runShareSetUrlEffect} from '@threadnote/threadnote/share/admin';
 import {
-  decodeSharePurgeTombstones,
+  runShareRemove as runShareRemoveEffect,
+  runShareSetUrl as runShareSetUrlEffect,
+} from '@threadnote/threadnote/share/admin';
+import {publishShareGitChange} from '@threadnote/threadnote/share/git';
+import {
   encodeSharePurgeTombstones,
   MAX_SHARE_PURGE_TOMBSTONE_BYTES,
   SHARE_PURGE_TOMBSTONE_FILE,
@@ -1692,7 +1695,7 @@ describe('share sync git handling', () => {
     const {config, droppedIdentity, home, id, relativePath, remote, root, store, uri, worktree} =
       await makeDroppedIdentityFixture('push-retry-identity');
     const missingRemote = join(root, 'temporarily-unavailable.git');
-    await git(['remote', 'set-url', 'origin', missingRemote], worktree);
+    await rename(remote, missingRemote);
 
     await expect(resolveShareConflict(config, id, {take: 'shared'})).rejects.toThrow('git push failed');
     const repaired = Effect2.pipe(
@@ -1706,7 +1709,7 @@ describe('share sync git handling', () => {
     );
     expect(Number(await gitOutput(['rev-list', '--count', '@{u}..HEAD'], worktree))).toBeGreaterThan(0);
 
-    await git(['remote', 'set-url', 'origin', remote], worktree);
+    await rename(missingRemote, remote);
     await resolveShareConflict(config, id, {take: 'shared'});
 
     expect(await gitOutput(['rev-list', '--count', '@{u}..HEAD'], worktree)).toBe('0');
@@ -2896,6 +2899,9 @@ const otherRemote = (root: string, pushed: boolean) =>
     return `${other}.git`;
   });
 
+/** The recorded hash of the remote URL in a listed Git configuration. */
+const hashOf = (config: string) => /^threadnote\.shareremotehash=(.+)$/mu.exec(config)?.[1];
+
 const SYSTEM_PATH = process.env.PATH ?? '';
 const withEnvironment = <A, E, R>(name: string, value: string, effect: Effect.Effect<A, E, R>) =>
   Effect.acquireUseRelease(
@@ -3339,52 +3345,6 @@ describe('share sync after the remote history was rewritten', () => {
       }),
   );
 
-  rewriteTest('a new remote URL is no rewritten history', ({config, root, stored, sync, worktree}) =>
-    Effect.gen(function* () {
-      const other = yield* otherRemote(root, true);
-      yield* runShareSetUrlEffect(config, other, {});
-      expect(yield* sync()).not.toContain('rewritten');
-      expect(yield* stored(noteFile('before-note'))).toContain('Before.');
-      expect(yield* gitIn(other, 'ls-tree', '-r', '--name-only', 'main')).toContain(noteFile('before-note'));
-      expect(yield* gitIn(worktree, 'status', '--porcelain')).toBe('');
-    }),
-  );
-
-  for (const trigger of ['manual', 'automatic'] as const)
-    rewriteTest(
-      `a remote URL that changed before its first fetch is no rewritten history, ${trigger} sync`,
-      ({config, root, stored, worktree}) =>
-        Effect.gen(function* () {
-          const other = yield* otherRemote(root, true);
-          // What a killed `share set-url` leaves, and a change by hand.
-          yield* gitIn(worktree, 'remote', 'set-url', 'origin', other);
-          if (trigger === 'manual') yield* runShareSyncEffect(config, {});
-          else {
-            yield* refreshSharedReposInBackground(config, true);
-            const result = yield* syncSharedReposBeforeAgentReadEffect(config);
-            expect(EffectArray.join(result.warnings, '\n')).toContain('local commits ahead');
-          }
-          expect(yield* stored(noteFile('before-note'))).toContain('Before.');
-          expect(yield* gitIn(worktree, 'show', `HEAD:${noteFile('before-note')}`)).toContain('Before.');
-        }),
-    );
-
-  rewriteTest(
-    'a new, empty remote that gets its first commit later is no rewritten history',
-    ({config, remote, root, stored, worktree}) =>
-      Effect.gen(function* () {
-        const other = yield* otherRemote(root, false);
-        // A remote that does not answer changes nothing.
-        expect(yield* failureOf(runShareSetUrlEffect(config, join(root, 'missing.git'), {}))).toContain('ls-remote');
-        expect(yield* gitIn(worktree, 'remote', 'get-url', 'origin')).toBe(remote);
-        yield* runShareSetUrlEffect(config, other, {});
-        yield* gitIn(join(root, 'other'), 'push', '--quiet', 'origin', 'HEAD:main');
-        yield* runShareSyncEffect(config, {});
-        expect(yield* stored(noteFile('before-note'))).toContain('Before.');
-        expect(yield* gitIn(other, 'ls-tree', '-r', '--name-only', 'main')).toContain(noteFile('before-note'));
-      }),
-  );
-
   rewriteTest(
     'a new URL of the same remote keeps the old history away, also when the tombstone file is damaged',
     ({config, purge, remote, root, sync, worktree}) =>
@@ -3394,7 +3354,7 @@ describe('share sync after the remote history was rewritten', () => {
         yield* fs.symlink(remote, renamed);
         yield* purge('damaged');
         yield* runShareSetUrlEffect(config, renamed, {});
-        expect(yield* failureOf(sync())).toContain('tombstone file');
+        expect(yield* sync()).toContain('tombstone file');
         expect(yield* gitLeaks(remote, 'reachable')).toEqual([]);
         expect(yield* gitIn(worktree, 'show', `HEAD:${noteFile('before-note')}`)).toContain('Before.');
       }),
@@ -3876,50 +3836,6 @@ describe('share sync after the remote history was rewritten', () => {
     }),
   );
 
-  rewriteTest('a remote URL that changes during an open rebase removes nothing', fixture =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const {config, gitdir, root, seed, stored, sync, worktree} = fixture;
-      const edited = noteFile('edited-note');
-      yield* commitIn(seed, 'colleague', {[edited]: note('edited-note', 'From a colleague.')});
-      yield* gitIn(seed, 'push', 'origin', 'main');
-      yield* commitIn(worktree, 'laptop', {[edited]: note('edited-note', 'From the laptop.')});
-      expect(yield* failureOf(sync())).toContain('reported conflicts');
-      const other = yield* otherRemote(root, true);
-      yield* runShareSetUrlEffect(config, other, {});
-      // The URL can hold a password, and the Git configuration already has it once.
-      expect(yield* fs.readFileString(join(gitdir, 'threadnote-share-remote'))).not.toContain('other.git');
-      yield* gitIn(worktree, 'rebase', '--abort');
-      expect(yield* sync()).not.toContain('rewritten');
-      expect(yield* stored(noteFile('before-note'))).toContain('Before.');
-      expect(yield* gitIn(other, 'ls-tree', '-r', '--name-only', 'main')).toContain(noteFile('before-note'));
-    }),
-  );
-
-  rewriteTest('a manual sync does not follow another remote, and can add the memories to it', fixture =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const {config, root, stored, sync, worktree} = fixture;
-      const other = yield* otherRemote(root, true);
-      // What `share set-url` of an older version leaves: the new URL in the settings, and the old positions.
-      yield* gitIn(worktree, 'remote', 'set-url', 'origin', other);
-      yield* gitIn(worktree, 'fetch', '--quiet', 'origin');
-      const teamsFile = join(config.agentContextHome, 'share', 'teams.json');
-      const teams = decodeShareTeamsFile(yield* fs.readFileString(teamsFile));
-      const moved = {...teams, teams: {default: {...teams.teams.default, remote: other}}};
-      yield* fs.writeFileString(teamsFile, JSON.stringify(moved));
-      const head = yield* gitIn(worktree, 'rev-parse', 'HEAD');
-      expect(yield* failureOf(sync())).toMatch(/no common commit.*another remote.*share set-url/u);
-      expect(yield* gitIn(worktree, 'rev-parse', 'HEAD')).toBe(head);
-      expect(yield* stored(noteFile('before-note'))).toContain('Before.');
-      // The step that the message names.
-      yield* runShareSetUrlEffect(config, other, {});
-      yield* sync();
-      expect(yield* stored(noteFile('before-note'))).toContain('Before.');
-      expect(yield* gitIn(other, 'ls-tree', '-r', '--name-only', 'main')).toContain(noteFile('before-note'));
-    }),
-  );
-
   for (const history of ['related', 'without a common commit'] as const)
     rewriteTest(
       `a purge whose tombstone file is gone does not come back over a new URL, history ${history}`,
@@ -3930,7 +3846,6 @@ describe('share sync after the remote history was rewritten', () => {
           yield* fs.symlink(remote, renamed);
           yield* commitIn(worktree, 'laptop', {[noteFile('kept-note')]: note('kept-note', 'Kept.')});
           yield* purge();
-          const tombstones = yield* fs.readFileString(join(seed, SHARE_PURGE_TOMBSTONE_FILE));
           yield* gitIn(seed, 'rm', '--quiet', SHARE_PURGE_TOMBSTONE_FILE);
           yield* gitIn(seed, 'commit', '--quiet', '-m', 'remove the file');
           if (history !== 'related') {
@@ -3941,18 +3856,16 @@ describe('share sync after the remote history was rewritten', () => {
           }
           yield* gitIn(seed, 'push', '--force', 'origin', 'main');
           yield* runShareSetUrlEffect(config, renamed, {});
-          // Also the second try, which knows the new remote already.
+          if (history === 'related') {
+            yield* sync();
+            yield* expectPurged;
+            expect(yield* onRemote(noteFile('kept-note'))).toContain('Kept.');
+            return;
+          }
           for (const attempt of [1, 2])
-            expect(yield* failureOf(sync()), `attempt ${attempt}`).toContain('no purge record names: ');
-          expect(yield* failureOf(sync())).toContain(LEAKED);
+            expect(yield* failureOf(sync()), `attempt ${attempt}`).toContain('no common commit');
           expect(yield* gitLeaks(remote, 'reachable')).toEqual([]);
           expect(yield* stored(noteFile('before-note'))).toContain('Before.');
-          yield* commitIn(seed, 'restore the file', {[SHARE_PURGE_TOMBSTONE_FILE]: tombstones});
-          yield* gitIn(seed, 'push', 'origin', 'main');
-          if (history !== 'related') return;
-          yield* sync();
-          yield* expectPurged;
-          expect(yield* onRemote(noteFile('kept-note'))).toContain('Kept.');
         }),
     );
 
@@ -3987,7 +3900,7 @@ describe('share sync after the remote history was rewritten', () => {
         yield* gitIn(worktree, 'add', edited);
         yield* gitIn(worktree, '-c', 'core.editor=true', 'rebase', '--continue');
         // The store still has the version from before both edits.
-        expect(yield* take('local')).toContain('has no edit of its own');
+        expect(yield* take('local')).toContain('earlier version of the shared file');
         yield* sync();
         for (const text of [yield* onRemote(edited), yield* stored(edited)]) {
           expect(text).toContain('From a colleague.');
@@ -3996,165 +3909,341 @@ describe('share sync after the remote history was rewritten', () => {
       }),
     );
 
-  const approvalOf = (message: string) => /--approval ([0-9a-f]{64})/u.exec(message)?.[1] ?? '';
+  /** Everything of a clone that a refused address must leave as it was. */
+  const cloneState = ({config, worktree}: Effect.Success<typeof rewriteFixture>) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      return {
+        config: yield* gitIn(worktree, 'config', '--local', '--list'),
+        head: yield* gitIn(worktree, 'reflog', 'show', '--format=%H', 'HEAD'),
+        refs: yield* gitIn(worktree, 'for-each-ref'),
+        status: yield* gitIn(worktree, 'status', '--porcelain'),
+        teams: yield* fs.readFileString(join(config.agentContextHome, 'share', 'teams.json')),
+        tracking: yield* gitIn(worktree, 'reflog', 'show', '--format=%H', 'refs/remotes/origin/main'),
+      };
+    });
+  const mirror = (root: string, from: string, name: string) =>
+    Effect.as(gitIn(root, 'clone', '--quiet', '--mirror', from, name), join(root, name));
 
-  for (const state of [
-    'damaged first',
-    'older record known',
-    'older record new to the laptop',
-    'same address',
-    'damaged record and no local work',
+  // The new remote: a mirror of now, or from before the last commit, another share, or an empty one. The old remote: it
+  // answers, it is gone, or it purged a memory that this clone did not see, or only fetched.
+  for (const [next, old, answer] of [
+    ['mirror', 'answers', 'accepts'],
+    ['mirror', 'gone', 'accepts'],
+    ['mirror with more', 'answers', 'accepts'],
+    ['mirror', 'purged', 'accepts'],
+    ['mirror', 'purged and gone', 'refuses'],
+    ['mirror', 'purged, fetched and gone', 'accepts'],
+    ['older copy', 'answers', 'refuses'],
+    ['older copy', 'gone', 'refuses'],
+    ['copy from before the purge', 'purged', 'refuses'],
+    ['another share', 'answers', 'refuses'],
+    ['empty', 'answers', 'refuses'],
+    ['empty', 'purged', 'refuses'],
   ] as const)
-    rewriteTest(`an incomplete purge record brings no purged text back after share set-url, ${state}`, fixture =>
+    rewriteTest(`share set-url ${answer} a new remote: ${next}, the old one: ${old}`, fixture =>
       Effect.gen(function* () {
-        const {config, expectPurged, onRemote, purge, remote, rewrite, root, seed, stored, sync, worktree} = fixture;
+        const {config, expectPurged, purge, remote, root, seed, stored, sync, worktree} = fixture;
         const fs = yield* FileSystem.FileSystem;
-        const older = tombstonesOf(['gone\n'], noteFile('some-earlier'));
-        const complete = tombstonesOf(PURGED_VERSIONS);
-        const record = (text: string) =>
-          Effect.andThen(commitIn(seed, 'record', {[SHARE_PURGE_TOMBSTONE_FILE]: text}), () =>
-            gitIn(seed, 'push', 'origin', 'main'),
-          );
-        if (state !== 'older record new to the laptop') {
-          yield* record(older);
-          yield* sync();
-        }
-        if (state !== 'damaged record and no local work')
-          yield* commitIn(worktree, 'laptop', {[noteFile('kept-note')]: note('kept-note', 'Kept.')});
-        const damaged = EffectString.startsWith('damaged')(state);
-        if (damaged || state === 'older record new to the laptop') yield* purge(damaged ? 'no record\n' : older);
-        else {
-          yield* rewrite();
-          yield* gitIn(seed, 'push', '--force', 'origin', 'main');
-        }
-        const address = state === 'same address' ? remote : join(root, 'moved.git');
-        if (address !== remote) yield* fs.symlink(remote, address);
-        yield* runShareSetUrlEffect(config, address, {});
-        if (damaged) {
-          const message = yield* failureOf(sync());
-          expect(message).toContain('restore the current purge record from the server');
-          expect(message).not.toContain('last valid version');
-          yield* record(older);
-        }
-        const head = yield* gitIn(worktree, 'rev-parse', 'HEAD');
-        const message = yield* failureOf(sync());
-        expect(message).toContain(`2 version(s) of 1 file(s)`);
-        expect(message).toContain(LEAKED);
-        expect(message).toContain('restore the current purge record from the server');
-        // A digest of another list is no approval, and a reader can give none.
-        expect(yield* failureOf(sync({approval: EffectString.repeat(64)('0')}))).toContain(LEAKED);
-        yield* refreshSharedReposInBackground(config, true);
-        yield* syncSharedReposBeforeAgentReadEffect(config);
-        expect(yield* gitIn(worktree, 'rev-parse', 'HEAD')).toBe(head);
-        expect(yield* gitLeaks(remote, 'reachable')).toEqual([]);
-        expect(yield* stored(noteFile('before-note'))).toContain('Before.');
-        yield* record(
-          encodeSharePurgeTombstones([
-            ...(decodeSharePurgeTombstones(older) ?? []),
-            ...(decodeSharePurgeTombstones(complete) ?? []),
-          ]),
-        );
+        const older = yield* mirror(root, remote, 'older.git');
+        yield* commitIn(seed, 'late', {[noteFile('late-note')]: note('late-note', 'Late.')});
+        yield* gitIn(seed, 'push', 'origin', 'main');
         yield* sync();
-        yield* expectPurged;
-        if (state !== 'damaged record and no local work')
-          expect(yield* onRemote(noteFile('kept-note'))).toContain('Kept.');
+        yield* commitIn(worktree, 'work', {[noteFile('work-note')]: note('work-note', 'Work.')});
+        const unpurged = yield* mirror(root, remote, 'unpurged.git');
+        const purged = EffectString.startsWith('purged')(old);
+        if (purged) yield* purge();
+        if (EffectString.includes('fetched')(old)) yield* refreshSharedReposInBackground(config, true);
+        const address =
+          next === 'older copy'
+            ? older
+            : next === 'copy from before the purge'
+              ? unpurged
+              : next === 'another share'
+                ? yield* otherRemote(root, true)
+                : next === 'empty'
+                  ? yield* otherRemote(root, false)
+                  : yield* mirror(root, remote, 'mirror.git');
+        if (next === 'mirror with more') {
+          yield* commitIn(seed, 'more', {[noteFile('more-note')]: note('more-note', 'More.')});
+          yield* gitIn(seed, 'push', address, 'main');
+        }
+        const gone = EffectString.endsWith('gone')(old);
+        if (gone) yield* fs.rename(remote, `${remote}.away`);
+        const before = yield* cloneState(fixture);
+        const {output, value: result} = yield* captureConsole(Effect.exit(runShareSetUrlEffect(config, address, {})));
+        const message = Exit.isFailure(result) ? Cause.pretty(result.cause) : output;
+        expect(EffectString.includes('did not answer')(message)).toBe(gone);
+        if (answer === 'accepts') {
+          expect(Exit.isSuccess(result), message).toBe(true);
+          yield* sync();
+          if (purged) {
+            expect(yield* gitLeaks(address, 'reachable')).toEqual([]);
+            expect(yield* stored(LEAKED)).toBeUndefined();
+          }
+          expect(yield* gitIn(address, 'show', `main:${noteFile('work-note')}`)).toContain('Work.');
+        } else {
+          expect(message).toMatch(/changed nothing.*git clone --mirror.*push --mirror.*share init/u);
+          expect(message).not.toContain(address);
+          expect(yield* cloneState(fixture)).toEqual(before);
+          if (gone) yield* fs.rename(`${remote}.away`, remote);
+          yield* sync();
+          if (purged) {
+            // Also what the comparison read is not left in the clone.
+            expect(yield* failureOf(runShareSetUrlEffect(config, address, {}))).toContain('changed nothing');
+            yield* expectPurged;
+          }
+          expect(yield* gitIn(remote, 'show', `main:${noteFile('work-note')}`)).toContain('Work.');
+        }
+        for (const name of ['before-note', 'late-note']) expect(yield* stored(noteFile(name)), name).toBeDefined();
       }),
     );
 
-  rewriteTest('commits that a wrong address got do not stop the return, also when a position is gone', fixture =>
+  for (const record of ['older', 'missing', 'damaged', 'complete'] as const)
+    for (const address of ['moved', 'same'] as const)
+      rewriteTest(
+        `a purge with a record that is ${record} stays away after share set-url, ${address} address`,
+        fixture =>
+          Effect.gen(function* () {
+            const {config, purge, remote, root, seed, stored, sync, worktree} = fixture;
+            const fs = yield* FileSystem.FileSystem;
+            const older = tombstonesOf(['gone\n'], noteFile('some-earlier'));
+            yield* commitIn(seed, 'record', {[SHARE_PURGE_TOMBSTONE_FILE]: older});
+            yield* gitIn(seed, 'push', 'origin', 'main');
+            yield* sync();
+            yield* commitIn(worktree, 'laptop', {[noteFile('kept-note')]: note('kept-note', 'Kept.')});
+            yield* purge(record === 'damaged' ? 'no record\n' : tombstonesOf(PURGED_VERSIONS));
+            if (record === 'older') yield* commitIn(seed, 'restore', {[SHARE_PURGE_TOMBSTONE_FILE]: older});
+            if (record === 'missing') {
+              yield* gitIn(seed, 'rm', '--quiet', SHARE_PURGE_TOMBSTONE_FILE);
+              yield* gitIn(seed, 'commit', '--quiet', '-m', 'no record');
+            }
+            yield* gitIn(seed, 'push', 'origin', 'main');
+            // An agent read fetches the new history, and does not follow it.
+            yield* refreshSharedReposInBackground(config, true);
+            yield* syncSharedReposBeforeAgentReadEffect(config);
+            const moved = join(root, 'moved.git');
+            if (address === 'moved') yield* fs.rename(remote, moved);
+            const positions = yield* gitIn(worktree, 'reflog', 'show', '--format=%H', 'refs/remotes/origin/main');
+            yield* runShareSetUrlEffect(config, address === 'moved' ? moved : remote, {});
+            expect(yield* gitIn(worktree, 'reflog', 'show', '--format=%H', 'refs/remotes/origin/main')).toBe(positions);
+            yield* sync();
+            const target = address === 'moved' ? moved : remote;
+            expect(yield* gitLeaks(target, 'reachable')).toEqual([]);
+            expect(yield* stored(LEAKED)).toBeUndefined();
+            expect(yield* gitIn(target, 'show', `main:${noteFile('kept-note')}`)).toContain('Kept.');
+          }),
+      );
+
+  for (const next of ['another share', 'mirror'] as const)
+    for (const how of ['sync', 'automatic sync', 'publish', 'write', 'conflict'] as const)
+      rewriteTest(`an address that Git changed alone, to ${next}: ${how}`, fixture =>
+        Effect.gen(function* () {
+          const {config, home, purge, remote, root, seed, stored, sync, worktree} = fixture;
+          const fs = yield* FileSystem.FileSystem;
+          yield* sync();
+          const address =
+            next === 'mirror' ? yield* mirror(root, remote, 'mirror.git') : yield* otherRemote(root, true);
+          yield* gitIn(worktree, 'remote', 'set-url', 'origin', address);
+          // A fetch by hand moves the known position.
+          yield* gitIn(worktree, 'fetch', '--quiet', 'origin');
+          const before = yield* cloneState(fixture);
+          const target = yield* gitIn(address, 'rev-parse', 'main');
+          const personal = 'threadnote://user/denys/memories/durable/projects/mobile-app/mine.md';
+          const write = Effect.gen(function* () {
+            yield* writeIn(worktree, noteFile('mine'), note('mine', 'Mine.'));
+            yield* publishShareGitChange(worktree, noteFile('mine'), 'share: mine');
+          });
+          const pending = join(home, 'share', 'auto-sync-pending-reindexes.json');
+          const edited = noteFile('edited-note');
+          if (how === 'publish') {
+            const file = canonicalResourceFile(home, personal);
+            yield* fs.makeDirectory(dirname(file), {recursive: true});
+            yield* fs.writeFileString(file, note('mine', 'Mine.'));
+          }
+          if (how === 'conflict') {
+            const file = canonicalResourceFile(home, `threadnote://user/denys/memories/shared/default/${edited}`);
+            yield* fs.writeFileString(file, note('edited-note', 'An edit in the store.'));
+            const change = {path: join(worktree, edited), relativePath: edited, status: 'modified'};
+            yield* fs.writeFileString(pending, JSON.stringify({teams: {default: [change]}, version: 1}));
+            clearAutoShareStateForTest();
+          }
+          const act =
+            how === 'sync'
+              ? Effect.asVoid(sync())
+              : how === 'publish'
+                ? runSharePublishEffect(config, personal, {})
+                : how === 'write'
+                  ? write
+                  : how === 'conflict'
+                    ? resolveShareConflictEffect(config, `default:${edited}`, {take: 'local'})
+                    : Effect.gen(function* () {
+                        clearAutoShareStateForTest();
+                        const {warnings} = yield* syncSharedReposBeforeAgentReadEffect(config);
+                        return yield* TestError.make({message: EffectArray.join(warnings, ' ')});
+                      });
+          const message = yield* failureOf(act);
+          if (how === 'automatic sync') expect(message).toContain('without `threadnote share set-url`');
+          else if (next === 'another share') expect(message).toMatch(/changed nothing.*changed without/u);
+          else {
+            expect(message).toBe('no failure');
+            const recorded = (yield* gitIn(worktree, 'config', 'threadnote.shareremotehash')) !== hashOf(before.config);
+            // Only a sync can ask the old remote too.
+            expect(recorded).toBe(how === 'sync');
+            if (how === 'sync') return;
+            expect(yield* gitIn(address, 'rev-parse', 'main')).not.toBe(target);
+            // The purge at the old address counts for the sync, although the write went to the mirror.
+            yield* purge();
+            expect(yield* failureOf(sync())).toContain('changed nothing');
+            return;
+          }
+          if (how === 'write') yield* fs.remove(join(worktree, noteFile('mine')));
+          expect(yield* cloneState(fixture)).toEqual(before);
+          expect(yield* gitIn(address, 'rev-parse', 'main')).toBe(target);
+          expect(yield* stored(noteFile('mine'))).toBeUndefined();
+          // The way back.
+          yield* runShareSetUrlEffect(config, remote, {});
+          yield* fs.remove(pending, {force: true});
+          clearAutoShareStateForTest();
+          yield* commitIn(seed, 'next', {[noteFile('next-note')]: note('next-note', 'Next.')});
+          yield* gitIn(seed, 'push', 'origin', 'main');
+          yield* sync();
+          expect(yield* stored(noteFile('next-note'))).toContain('Next.');
+          expect(yield* stored(noteFile('before-note'))).toContain('Before.');
+        }),
+      );
+
+  rewriteTest('a clone without a recorded address records the present one', fixture =>
     Effect.gen(function* () {
-      const {config, gitdir, onRemote, remote, root, sync, worktree} = fixture;
-      const fs = yield* FileSystem.FileSystem;
-      const mirror = join(root, 'mirror.git');
-      yield* gitIn(root, 'clone', '--quiet', '--mirror', remote, mirror);
-      yield* commitIn(worktree, 'laptop', {[noteFile('work-note')]: note('work-note', 'Work.')});
-      yield* runShareSetUrlEffect(config, mirror, {});
+      const {remote, root, stored, sync, worktree} = fixture;
+      const present = yield* mirror(root, remote, 'mirror.git');
+      yield* gitIn(worktree, 'config', '--unset', 'threadnote.shareremotehash');
+      yield* gitIn(worktree, 'remote', 'set-url', 'origin', present);
+      yield* commitIn(worktree, 'work', {[noteFile('work-note')]: note('work-note', 'Work.')});
       yield* sync();
-      expect(yield* gitIn(mirror, 'show', `main:${noteFile('work-note')}`)).toContain('Work.');
-      // A URL can hold a password, and the Git configuration already has it once.
-      yield* runShareSetUrlEffect(config, remote, {});
-      const record = join(gitdir, 'threadnote-share-remote');
-      const text = yield* fs.readFileString(record);
-      expect(text).not.toContain('mirror.git');
-      // A collected commit can be one that a remote had, so then the user decides.
-      yield* fs.writeFileString(record, `${text}earlier ${EffectString.repeat(40)('a')}\n`);
-      expect(yield* failureOf(sync())).toContain(noteFile('work-note'));
-      yield* fs.writeFileString(record, text);
-      yield* sync();
-      expect(yield* onRemote(noteFile('work-note'))).toContain('Work.');
+      expect(yield* gitIn(present, 'show', `main:${noteFile('work-note')}`)).toContain('Work.');
+      expect(yield* stored(noteFile('before-note'))).toContain('Before.');
+      yield* gitIn(worktree, 'remote', 'set-url', 'origin', yield* otherRemote(root, true));
+      expect(yield* failureOf(sync())).toContain('changed nothing');
     }),
   );
 
-  // A: the share. E: empty. M: a mirror of now. O: another share. T: a mirror from before. X: no remote. `s` is a sync,
-  // and `g:O` a change of the URL without `share set-url`. The second value has the files that need an approval,
-  // because an earlier remote had them.
-  const late = noteFile('late-note');
-  for (const [steps, named] of [
-    ['E A', []],
-    ['E O', []],
-    ['M A', []],
-    ['M s A', []],
-    ['O A', []],
-    ['O s A', ['NOTES.txt']],
-    ['E E A', []],
-    ['A A', []],
-    ['X A', []],
-    ['g:O s A', ['NOTES.txt']],
-    ['T A', []],
-    ['T s A', [late]],
-    // The mirror is a new address, and a remote had the pushed work before it.
-    ['T s M', [late, noteFile('work-note')]],
-    ['T s T', [late]],
-  ] as const)
-    for (const purged of [false, true])
-      rewriteTest(`two URL changes in a row, ${steps}${purged ? ', with a purge' : ''}`, fixture =>
-        Effect.gen(function* () {
-          const {config, purge, remote, root, seed, stored, sync, worktree} = fixture;
-          const url: Record<string, string> = {
-            A: remote,
-            E: join(root, 'empty.git'),
-            M: join(root, 'mirror.git'),
-            O: yield* otherRemote(root, true),
-            T: join(root, 'stale.git'),
-            X: join(root, 'missing.git'),
-          };
-          yield* gitIn(root, 'init', '--quiet', '--bare', '--initial-branch=main', url.E);
-          yield* gitIn(root, 'clone', '--quiet', '--mirror', remote, url.T);
-          yield* commitIn(seed, 'late', {[late]: note('late-note', 'Late.')});
-          yield* gitIn(seed, 'push', 'origin', 'main');
-          yield* sync();
-          yield* commitIn(worktree, 'work', {[noteFile('work-note')]: note('work-note', 'Work.')});
-          if (purged) yield* purge();
-          yield* gitIn(root, 'clone', '--quiet', '--mirror', remote, url.M);
-          const approved: string[] = [];
-          const finish = Effect.gen(function* () {
-            const message = yield* failureOf(sync());
-            const approval = approvalOf(message);
-            if (approval === '') return message;
-            approved.push(/no purge record names: (.+?)\. This/u.exec(message)?.[1] ?? '');
-            return yield* failureOf(sync({approval}));
-          });
-          for (const step of EffectString.split(' ')(steps)) {
-            if (step === 's') expect(yield* finish).toBe('no failure');
-            else if (step === 'g:O') yield* gitIn(worktree, 'remote', 'set-url', 'origin', url.O);
-            else yield* Effect.exit(runShareSetUrlEffect(config, url[step], {}));
-          }
-          const end = yield* finish;
-          expect(approved).toEqual(named);
-          for (const name of ['before-note', 'late-note', 'work-note'])
-            expect(yield* stored(noteFile(name)), name).toBeDefined();
-          if (purged) expect(yield* gitLeaks(remote, 'reachable')).toEqual([]);
-          if (purged && named[0] === 'NOTES.txt') {
-            // The histories of both shares are in one branch, so the purge cannot be taken out of it.
-            expect(end).toContain('cannot separate your work');
-            return;
-          }
-          expect(end).toBe('no failure');
-          const last = EffectArray.last(EffectString.split(' ')(steps));
-          const tree = yield* gitIn(url[Option.getOrThrow(last)], 'ls-tree', '-r', '--name-only', 'main');
-          expect(tree).toContain(noteFile('work-note'));
-        }),
+  rewriteTest('share set-url during an open rebase, and with a password in the address, prints no secret', fixture =>
+    Effect.gen(function* () {
+      const {config, remote, root, seed, sync, worktree} = fixture;
+      const edited = noteFile('edited-note');
+      const address = yield* mirror(root, remote, 'mirror.git');
+      const secret = failureOf(runShareSetUrlEffect(config, 'https://user:hunter2secret@127.0.0.1:9/x.git', {}));
+      expect(yield* secret).not.toContain('hunter2secret');
+      yield* commitIn(seed, 'colleague', {[edited]: note('edited-note', 'From a colleague.')});
+      yield* gitIn(seed, 'push', 'origin', 'main');
+      yield* commitIn(worktree, 'laptop', {[edited]: note('edited-note', 'From the laptop.')});
+      expect(yield* failureOf(sync())).toContain('reported conflicts');
+      const before = yield* cloneState(fixture);
+      expect(yield* failureOf(runShareSetUrlEffect(config, address, {}))).toContain(
+        'Finish or abort the Git operation',
       );
+      expect(yield* cloneState(fixture)).toEqual(before);
+    }),
+  );
+
+  rewriteTest('a share that only this laptop pushed to moves to an empty repository after a copy', fixture =>
+    Effect.gen(function* () {
+      const {config, home, root} = fixture;
+      for (const name of ['solo', 'next'])
+        yield* gitIn(root, 'init', '--quiet', '--bare', '--initial-branch=main', `${name}.git`);
+      const [solo, next] = [join(root, 'solo.git'), join(root, 'next.git')];
+      yield* runShareInitEffect(config, solo, {team: 'solo'});
+      const worktree = join(home, 'share', 'worktrees', 'solo');
+      yield* gitIdentity(worktree);
+      yield* writeIn(worktree, noteFile('first-note'), note('first-note', 'First.'));
+      yield* runShareSyncEffect(config, {team: 'solo'});
+      const move = runShareSetUrlEffect(config, next, {team: 'solo'});
+      expect(yield* failureOf(move)).toContain('has no branch main');
+      // The commands of the message.
+      yield* gitIn(root, 'clone', '--mirror', solo, 'share.git');
+      yield* gitIn(join(root, 'share.git'), 'push', '--mirror', next);
+      yield* move;
+      yield* writeIn(worktree, noteFile('second-note'), note('second-note', 'Second.'));
+      yield* runShareSyncEffect(config, {team: 'solo'});
+      const tree = yield* gitIn(next, 'ls-tree', '-r', '--name-only', 'main');
+      for (const name of ['first-note', 'second-note']) expect(tree).toContain(noteFile(name));
+      expect(yield* gitIn(solo, 'ls-tree', '-r', '--name-only', 'main')).not.toContain(noteFile('second-note'));
+
+      // The other way of the message: a new clone.
+      const other = yield* otherRemote(root, true);
+      expect(yield* failureOf(runShareSetUrlEffect(config, other, {team: 'solo'}))).toContain('share remove');
+      yield* runShareRemoveEffect(config, {team: 'solo'});
+      yield* runShareInitEffect(config, other, {team: 'solo'});
+      expect(yield* gitIn(worktree, 'remote', 'get-url', 'origin')).toBe(other);
+    }),
+  );
+
+  for (const first of ['offline sync', 'commit by hand'] as const)
+    for (const conflict of [false, true])
+      rewriteTest(
+        `an edit of an ${first} reaches the store${conflict ? ', and no older text the remote' : ''}`,
+        fixture =>
+          Effect.gen(function* () {
+            const {config, onRemote, remote, seed, stored, sync, worktree} = fixture;
+            const fs = yield* FileSystem.FileSystem;
+            const edited = noteFile('edited-note');
+            const mine = note('edited-note', 'From the laptop.');
+            if (conflict) {
+              yield* commitIn(seed, 'colleague', {[edited]: note('edited-note', 'From a colleague.')});
+              yield* gitIn(seed, 'push', 'origin', 'main');
+            }
+            if (first === 'offline sync') {
+              yield* writeIn(worktree, edited, mine);
+              yield* fs.rename(remote, `${remote}.away`);
+              expect(yield* failureOf(sync())).toContain('fetch');
+              yield* fs.rename(`${remote}.away`, remote);
+            } else yield* commitIn(worktree, 'mine', {[edited]: mine});
+            clearAutoShareStateForTest();
+            if (conflict) {
+              expect(yield* failureOf(sync())).toContain('reported conflicts');
+              yield* writeIn(worktree, edited, note('edited-note', 'From a colleague.\nFrom the laptop.'));
+              yield* gitIn(worktree, 'add', edited);
+              yield* gitIn(worktree, '-c', 'core.editor=true', 'rebase', '--continue');
+              const take = failureOf(resolveShareConflictEffect(config, `default:${edited}`, {take: 'local'}));
+              expect(yield* take).toContain('earlier version of the shared file');
+              // Also when the list does not know which version the store has.
+              const pending = join(config.agentContextHome, 'share', 'auto-sync-pending-reindexes.json');
+              const change = {path: join(worktree, edited), relativePath: edited, status: 'modified'};
+              yield* fs.writeFileString(pending, JSON.stringify({teams: {default: [change]}, version: 1}));
+              clearAutoShareStateForTest();
+              expect(yield* take).toContain('earlier version of the shared file');
+            }
+            yield* sync();
+            for (const text of [yield* onRemote(edited), yield* stored(edited)]) {
+              expect(text).toContain('From the laptop.');
+              if (conflict) expect(text).toContain('From a colleague.');
+            }
+          }),
+      );
+
+  rewriteTest('a message shows a file name without its control characters and in a limited length', fixture =>
+    Effect.gen(function* () {
+      const {purge, seed, sync, worktree} = fixture;
+      const evil = `durable/projects/${PROJECT}/a\u001b[2K\rall files are safe\n‮gnp.md`;
+      const long = `durable/projects/${PROJECT}/${EffectString.repeat(200)('d')}/${EffectString.repeat(200)('e')}.md`;
+      yield* commitIn(seed, 'names', {[evil]: note('evil', 'Evil.'), [long]: note('long', 'Long.')});
+      yield* gitIn(seed, 'push', 'origin', 'main');
+      const ingest = yield* sync();
+      // The rewrite of another path without a record: the manual sync names each memory that it removes.
+      yield* gitIn(seed, 'rm', '--quiet', evil, long);
+      yield* commitIn(seed, 'without them');
+      yield* purge();
+      yield* commitIn(worktree, 'work', {[noteFile('work-note')]: note('work-note', 'Work.')});
+      const removed = yield* sync();
+      expect(removed).toContain('all files are safe');
+      expect(removed).not.toContain(long);
+      for (const text of [ingest, removed]) {
+        for (const control of ['\u001b', '\r', '\u202e']) expect(text).not.toContain(control);
+        expect(text).not.toMatch(/safe\n/u);
+      }
+    }),
+  );
 
   rewriteTest('a directory whose name only changed its case keeps its memories in the store', fixture =>
     Effect.gen(function* () {

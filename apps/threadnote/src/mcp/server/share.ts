@@ -29,7 +29,7 @@ import {
   showShareConflict,
 } from '../../effect/share.js';
 import {withSharedRepositoryLock} from '../../effect/share/lock.js';
-import {ShareOperationError} from '../../share/core.js';
+import {ShareOperationError, shownPath, shownText} from '../../share/core.js';
 import {errorMessage} from '@threadnote/platform/errors';
 import {canonicalMemoryDocumentContent} from '@threadnote/memory/document';
 import {sharePublishEligibilityError, sharePublishRelationWarnings} from '../../share/publish_policy.js';
@@ -117,10 +117,10 @@ export function runShareConflictsTool(config: RuntimeConfig, options: ShareConfl
       for (const conflict of conflicts) {
         lines.push(
           '',
-          conflict.id,
-          `uri: ${conflict.uri}`,
+          shownPath(conflict.id),
+          `uri: ${shownPath(conflict.uri)}`,
           `status: ${conflict.status}`,
-          `reason: ${conflict.reason}`,
+          `reason: ${shownText(conflict.reason)}`,
           `show: share_conflict_show({"id":${JSON.stringify(conflict.id)}})`,
           ...(shareConflictCanTakeShared(conflict)
             ? [`take shared: share_conflict_resolve({"id":${JSON.stringify(conflict.id)},"take":"shared"})`]
@@ -143,10 +143,10 @@ export function runShareConflictShowTool(config: RuntimeConfig, id: string, opti
           type: 'text' as const,
           text: EffectArray.join(
             [
-              `Conflict: ${detail.id}`,
-              `URI: ${detail.uri}`,
+              `Conflict: ${shownPath(detail.id)}`,
+              `URI: ${shownPath(detail.uri)}`,
               `Status: ${detail.status}`,
-              `Reason: ${detail.reason}`,
+              `Reason: ${shownText(detail.reason)}`,
               '',
               detail.diff,
               '',
@@ -187,8 +187,8 @@ export function runShareConflictResolveTool(
       lines.push(
         ...result.gitMessages,
         options.dryRun === true
-          ? `Would resolve shared memory conflict: ${result.id}`
-          : `Resolved shared memory conflict: ${result.id}`,
+          ? `Would resolve shared memory conflict: ${shownPath(result.id)}`
+          : `Resolved shared memory conflict: ${shownPath(result.id)}`,
       );
       return {content: [{type: 'text' as const, text: EffectArray.join(lines, '\n')}]};
     }),

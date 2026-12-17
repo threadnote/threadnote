@@ -4,6 +4,7 @@ import {Console, DateTime, Effect, FileSystem, Option, Path, PlatformError, Pred
 import {SystemInfo} from '@threadnote/platform/system';
 import {assertSafeRelativePath as assertPlatformSafeRelativePath} from '@threadnote/platform/paths';
 
+import {sanitizeCodeGraphPresentationText} from '@threadnote/graph/presentation_text';
 import {uriSegment} from '@threadnote/workspace/manifest';
 
 import {
@@ -593,7 +594,7 @@ function assertSafeShareRelativePath(relativePath: string): string {
   try {
     return assertPlatformSafeRelativePath(relativePath);
   } catch {
-    throw ShareOperationError.make({message: `Invalid shared relative path: ${relativePath}`});
+    throw ShareOperationError.make({message: `Invalid shared relative path: ${shownPath(relativePath)}`});
   }
 }
 
@@ -905,6 +906,17 @@ const isAbsent = (error: unknown) => {
   return error.reason._tag === 'NotFound' || (Predicate.hasProperty(cause, 'code') && cause.code === 'ENOTDIR');
 };
 
+const MAX_SHOWN_PATH_LENGTH = 300;
+
+/** A text with names from the remote, for a message: no control character and no change of the text direction. */
+const shownText = (text: string) => sanitizeCodeGraphPresentationText(text);
+
+/** One path from the remote, or an ID with one, for a message. */
+const shownPath = (path: string) =>
+  path.length > MAX_SHOWN_PATH_LENGTH
+    ? `${sanitizeCodeGraphPresentationText(path, MAX_SHOWN_PATH_LENGTH)}…`
+    : shownText(path);
+
 /**
  * True for a regular file below `root` when no directory between them is a link. Anyone who pushes to a share can put a
  * link in it, and a read through it would take a private file of the user for a shared one.
@@ -1186,7 +1198,9 @@ const readSharedInboundFileContent = Effect.fn('share.readSharedInboundFileConte
   filePath: string,
 ) {
   if (!(yield* isShareFile(root, filePath))) {
-    return yield* ShareOperationError.make({message: `Refusing to ingest non-regular shared file: ${filePath}`});
+    return yield* ShareOperationError.make({
+      message: `Refusing to ingest non-regular shared file: ${shownText(filePath)}`,
+    });
   }
   return yield* prepareSharedInboundContentEffect(uri, yield* readFile(filePath, 'utf8'));
 });
@@ -1482,6 +1496,8 @@ export {
   isInTeamNamespace,
   isRegularFileNoSymlink,
   isShareFile,
+  shownPath,
+  shownText,
   loadPendingReindexes,
   mkdir,
   normalizeTeamName,

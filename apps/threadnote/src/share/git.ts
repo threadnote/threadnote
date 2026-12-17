@@ -12,6 +12,7 @@ import {sha256HexSync} from '@threadnote/platform/sha256';
 import {exists, formatShellCommand, isDirectory, isFile, maybeRun, requiredExecutable, runCommand} from '../utils.js';
 
 import type {ChangedFile} from './core.js';
+import {assertShareRemote} from './remote_positions.js';
 
 import {
   DEFAULT_GIT_REMOTE_NAME,
@@ -184,6 +185,13 @@ export const SHARE_GIT_FSYNC_CONFIG = ['-c', 'core.fsync=all', '-c', 'core.fsync
 /** The `info/attributes` file of a server-mode share clone: no attribute of the repository changes a file. */
 export const SHARE_GIT_NO_ATTRIBUTES = '* -text !eol !filter !ident !working-tree-encoding !diff !merge\n';
 
+/** Before a shared write changes the store or Git. The team memory writer has one remote and checks it itself. */
+export const assertShareRemoteForWrite = Effect.fn('share.assertRemoteForWrite')(function* (worktree: string) {
+  if (yield* ShareWorktreeRefuseMissingTracked) return;
+  const path = yield* Path.Path;
+  yield* assertShareRemote({name: path.basename(worktree), worktree});
+});
+
 export const publishShareGitChange = Effect.fn('share.publishShareGitChange')(function* (
   worktree: string,
   relativePath: string | readonly string[],
@@ -204,6 +212,7 @@ export const publishShareGitChange = Effect.fn('share.publishShareGitChange')(fu
   const push = options.push !== false;
   const verb = options.verb ?? 'add';
   const git = yield* requiredExecutable('git');
+  if (push && !dryRun) yield* assertShareRemoteForWrite(worktree);
   const messages: string[] = [];
   const paths = typeof relativePath === 'string' ? [relativePath] : [...relativePath];
   const stageArgs =
@@ -397,6 +406,7 @@ export const publishShareGitChangeVerified = Effect.fn('share.publishShareGitCha
   options: VerifiedShareGitPublication,
 ) {
   const path = assertSafeShareRelativePath(relativePath);
+  yield* assertShareRemoteForWrite(worktree);
   const git = yield* requiredExecutable('git');
   const checked = (args: readonly string[]) =>
     runGitCommand(false, git, ['-C', worktree, ...args], 'Shared publication verification failed').pipe(
@@ -612,6 +622,7 @@ export function assertSharedWorktreeFileReady(
   return Effect.gen(function* () {
     if (dryRun) return;
     const safeRelativePath = assertSafeShareRelativePath(relativePath);
+    yield* assertShareRemoteForWrite(worktree);
     const git = yield* requiredExecutable('git');
     const unmerged = yield* runCommand(git, ['-C', worktree, 'ls-files', '-u', '--', safeRelativePath], {
       allowFailure: true,

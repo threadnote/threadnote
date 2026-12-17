@@ -372,8 +372,6 @@ export interface ShareStatusOptions {
 }
 
 export interface ShareSyncOptions {
-  /** The digest from the message of a sync that stopped before it pushed files that can be purged ones. */
-  readonly approval?: string;
   readonly autoCommit?: boolean;
   readonly dryRun?: boolean;
   readonly message?: string;

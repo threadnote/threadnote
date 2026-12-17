@@ -37,6 +37,8 @@ import {
   establishedSharedMemoryIdentity,
   ensureSharedDirectoryChain,
   isShareFile,
+  shownPath,
+  shownText,
   loadPendingReindexes,
   mkdir,
   pathJoin,
@@ -65,6 +67,8 @@ import {
   assertSharedWorktreeFileReady,
   gitFileContent,
   gitOutput,
+  assertShareRemoteForWrite,
+  GIT_LOG_CONFIG,
   gitRequired,
   isShareGitOperationInProgress,
   publishShareGitChange,
@@ -87,17 +91,18 @@ export const runShareConflicts = Effect.fn('share.runShareConflicts')(function* 
   }
   yield* Console.log(`Pending shared memory conflicts: ${conflicts.length}`);
   for (const conflict of conflicts) {
+    const id = shownPath(conflict.id);
     yield* Console.log('');
-    yield* Console.log(`${conflict.id}`);
-    yield* Console.log(`  uri: ${conflict.uri}`);
+    yield* Console.log(id);
+    yield* Console.log(`  uri: ${shownPath(conflict.uri)}`);
     yield* Console.log(`  status: ${conflict.status}`);
-    yield* Console.log(`  reason: ${conflict.reason}`);
-    yield* Console.log(`  show: threadnote share conflict show ${conflict.id}`);
+    yield* Console.log(`  reason: ${shownText(conflict.reason)}`);
+    yield* Console.log(`  show: threadnote share conflict show ${id}`);
     if (shareConflictCanTakeShared(conflict)) {
-      yield* Console.log(`  take shared: threadnote share conflict resolve ${conflict.id} --take shared`);
+      yield* Console.log(`  take shared: threadnote share conflict resolve ${id} --take shared`);
     }
-    yield* Console.log(`  take local: threadnote share conflict resolve ${conflict.id} --take local`);
-    yield* Console.log(`  merged file: threadnote share conflict resolve ${conflict.id} --from-file merged.md`);
+    yield* Console.log(`  take local: threadnote share conflict resolve ${id} --take local`);
+    yield* Console.log(`  merged file: threadnote share conflict resolve ${id} --from-file merged.md`);
   }
 });
 
@@ -107,10 +112,10 @@ export const runShareConflictShow = Effect.fn('share.runShareConflictShow')(func
   options: ShareConflictShowOptions,
 ) {
   const detail = yield* showShareConflict(config, reference, options);
-  yield* Console.log(`Conflict: ${detail.id}`);
-  yield* Console.log(`URI: ${detail.uri}`);
+  yield* Console.log(`Conflict: ${shownPath(detail.id)}`);
+  yield* Console.log(`URI: ${shownPath(detail.uri)}`);
   yield* Console.log(`Status: ${detail.status}`);
-  yield* Console.log(`Reason: ${detail.reason}`);
+  yield* Console.log(`Reason: ${shownText(detail.reason)}`);
   yield* Console.log('');
   yield* Console.log(detail.diff);
   yield* Console.log('');
@@ -162,7 +167,7 @@ export const listShareConflicts = Effect.fn('share.listShareConflicts')(function
         Effect.matchEffect({
           onFailure: error =>
             Console.error(
-              `share conflicts: cannot show ${conflictId(team.name, change.relativePath)}. ${error instanceof Error ? error.message : String(error)}`,
+              `share conflicts: cannot show ${shownPath(conflictId(team.name, change.relativePath))}. ${shownText(error instanceof Error ? error.message : String(error))}`,
             ),
           onSuccess: summary => Effect.sync(() => void summaries.push(summary)),
         }),
@@ -213,18 +218,11 @@ export const resolveShareConflict = Effect.fn('share.resolveShareConflict')(func
   const inspected = yield* inspectShareConflict(config, conflict.team, conflict.change);
   if (
     take === 'local' &&
-    (conflict.change.previousPurged === true ||
-      (inspected.identityConflict === undefined &&
-        inspected.localContent !== undefined &&
-        inspected.previousContent !== undefined &&
-        (inspected.sharedContent !== undefined || inspected.status === 'removed') &&
-        sharedMemoryContentsEquivalent(inspected.localContent, inspected.previousContent)))
-  ) {
-    // A sync did not finish, for example because of a Git conflict. To publish this would undo the shared change.
+    (conflict.change.previousPurged === true || (yield* isEarlierVersion(conflict.team, inspected)))
+  )
     return yield* ShareOperationError.make({
-      message: `The local copy of ${inspected.id} is the version from before the shared change and has no edit of its own. Run \`threadnote share sync --team ${conflict.team.name}\` to take the shared change.`,
+      message: `The local copy of ${shownPath(inspected.id)} is an earlier version of the shared file and has no edit of its own. Run \`threadnote share sync --team ${conflict.team.name}\` to take the shared change, or use --from-file for another text.`,
     });
-  }
   const dryRun = options.dryRun === true;
   if (
     options.expectedRevision !== undefined &&
@@ -247,10 +245,10 @@ export const resolveShareConflict = Effect.fn('share.resolveShareConflict')(func
     if (inspected.status === 'removed') {
       if (inspected.hasLocalContent) {
         yield* removeMemoryUri(config, ov, inspected.uri, dryRun);
-        messages.push(`${dryRun ? 'Would accept' : 'Accepted'} shared deletion for ${inspected.uri}.`);
+        messages.push(`${dryRun ? 'Would accept' : 'Accepted'} shared deletion for ${shownPath(inspected.uri)}.`);
       } else {
         messages.push(
-          `Shared deletion ${dryRun ? 'is' : 'was'} already reflected in native canonical store for ${inspected.uri}.`,
+          `Shared deletion ${dryRun ? 'is' : 'was'} already reflected in native canonical store for ${shownPath(inspected.uri)}.`,
         );
       }
     } else {
@@ -281,7 +279,7 @@ export const resolveShareConflict = Effect.fn('share.resolveShareConflict')(func
           )),
         );
       }
-      messages.push(`${dryRun ? 'Would accept' : 'Accepted'} shared file content for ${inspected.uri}.`);
+      messages.push(`${dryRun ? 'Would accept' : 'Accepted'} shared file content for ${shownPath(inspected.uri)}.`);
     }
   } else {
     const content = yield* conflictResolutionContent(inspected, take, fromFile, mergedContent);
@@ -308,8 +306,8 @@ export const resolveShareConflict = Effect.fn('share.resolveShareConflict')(func
     );
     messages.push(
       take === 'local'
-        ? `${dryRun ? 'Would publish' : 'Published'} local native canonical store content for ${inspected.uri}.`
-        : `${dryRun ? 'Would apply' : 'Applied'} merged content for ${inspected.uri}.`,
+        ? `${dryRun ? 'Would publish' : 'Published'} local native canonical store content for ${shownPath(inspected.uri)}.`
+        : `${dryRun ? 'Would apply' : 'Applied'} merged content for ${shownPath(inspected.uri)}.`,
     );
   }
 
@@ -317,6 +315,47 @@ export const resolveShareConflict = Effect.fn('share.resolveShareConflict')(func
     yield* clearPendingShareConflict(config, conflict.team.name, inspected.relativePath);
   }
   return {backupPath, gitMessages, id: inspected.id, messages, team: inspected.team, uri: inspected.uri};
+});
+
+const BLOBS_OF_CHANGE = /^:+(?:\d{6} )+((?:[0-9a-f]+ )+)/gmu;
+
+/**
+ * True when the store has a text that the shared file had before its present one: a sync did not finish, and to publish
+ * the text would undo every later change. Git tells it, because no record knows which version the store has.
+ */
+const isEarlierVersion = Effect.fn('share.isEarlierVersion')(function* (
+  {config: {worktree}}: ResolvedTeam,
+  {localContent, relativePath, sharedContent, status, uri}: InspectedShareConflict,
+) {
+  // A shared file that cannot be read has no text to compare with, and the local copy can repair it.
+  if (localContent === undefined || (sharedContent === undefined && status !== 'removed')) return false;
+  if (sharedContent !== undefined && sharedMemoryContentsEquivalent(localContent, sharedContent)) return false;
+  const log = yield* gitRequired(worktree, [
+    ...GIT_LOG_CONFIG,
+    'log',
+    '-m',
+    '--full-history',
+    '--format=',
+    '--raw',
+    '--no-renames',
+    '--no-abbrev',
+    '--no-ext-diff',
+    'HEAD',
+    '--',
+    `:(top,literal)${relativePath}`,
+  ]);
+  const blobs = new Set(
+    EffectArray.flatMap([...EffectString.matchAll(BLOBS_OF_CHANGE)(log)], ([, ids = '']) =>
+      EffectArray.filter(EffectString.split(' ')(ids), id => /[1-9a-f]/u.test(id)),
+    ),
+  );
+  for (const blob of blobs) {
+    const version = yield* Effect.option(
+      prepareSharedInboundContentEffect(uri, yield* gitRequired(worktree, ['cat-file', 'blob', blob])),
+    );
+    if (EffectOption.isSome(version) && sharedMemoryContentsEquivalent(localContent, version.value)) return true;
+  }
+  return false;
 });
 
 /** A resolution commits and pushes, so it needs a branch that no Git operation and no sync still has to change. */
@@ -327,6 +366,7 @@ const assertGitIsSettled = Effect.fn('share.assertGitIsSettled')(function* ({con
     return yield* ShareOperationError.make({
       message: `Shared team "${name}" has an unfinished Git operation in ${worktree}, so no conflict can be resolved here. Resolve the files in-place, run \`git -C ${worktree} add <files>\` and \`git -C ${worktree} rebase --continue\` (or --abort), then ${sync}.`,
     });
+  yield* assertShareRemoteForWrite(worktree);
   const {head, tip} = yield* shareBranches({worktree});
   if (head === undefined || tip === undefined) return;
   const counts = yield* gitRequired(worktree, ['rev-list', '--left-right', '--count', `${head}...${tip}`]);
@@ -530,7 +570,7 @@ const assertSharedGitIdentityAvailable = Effect.fn('share.assertSharedGitIdentit
     const rawContent = yield* gitFileContent(team.config.worktree, head, relativePath);
     if (rawContent === undefined) {
       throw ShareOperationError.make({
-        message: `Cannot verify stable memory_id ownership for shared file ${relativePath}. Inspect the shared worktree and retry.`,
+        message: `Cannot verify stable memory_id ownership for shared file ${shownPath(relativePath)}. Inspect the shared worktree and retry.`,
       });
     }
     const candidatePath = yield* pathJoin(team.config.worktree, ...Effect2.pipe(relativePath, EffectString.split('/')));
@@ -578,12 +618,12 @@ const readPendingShareConflict = Effect.fn('share.readPendingShareConflict')(fun
         (__effectFilterValue: (typeof pending)[number], __effectFilterIndex: number) =>
           __effectFilterIndex in pending && isShareableMemoryChange(__effectFilterValue),
       ),
-      candidate => conflictId(target.team.name, candidate.relativePath),
+      candidate => shownPath(conflictId(target.team.name, candidate.relativePath)),
     );
     throw ShareOperationError.make({
       message: EffectArray.join(
         [
-          `No pending shared memory conflict found for ${conflictId(target.team.name, target.relativePath)}.`,
+          `No pending shared memory conflict found for ${shownPath(conflictId(target.team.name, target.relativePath))}.`,
           available.length > 0
             ? `Pending conflicts for this team:\n${EffectArray.join(
                 EffectArray.map(available, id => `- ${id}`),
@@ -931,7 +971,10 @@ function shareConflictCanTakeShared(
 }
 
 function formatShareConflictNextSteps(teamName: string, conflicts: readonly ShareConflictSummary[]): string {
-  const entries = EffectArray.map(conflicts, conflict => ({conflict, id: conflictId(teamName, conflict.relativePath)}));
+  const entries = EffectArray.map(conflicts, conflict => ({
+    conflict,
+    id: shownPath(conflictId(teamName, conflict.relativePath)),
+  }));
   const ids = EffectArray.map(entries, ({id}) => id);
   if (ids.length === 0) {
     return `Run \`threadnote share conflicts --team ${teamName}\` to inspect pending reindexes.`;

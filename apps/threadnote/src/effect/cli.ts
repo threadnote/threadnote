@@ -1650,7 +1650,6 @@ const shareStatus = Command.make(
 const shareSync = Command.make(
   'sync',
   {
-    approval: optionalString('approval', 'Digest printed by a sync that stopped; pushes exactly the files it named'),
     autoCommit: negatedBoolean('auto-commit', 'Refuse to sync with uncommitted local changes'),
     dryRun: boolean('dry-run', 'Print actions without running them'),
     message: optionalString('message', 'Commit message for local edits'),

@@ -153,7 +153,7 @@ async function makeFakeBin(root: string, options: {readonly mutateSourceOnCommit
     join(bin, 'git'),
     `#! /usr/bin/env node
 const args = process.argv.slice(2);
-if (args.includes('fetch') || args.includes('add') || args.includes('ls-files') || args.includes('status')) {
+if (args.includes('config') || args.includes('fetch') || args.includes('add') || args.includes('ls-files') || args.includes('status')) {
   process.exit(0);
 }
 if (args.includes('rev-parse') && args.includes('--git-path')) {

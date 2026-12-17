@@ -73,8 +73,8 @@ import {
   writeTeamsFile,
 } from './core.js';
 
-import {gitOutput, publishShareGitChange, SHARE_GIT_NO_ATTRIBUTES} from './git.js';
-import {fetchSharePositions, openShareClone} from './remote_positions.js';
+import {assertShareRemoteForWrite, gitOutput, publishShareGitChange, SHARE_GIT_NO_ATTRIBUTES} from './git.js';
+import {FETCH_NO_SUBMODULES, moveShareRemote, recordShareRemote} from './remote_positions.js';
 import {ingestSharedWorktree} from './sync.js';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
@@ -156,6 +156,7 @@ export const runShareInit = Effect.fn('share.runShareInit')(function* (
     yield* withRegistryLock(
       options,
       Effect.gen(function* () {
+        yield* recordShareRemote(worktree);
         yield* registerTeam(config, newConfig, options);
         yield* Console.log(
           `Configured shared team "${teamName}" (${shareTeamAccess(newConfig)}) -> ${yield* portablePath(worktree)}`,
@@ -258,6 +259,7 @@ export const recoverShareInit = Effect.fn('share.recoverShareInit')(function* (
   yield* withRegistryLock(
     options,
     Effect.gen(function* () {
+      yield* recordShareRemote(worktree);
       yield* registerTeam(config, newConfig, options);
       yield* ensureSharedGitignore(worktree, git, options.push !== false);
       const ingested = yield* ingestSharedWorktree(config, newConfig, options.refuseIngest);
@@ -335,6 +337,7 @@ export const runShareUnpublish = Effect.fn('share.runShareUnpublish')(function* 
   const targetUri = personalUriFor(config, sourceUri, team.name);
   const worktree = team.config.worktree;
   const relativePath = resourceUriToWorktreeRelative(config, sourceUri, team.name);
+  if (!dryRun) yield* assertShareRemoteForWrite(worktree);
   const preflight = yield* preflightShareUnpublish(config, ov, sourceUri, targetUri, worktree, relativePath);
   if (preflight.disposition === 'create') {
     yield* writeMemoryFile(config, ov, targetUri, preflight.personalContent, 'create', dryRun);
@@ -662,26 +665,23 @@ export const runShareSetUrl = Effect.fn('share.runShareSetUrl')(function* (
       `Would run: ${formatShellCommand(git, ['-C', team.config.worktree, 'remote', 'set-url', DEFAULT_GIT_REMOTE_NAME, '--', remoteUrl])}`,
     );
     yield* Console.log(
-      `Would run: ${formatShellCommand(git, ['-C', team.config.worktree, 'fetch', DEFAULT_GIT_REMOTE_NAME])}`,
+      `Would run: ${formatShellCommand(git, ['-C', team.config.worktree, 'fetch', FETCH_NO_SUBMODULES, DEFAULT_GIT_REMOTE_NAME])}`,
     );
     yield* Console.log(`Would write teams file: ${teamsFilePath(config)}`);
     return;
   }
-  // Nothing changes when the new remote does not answer.
-  yield* runCommand(git, ['-C', team.config.worktree, 'ls-remote', '--quiet', '--', remoteUrl]);
-  yield* runCommand(git, ['-C', team.config.worktree, 'remote', 'set-url', DEFAULT_GIT_REMOTE_NAME, '--', remoteUrl]);
-  yield* fetchSharePositions(
-    yield* openShareClone(team.config.worktree),
+  yield* moveShareRemote(
+    {name: team.name, worktree: team.config.worktree},
     team.config.remote,
-    runCommand(git, ['-C', team.config.worktree, 'fetch', DEFAULT_GIT_REMOTE_NAME]),
-    true,
+    remoteUrl,
+    Effect.gen(function* () {
+      const teamsFile = yield* readTeamsFile(config);
+      yield* writeTeamsFile(config, {
+        ...teamsFile,
+        teams: {...teamsFile.teams, [team.name]: {...team.config, remote: remoteUrl}},
+      });
+    }),
   );
-  const teamsFile = yield* readTeamsFile(config);
-  const updatedTeam: ShareTeamConfig = {...team.config, remote: remoteUrl};
-  yield* writeTeamsFile(config, {
-    ...teamsFile,
-    teams: {...teamsFile.teams, [team.name]: updatedTeam},
-  });
   yield* Console.log(`Updated shared team "${team.name}" remote: ${remoteUrl}`);
 });
 

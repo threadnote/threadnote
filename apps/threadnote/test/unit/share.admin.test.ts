@@ -42,10 +42,14 @@ const gitAnswer = (args: readonly string[]) =>
     args.includes('--absolute-git-dir')
       ? join(args[1], '..', '..', 'teams', 'default.gitdir')
       : args[2] === 'config'
-        ? 'git@example.com:old/memories.git\n'
-        : args[2] === 'for-each-ref'
-          ? `*${EffectString.repeat(40)('a')} refs/heads/main refs/remotes/origin/main\n ${EffectString.repeat(40)('a')} refs/remotes/origin/main \n`
-          : '',
+        ? 'remote.origin.url git@example.com:old/memories.git\n'
+        : args.includes('ls-remote')
+          ? `${EffectString.repeat(40)('b')}\trefs/heads/main\n`
+          : args.includes('merge-base')
+            ? `${EffectString.repeat(40)('b')}\n`
+            : args[2] === 'for-each-ref'
+              ? `*${EffectString.repeat(40)('a')} refs/heads/main refs/remotes/origin/main\n ${EffectString.repeat(40)('a')} refs/remotes/origin/main \n`
+              : '',
   );
 const sharedMemory = 'MEMORY\nkind: durable\nstatus: active\nvisibility: shared\n\nBody\n';
 
@@ -347,8 +351,8 @@ describe('share administration', () => {
     const inspections = EffectArray.filter(commands, ([, args]) => args[2] === 'rev-list');
     expect(fetches).toHaveLength(1);
     expect(inspections).toHaveLength(1);
-    // The Git directory, the URL, the refs, the fetch, and what the remote has new.
-    expect(firstReader).toBeLessThanOrEqual(5);
+    // The URL, its record, the fetch, and what the remote has new.
+    expect(firstReader).toBeLessThanOrEqual(4);
     // The other readers run no Git command at all.
     expect(commands).toHaveLength(firstReader);
     // No output of Git can fill the memory of this process.
