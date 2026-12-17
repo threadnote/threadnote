@@ -39,9 +39,8 @@ describe('omp session hooks', () => {
       yield* run({apply: true});
       const installed = yield* fs.readFileString(hookPath);
       expect(installed).toContain("pi.on('session_start'");
-      expect(installed).toContain("pi.on('session_before_compact'");
+      expect(installed).not.toContain('compact');
       expect(installed).toContain("['session-start-hook']");
-      expect(installed).toContain("['pre-compact-hook', '--source-agent-client', 'omp']");
       expect(yield* hasManagedOmpHooks().pipe(Effect.provideService(SystemInfo, system))).toBe(true);
       expect(yield* hasCurrentOmpHooks().pipe(Effect.provideService(SystemInfo, system))).toBe(true);
 

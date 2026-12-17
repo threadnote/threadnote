@@ -104,18 +104,18 @@ export const withUserGitEnvironment = Effect.fn('hookGit.withUserEnvironment')(f
 });
 
 /** A submodule counts by its commit, so Git does not run in it under its own configuration. */
-export const SNAPSHOT_SUBMODULES = ['--ignore-submodules=dirty'] as const;
+export const HANDOFF_SUBMODULES = ['--ignore-submodules=dirty'] as const;
 
-/** Git for a snapshot. `threadnote handoff` also uses it, and that command has no protected environment. */
-export const snapshotGit = Effect.fn('hookGit.snapshot')(function* (args: readonly string[], cwd: string) {
+/** Git for `threadnote handoff`. That command has no protected environment, so each call allows no transport. */
+export const handoffGit = Effect.fn('hookGit.handoff')(function* (args: readonly string[], cwd: string) {
   const environment = (yield* SystemInfo).environment();
   return yield* gitValue(args, cwd, {...environment, ...NO_GIT_TRANSPORT});
 });
 
-/** The changed and untracked files, for a snapshot. */
+/** The changed and untracked files, for a handoff. */
 export const gitTouchedFiles = Effect.fn('hookGit.touchedFiles')(function* (cwd: string) {
-  const changedFiles = yield* snapshotGit(['diff', '--name-only', ...SNAPSHOT_SUBMODULES, 'HEAD'], cwd);
-  const untrackedFiles = yield* snapshotGit(['ls-files', '--others', '--exclude-standard'], cwd);
+  const changedFiles = yield* handoffGit(['diff', '--name-only', ...HANDOFF_SUBMODULES, 'HEAD'], cwd);
+  const untrackedFiles = yield* handoffGit(['ls-files', '--others', '--exclude-standard'], cwd);
   const files = new Set<string>();
   for (const value of [changedFiles, untrackedFiles]) {
     for (const line of Effect2.pipe(value ?? '', EffectString.split('\n'))) {

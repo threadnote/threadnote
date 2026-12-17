@@ -50,9 +50,6 @@ describe('Cursor hook config', () => {
         sessionStart: [
           {_threadnote: 'managed', type: 'command', command: 'threadnote cursor-hook sessionStart', timeout: 15},
         ],
-        preCompact: [
-          {_threadnote: 'managed', type: 'command', command: 'threadnote cursor-hook preCompact', timeout: 15},
-        ],
         postToolUse: [capture],
         postToolUseFailure: [capture],
         beforeSubmitPrompt: [
@@ -81,6 +78,24 @@ describe('Cursor hook config', () => {
     expect(withCursorHooks(desktop, 'cloud').hooks).toEqual({...desktop.hooks, sessionStart: []});
     const {stop: _stop, ...withoutStop} = desktop.hooks;
     expect(cursorHooksAreCurrent({...desktop, hooks: withoutStop}, 'desktop')).toBe(false);
+  });
+
+  it.each(['desktop', 'cloud'] as const)('removes only its own old preCompact entry for %s', target => {
+    const old = {...managed, command: 'threadnote cursor-hook preCompact'};
+    const user = {command: 'own'};
+    const {hooks} = withCursorHooks({}, target);
+    if (!isJsonObject(hooks)) throw new Error('Expected cursor hooks.');
+    for (const [before, after] of [
+      [[old], {}],
+      [[user, old], {preCompact: [user]}],
+      [[], {preCompact: []}],
+    ] as const) {
+      const input = {version: 1, hooks: {preCompact: before, ...hooks}};
+      expect(cursorHooksAreCurrent(input, target)).toBe(before.length === 0);
+      const installed = withCursorHooks(input, target);
+      expect(installed.hooks).toEqual({...after, ...hooks});
+      expect(cursorHooksAreCurrent(installed, target)).toBe(true);
+    }
   });
 
   it('preserves unrelated hooks through idempotent installs, target changes, and removal', () => {
@@ -141,7 +156,6 @@ describe('Cursor hook config', () => {
         metadata: {preserve: true},
         hooks: {
           sessionStart: [user],
-          preCompact: [],
           stop: [],
           postToolUse: [],
           postToolUseFailure: [],
@@ -232,7 +246,6 @@ describe('Cursor hook config', () => {
       expect(again.output).toContain('already managed');
       yield* runCursorHooksInstall({target: 'cloud', project, apply: true, remove: true});
       expect(JSON.parse(yield* fs.readFileString(`${project}/.cursor/hooks.json`)).hooks).toEqual({
-        preCompact: [],
         postToolUse: [],
         postToolUseFailure: [],
         beforeSubmitPrompt: [],

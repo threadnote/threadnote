@@ -273,13 +273,11 @@ export interface HandoffOptions {
   readonly replace?: string;
   /** Fail before writing unless every code reference resolves against an exact-current graph. */
   readonly requireCurrentCodeRefs?: boolean;
-  readonly sessionId?: string;
   readonly sourceAgentClient?: string;
   readonly task?: string;
   readonly tests?: string;
   readonly timestamped?: boolean;
   readonly topic?: string;
-  readonly trace?: string;
 }
 
 export interface ArchiveOptions {

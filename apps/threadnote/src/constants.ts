@@ -19,6 +19,7 @@ export const CODEX_HOOKS_PATH = '~/.codex/hooks.json';
 export const CURSOR_HOOKS_PATH = '~/.cursor/hooks.json';
 export const THREADNOTE_HOOK_MARKER = '_threadnote';
 export const THREADNOTE_HOOK_MARKER_VALUE = 'managed';
+/** Earlier versions installed this command. It does nothing now, and an installation removes its entry. */
 export const HOOK_PRE_COMPACT_COMMAND = 'threadnote pre-compact-hook';
 export const HOOK_SESSION_START_COMMAND = 'threadnote session-start-hook';
 /** Claude passes its SessionStart payload on stdin; the flag limits the bounded stdin read to that host. */
@@ -51,7 +52,6 @@ export const HOOK_CURSOR_TEST_RUN_COMMAND = inPosixShell(HOOK_TEST_RUN_COMMAND);
 /** Seconds. Above the 8 seconds of the check itself, for the process start and the payload read. */
 export const HOOK_PREFINISH_HOST_TIMEOUT_SECONDS = 12;
 export const THREADNOTE_CODEX_RESUME_PRELOAD_ENV = 'THREADNOTE_CODEX_RESUME_PRELOAD';
-export const HOOK_AUTO_PRECOMPACT_TOPIC = 'auto-precompact';
 export const DEFAULT_SEED_PATTERNS = [
   'AGENTS.md',
   'CLAUDE.md',

@@ -11,10 +11,6 @@ describe('CLI production log policy', () => {
       operation: 'install-hooks',
       writeProductionLog: true,
     });
-    expect(inspectCliInvocation(['pre-compact-hook'])).toMatchObject({
-      operation: 'pre-compact-hook',
-      writeProductionLog: true,
-    });
     expect(inspectCliInvocation(['session-start-hook'])).toMatchObject({
       operation: 'session-start-hook',
       writeProductionLog: true,
@@ -32,6 +28,15 @@ describe('CLI production log policy', () => {
       operation: 'project',
       writeProductionLog: true,
     });
+  });
+
+  it('does not log the hooks that do nothing', () => {
+    expect(inspectCliInvocation(['pre-compact-hook'])).toMatchObject({
+      operation: 'pre-compact-hook',
+      writeProductionLog: false,
+    });
+    expect(inspectCliInvocation(['cursor-hook', 'preCompact'])).toMatchObject({writeProductionLog: false});
+    expect(inspectCliInvocation(['cursor-hook', 'sessionStart'])).toMatchObject({writeProductionLog: true});
   });
 
   it('does not log explicit or implicit preview operations', () => {
