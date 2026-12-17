@@ -19,7 +19,9 @@ for (const path of new Glob('*/*/rep-*/run.json').scanSync(dir)) runs.push(await
 const mean = (values: number[]) => values.reduce((sum, value) => sum + value, 0) / values.length;
 const good = (run: Run) => run.check.works && run.testsPass && run.check.follows;
 const tasks = [...new Set(runs.map(run => run.task))].sort();
-console.log(`| Setup | Runs | Follow the decision | Replaced decision | Saw the text | Mean cost USD | Mean turns | Mean s | ${tasks.join(' | ')} |`);
+console.log(
+  `| Setup | Runs | Follow the decision | Replaced decision | Saw the text | Mean cost USD | Mean turns | Mean s | ${tasks.join(' | ')} |`,
+);
 console.log(`| --- | ${'---: | '.repeat(7 + tasks.length)}`);
 for (const setup of ['none', 'file', 'native', 'threadnote']) {
   const own = runs.filter(run => run.setup === setup);
