@@ -38,7 +38,7 @@ const decodeSpecDraft = Schema.decodeUnknownOption(
     Schema.Struct({
       data: Schema.Struct({runId: RunId}),
       featureId: Schema.NonEmptyString,
-      kind: Schema.Literals(['contract', 'domain', 'root', 'workflow']),
+      kind: Schema.Literals(['capability', 'contract', 'domain', 'root', 'workflow']),
       memoryKind: Schema.String,
       schemaVersion: Schema.Literal(1),
     }),
