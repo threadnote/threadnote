@@ -436,7 +436,9 @@ A connected Claude Code gets, [by default](security.md#agent-hooks-run-by-defaul
 `Edit` and `Write`. Before an edit to an existing repository file, it injects up to two exact-current, directly cited
 memories with any available action card and verification hint. Unlinked files and unavailable lookups pass through
 without injection. `threadnote code-brief-hook --diagnostic` reports only a closed delivery status on stderr for
-troubleshooting; it never logs file paths or memory content. This hook does not run for shell-based edits or in hosts
+troubleshooting; it never logs file paths or memory content. A lookup that takes longer than eight seconds gives up,
+and the edit continues without the memory. The [production log](troubleshooting.md) then has the phase
+`hook.code-brief` with the outcome `timed-out`. This hook does not run for shell-based edits or in hosts
 without an equivalent pre-edit hook. `threadnote install-hooks claude --apply` installs it by hand. Threadnote also
 installs local test-run capture after Bash calls; see [Test-run capture](test-run-capture.md).
 The public task is limited to 4,096 UTF-8 bytes, repository `callerCwd` to 4,096 bytes, and project and Workset names

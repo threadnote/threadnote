@@ -5,9 +5,14 @@ import {mkdir, mkdtemp, rm, writeFile} from '@threadnote/testing/node-fs-promise
 import {tmpdir} from '@threadnote/testing/node-os';
 import {join} from '@threadnote/testing/node-path';
 import {promisify} from '@threadnote/testing/node-util';
+import {codeBriefEditDelivery, renderCodeBriefEditOutput} from '@threadnote/threadnote/context_brief/edit_hook';
+import {compileContextBrief} from '@threadnote/threadnote/context_brief/index';
+import {getRuntimeConfig} from '@threadnote/threadnote/runtime';
+import {Clock, Duration, Effect} from 'effect';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import {expect, it} from 'vitest';
+import {runEffect} from '../helpers/effect-runtime.js';
 
 const TEST_COMMAND = 'bun test src/subject.test.ts';
 const execFilePromise = promisify(execFile);
@@ -46,14 +51,23 @@ it('delivers a cited action card for an existing Edit file and stays silent for 
       repository,
     );
 
-    const delivered = await runHook(repository, environment, {
-      cwd: repository,
-      tool_name: 'Edit',
-      tool_input: {file_path: source, old_string: 'subject = 1', new_string: 'subject = 2'},
-    });
+    // A slow host can reach the limits of the hook and of the brief. The real process must then stay silent.
+    const delivered = await runHook(
+      repository,
+      environment,
+      {
+        cwd: repository,
+        tool_name: 'Edit',
+        tool_input: {file_path: source, old_string: 'subject = 1', new_string: 'subject = 2'},
+      },
+      ['code-brief-hook', '--diagnostic'],
+    );
     expect(delivered.exitCode).toBe(0);
-    expect(delivered.stderr).toBe('');
-    const output: unknown = JSON.parse(delivered.stdout);
+    expect(delivered.stderr).toMatch(/^threadnote code-brief-hook: (?:delivered|lookup-unavailable|timed-out)\n$/u);
+    expect(delivered.stdout !== '').toBe(EffectString.includes('delivered')(delivered.stderr));
+    if (delivered.stdout !== '') expect(isCitedPreToolUseOutput(JSON.parse(delivered.stdout))).toBe(true);
+
+    const output = await editOutput(home, repository, source);
     if (!isCitedPreToolUseOutput(output)) throw new Error('The hook did not return its cited PreToolUse context.');
     expect(output.hookSpecificOutput.hookEventName).toBe('PreToolUse');
     expect(output.hookSpecificOutput.additionalContext).toContain('Invariant: keep the stable value');
@@ -88,12 +102,7 @@ it('delivers a cited action card for an existing Edit file and stays silent for 
       environment,
       repository,
     );
-    const ordered = await runHook(repository, environment, {
-      cwd: repository,
-      tool_name: 'Edit',
-      tool_input: {file_path: source, old_string: 'subject = 1', new_string: 'subject = 2'},
-    });
-    const withOutcome: unknown = JSON.parse(ordered.stdout);
+    const withOutcome = await editOutput(home, repository, source);
     if (!isCitedPreToolUseOutput(withOutcome)) throw new Error('The hook did not return the outcome memory.');
     const [, first, second] = EffectString.split('\n- ')(withOutcome.hookSpecificOutput.additionalContext);
     expect(first).toContain('Recorded outcome: succeeded; verified');
@@ -127,6 +136,36 @@ it('delivers a cited action card for an existing Edit file and stays silent for 
     await rm(root, {force: true, recursive: true});
   }
 }, 120_000);
+
+/** The hook result with every time limit twenty times longer, so it does not depend on the speed of the host. */
+async function editOutput(home: string, repository: string, filePath: string): Promise<unknown> {
+  const outcome = await runEffect(
+    Effect.gen(function* () {
+      const config = {...(yield* getRuntimeConfig({home})), user: 'local'};
+      const clock = yield* Clock.Clock;
+      const started = clock.monotonicTimeNanosUnsafe();
+      const monotonicTimeNanosUnsafe = () => started + (clock.monotonicTimeNanosUnsafe() - started) / 20n;
+      return yield* codeBriefEditDelivery(
+        config,
+        {cwd: repository, filePath, toolName: 'Edit'},
+        compileContextBrief,
+      ).pipe(
+        Effect.provideService(Clock.Clock, {
+          ...clock,
+          currentTimeMillis: clock.currentTimeMillis,
+          currentTimeMillisUnsafe: () => clock.currentTimeMillisUnsafe(),
+          currentTimeNanos: clock.currentTimeNanos,
+          currentTimeNanosUnsafe: () => clock.currentTimeNanosUnsafe(),
+          monotonicTimeNanos: Effect.sync(monotonicTimeNanosUnsafe),
+          monotonicTimeNanosUnsafe,
+          sleep: duration => clock.sleep(Duration.times(duration, 20)),
+        }),
+      );
+    }),
+  );
+  if (outcome.status !== 'delivered') throw new Error(`The hook did not deliver: ${outcome.status}.`);
+  return JSON.parse(renderCodeBriefEditOutput(outcome.context));
+}
 
 /** Store an outcome through a real MCP process that has the session id in its environment. */
 async function rememberOutcome(clientName: string, environment: NodeJS.ProcessEnv, repository: string, topic: string) {

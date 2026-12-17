@@ -3,10 +3,11 @@ import {Console, Effect, FileSystem, Path} from 'effect';
 import {resolveRepositoryIdentity} from '@threadnote/graph/repository';
 import {renderCodeGraphScopeSelection} from '@threadnote/graph/scope/selection';
 import {memoryOutcomeRank} from '@threadnote/memory/outcome';
+import {withProductionPhaseTiming} from '../effect/production_log.js';
 import {readHookPayload} from '../hooks.js';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {compileContextBrief} from './index.js';
-import type {ContextBriefV1} from '@threadnote/context/types';
+import type {ContextBriefRequestV1, ContextBriefV1, ProjectedContextBriefV1} from '@threadnote/context/types';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
 import {Option as EffectOption} from 'effect';
@@ -16,6 +17,7 @@ export type CodeBriefHookStatus =
   | 'invalid-path'
   | 'outside-repository'
   | 'lookup-unavailable'
+  | 'timed-out'
   | 'no-current-link'
   | 'unsafe-link'
   | 'evidence-omitted'
@@ -97,29 +99,54 @@ export function classifyCodeBriefEditDelivery(
   return {status: 'no-current-link'};
 }
 
+/** The host waits for this hook before each edit, so a slow lookup gives up and the edit continues without memory. */
+export const CODE_BRIEF_EDIT_HOOK_MILLISECONDS = 8_000;
+
+type CodeBriefEditHookPayload =
+  {readonly cwd?: string; readonly filePath?: string; readonly toolName?: string} | undefined;
+
+/** The host sees no reason when nothing is delivered; the production log keeps a timeout or an unavailable lookup. */
+export const codeBriefEditDelivery = <E, R>(
+  config: RuntimeConfig,
+  payload: CodeBriefEditHookPayload,
+  compile: (config: RuntimeConfig, request: ContextBriefRequestV1) => Effect.Effect<ProjectedContextBriefV1, E, R>,
+) =>
+  withProductionPhaseTiming(
+    'hook.code-brief',
+    codeBriefEditHookOutcome(config, payload, compile).pipe(
+      Effect.timeoutOrElse({
+        duration: CODE_BRIEF_EDIT_HOOK_MILLISECONDS,
+        orElse: () => Effect.succeed({status: 'timed-out' as const}),
+      }),
+      Effect.orElseSucceed(() => ({status: 'lookup-unavailable' as const})),
+    ),
+    outcome =>
+      outcome.status === 'timed-out'
+        ? 'timed-out'
+        : outcome.status === 'lookup-unavailable'
+          ? 'unavailable'
+          : 'success',
+  );
+
+export const renderCodeBriefEditOutput = (context: string) =>
+  JSON.stringify({hookSpecificOutput: {hookEventName: 'PreToolUse', additionalContext: context}});
+
 export const runCodeBriefEditHook = Effect.fn('contextBrief.editHook')(function* (
   config: RuntimeConfig,
   options: {readonly diagnostic?: boolean} = {},
 ) {
   const payload = yield* readHookPayload();
-  const outcome = yield* codeBriefEditHookOutcome(config, payload).pipe(
-    Effect.timeoutOrElse({
-      duration: '8 seconds',
-      orElse: () => Effect.succeed({status: 'lookup-unavailable' as const}),
-    }),
-    Effect.orElseSucceed(() => ({status: 'lookup-unavailable' as const})),
-  );
+  const outcome = yield* codeBriefEditDelivery(config, payload, compileContextBrief);
   if (outcome.status === 'delivered') {
-    yield* Console.log(
-      JSON.stringify({hookSpecificOutput: {hookEventName: 'PreToolUse', additionalContext: outcome.context}}),
-    );
+    yield* Console.log(renderCodeBriefEditOutput(outcome.context));
   }
   if (options.diagnostic) yield* Console.error(`threadnote code-brief-hook: ${outcome.status}`);
 });
 
-function codeBriefEditHookOutcome(
+function codeBriefEditHookOutcome<E, R>(
   config: RuntimeConfig,
-  payload: {readonly cwd?: string; readonly filePath?: string; readonly toolName?: string} | undefined,
+  payload: CodeBriefEditHookPayload,
+  compile: (config: RuntimeConfig, request: ContextBriefRequestV1) => Effect.Effect<ProjectedContextBriefV1, E, R>,
 ) {
   return Effect.gen(function* () {
     if (payload?.toolName !== 'Edit' && payload?.toolName !== 'Write') {
@@ -146,7 +173,7 @@ function codeBriefEditHookOutcome(
     ) {
       return {status: 'outside-repository' as const};
     }
-    const projected = yield* compileContextBrief(config, {
+    const projected = yield* compile(config, {
       budgetTokens: 1_500,
       codeRefs: [relative],
       mode: 'brief',
