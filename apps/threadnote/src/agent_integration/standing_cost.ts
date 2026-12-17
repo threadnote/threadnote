@@ -10,7 +10,7 @@ import {
 import {mcpServerInstructions, registerTools} from '../mcp/server/index.js';
 import {DEFAULT_MCP_TOOLSET} from '../mcp/toolset.js';
 import {CODEX_RESUME_ADDITIONAL_CONTEXT_LIMIT} from '../codex/hooks.js';
-import {composeSessionStartOutput, renderSessionStartRecallQueue, renderSessionStartUpdateBanner} from '../hooks.js';
+import {composeSessionStartOutput, renderSessionStartMemoryQueue, renderSessionStartUpdateBanner} from '../hooks.js';
 import {encodedMcpBytes} from '../text/utf8.js';
 import {decode} from '../dev_skills/files.js';
 import {parseDevSkillsInventory} from '../dev_skills/manifest.js';
@@ -216,24 +216,21 @@ const repeat = (text: string, count: number) => EffectString.repeat(count)(text)
 
 /**
  * Worst-case SessionStart inputs, composed by the production function before its final byte guard: the update banner
- * with oversized versions, then the queue with an oversized project, an oversized multi-byte warning, and pointers of
- * many lengths. Claude prints the output with a console newline; Cursor injects it as `additional_context`.
+ * with oversized versions, then the queue with an oversized project, the longest titles, and addresses of many
+ * lengths. Claude prints the output with a console newline; Cursor injects it as `additional_context`.
  */
 export function worstCaseSessionStartOutputs(): {readonly claude: string; readonly cursor: string} {
   const banner = renderSessionStartUpdateBanner(repeat('9', 80), repeat('9', 80));
   const outputs = EffectArray.map(EffectArray.range(1, 60), step => {
-    const uris = EffectArray.map(
-      EffectArray.range(1, 6),
-      index => `threadnote://user/me/memories/handoffs/${index}/${repeat('x', step * 10)}.md`,
-    );
-    const recall = EffectArray.join(
-      [
-        `Recall warning: ${repeat('é', 400)}`,
-        ...EffectArray.map(uris, (uri, index) => `${index + 1}. memory · rank 0.70 · ${uri}`),
-      ],
-      '\n',
-    );
-    return composeSessionStartOutput({banner, queue: renderSessionStartRecallQueue(repeat('p', 200), recall)});
+    const pointers = EffectArray.map(EffectArray.range(1, 6), index => ({
+      kind: 'handoff' as const,
+      title: repeat('é', 40),
+      uri: `threadnote://user/me/memories/handoffs/active/${index}/${repeat('x', step * 10)}.md`,
+    }));
+    return composeSessionStartOutput({
+      banner,
+      queue: renderSessionStartMemoryQueue({pointers, project: repeat('p', 200), stored: 9_999}, 'me'),
+    });
   });
   const largest = EffectArray.reduce(outputs, '', (current, output) =>
     encodedMcpBytes(output) > encodedMcpBytes(current) ? output : current,

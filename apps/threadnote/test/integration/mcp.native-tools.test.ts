@@ -14,7 +14,6 @@ import {isReadonlyArray} from '@threadnote/platform/readonly-array';
 import fc from 'fast-check';
 import {describe, expect, it} from 'vitest';
 import {AGENT_RESPONSE_ESTIMATED_BYTES_PER_TOKEN} from '@threadnote/protocol/agent-response';
-import {renderSessionStartRecallQueue} from '@threadnote/threadnote/hooks';
 import {
   createMemoryCodeCitation,
   MAX_MEMORY_CODE_CITATIONS,
@@ -2092,10 +2091,6 @@ describe('Threadnote MCP toolsets', () => {
         const text = contentText(result.content);
         expect(text).toContain('Recall index warning:');
         expect(text).toContain('Recall returned 0/0 unread pointer(s)');
-        const hookQueue = renderSessionStartRecallQueue('threadnote', text);
-        expect(hookQueue).toContain('recall ran in degraded mode');
-        expect(hookQueue).toContain('an empty queue is not proof that no memory exists');
-        expect(hookQueue).not.toContain('there is no recalled memory to treat as context');
       },
       {toolset: 'core'},
     );
@@ -3667,26 +3662,51 @@ describe('Threadnote MCP toolsets', () => {
         expect(Buffer.byteLength(worksetOnlyText ?? '')).toBeLessThanOrEqual(
           800 * AGENT_RESPONSE_ESTIMATED_BYTES_PER_TOKEN,
         );
-        const briefError = async (args: Record<string, unknown>) => {
-          const refused = await client.callTool({arguments: args, name: 'context_brief'}, undefined, {timeout: 10000});
-          expect(refused.isError).toBe(true);
-          return textContent(refused.content[0])?.text;
+        const briefText = async (args: Record<string, unknown>) => {
+          const answered = await client.callTool({arguments: args, name: 'context_brief'}, undefined, {timeout: 10000});
+          return {
+            isError: answered.isError === true,
+            texts: EffectArray.map(answered.content, item => textContent(item)?.text ?? ''),
+          };
         };
-        expect(await briefError({})).toBe(
-          'context_brief needs "callerCwd" (absolute checkout path) and "task" (the request). Call it again: context_brief({"callerCwd":"/abs/checkout","task":"<the request>"})',
+        // The test server starts in the repository, which is a Git worktree outside the home directory.
+        const startDirectory = process.cwd();
+        const withoutCwd = await briefText({});
+        expect(withoutCwd.isError).toBe(false);
+        expect(withoutCwd.texts[0]).toContain('No task was given, so nothing was ranked');
+        expect(withoutCwd.texts[0]).toContain(
+          `Next call: context_brief(${JSON.stringify({callerCwd: startDirectory, task: '<the request>'})})`,
         );
-        expect(await briefError({task: 'trace checkout'})).toBe(
-          'context_brief needs "callerCwd" (absolute checkout path). Call it again: context_brief({"callerCwd":"/abs/checkout","task":"trace checkout"})',
+        expect(withoutCwd.texts[0]).not.toContain('no memory exists');
+        expect(Buffer.byteLength(withoutCwd.texts[0] ?? '')).toBeLessThanOrEqual(2_048);
+        expect(withoutCwd.texts[1]).toContain(startDirectory);
+        expect(withoutCwd.texts[1]).toContain('Pass "callerCwd"');
+        const withCwdOnly = await briefText({budgetTokens: 900, callerCwd: '/abs/repo', task: '  '});
+        expect(withCwdOnly.isError).toBe(false);
+        expect(withCwdOnly.texts).toHaveLength(1);
+        expect(withCwdOnly.texts[0]).toContain(
+          'Next call: context_brief({"budgetTokens":900,"callerCwd":"/abs/repo","task":"<the request>"})',
         );
-        expect(await briefError({callerCwd: 'relative/repo', task: 'trace checkout'})).toBe(
-          'context_brief callerCwd must be an absolute workspace path.',
-        );
-        expect(await briefError({callerCwd: '/abs/repo', task: '  '})).toBe(
-          'context_brief needs "task" (the request). Call it again: context_brief({"callerCwd":"/abs/repo","task":"<the request>"})',
-        );
-        expect(await briefError({workset: 'engineering'})).toBe(
-          'context_brief needs "task" (the request). Call it again: context_brief({"workset":"engineering","task":"<the request>"})',
-        );
+        expect(withCwdOnly.texts[0]).toContain('not proof that none exists');
+        expect(await briefText({callerCwd: 'relative/repo'})).toEqual({
+          isError: true,
+          texts: [
+            'context_brief needs "task" (the request). Call it again: context_brief({"callerCwd":"/abs/checkout","task":"<the request>"})',
+          ],
+        });
+        const withTask = await briefText({mode: 'resume', responseFormat: 'dual', task: 'trace checkout'});
+        expect(withTask.isError).toBe(false);
+        expect(withTask.texts[1]).toContain(startDirectory);
+        expect(await briefText({callerCwd: 'relative/repo', task: 'trace checkout'})).toEqual({
+          isError: true,
+          texts: ['context_brief callerCwd must be an absolute workspace path.'],
+        });
+        expect(await briefText({workset: 'engineering'})).toEqual({
+          isError: true,
+          texts: [
+            'context_brief needs "task" (the request). Call it again: context_brief({"workset":"engineering","task":"<the request>"})',
+          ],
+        });
         const tooSmall = await client.callTool(
           {
             arguments: {
@@ -3815,6 +3835,34 @@ describe('Threadnote MCP toolsets', () => {
       },
       {toolset: 'core'},
     );
+  });
+  it('keeps the context_brief argument error when the server starts outside a Git worktree', async () => {
+    const outside = await mkdtemp(join(tmpdir(), 'threadnote-mcp-outside-git-'));
+    try {
+      await withMcpClient(
+        async client => {
+          for (const [args, expected] of [
+            [
+              {},
+              'context_brief needs "callerCwd" (absolute checkout path) and "task" (the request). Call it again: context_brief({"callerCwd":"/abs/checkout","task":"<the request>"})',
+            ],
+            [
+              {task: 'trace checkout'},
+              'context_brief needs "callerCwd" (absolute checkout path). Call it again: context_brief({"callerCwd":"/abs/checkout","task":"trace checkout"})',
+            ],
+          ] as const) {
+            const refused = await client.callTool({arguments: args, name: 'context_brief'}, undefined, {
+              timeout: 10000,
+            });
+            expect(refused.isError).toBe(true);
+            expect(textContent(refused.content[0])?.text).toBe(expected);
+          }
+        },
+        {environment: {THREADNOTE_CALLER_CWD: outside}, toolset: 'core'},
+      );
+    } finally {
+      await rm(outside, {force: true, recursive: true});
+    }
   });
   it('routes named-workset graph operations without falling through to local cold indexing', async () => {
     await withMcpClient(

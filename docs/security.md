@@ -109,10 +109,11 @@ Git status and the diff statistics. It has no file content. The host decides wha
 
 Some hooks add text to the conversation, so this text goes to the model provider of the agent:
 
-- The session start hooks add the project name and the addresses of recalled memories for the repository, not their text.
-  They can also add a recall warning or an update line. They can queue a synchronization of the local indexes and the
-  shared memory repositories in the background. They can start an automatic update. When automatic updates are off, they
-  still check for a new version about once a day.
+- The session start hooks add the project name, and the addresses and short titles of up to three stored memories of the
+  project. A title is at most 80 bytes from the topic or one line of the memory, after secret redaction. They can also
+  add an update line. They can queue a synchronization of the local indexes and the shared memory repositories in the
+  background. They can start an automatic update. When automatic updates are off, they still check for a new version
+  about once a day.
 - `code-brief-hook` runs before Claude edits an existing file. It adds up to two memories that cite this file: the
   address, the recorded outcome, and an excerpt or the action card.
 - `codex-resume-hook` uses your prompt to find one handoff to continue, and adds at most 800 estimated tokens from it. It
