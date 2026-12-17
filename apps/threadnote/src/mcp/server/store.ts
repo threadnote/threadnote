@@ -245,9 +245,7 @@ export function registerStoreTool(
         eligibleOwnedHandoff(ownedArgs, config.user)
       )
         return yield* launchOwnedHandoffSave(config, ownedArgs).pipe(
-          Effect.tap(result =>
-            startHandoffRetirement(config, result, {callerCwd, project, replacedUri: checkedReplaceUri.value}),
-          ),
+          Effect.tap(result => startHandoffRetirement(config, result, {callerCwd, project})),
         );
       const memoryScope = yield* resolveMemoryScope(scopeSource, kind === 'handoff');
       const checkedText = requiredText(text, name, 'text', {text: 'Durable engineering note...'});
@@ -621,7 +619,6 @@ export function registerStoreTool(
             ? startHandoffRetirement(config, result, {
                 callerCwd,
                 project: metadata.project,
-                replacedUri: checkedReplaceUri.value,
               })
             : Effect.void,
         ),

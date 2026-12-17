@@ -225,40 +225,27 @@ export const hasHandoffBacklog = Effect.fn('handoffRetirement.hasBacklog')(funct
 /** Archive the old handoffs of one project, unless there are so many that the user must see them first. */
 export const retireProjectHandoffs = Effect.fn('handoffRetirement.project')(function* (
   config: RuntimeConfig,
-  options: {
-    readonly cwd: string;
-    readonly project: string;
-    /** The handoff that a save replaces. The save removes it, so an archived copy must not stay. */
-    readonly replacedUri?: string;
-  },
+  options: {readonly cwd: string; readonly project: string},
 ) {
-  const replaced = options.replacedUri && (memoryIdFromIdentityAlias(options.replacedUri) ?? options.replacedUri);
-  const plan = EffectArray.filter(
-    yield* planHandoffRetirement(config, options),
-    ({record}) => record.uri !== replaced && record.metadata.memoryId !== replaced,
-  );
+  const plan = yield* planHandoffRetirement(config, options);
   if (plan.length <= AUTOMATIC_LIMIT) yield* applyRetirement(config, plan);
 });
 
 /**
- * Start the pass after a save and do not wait for it. A save that did not write the new handoff yet starts
- * nothing.
+ * Start the pass after a save and do not wait for it. A `saved` result still refreshes the index, but the new handoff is
+ * written and the one that it replaces is gone.
  */
 export const startHandoffRetirement = Effect.fn('handoffRetirement.start')(function* (
   config: RuntimeConfig,
   saved: CallToolResult,
-  options: {
-    readonly callerCwd: string | undefined;
-    readonly project: string | undefined;
-    readonly replacedUri: string | undefined;
-  },
+  options: {readonly callerCwd: string | undefined; readonly project: string | undefined},
 ) {
   const {callerCwd: cwd} = options;
   const state = Predicate.hasProperty(saved.structuredContent, 'state') ? saved.structuredContent.state : 'complete';
   if (saved.isError === true || (state !== 'complete' && state !== 'saved') || cwd === undefined) return;
   yield* Effect.gen(function* () {
     const project = options.project ?? (yield* resolveRepoName(cwd));
-    if (project !== undefined) yield* retireProjectHandoffs(config, {cwd, project, replacedUri: options.replacedUri});
+    if (project !== undefined) yield* retireProjectHandoffs(config, {cwd, project});
   }).pipe(
     Effect.catchCause(() =>
       Effect.logWarning('Old handoffs could not be archived; the next handoff save tries again.'),
