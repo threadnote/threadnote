@@ -61,9 +61,12 @@ import {
   formatMemoryDocument,
   type MemoryMetadata,
 } from '@threadnote/memory/document';
-import {captureMemoryCodeCitations, MemoryCodeCitationCaptureError} from '@threadnote/context/citation/capture';
+import {
+  captureMemoryCodeCitationsWithProjects,
+  MemoryCodeCitationCaptureError,
+} from '@threadnote/context/citation/capture';
 import {logKeywordReplaceReceipt, resolveReplaceKeywordPlan, shouldEnrichForKeywordPlan} from './keywords.js';
-import {deferredCodeAnchorStoredMessage} from './code/citation_messages.js';
+import {deferredCodeAnchorStoredMessage, logCitationOrigin} from './code/citation_messages.js';
 import {
   discardDeferredCodeAnchorIntent,
   discardDeferredCodeAnchorIntentsWithin,
@@ -337,6 +340,7 @@ export const runRemember = Effect.fn('runRemember')(function* (config: RuntimeCo
     replaceUri,
     title: 'MEMORY',
   });
+  yield* logCitationOrigin(citationCapture);
   if (citationCapture.deferred && options.dryRun !== true) {
     yield* Console.log(deferredCodeAnchorStoredMessage(memoryUri, citationCapture.deferred));
   }
@@ -374,15 +378,13 @@ const captureMemoryCodeCitationsForWrite = Effect.fn('memory.captureCodeCitation
   if (input.defer && (input.refs?.length ?? 0) === 0) {
     return yield* MemoryOperationError.make({message: '--defer-code-refs requires at least one --code-ref.'});
   }
-  const captured = yield* captureMemoryCodeCitations(config, {
+  const captured = yield* captureMemoryCodeCitationsWithProjects(config, {
     callerCwd: input.callerCwd,
     project: input.project,
     refs: input.refs,
     writerWaitTimeoutMilliseconds: 0,
   }).pipe(Effect.result);
-  if (Result.isSuccess(captured)) {
-    return {citations: captured.success, deferred: undefined};
-  }
+  if (Result.isSuccess(captured)) return {...captured.success, deferred: undefined};
   if (
     input.defer &&
     Schema.is(MemoryCodeCitationCaptureError)(captured.failure) &&
@@ -390,10 +392,12 @@ const captureMemoryCodeCitationsForWrite = Effect.fn('memory.captureCodeCitation
   ) {
     return {
       citations: [] as const,
+      projects: [] as const,
       deferred: {
         callerCwd: input.callerCwd,
         codeRefs: input.refs ?? [],
         ...(input.project === undefined ? {} : {project: input.project}),
+        ...(captured.failure.labelNote === undefined ? {} : {labelNote: captured.failure.labelNote}),
         recovery: captured.failure.recovery,
       } satisfies DeferredCodeAnchorWriteRequest,
     };
@@ -1219,6 +1223,7 @@ export const runHandoff = Effect.fn('runHandoff')(function* (config: RuntimeConf
     replaceUri,
     title: 'HANDOFF',
   });
+  yield* logCitationOrigin(citationCapture);
   if (citationCapture.deferred && options.dryRun !== true) {
     yield* Console.log(deferredCodeAnchorStoredMessage(memoryUri, citationCapture.deferred));
   }

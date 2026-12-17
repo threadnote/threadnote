@@ -37,7 +37,11 @@ import {
 } from '../workflow_memory/journal.js';
 import {stableJson} from '../workflow_memory/protocol.js';
 import {captureMemoryCodeCitationsForMcp} from '../mcp/memory_code_citation.js';
-import {MemoryCodeCitationCaptureError, memoryCodeRefIsNeverIndexed} from '@threadnote/context/citation/capture';
+import {
+  graphIndexCommand,
+  MemoryCodeCitationCaptureError,
+  memoryCodeRefIsNeverIndexed,
+} from '@threadnote/context/citation/capture';
 import {isMemoryCodeCitationRecovery} from '../memory/deferred/code_anchor_scope.js';
 import {workflowGraphProjectHint} from '../workflow_memory/graph_scope.js';
 import {readNativeCycleTreeEntry, nativeCycleRelativePath} from './cycle_git.js';
@@ -58,7 +62,6 @@ import {
 import {
   gitText,
   graphEvidenceRefusal,
-  graphIndexCommand,
   nativeJobSourceDriftAction,
   replaceableNativeJobSourceDrift,
 } from './native_job_evidence.js';

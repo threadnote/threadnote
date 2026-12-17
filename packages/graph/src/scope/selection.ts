@@ -154,6 +154,72 @@ const shownPaths = (paths: readonly string[]) =>
 const projectLine = (project: CodeGraphScopeProject) =>
   `- ${project.name}: ${EffectArray.join(project.roots, ', ') || 'full repository'}`;
 
+/** The projects that contain all paths; a project for every file only when no narrower root contains any of them. */
+function matchingProjects(projects: readonly CodeGraphScopeProject[], paths: readonly string[]) {
+  const {owners, outside, wholeRepository} = codeGraphScopeOwners(projects, paths);
+  return {
+    alternatives: owners.length === 0 ? [] : wholeRepository,
+    matched:
+      owners.length > 0 || outside.length === 0
+        ? owners
+        : EffectArray.map(wholeRepository, name => ({name, paths: outside})),
+    outside,
+  };
+}
+
+const noProjectMessage = (
+  projects: readonly CodeGraphScopeProject[],
+  source: CodeGraphScopeEvidenceSource,
+  paths: readonly string[],
+) =>
+  `No project root contains the ${EVIDENCE_SOURCES[source].many}: ${shownPaths(paths)}. A project can still cover such a file as a dependency of its roots. ` +
+  `Set project (or CLI --project) to one of these:\n${EffectArray.join(EffectArray.map(projects, projectLine), '\n')}`;
+
+/** The one project whose roots contain a path, if exactly one does. */
+export function codeGraphScopeProjectOfPath(
+  projects: readonly CodeGraphScopeProject[],
+  path: string,
+): string | undefined {
+  const {matched} = matchingProjects(projects, [path]);
+  return matched.length === 1 ? matched[0]?.name : undefined;
+}
+
+/**
+ * The project of each path, in order, for a request that may read its paths from different projects. `holders` are the
+ * projects whose ready graph has the path; they count only when no root contains it. A path with no project or with
+ * several fails with the projects to choose from.
+ */
+export const assignCodeGraphScopeProjects = Effect.fn('codeGraph.assignScopeProjects')(function* (
+  projects: readonly CodeGraphScopeProject[],
+  paths: readonly {readonly path: string; readonly holders?: readonly string[]}[],
+  source: CodeGraphScopeEvidenceSource,
+) {
+  const candidates = EffectArray.map(paths, ({holders = [], path}) => {
+    const {matched} = matchingProjects(projects, [path]);
+    return {names: matched.length === 0 ? holders : EffectArray.map(matched, ({name}) => name), path};
+  });
+  const unassigned = EffectArray.filter(candidates, ({names}) => names.length === 0);
+  if (unassigned.length > 0)
+    return yield* CodeGraphScopeRoutingError.make({
+      message: noProjectMessage(
+        projects,
+        source,
+        EffectArray.map(unassigned, ({path}) => path),
+      ),
+      projects,
+      reason: 'ambiguous',
+    });
+  const several = Option.getOrUndefined(EffectArray.findFirst(candidates, ({names}) => names.length > 1));
+  if (several !== undefined)
+    return yield* CodeGraphScopeRoutingError.make({
+      candidates: several.names,
+      message: `Graph scope is ambiguous: ${several.names.length} configured projects contain ${visible(several.path)}. Set project (or CLI --project) to one of these: ${EffectArray.join(several.names, ', ')}.`,
+      projects,
+      reason: 'ambiguous',
+    });
+  return EffectArray.flatMap(candidates, ({names}) => names);
+});
+
 /**
  * Select the project before a scoped read starts. There is no selection when the request names a project or the
  * directory decides; `route` is then the directory's route, if it was resolved, so that the read does not repeat it.
@@ -191,20 +257,11 @@ export const selectCodeGraphScopeProject = Effect.fn('codeGraph.selectScopeProje
     if (incomplete !== undefined) notes.push(incomplete);
     if (paths.length === 0 && unresolved.length === 0) continue;
     const {many} = EVIDENCE_SOURCES[tier.selectedFrom];
-    const {owners, outside, wholeRepository} = codeGraphScopeOwners(projects, paths);
-    // A project for every file is the choice only when no narrower root contains any of the paths.
-    const matched =
-      owners.length > 0 || outside.length === 0
-        ? owners
-        : EffectArray.map(wholeRepository, name => ({name, paths: outside}));
+    const {alternatives, matched, outside} = matchingProjects(projects, paths);
     const [selected] = matched;
     if (selected === undefined)
-      return yield* fail(
-        `No project root contains the ${many}: ${shownPaths([...outside, ...unresolved])}. A project can still cover such a file as a dependency of its roots. ` +
-          `Set project (or CLI --project) to one of these:\n${EffectArray.join(EffectArray.map(projects, projectLine), '\n')}`,
-      );
+      return yield* fail(noProjectMessage(projects, tier.selectedFrom, [...outside, ...unresolved]));
     if (matched.length > 1) {
-      const alternatives = owners.length === 0 ? [] : wholeRepository;
       return yield* fail(
         `Graph scope is ambiguous: the ${many} are in ${matched.length} configured projects. Set project (or CLI --project) to one of these:\n${EffectArray.join(
           [

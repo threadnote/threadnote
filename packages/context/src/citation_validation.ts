@@ -28,7 +28,7 @@ import {decodeUtf8} from '@threadnote/graph/inventory/content';
 import {CodeGraphLanguagePackRegistry} from '@threadnote/graph/languages/registry';
 import {codeGraphLayout} from '@threadnote/graph/layout';
 import {CodeGraphQueryService} from '@threadnote/graph/query';
-import {citationGraphScope} from './citation/graph_scope.js';
+import {type CitationGraphScopeOf, citationGraphScopes} from './citation/graph_scope.js';
 import type {CodeGraphStatusOptions} from '@threadnote/graph/query/contract';
 import {codeGraphSnapshotRuntimeCurrent} from '@threadnote/graph/query/snapshot_runtime';
 import {
@@ -77,14 +77,13 @@ import {
 } from './citation/evidence_excerpt.js';
 import * as EffectString from 'effect/String';
 import {unknownReceipt, receipt, type ReceiptObservation} from './citation/receipt.js';
+import {validationCacheGet, validationCacheKey, validationCacheSet} from './citation/receipt_cache.js';
 import {validateContextBriefFileCitation} from './citation/file_validation.js';
 export {validateContextBriefFileCitation} from './citation/file_validation.js';
 import * as Effect2 from 'effect';
 
 const RELOCATION_MATCH_LIMIT = 2;
 const VALIDATION_CONCURRENCY = 4;
-const VALIDATION_CACHE_LIMIT = 512;
-const validationReceiptCache = new Map<string, ContextBriefCitationValidationReceiptV2>();
 
 function lastCoveredSymbolLine(span: {readonly line: number; readonly endLine: number; readonly endColumn: number}) {
   return span.endLine - (span.endColumn === 1 && span.endLine > span.line ? 1 : 0);
@@ -239,12 +238,17 @@ const recoverContextHealthCitationEvidence = Effect.fn('contextHealth.recoverCit
   policy: 'health' | 'brief' = 'health',
   fence?: ContextBriefCitationValidationFenceV2,
 ) {
-  const scope = yield* citationGraphScope(config, requestedScope);
+  const scopeOf = yield* citationGraphScopes(
+    config,
+    requestedScope,
+    EffectArray.flatMap(candidates, candidate => candidate.codeCitations),
+    fence,
+  );
   const query = yield* CodeGraphQueryService;
   const byUri = new Map(EffectArray.map(candidates, candidate => [candidate.uri, candidate]));
   const resolve = yield* makeCodeGraphCitationRepositoryRouteObservation({
     threadnoteHome: config.agentContextHome,
-    ...(scope.kind === 'repository' ? {callerCwd: scope.callerCwd} : {}),
+    ...(requestedScope.kind === 'repository' ? {callerCwd: requestedScope.callerCwd} : {}),
   });
   const routesBySource = new Map<string, Effect.Success<ReturnType<typeof resolveCodeGraphCitationRepositoryRoutes>>>();
   const statuses = new Map<string, CodeGraphStatus | undefined>();
@@ -293,17 +297,19 @@ const recoverContextHealthCitationEvidence = Effect.fn('contextHealth.recoverCit
           }
           let recovered: ContextBriefCitationValidationReceiptV2 | undefined;
           const extraction: HistoricalExtractionObservation = {unavailable: false};
+          const scope = scopeOf(citation);
           for (const route of resolution.routes) {
+            const statusKey = `${route.identity.repoRoot}\0${scope.project ?? ''}`;
             if (policy === 'brief' && route.aliasProof === undefined) continue;
             recovered = yield* Effect.gen(function* () {
-              if (!statuses.has(route.identity.repoRoot))
+              if (!statuses.has(statusKey))
                 statuses.set(
-                  route.identity.repoRoot,
+                  statusKey,
                   yield* query
                     .status(config.agentContextHome, route.identity.repoRoot, citationStatusOptions(config, scope))
                     .pipe(Effect.orElseSucceed(() => undefined)),
                 );
-              const status = statuses.get(route.identity.repoRoot);
+              const status = statuses.get(statusKey);
               if (
                 status !== undefined &&
                 (status.identity.repositoryId !== route.identity.repositoryId ||
@@ -565,9 +571,10 @@ export const readContextHealthCitationEvidence = Effect.fn('contextHealth.readCi
     readonly startLine?: number;
     readonly symbolSpanOnly?: boolean;
     readonly purpose?: 'both' | 'historical' | 'current'; // Defaults to both.
+    readonly scopeOf?: CitationGraphScopeOf | undefined; // Omitted, this read routes on its own.
   } = {},
 ) {
-  const scope = yield* citationGraphScope(config, requestedScope);
+  const scope = (options.scopeOf ?? (yield* citationGraphScopes(config, requestedScope, [citation])))(citation);
   const attemptedSteps: string[] = ['verified-repository-routes'];
   const resolution = yield* resolveCodeGraphCitationRepositoryRoutes({
     ...(scope.kind === 'repository' ? {callerCwd: scope.callerCwd} : {}),
@@ -989,11 +996,16 @@ const validateBoundedMemoryCitations = Effect.fn('contextBrief.validateBoundedMe
   fence?: ContextBriefCitationValidationFenceV2,
   retentionHome?: string,
 ) {
-  const scope = yield* citationGraphScope(config, requestedScope);
   const allTasks = EffectArray.flatMap(candidates, candidate =>
     EffectArray.map(candidate.codeCitations, (citation, index) => ({citation, index, uri: candidate.uri})),
   );
   if (allTasks.length === 0) return [] as readonly ContextBriefMemoryCitationValidationV2[];
+  const scopeOf = yield* citationGraphScopes(
+    config,
+    requestedScope,
+    EffectArray.map(allTasks, task => task.citation),
+    fence,
+  );
   const observedAt = DateTime.formatIso(yield* DateTime.now);
   const unknown = (
     citation: MemoryCodeCitationV1,
@@ -1006,7 +1018,7 @@ const validateBoundedMemoryCitations = Effect.fn('contextBrief.validateBoundedMe
   const overflowRepositoryIds = new Set(repositoryIds.slice(CONTEXT_BRIEF_MAXIMUM_CITED_REPOSITORIES));
   const resolution: ValidationScopeResolution = yield* validationScopeTargets(
     config,
-    scope,
+    requestedScope,
     admittedRepositoryIds,
     fence,
   );
@@ -1033,15 +1045,32 @@ const validateBoundedMemoryCitations = Effect.fn('contextBrief.validateBoundedMe
     }
   }
   const query = yield* CodeGraphQueryService;
-  const statusOptions = citationStatusOptions(config, scope);
+  // Each graph project that validates a citation is read on its own.
+  const scopes = new Map(
+    EffectArray.map(admitted, task => {
+      const scope = scopeOf(task.citation);
+      return [scope.project, scope];
+    }),
+  );
+  const reads = EffectArray.flatMap([...scopes.values()], scope =>
+    EffectArray.map(resolution.targets, target => ({scope, target})),
+  );
   const observedRepositoryIds = new Set<string>();
   const observations = yield* Effect.forEach(
-    resolution.targets,
-    target => {
+    reads,
+    ({scope, target}) => {
+      const statusOptions = citationStatusOptions(config, scope);
+      const tasksOf = (repositoryId: string) => {
+        const tasks = EffectArray.filter(
+          eligibleByRepository.get(repositoryId) ?? [],
+          task => scopeOf(task.citation).project === scope.project,
+        );
+        return tasks.length === 0 ? undefined : tasks;
+      };
       const use = (status: CodeGraphStatus) => {
         const repositoryId = status.identity.repositoryId;
         observedRepositoryIds.add(repositoryId);
-        const tasks = eligibleByRepository.get(repositoryId);
+        const tasks = tasksOf(repositoryId);
         if (tasks === undefined) return succeedUndefined;
         if (
           resolution.requiredSnapshot !== undefined &&
@@ -1094,7 +1123,7 @@ const validateBoundedMemoryCitations = Effect.fn('contextBrief.validateBoundedMe
           ).pipe(Effect.flatMap(use));
       if (target.published !== undefined) {
         const repositoryId = target.published.repositoryId;
-        const tasks = eligibleByRepository.get(repositoryId);
+        const tasks = tasksOf(repositoryId);
         if (tasks === undefined) return Effect.succeedNone;
         if (retentionHome !== undefined || !EffectArray.every(tasks, task => task.citation.target.kind === 'file'))
           return statusAndValidate.pipe(Effect.option);
@@ -1125,17 +1154,15 @@ const validateBoundedMemoryCitations = Effect.fn('contextBrief.validateBoundedMe
     },
     {concurrency: VALIDATION_CONCURRENCY},
   );
-  const matchedRepositoryIds = new Set<string>();
   for (const observation of observations) {
     if (observation._tag === 'None' || observation.value === undefined) continue;
-    matchedRepositoryIds.add(observation.value.repositoryId);
     validated.push(...observation.value.tuples);
   }
+  const validatedTasks = new Set(EffectArray.map(validated, ([task]) => task));
   for (const [repositoryId, tasks] of eligibleByRepository) {
-    if (matchedRepositoryIds.has(repositoryId)) continue;
     validated.push(
       ...EffectArray.map(
-        tasks,
+        EffectArray.filter(tasks, task => !validatedTasks.has(task)),
         task =>
           [
             task,
@@ -1971,25 +1998,3 @@ export const resolveContextBriefFinalFenceOverlay = Effect.fn('contextBrief.reso
 ) {
   return cleanOverlay ?? (yield* worktreeOverlayState(identity));
 });
-
-function validationCacheKey(repositoryId: string, worktreeId: string, snapshotId: string, citationId: string): string {
-  return `${repositoryId}\u0000${worktreeId}\u0000${snapshotId}\u0000${citationId}`;
-}
-
-function validationCacheGet(key: string): ContextBriefCitationValidationReceiptV2 | undefined {
-  const cached = validationReceiptCache.get(key);
-  if (cached === undefined) return undefined;
-  validationReceiptCache.delete(key);
-  validationReceiptCache.set(key, cached);
-  return cached;
-}
-
-function validationCacheSet(key: string, receipt: ContextBriefCitationValidationReceiptV2): void {
-  validationReceiptCache.delete(key);
-  validationReceiptCache.set(key, receipt);
-  while (validationReceiptCache.size > VALIDATION_CACHE_LIMIT) {
-    const oldest = validationReceiptCache.keys().next().value;
-    if (oldest === undefined) break;
-    validationReceiptCache.delete(oldest);
-  }
-}

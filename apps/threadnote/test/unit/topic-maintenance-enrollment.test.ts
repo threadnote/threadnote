@@ -159,10 +159,11 @@ describe('topic maintenance enrollment', () => {
         threadnoteHome: f.config.agentContextHome,
         ensureVectors: false,
       });
-      expect(yield* previewTopicEnrollment(f.config, f.options)).toMatchObject({
-        status: 'conflict',
-        code: 'evidence-not-current',
-      });
+      for (const unselected of [{}, {project: 'memory-label'}])
+        expect(yield* previewTopicEnrollment(f.config, {...f.options, ...unselected})).toMatchObject({
+          status: 'conflict',
+          code: 'evidence-not-current',
+        });
       const preview = yield* previewTopicEnrollment(f.config, {...f.options, project: 'fixture'});
       expect(preview.status).toBe('preview');
       expect(yield* previewTopicEnrollment(f.config, {...f.options, project: 'other'})).toMatchObject({

@@ -453,7 +453,7 @@ export function withWorkflowProjectionCitations<A, E, R>(
               )
                 return yield* ordinary(state, request);
               return yield* prepareWorkflowOperationWithCapture(config, state, request, () =>
-                Effect.succeed({ok: true as const, citations}),
+                Effect.succeed({ok: true as const, citations, projects: []}),
               );
             }),
           );
@@ -823,7 +823,11 @@ export const executeWorkflowOperation = Effect.fn('workflowMemory.executeOperati
           memoryContent: operation.desired,
           memoryMetadata: deferredMetadata!,
           memoryUri: artifact.canonicalUri,
-          request: operation.deferredCodeAnchor,
+          // The journal keeps the project of the binding; the pending record gets the graph project of the run.
+          request: {
+            ...operation.deferredCodeAnchor,
+            project: yield* workflowGraphProjectHint(config, initial.binding),
+          },
         })
       : undefined;
   const directOwned =
