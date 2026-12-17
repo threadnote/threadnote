@@ -1246,6 +1246,15 @@ const runApplicablePostUpdateMigrationsUnlocked = Effect.fn('update.runApplicabl
       yield* Console.log('Post-update actions are available.');
     }
     yield* printPostUpdateMigration(migration);
+    // Agents start the automatic update, so a workflow can be running. An older process cannot find a moved record.
+    if (migration.requiresUnmigratedWorkflowRecords === true && (yield* isAutomaticUpdateRunning())) {
+      yield* Console.log('The automatic update does not move the records while agents can use them.');
+      yield* sendSystemNotification({
+        body: 'Workflow records wait to move out of memory. Close your agents, then run: threadnote migrate-workflow-records --apply',
+        title: 'Threadnote workflow records',
+      });
+      continue;
+    }
     if (migration.requiresExplicitTelemetryConsent === true) {
       yield* runStreamingSubcommand(options.dryRun, threadnoteCommand, migration.commandArgs);
       if (options.dryRun) {

@@ -113,7 +113,7 @@ threadnote migrate-workflow-records --apply`,
     },
     {
       type: 'paragraph',
-      text: 'From a 6.0 beta, run `threadnote update --stable` while the newest stable release is 5.x. Your notes, shares and agent connections stay. Threadnote moves the workflow records back first, because 5.x finds them only next to your memories. If they cannot move, the update stops and version 6 stays active.',
+      text: 'Close your agents first. From a 6.0 beta, run `threadnote update --stable` while the newest stable release is 5.x. Your notes, shares and agent connections stay. Threadnote moves the workflow records back first, because 5.x finds them only next to your memories. If they cannot move, the update stops and version 6 stays active.',
     },
     {
       type: 'paragraph',

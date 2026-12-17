@@ -32,6 +32,7 @@ describe.skipIf(oldArchive === undefined)('update from the published Threadnote 
     THREADNOTE_ALLOW_UNTRUSTED_RELEASE_SOURCE: '1',
     THREADNOTE_INSTALL_ROOT: installRoot(),
     THREADNOTE_MODEL_SETUP: 'off',
+    THREADNOTE_USER: 'tester',
     THREADNOTE_RELEASE_SOURCE: `http://127.0.0.1:${server.port}/releases`,
     TMPDIR: join(root, 'tmp'),
   });

@@ -6,14 +6,14 @@ import {SystemInfo} from '@threadnote/platform/system';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {captureConsole} from '@threadnote/threadnote/effect/console';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
-import {showCodeGraphOffNotice} from '@threadnote/threadnote/release/update';
+import {runPostUpdate, showCodeGraphOffNotice} from '@threadnote/threadnote/release/update';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 
 const fixture = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const system = yield* SystemInfo;
-  const root = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-graph-off-notice-'});
+  const root = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-update-notices-'});
   const home = path.join(root, '.threadnote');
   const installRoot = path.join(root, 'install');
   const index = path.join(home, 'indexes', 'code-graph', 'repositories', EffectString.repeat(64)('a'));
@@ -29,8 +29,9 @@ const fixture = Effect.gen(function* () {
   };
   const notifications: string[] = [];
   let delivered = true;
-  const show = (overrides: Partial<RuntimeConfig> = {}) =>
-    captureConsole(showCodeGraphOffNotice({...config, ...overrides})).pipe(
+  const record = path.join(home, 'data', 'local', 'user', 'tester', 'memories', 'durable', 'projects', 'demo');
+  const output = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    captureConsole(effect).pipe(
       Effect.map(result => result.output),
       Effect.provideService(
         SystemInfo,
@@ -50,12 +51,23 @@ const fixture = Effect.gen(function* () {
               notifications.push(args.at(-1) ?? '');
               return {exitCode: delivered ? 0 : 1, stderr: '', stdout: ''};
             }),
-          executeStreaming: () => Effect.die('not used'),
+          executeStreaming: () => Effect.die('no migration runs'),
           spawnDetached: () => Effect.die('not used'),
         }),
       ),
     );
   return {
+    config,
+    output,
+    record: () =>
+      Effect.andThen(
+        fs.makeDirectory(record, {recursive: true}),
+        fs.writeFileString(
+          path.join(record, 'workflow-demo-source.md'),
+          `MEMORY\nkind: durable\nstatus: active\nproject: demo\ntopic: workflow-demo-source\nsource_agent_client: threadnote\nsource_session_id: native-v1-task-${EffectString.repeat(48)('a')}\n\nA record.\n`,
+        ),
+      ),
+    show: (overrides: Partial<RuntimeConfig> = {}) => output(showCodeGraphOffNotice({...config, ...overrides})),
     automaticUpdate: () =>
       Effect.flatMap(DateTime.now, now =>
         fs.writeFileString(
@@ -70,7 +82,6 @@ const fixture = Effect.gen(function* () {
     index: () => fs.writeFileString(path.join(index, 'graph-v3.sqlite'), ''),
     notifications,
     setDelivered: (value: boolean) => void (delivered = value),
-    show,
   };
 });
 
@@ -98,5 +109,16 @@ it.effect('sends the notice as a notification during an automatic update, and tr
     yield* f.show();
     expect(f.notifications).toHaveLength(2);
     expect(f.notifications[1]).toContain('threadnote graph enable');
+  }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
+);
+
+it.effect('leaves workflow records in place during an automatic update and says so', () =>
+  Effect.gen(function* () {
+    const f = yield* fixture;
+    yield* f.record();
+    yield* f.automaticUpdate();
+    const output = yield* f.output(runPostUpdate(f.config, {fromVersion: '5.5.2', toVersion: '6.0.0', yes: true}));
+    expect(output).toContain('does not move the records');
+    expect(f.notifications).toEqual([expect.stringContaining('threadnote migrate-workflow-records --apply')]);
   }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
 );
