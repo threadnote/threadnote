@@ -1200,6 +1200,7 @@ describe('team memory purge', () => {
         const writer = yield* start();
         yield* writeLeakedNote(writer);
         const laptop = yield* laptopClone(root, remote);
+        const old = yield* laptopClone(root, remote, 'old-laptop');
         large = yield* gitIn(remote, 'rev-parse', `main:${LEAKED}`);
         const hook = yield* rejectForcedPushes(remote);
         const tooLarge = {hint: expect.stringContaining('128 MiB'), state: 'partial'};
@@ -1238,9 +1239,23 @@ describe('team memory purge', () => {
         expect(yield* gitIn(remote, 'rev-list', '--objects', 'main')).toContain(large);
         expect((yield* writer.role.writer.shareStatuses)[0]).toMatchObject(waiting);
 
-        expect(yield* purge(writer, `${SHARE}/${LEAKED}`)).toMatchObject({state: 'success'});
-        expect(yield* gitLeaks(remote, 'reachable')).toEqual([]);
-        expect((yield* writer.role.writer.shareStatuses)[0]).toMatchObject({state: 'healthy'});
+        const byPath = Effect.gen(function* () {
+          expect(yield* purge(writer, `${SHARE}/${LEAKED}`)).toMatchObject({state: 'success'});
+          expect(yield* gitLeaks(remote, 'reachable')).toEqual([]);
+          expect((yield* writer.role.writer.shareStatuses)[0]).toMatchObject({state: 'healthy'});
+        });
+        yield* byPath;
+
+        // An old clone merges its old history back. A retry by ID pushes, but the large version stays in the history.
+        yield* gitIn(old, 'fetch', '--quiet', 'origin');
+        yield* gitIn(old, 'merge', '--quiet', '--no-commit', 'origin/main');
+        yield* gitIn(old, 'rm', '--quiet', '--force', LEAKED, file('before-note'));
+        yield* gitIn(old, 'commit', '--quiet', '-m', 'Merge');
+        yield* gitIn(old, 'push', '--quiet', 'origin', 'HEAD:main');
+        expect(yield* purge(writer, partial?.id)).toMatchObject(tooLarge);
+        expect(yield* gitIn(remote, 'rev-list', '--objects', 'main')).toContain(large);
+        expect((yield* writer.role.writer.shareStatuses)[0]).toMatchObject(waiting);
+        yield* byPath;
       }).pipe(provideTestLayer(ApplicationLayer)),
     240_000,
   );

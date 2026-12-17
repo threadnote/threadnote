@@ -88,16 +88,20 @@ export const makeTeamMemoryPurgeRegistry = Effect.gen(function* () {
    * The purged paths whose old versions are still in the remote history, with the purge that deleted each one and the
    * head that its deletion was committed on. A later purge of the share whose forced push succeeded rewrote them too,
    * except a path with a version that is too large to read: only a purge of that path, or a retry with success, did.
+   * A purge whose push worked, but that left such a version because a clone had pushed it back, waits for the same; it
+   * has no `onto`.
    */
   const pendingRewrites = (share: string) => {
-    const pending = new Map<string, {readonly onto: string; readonly record: TeamMemoryPurgeRecord}>();
+    const pending = new Map<string, {readonly onto?: string; readonly record: TeamMemoryPurgeRecord}>();
     for (const record of EffectArray.sort(
       EffectArray.filter([...records.values()], candidate => candidate.share === share),
       Order.mapInput(Order.Number, (candidate: TeamMemoryPurgeRecord) => candidate.startedAt),
     )) {
-      if (record.remains === 'pending-rewrite' && record.onto !== undefined)
+      if (record.remains === 'pending-rewrite' && record.onto !== undefined) {
         for (const entry of record.entries) pending.set(entry.pathHash, {onto: record.onto, record});
-      else if (record.done.includes('pushed')) {
+        continue;
+      }
+      if (record.done.includes('pushed')) {
         const complete = new Set(
           record.trigger === 'operator' || record.outcome === 'success'
             ? EffectArray.map(record.entries, entry => entry.pathHash)
@@ -106,6 +110,8 @@ export const makeTeamMemoryPurgeRegistry = Effect.gen(function* () {
         for (const [pathHash, waiting] of pending)
           if (waiting.record.tooLarge !== true || complete.has(pathHash)) pending.delete(pathHash);
       }
+      if (record.remains === 'returned' && record.tooLarge === true)
+        for (const entry of record.entries) pending.set(entry.pathHash, {record});
     }
     return pending;
   };
@@ -122,8 +128,8 @@ export const makeTeamMemoryPurgeRegistry = Effect.gen(function* () {
         ),
       ),
       (entry): SharePurgeTombstone => {
-        const waiting = pending.get(entry.pathHash);
-        return waiting === undefined ? entry : {...entry, pendingRewrite: {onto: waiting.onto}};
+        const onto = pending.get(entry.pathHash)?.onto;
+        return onto === undefined ? entry : {...entry, pendingRewrite: {onto}};
       },
     );
     merged.set(share, all);
