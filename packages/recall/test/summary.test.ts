@@ -95,6 +95,19 @@ describe('recall for a person who asks a question', () => {
     expect(uris(true)).toEqual(uris(false));
   });
 
+  it('keeps the best match by meaning when the question uses other words', () => {
+    const candidates = [
+      memory('row-order', 'Invoice rows are sorted by date before the report is sent.'),
+      {...memory('bookkeeping-sync', 'Billing records reach the ledger each night.'), semantic: 0.9},
+    ];
+    const {results} = rankRecallCandidates('how are invoice rows sent to accounting', candidates, {
+      closeResultsOnly: true,
+      now,
+    });
+
+    expect(EffectArray.map(results, result => result.candidate.uri)).toContain(candidates[1]?.uri);
+  });
+
   it('never lowers a result because it also has a semantic score', () => {
     const word = memory('invoice-export', 'The invoice export runs each night.');
     const [first] = rankRecallCandidates('invoice export', [word], {now}).results;

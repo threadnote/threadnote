@@ -440,7 +440,8 @@ export function rankRecallCandidates(
 
 /**
  * Explicit results always stay, and they do not set the level for the others. Recency, status and trust change the final
- * score but not the relevance, so a result that is as relevant as the best one stays too.
+ * score but not the relevance, so a result that is as relevant as the best one stays too. The best match by meaning
+ * also stays, because an answer in other words than the question has no word score.
  */
 function closeToBestResults(
   results: readonly RankedRecallCandidate[],
@@ -448,12 +449,20 @@ function closeToBestResults(
 ): readonly RankedRecallCandidate[] {
   const others = EffectArray.filter(results, result => !explicit(result));
   const best = (score: (result: RankedRecallCandidate) => number) =>
-    CLOSE_TO_BEST_SCORE_RATIO * EffectArray.reduce(others, 0, (highest, result) => Math.max(highest, score(result)));
-  const finalMinimum = best(result => result.finalScore);
-  const relevanceMinimum = best(result => result.relevanceScore);
+    EffectArray.reduce(others, 0, (highest, result) => Math.max(highest, score(result)));
+  const finalMinimum = CLOSE_TO_BEST_SCORE_RATIO * best(result => result.finalScore);
+  const relevanceMinimum = CLOSE_TO_BEST_SCORE_RATIO * best(result => result.relevanceScore);
+  const semanticMinimum = Math.max(
+    CORROBORATING_SIGNAL_MINIMUM,
+    best(result => result.signals.semantic),
+  );
   return EffectArray.filter(
     results,
-    result => explicit(result) || result.finalScore >= finalMinimum || result.relevanceScore >= relevanceMinimum,
+    result =>
+      explicit(result) ||
+      result.finalScore >= finalMinimum ||
+      result.relevanceScore >= relevanceMinimum ||
+      result.signals.semantic >= semanticMinimum,
   );
 }
 
