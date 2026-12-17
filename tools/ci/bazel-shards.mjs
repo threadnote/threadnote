@@ -27,10 +27,9 @@ const DURATION_HINTS = new Map([
   ['//apps/threadnote:test_long_lifecycle_delta', 270],
   ['//apps/threadnote:test_long_os_contention', 30],
   ['//apps/threadnote:test_long_project_closure', 150],
-  // Estimates from local runs, until the first full CI run gives the real times.
-  ['//apps/threadnote:test_long_heavy_recall_share', 180],
-  ['//apps/threadnote:test_long_share_remote_address', 150],
-  ['//apps/threadnote:test_long_share_rewritten_history', 240],
+  ['//apps/threadnote:test_long_heavy_recall_share', 60],
+  ['//apps/threadnote:test_long_share_remote_address', 30],
+  ['//apps/threadnote:test_long_share_rewritten_history', 50],
   ['//apps/threadnote:test_postgres', 35],
   ['//packages/graph:test', 80],
   ['//packages/graph:test_runtime', 120],

@@ -412,7 +412,10 @@ describe('a resumed team memory purge', () => {
           'the resumed purge to wait for the share',
           Effect.sync(() => second.role.purges.status(id)?.lastFailure === 'share-remote-changed'),
         );
-        expect(second.role.purges.status(id)).toMatchObject({state: 'waiting', waitingFor: 'share'});
+        const waiting = second.role.purges.status(id);
+        expect(waiting).toMatchObject({state: 'waiting', waitingFor: 'share'});
+        expect(waiting?.hint).toContain('remote.origin.url');
+        expect(waiting?.hint).not.toContain(root);
         expect(yield* gitIn(remote, 'rev-parse', 'main')).toBe(head);
         second.configureRemote(remote);
         yield* eventually('the resumed purge', finished(second.role, id));

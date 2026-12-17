@@ -9,6 +9,7 @@ import {
   FileSystem,
   Logger,
   Predicate,
+  Queue,
   Scope,
   String as EffectString,
 } from 'effect';
@@ -144,6 +145,52 @@ describe('a purge of a share whose config names another remote', () => {
         yield* refused(partial?.id ?? '');
         writer.configureRemote(remote);
         expect(yield* purge(writer, partial?.id ?? '')).toMatchObject({state: 'success'});
+        expect(yield* gitLeaks(remote, 'reachable')).toEqual([]);
+      }).pipe(provideTestLayer(ApplicationLayer)),
+    240_000,
+  );
+
+  effectIt.live(
+    'does not start for a returned file until the address is correct',
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const {git, remote, root, start} = yield* setup();
+        const writer = yield* start();
+        yield* writeLeakedNote(writer);
+        const laptop = yield* laptopClone(root, remote);
+        const old = yield* fs.readFileString(`${laptop}/${LEAKED}`);
+        expect(yield* purge(writer)).toMatchObject({state: 'success'});
+
+        writer.configureRemote(`${root}/remote/moved.git`);
+        let compared = 0;
+        git.state.onRun = args => {
+          if (EffectArray.contains(args, 'remote.origin.url')) compared += 1;
+          return noAnswer;
+        };
+        yield* gitIn(laptop, 'fetch', '--quiet', 'origin');
+        yield* gitIn(laptop, 'reset', '--quiet', '--hard', 'origin/main');
+        yield* laptopWrites(laptop, LEAKED, old);
+        yield* gitIn(laptop, 'push', '--quiet', 'origin', 'HEAD:main');
+        yield* writer.role.writer.requestRefresh(SHARE);
+        yield* eventually(
+          'the comparison for the returned file',
+          Effect.sync(() => compared > 0),
+        );
+        const registry = writer.role.writer.purges;
+        expect(registry.unfinished(SHARE)).toBeUndefined();
+        expect(registry.returned()).toMatchObject([{path: LEAKED, share: SHARE}]);
+        expect(yield* writer.read(LEAKED_URI)).not.toContain('persimmon');
+        expect(yield* writer.remember('durable', 'next-note', 'A note meanwhile.')).toHaveProperty('operationId');
+
+        writer.configureRemote(remote);
+        // The writer looks again after a minute; the signal ends that wait.
+        yield* Queue.offer(registry.signal, undefined);
+        yield* eventually(
+          'the purge of the returned file',
+          Effect.map(remoteHas(remote, LEAKED), has => !has),
+        );
+        yield* eventually('the share to settle', settled(writer));
         expect(yield* gitLeaks(remote, 'reachable')).toEqual([]);
       }).pipe(provideTestLayer(ApplicationLayer)),
     240_000,

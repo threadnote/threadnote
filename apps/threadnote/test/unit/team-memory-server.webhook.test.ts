@@ -104,6 +104,20 @@ describe('sameShareRemote', () => {
     expect(sameShareRemote('one:team/docs.git', 'two:team/docs.git')).toBe(false);
     expect(sameShareRemote('/srv/git/docs.git/', 'file:///srv/git/docs')).toBe(true);
   });
+
+  it('tells two ports apart, except the default port of a scheme, and the case of a path outside github.com', () => {
+    for (const [left, right, same] of [
+      ['ssh://git@git.example.com:2222/team/docs.git', 'ssh://git@git.example.com:2223/team/docs.git', false],
+      ['https://git.example.com:8443/team/docs.git', 'https://git.example.com/team/docs.git', false],
+      ['ssh://git@git.example.com:2222/team/docs.git', 'ssh://git@git.example.com:2222/team/docs', true],
+      ['ssh://git@git.example.com:22/team/docs.git', 'git@git.example.com:team/docs.git', true],
+      ['https://git.example.com:443/team/docs.git', 'ssh://git@git.example.com/team/docs.git', true],
+      ['https://Git.Example.com/team/docs.git', 'https://git.example.com/team/docs.git', true],
+      ['https://git.example.com/Team/docs.git', 'https://git.example.com/team/docs.git', false],
+      ['https://github.com/Team/Docs.git', 'git@github.com:team/docs.git', true],
+    ] as const)
+      expect(sameShareRemote(left, right), `${left} ${right}`).toBe(same);
+  });
 });
 
 describe('sharesOfGitHubPush', () => {

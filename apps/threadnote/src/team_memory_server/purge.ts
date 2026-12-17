@@ -134,6 +134,10 @@ export class TeamMemoryPurgeRefused extends Schema.TaggedError<
   {readonly brand: unique symbol}
 >()('TeamMemoryPurgeRefused', {code: Schema.String, message: Schema.String}) {}
 
+/** What an operator does when the config names another remote for a share. It names no address. */
+const REMOTE_CHANGED_HINT =
+  'If both addresses name the same repository, set remote in the config to the exact origin address of the clone, which this command prints in the writer: git -C <worktree of the share> config --get remote.origin.url. If the share moved to another repository, start the writer on a new volume.';
+
 const refuse = (code: TeamMemoryPurgeRefusalCode, message: string) => TeamMemoryPurgeRefused.make({code, message});
 
 /** A purge step failed. The message is a fixed code, as in `PurgeGitError`. */
@@ -1365,7 +1369,7 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
       if (yield* options.remoteChanged(lane))
         return yield* refuse(
           'share-not-ready',
-          `The config names another remote for share ${share} than the origin address of the server clone, so this purge would not reach the repository of the config. Correct remote in the config, or move the share to a writer with a new volume. Nothing was changed.`,
+          `The config names another remote for share ${share} than the origin address of the server clone, so this purge would not reach the repository of the config. ${REMOTE_CHANGED_HINT} Nothing was changed.`,
         );
       return lane;
     });
@@ -1602,21 +1606,23 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
           ? drainFailures.get(id)
           : record.rewriteFailure;
     const hint =
-      record.tooLarge === true && (record.remains === 'pending-rewrite' || record.remains === 'returned')
-        ? `The Git history of the share branch still holds ${PURGE_TOO_LARGE_REASON}. ${record.remains === 'returned' ? 'Stop the use of any old clone of the share' : record.rewriteFailure === undefined ? 'Allow the server to force-push the share branch' : 'Correct what lastFailure names'}, then start a new purge by path: threadnote serve admin purge ${record.share ?? '<share>'}/<path> --reason <text>`
-        : record.remains === 'pending-rewrite' && record.rewriteFailure !== undefined
-          ? `The server could not read or rewrite the history of the share branch itself, so it deleted the memory with a normal commit and the history still holds it. Correct what lastFailure names, then run: threadnote serve admin purge ${id} --reason <text>`
-          : record.remains === 'returned'
-            ? `A clone pushed the old history of the share back during the purge. The server purges the memory again when it finds it. To do that yourself, stop the use of that clone, then run: threadnote serve admin purge ${id} --reason <text>`
-            : record.remains === 'pending-rewrite'
-              ? `The remote rejected the forced push, so its Git history still holds the memory. Allow the server to force-push the share branch, then run: threadnote serve admin purge ${id} --reason <text>`
-              : record.remains === 'other-refs'
-                ? `Other refs of the share remote, such as branches, tags or pull requests, are the cause: they still hold the memory, have a version at its path that the share branch does not have, or cannot be read. Delete them, or ask the support of the Git host to remove them, then run: threadnote serve admin purge ${id} --reason <text>`
-                : record.remains === 'copies'
-                  ? 'Another memory of the share has the same content, so the text stays in Git and in the object store. Purge that memory too.'
-                  : record.outcome === 'failed'
-                    ? 'The purge changed nothing: the share did not push its backlog in time, or the intent was not recorded. Check /healthz/shares, then start it again.'
-                    : undefined;
+      record.outcome === undefined && lastFailure === 'share-remote-changed'
+        ? `The purge waits before its push, and the share refuses durable writes, because the config names another remote than the origin address of the server clone. ${REMOTE_CHANGED_HINT} The purge then goes on by itself.`
+        : record.tooLarge === true && (record.remains === 'pending-rewrite' || record.remains === 'returned')
+          ? `The Git history of the share branch still holds ${PURGE_TOO_LARGE_REASON}. ${record.remains === 'returned' ? 'Stop the use of any old clone of the share' : record.rewriteFailure === undefined ? 'Allow the server to force-push the share branch' : 'Correct what lastFailure names'}, then start a new purge by path: threadnote serve admin purge ${record.share ?? '<share>'}/<path> --reason <text>`
+          : record.remains === 'pending-rewrite' && record.rewriteFailure !== undefined
+            ? `The server could not read or rewrite the history of the share branch itself, so it deleted the memory with a normal commit and the history still holds it. Correct what lastFailure names, then run: threadnote serve admin purge ${id} --reason <text>`
+            : record.remains === 'returned'
+              ? `A clone pushed the old history of the share back during the purge. The server purges the memory again when it finds it. To do that yourself, stop the use of that clone, then run: threadnote serve admin purge ${id} --reason <text>`
+              : record.remains === 'pending-rewrite'
+                ? `The remote rejected the forced push, so its Git history still holds the memory. Allow the server to force-push the share branch, then run: threadnote serve admin purge ${id} --reason <text>`
+                : record.remains === 'other-refs'
+                  ? `Other refs of the share remote, such as branches, tags or pull requests, are the cause: they still hold the memory, have a version at its path that the share branch does not have, or cannot be read. Delete them, or ask the support of the Git host to remove them, then run: threadnote serve admin purge ${id} --reason <text>`
+                  : record.remains === 'copies'
+                    ? 'Another memory of the share has the same content, so the text stays in Git and in the object store. Purge that memory too.'
+                    : record.outcome === 'failed'
+                      ? 'The purge changed nothing: the share did not push its backlog in time, or the intent was not recorded. Check /healthz/shares, then start it again.'
+                      : undefined;
     return {
       id,
       kind: record.kind,

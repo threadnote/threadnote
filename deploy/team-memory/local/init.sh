@@ -28,7 +28,16 @@ shares='"shares": [
     {"id": "archive", "remote": "ssh://git@gitserver/srv/git/archive-memory.git"}
   ]'
 # `docker compose start` runs this script again, so a config that the smoke changed must stay.
-[ -f /run/replica/config/config.json ] || cat > /run/replica/config/config.json <<JSON
+# A complete file gets the name at once, so an interrupted first run leaves no partial config.
+config() {
+  if [ -f "$1" ]; then
+    cat > /dev/null
+  else
+    cat > "$1.new"
+    mv "$1.new" "$1"
+  fi
+}
+config /run/replica/config/config.json <<JSON
 {
   "version": 1,
   ${tokens},
@@ -36,7 +45,7 @@ shares='"shares": [
   ${shares}
 }
 JSON
-[ -f /run/replica/config/reader.json ] || cat > /run/replica/config/reader.json <<JSON
+config /run/replica/config/reader.json <<JSON
 {
   "version": 1,
   ${tokens},

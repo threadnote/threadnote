@@ -27,18 +27,38 @@ export function githubSignatureMatches(secret: string, body: Uint8Array, header:
 }
 
 /**
- * A Git remote in the form that compares HTTPS, SSH and scp-style forms of one repository; GitHub names ignore case. A
- * trailing slash, `.git`, and the user or the credential of the address make no difference.
+ * The host and the path of a Git remote, in one form for its HTTPS, SSH and scp-style addresses. A trailing slash,
+ * `.git`, and the user or the credential of the address make no difference.
  */
-const remoteName = (remote: string) => {
+const remotePath = (remote: string) => {
   const address = EffectString.replace(/\/+$/u, '')(EffectString.trim(remote));
   // An scp-style address without a user, such as the alias of an SSH config. One letter is a Windows drive.
-  const withUser = /^[^:/@]{2,}:(?!\/\/)/u.test(address) ? `git@${address}` : address;
-  return EffectString.toLowerCase(normalizeGitRemoteUrl(withUser));
+  return normalizeGitRemoteUrl(/^[^:/@]{2,}:(?!\/\/)/u.test(address) ? `git@${address}` : address);
 };
 
-/** True when two addresses name the same remote repository; see `remoteName`. */
-export const sameShareRemote = (left: string, right: string): boolean => remoteName(left) === remoteName(right);
+/** A Git remote in the form that a webhook compares; GitHub names ignore case. */
+const remoteName = (remote: string) => EffectString.toLowerCase(remotePath(remote));
+
+/** The port of a URL; empty for the default port of its scheme, and for an address that is no URL. */
+const remotePort = (remote: string) => {
+  const url = Option.getOrUndefined(Option.liftThrowable(() => new URL(EffectString.trim(remote)))());
+  const isDefault =
+    (url?.protocol === 'ssh:' && url.port === '22') || (url?.protocol === 'git:' && url.port === '9418');
+  return url === undefined || isDefault ? '' : url.port;
+};
+
+/**
+ * True when two addresses name the same remote repository. A port that is not the default of its scheme makes a
+ * difference, and so does the case of a path, except on github.com. The case of a local path makes none.
+ */
+export const sameShareRemote = (left: string, right: string): boolean => {
+  const [one, other] = EffectArray.map([left, right], remote => {
+    const name = remotePath(remote);
+    const path = EffectString.startsWith('github.com/')(name) ? EffectString.toLowerCase(name) : name;
+    return `${remotePort(remote)} ${path}`;
+  });
+  return one === other;
+};
 
 const PushPayload = Schema.Struct({
   repository: Schema.Struct({
