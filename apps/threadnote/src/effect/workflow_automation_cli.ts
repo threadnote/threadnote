@@ -22,9 +22,7 @@ import {
   makeNativeTaskInvalidTailCommand,
   makeNativeTaskStartCommand,
   makeNativeTaskViewCommand,
-  makeWorkflowLineageRepairCommand,
 } from './workflow_cli.js';
-import {runWorkflowLineageRepair} from '../workflow_automation/lineage_repair.js';
 import {readNativeTaskNoticeView, readNativeTaskView} from '../workflow_automation/task.js';
 import {reviewInputSchema, runNativeTaskAction, runNativeTaskStart} from '../workflow_automation/task_actions.js';
 import {nativeTaskPrSchema} from '../workflow_automation/task_delivery_actions.js';
@@ -295,15 +293,6 @@ export function makeWorkflowAutomationCommand(withRuntime: CliRuntimeRunner) {
           runNativeTaskAction(config, {...options, command: 'supplemental-publication', operation: 'attach'}).pipe(
             printTaskResult,
           ),
-        ),
-      ),
-      makeWorkflowLineageRepairCommand(options =>
-        withRuntime(config =>
-          runWorkflowLineageRepair(config, {
-            ...(options.project === undefined ? {} : {project: options.project}),
-            apply: options.apply,
-            ...(options.intent === undefined ? {} : {intent: options.intent}),
-          }).pipe(printTaskResult),
         ),
       ),
       makeNativeTaskInvalidTailCommand(options =>
