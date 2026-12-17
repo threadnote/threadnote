@@ -24,7 +24,7 @@ import {
   type ResourceId,
   validatePortableSegment,
 } from '@threadnote/store/resource-id';
-import {threadnoteStorageLayout} from '@threadnote/store/layout';
+import {threadnoteStorageLayout, WORKFLOW_RECORDS_DIRECTORY} from '@threadnote/store/layout';
 import {sha256Hex} from '@threadnote/platform/digest';
 import {ExternalSourcePolicy, externalResourceAccess} from './external-resource.js';
 import * as EffectString from 'effect/String';
@@ -75,6 +75,11 @@ export interface ResourceStoreReadOptions {
 export interface ResourceStoreWriteOptions {
   readonly expectedFingerprint?: string;
   readonly mode: 'create' | 'replace' | 'upsert';
+  /**
+   * Store a new file as a workflow record. Its exact URI resolves like a memory URI, but no list, search or index sees
+   * it. A file that exists keeps its place.
+   */
+  readonly workflowRecord?: boolean;
 }
 
 export type ResourceStoreMutation =
@@ -296,8 +301,14 @@ function createResourceStoreOperations(
     );
   const visibleEntries = (location: ResourceStoreLocation, entries: readonly ResourceStoreEntry[]) =>
     Effect.filter(entries, entry => externalAllowed(location, entry.uri));
-  const resolve = (location: ResourceStoreLocation, uri: string, options?: ResourceStoreReadOptions) =>
+  /** Mutations use this form and locate the file again inside the account mutation lock. */
+  const resolveUnlocated = (location: ResourceStoreLocation, uri: string, options?: ResourceStoreReadOptions) =>
     resolveResourcePath(fs, path, location, uri, options).pipe(mapIoError('resolve', uri));
+  const resolve = (location: ResourceStoreLocation, uri: string, options?: ResourceStoreReadOptions) =>
+    resolveUnlocated(location, uri, options).pipe(
+      Effect.flatMap(resolved => locateResource(fs, resolved)),
+      mapIoError('resolve', uri),
+    );
   const invalidateRecall = (
     location: ResourceStoreLocation,
     includeInactive: boolean,
@@ -423,36 +434,41 @@ function createResourceStoreOperations(
     });
   const removeResourceUnlocked = (
     location: ResourceStoreLocation,
-    resolved: ResolvedResourcePath,
+    unlocated: ResolvedResourcePath,
     options?: {readonly expectedFingerprint?: string; readonly recursive?: boolean},
   ) =>
     Effect.suspend(() => {
       let stage: ResourceRemoveStage = 'verify';
       return Effect.gen(function* () {
+        const resolved = yield* locateResource(fs, unlocated);
         yield* verifyExistingPath(fs, path, resolved);
         stage = 'fingerprint';
         yield* verifyFingerprint(resolved, options?.expectedFingerprint);
+        const remove = Effect.suspend(() => fs.remove(resolved.path, {recursive: options?.recursive === true})).pipe(
+          Effect.andThen(syncDirectory(fs, path.dirname(resolved.path))),
+        );
+        if (resolved.path === resolved.recordPath) {
+          stage = 'remove';
+          return yield* remove;
+        }
         stage = 'generation';
         const canonicalMutationGeneration = yield* provideLockServices(
           advanceCanonicalMutationGeneration(fs, path, location.home, location.account),
         );
         stage = 'remove';
-        yield* fs
-          .remove(resolved.path, {recursive: options?.recursive === true})
-          .pipe(
-            Effect.andThen(syncDirectory(fs, path.dirname(resolved.path))),
-            Effect.ensuring(
-              invalidateRecallBestEffort(location, [resolved.id.canonicalUri], canonicalMutationGeneration),
-            ),
-          );
-      }).pipe(Effect.mapError(error => resourceRemoveError(stage, resolved.id.canonicalUri, error)));
+        yield* remove.pipe(
+          Effect.ensuring(
+            invalidateRecallBestEffort(location, [resolved.id.canonicalUri], canonicalMutationGeneration),
+          ),
+        );
+      }).pipe(Effect.mapError(error => resourceRemoveError(stage, unlocated.id.canonicalUri, error)));
     });
   const removeResource = (
     location: ResourceStoreLocation,
     uri: string,
     options?: {readonly expectedFingerprint?: string; readonly recursive?: boolean},
   ) =>
-    resolve(location, uri).pipe(
+    resolveUnlocated(location, uri).pipe(
       Effect.flatMap(resolved => withLock(location, resolved.id, removeResourceUnlocked(location, resolved, options))),
       mapIoError('remove', uri),
     );
@@ -478,21 +494,25 @@ function createResourceStoreOperations(
     }).pipe(mapIoError('write', resolved.id.canonicalUri));
   const writeResourceUnlocked = (
     location: ResourceStoreLocation,
-    resolved: ResolvedResourcePath,
+    unlocated: ResolvedResourcePath,
     content: string,
     options: ResourceStoreWriteOptions,
   ) =>
     Effect.gen(function* () {
+      const resolved = yield* locateResource(fs, unlocated, options.workflowRecord);
       yield* makeSafeDirectoryChain(fs, path, {...resolved, path: path.dirname(resolved.path)});
       yield* assertCaseCompatible(fs, path.dirname(resolved.path), path.basename(resolved.path), resolved.id);
       yield* preflightWrite(resolved, options);
+      const write = writeAtomically(fs, path, resolved, content, options.mode === 'create');
+      // No derived index holds a workflow record, so its mutation makes no index stale.
+      if (resolved.path === resolved.recordPath) return yield* write;
       const canonicalMutationGeneration = yield* provideLockServices(
         advanceCanonicalMutationGeneration(fs, path, location.home, location.account),
       );
-      yield* writeAtomically(fs, path, resolved, content, options.mode === 'create').pipe(
+      yield* write.pipe(
         Effect.ensuring(invalidateRecallBestEffort(location, [resolved.id.canonicalUri], canonicalMutationGeneration)),
       );
-    }).pipe(mapIoError('write', resolved.id.canonicalUri));
+    }).pipe(mapIoError('write', unlocated.id.canonicalUri));
   const writeResourceChecked = <E, R>(
     location: ResourceStoreLocation,
     uri: string,
@@ -501,7 +521,7 @@ function createResourceStoreOperations(
     check: Effect.Effect<void, E, R>,
   ) =>
     Effect.gen(function* () {
-      const resolved = yield* resolve(location, uri);
+      const resolved = yield* resolveUnlocated(location, uri);
       const fingerprint = yield* provideLockServices(sha256Hex(content)).pipe(mapIoError('write', uri));
       yield* withLock(
         location,
@@ -533,13 +553,19 @@ function createResourceStoreOperations(
   ) =>
     Effect.gen(function* () {
       if (mutations.length === 0) return yield* check;
-      const prepared = yield* Effect.forEach(mutations, mutation =>
-        resolve(location, mutation.uri).pipe(Effect.map(resolved => ({mutation, resolved}))),
+      const unlocated = yield* Effect.forEach(mutations, mutation =>
+        resolveUnlocated(location, mutation.uri).pipe(Effect.map(resolved => ({mutation, resolved}))),
       );
       return yield* withLock(
         location,
-        prepared[0].resolved.id,
+        unlocated[0].resolved.id,
         Effect.gen(function* () {
+          const prepared = yield* Effect.forEach(unlocated, ({mutation, resolved}) =>
+            locateResource(fs, resolved, mutation.type === 'write' && mutation.options.workflowRecord).pipe(
+              Effect.map(located => ({mutation, resolved: located})),
+              mapIoError('locate', mutation.uri),
+            ),
+          );
           for (const {mutation, resolved} of prepared) {
             const preflight =
               mutation.type === 'write'
@@ -685,6 +711,19 @@ interface ResolvedResourcePath {
   readonly boundaryRoot: string;
   readonly id: ResourceId;
   readonly path: string;
+  /** Present for a personal memory URI: the place of the same URI when the file is a workflow record. */
+  readonly recordPath?: string;
+}
+
+/** Choose between the two places of one URI. Mutations call this inside the account mutation lock. */
+function locateResource(fs: FileSystem.FileSystem, resolved: ResolvedResourcePath, createAsRecord = false) {
+  return Effect.gen(function* () {
+    const {recordPath} = resolved;
+    if (recordPath === undefined || (yield* fs.exists(resolved.path))) return resolved;
+    if (createAsRecord) return {...resolved, path: recordPath};
+    const record = yield* fs.stat(recordPath).pipe(Effect.option);
+    return Option.isSome(record) && record.value.type === 'File' ? {...resolved, path: recordPath} : resolved;
+  });
 }
 
 function resolveResourcePath(
@@ -726,7 +765,21 @@ function resolveResourcePath(
       });
     }
     const realBoundaryRoot = yield* resolveOwnedAccountBoundary(fs, path, location, id.canonicalUri, options);
-    return {boundaryRoot: realBoundaryRoot, id, path: path.resolve(realBoundaryRoot, relative)};
+    // A shared memory belongs to its team repository, so it has one place only.
+    const recordSegments =
+      id.namespace === 'user' && id.segments[1] === 'memories' && id.segments.length > 2 && id.segments[2] !== 'shared'
+        ? id.segments.slice(2)
+        : undefined;
+    return {
+      boundaryRoot: realBoundaryRoot,
+      id,
+      path: path.resolve(realBoundaryRoot, relative),
+      ...(recordSegments === undefined
+        ? {}
+        : {
+            recordPath: path.join(realBoundaryRoot, 'user', userSegment, WORKFLOW_RECORDS_DIRECTORY, ...recordSegments),
+          }),
+    };
   });
 }
 

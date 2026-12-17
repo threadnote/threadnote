@@ -289,7 +289,8 @@ export const runNativeSharedPlanStart = Effect.fn('workflowAutomation.runNativeS
     const existing = yield* store.read(location, item.uri).pipe(Effect.option);
     if (existing._tag === 'Some' && existing.value !== item.content)
       return yield* fail('portable-plan-conflict', 'A recipient evidence copy differs from the pinned shared plan.');
-    if (existing._tag === 'None') yield* store.write(location, item.uri, item.content, {mode: 'create'});
+    if (existing._tag === 'None')
+      yield* store.write(location, item.uri, item.content, {mode: 'create', workflowRecord: true});
     localEvidence.set(item.sourceUri, {uri: item.uri, memoryId: item.memoryId, revision: item.revision});
   }
   const recipientContext = (document: NativeAuthoringDocument) => {

@@ -181,7 +181,7 @@ describe('generated Bazel test contracts', () => {
   it.each([
     'apps/threadnote/test/dev-skills/native-authoring-lifecycle.test.ts',
     'apps/threadnote/test/dev-skills/native-closeout-lifecycle.test.ts',
-    'apps/threadnote/test/dev-skills/native-closeout-recall-batch.test.ts',
+    'apps/threadnote/test/dev-skills/native-closeout-archive-recovery.test.ts',
     'apps/threadnote/test/dev-skills/native-cycle-lifecycle.test.ts',
     'apps/threadnote/test/integration/cli.dev-skills.test.ts',
     'packages/integrations/test/dev-skills-catalog.test.ts',

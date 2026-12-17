@@ -30,7 +30,7 @@ import {inspectWorkflowJournal, readOptionalResource, withWorkflowLock} from '..
 import {assertWorkflowPublicationVerified, CurrentWorkflowArchivePublication} from '../workflow_memory/publication.js';
 import {sha256HexSync} from '../workflow_memory/native_digest.js';
 import {stableJson} from '../workflow_memory/protocol.js';
-import {withWorkflowRecallRefreshBatch} from '../workflow_memory/recall_refresh.js';
+import {withRecallDatabaseSession} from '@threadnote/recall/index';
 import {PublicationWriterReasonSchema} from '../workflow_memory/publication_contract.js';
 import {CurrentNativeCloseoutSave, readNativeWorkflowState} from './store.js';
 import {
@@ -1148,9 +1148,8 @@ export const runNativeCloseout = <R>(config: RuntimeConfig, input: unknown, nati
           });
         const finalDocuments = new Map(EffectArray.map(journal.documents, document => [document.key, document]));
         const seen = new Set<string>();
-        // Read back each canonical output now; refresh lexical state once before retirement.
-        yield* withWorkflowRecallRefreshBatch(
-          config,
+        // Read back each canonical output before retirement.
+        yield* withRecallDatabaseSession(
           Effect.gen(function* () {
             for (const document of journal.documents) {
               const boundary = yield* CurrentNativeJobBoundary;
@@ -1269,8 +1268,7 @@ export const runNativeCloseout = <R>(config: RuntimeConfig, input: unknown, nati
             return yield* fail('closeout-owned-drift', 'An owned draft or archive changed. Keep all remaining drafts.');
         }
         yield* save({...journal, status: 'archiving'});
-        yield* withWorkflowRecallRefreshBatch(
-          config,
+        yield* withRecallDatabaseSession(
           Effect.gen(function* () {
             for (const item of journal.owned) {
               if (journal.archives[item.uri] || specificationIds.has(item.memoryId)) continue;

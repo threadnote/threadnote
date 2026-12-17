@@ -312,6 +312,7 @@
     "./migration/evidence": "./src/migration/evidence.ts",
     "./migration/home": "./src/migration/home.ts",
     "./migration/layout": "./src/migration/layout.ts",
+    "./migration/workflow_records": "./src/migration/workflow_records.ts",
     "./migration/legacy-installations": "./src/migration/legacy-installations.ts",
     "./migration/legacy-runtime": "./src/migration/legacy-runtime.ts",
     "./migration/models": "./src/migration/models.ts",

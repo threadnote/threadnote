@@ -37,6 +37,7 @@ import {
 } from '../installations.js';
 import {hasLegacyLifecycleHandoffCandidates, hasProjectNameMigrationCandidates} from '../memory/index.js';
 import {isLegacyHomeMigrationPending, isThreadnoteHomeMigrationPending} from '../migration/home.js';
+import {hasUnmigratedWorkflowRecords} from '../migration/workflow_records.js';
 import {whatsNewLinesForVersionRange} from './notes.js';
 import {
   GITHUB_RELEASES_URL,
@@ -140,6 +141,7 @@ interface PostUpdateMigration {
   readonly requiresPendingHomeMigration?: boolean;
   readonly requiresProjectNameConsolidation?: boolean;
   readonly requiresTelemetryConsentRenewal?: boolean;
+  readonly requiresUnmigratedWorkflowRecords?: boolean;
   readonly title: string;
 }
 
@@ -1308,6 +1310,9 @@ const migrationRequirementsSatisfied = Effect.fn('update.migrationRequirementsSa
   if (migration.requiresProjectNameConsolidation === true && !(yield* hasProjectNameMigrationCandidates(config))) {
     return false;
   }
+  if (migration.requiresUnmigratedWorkflowRecords === true && !(yield* hasUnmigratedWorkflowRecords(config))) {
+    return false;
+  }
   if (
     migration.requiresTelemetryConsentRenewal === true &&
     (yield* readTelemetryConsentRenewal(config).pipe(Effect.orElseSucceed(() => undefined))) === undefined
@@ -1322,7 +1327,11 @@ function hasAuthoritativeRequirements(migration: PostUpdateMigration): boolean {
 }
 
 function hasAuthoritativeHomeRequirements(migration: PostUpdateMigration): boolean {
-  return migration.requiresLegacyHomeMigration === true || migration.requiresPendingHomeMigration === true;
+  return (
+    migration.requiresLegacyHomeMigration === true ||
+    migration.requiresPendingHomeMigration === true ||
+    migration.requiresUnmigratedWorkflowRecords === true
+  );
 }
 
 const readPostUpdateMigrations = Effect.fn('update.readPostUpdateMigrations')(function* () {
@@ -1377,6 +1386,7 @@ function parsePostUpdateMigration(value: unknown): PostUpdateMigration {
     requiresLegacyHandoffs: value.requiresLegacyHandoffs === true,
     requiresLegacyHomeMigration: value.requiresLegacyHomeMigration === true,
     requiresPendingHomeMigration: value.requiresPendingHomeMigration === true,
+    requiresUnmigratedWorkflowRecords: value.requiresUnmigratedWorkflowRecords === true,
     requiresProjectNameConsolidation: value.requiresProjectNameConsolidation === true,
     requiresTelemetryConsentRenewal,
     title: value.title,
