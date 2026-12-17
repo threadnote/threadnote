@@ -6,9 +6,9 @@ alwaysApply: true
 <!-- BEGIN THREADNOTE USER INSTRUCTIONS -->
 # Threadnote
 
-Start every reported problem or change request with MCP `context_brief({"callerCwd":"/abs/checkout","task":"<request>"})`, before repo search.
+Start every reported problem or change request with MCP `recall_context`, before repo search. Pass `project` (the repository name) and a query for the task. Read each useful `threadnote://` pointer with `read_context`: a pointer is not evidence until you read it.
 
-Skills: `threadnote-context` (and CLI fallback), `threadnote-memory`. Repository files are authoritative.
+When the server is the remote team memory server, follow the `threadnote-team-memory` skill. Repository files are authoritative.
 
 End with private `remember_context(kind=handoff)`. Never auto-apply/share proposals; confirm durable sharing. Never store secrets, credentials, customer data, or raw production logs.
 <!-- END THREADNOTE USER INSTRUCTIONS -->

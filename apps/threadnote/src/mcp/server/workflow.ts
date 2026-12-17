@@ -23,10 +23,12 @@ import {
   nativeRefusal,
   nativeWorkflowPolicies,
 } from '@threadnote/workflow-automations/gates';
+import {codeGraphEnabled} from '@threadnote/workspace/config';
 import type {RuntimeConfig} from './common.js';
 import type {EffectMcpServerAdapter} from '../../effect/ai/mcp.js';
 
 export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config: RuntimeConfig): void {
+  const graph = codeGraphEnabled(config);
   server.registerTool(
     'workflow_task_author',
     {
@@ -43,7 +45,7 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
         ),
         saveMode: Schema.optionalKey(Schema.Literal('background')),
         installationTarget: McpInput.string('Required for start; installed target for authoring job resume'),
-        graphProject: McpInput.string('New task graph project'),
+        ...(graph ? {graphProject: McpInput.string('New task graph project')} : {}),
         authoringRef: McpInput.string('Current authoring ref'),
         team: McpInput.string('Writable team'),
         jobRef: McpInput.string('Opaque accepted authoring ref'),
@@ -83,7 +85,7 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
         ),
         taskRef: McpInput.string('Prior start task ref'),
         sharedPlanRef: McpInput.string('Verified portable plan ref'),
-        graphProject: McpInput.string('New run graph project'),
+        ...(graph ? {graphProject: McpInput.string('New run graph project')} : {}),
         intent: Schema.optionalKey(NativeCompactIntentSchema),
         delivery: Schema.optionalKey(Schema.Literals(['local', 'commit', 'pr'])),
         bindings: Schema.optionalKey(

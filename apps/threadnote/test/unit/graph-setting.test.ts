@@ -1,6 +1,7 @@
 import {it as effectIt} from '@effect/vitest';
-import {Effect, FileSystem, Path} from 'effect';
+import {Array as EffectArray, Effect, FileSystem, Option, Path} from 'effect';
 import * as EffectString from 'effect/String';
+import {CommandSpec} from 'effect/cli';
 import {TestClock} from 'effect/testing';
 import {describe, expect, vi} from 'vitest';
 import {captureMemoryCodeCitations} from '@threadnote/context/citation/capture';
@@ -15,6 +16,11 @@ import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import {enabledMcpToolCapabilities} from '@threadnote/threadnote/mcp/toolset';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {captureConsole} from '@threadnote/threadnote/effect/console';
+import {EffectMcpServerAdapter} from '@threadnote/threadnote/effect/ai/mcp';
+import {cliEffect} from '@threadnote/threadnote/threadnote';
+import {threadnoteCommand} from '../../src/effect/cli.js';
+import {mcpServerInstructions, registerTools} from '../../src/mcp/server/index.js';
+import {buildOnboardingGuide} from '../../src/onboarding.js';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 
 /** A home and a Git repository. */
@@ -55,7 +61,72 @@ const graphOffFixture = Effect.fn('test.codeGraphSetting.fixture')(function* () 
   };
 });
 
+/** Each line that names the code graph. A paragraph is not a graph. */
+const graphLines = (source: string, text: string) =>
+  EffectArray.flatMap([...EffectString.linesIterator(text)], line =>
+    /(?<!para)graph|cgs_|cgr_|semantic_|prefinish|\bimpact,/iu.test(line) ? [`${source}: ${line}`] : [],
+  );
+
+/** The path of each command that help lists, without the two graph commands. */
+const listedCommands = (commandPath: readonly string[]): readonly (readonly string[])[] => [
+  commandPath,
+  ...EffectArray.flatMap(Option.getOrThrow(CommandSpec.resolve(threadnoteCommand, commandPath)).subcommands, command =>
+    command.unlisted ||
+    (commandPath.length === 1 && (command.name === 'graph' || command.name === 'semantic')) ||
+    command.name === 'prefinish' ||
+    command.name === 'dependencies'
+      ? []
+      : listedCommands([...commandPath, command.name]),
+  ),
+];
+
 describe('code graph setting', () => {
+  effectIt.effect('gives agents no graph wording in MCP tools, installed files and help while off', () =>
+    Effect.gen(function* () {
+      const {config, fs, home, path, system, user} = yield* graphOffFixture();
+      const found: string[] = [];
+      for (const toolset of ['coding', 'core', 'full', 'cursor-cloud-local', 'cursor-cloud-personal'] as const) {
+        const server = new EffectMcpServerAdapter('threadnote-test', '0.0.0', '');
+        registerTools(server, config, toolset, {heartbeatMilliseconds: 1_000}, true);
+        for (const tool of server.advertisedTools())
+          found.push(...graphLines(`${toolset} ${tool.name}`, JSON.stringify(tool, undefined, 1)));
+        found.push(...graphLines(`${toolset} instructions`, mcpServerInstructions(toolset, false)));
+        found.push(
+          ...graphLines(
+            `${toolset} guide`,
+            buildOnboardingGuide({codeGraph: false, seededProjects: [], teams: [], toolset}),
+          ),
+        );
+      }
+      for (const client of ['claude', 'codex', 'copilot', 'cursor'] as const)
+        yield* installAgentIntegration(config, client, {dryRun: false, name: 'threadnote', toolset: 'full'}).pipe(
+          Effect.provideService(SystemInfo, system),
+        );
+      const installed = EffectArray.filter(
+        yield* fs.readDirectory(user, {recursive: true}),
+        EffectString.endsWith('.md'),
+      );
+      expect(installed.length).toBeGreaterThan(4);
+      for (const file of installed) found.push(...graphLines(file, yield* fs.readFileString(path.join(user, file))));
+      const commands = listedCommands(['threadnote']);
+      expect(commands.length).toBeGreaterThan(100);
+      for (const command of commands) {
+        const {output} = yield* captureConsole(
+          cliEffect([...command.slice(1), '--help']).pipe(
+            Effect.provideService(
+              SystemInfo,
+              SystemInfo.of({...system, environment: () => ({NO_COLOR: '1', THREADNOTE_HOME: home})}),
+            ),
+          ),
+        );
+        expect(output).toContain('USAGE');
+        found.push(...graphLines(EffectArray.join(command, ' '), output));
+      }
+      // `seed --graph` writes dependency facts of the seed manifest. It does not use the code graph.
+      expect(EffectArray.filter(found, line => !/^threadnote seed: +--graph /u.test(line))).toEqual([]);
+    }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
+  );
+
   effectIt.effect('is off until the user turns it on, and the environment overrides it', () =>
     Effect.gen(function* () {
       const {home, system} = yield* graphOffFixture();

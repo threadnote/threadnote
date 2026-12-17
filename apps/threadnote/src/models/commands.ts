@@ -1,7 +1,7 @@
 import {CORE_EMBEDDING_MODEL_ID, CORE_GENERATION_MODEL_ID} from '@threadnote/inference/models/builtin';
 import {stopModelSetup} from './setup.js';
 import {Array as EffectArray, Console, Effect, Schema} from 'effect';
-import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
 import {LocalModelRuntime} from '@threadnote/inference/engine/local-model-runtime';
 import {LocalModelCatalog, type LocalModelRole} from '@threadnote/inference/models/catalog';
 import {bundledCoreEmbeddingSource} from './core-embedding-asset.js';
@@ -29,7 +29,7 @@ export const runModelList = Effect.fn('models.command.list')(function* (config: 
   const store = yield* LocalModelStore;
   const selection = yield* readModelSelection(config.agentContextHome);
   const setupDefault = (yield* catalog.get(CORE_EMBEDDING_MODEL_ID)).id;
-  for (const purpose of ['graph', 'recall'] as const) {
+  for (const purpose of codeGraphEnabled(config) ? (['graph', 'recall'] as const) : (['recall'] as const)) {
     const modelId = selectedEmbeddingModelId(selection, purpose);
     const source = selection.purposes?.[purpose] ? '' : ' (shared fallback)';
     yield* Console.log(
@@ -41,7 +41,7 @@ export const runModelList = Effect.fn('models.command.list')(function* (config: 
     const purposes =
       manifest.role === 'embedding'
         ? EffectArray.filter(
-            ['graph', 'recall'] as const,
+            codeGraphEnabled(config) ? (['graph', 'recall'] as const) : (['recall'] as const),
             purpose => selectedEmbeddingModelId(selection, purpose) === manifest.id,
           )
         : [];

@@ -28,7 +28,7 @@ import {
 import {deferRecallReadMaintenance} from './recall/read_maintenance.js';
 import type {AgentClient, HookRunnerOptions, HooksInstallOptions} from './types.js';
 import type {JsonObject} from '@threadnote/platform/json';
-import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
 import {checkForThreadnoteUpdate} from './release/check.js';
 import {expandPath, getInvocationCwd} from '@threadnote/platform/paths';
 import {exists, isJsonObject, parseJsonConfigObject} from './utils.js';
@@ -50,6 +50,8 @@ interface ManagedHookEntry {
   readonly matcher?: string;
   /** Host limit in seconds; without it the host default applies. */
   readonly timeout?: number;
+  /** Only the code graph gives this hook something to report, so it is not installed while the graph is off. */
+  readonly codeGraph?: true;
 }
 
 const MANAGED_HOOKS: readonly ManagedHookEntry[] = [
@@ -81,8 +83,12 @@ const MANAGED_HOOKS: readonly ManagedHookEntry[] = [
     command: HOOK_PREFINISH_COMMAND,
     description: 'Name unchanged code that the changes of this session can affect, at most once per session.',
     timeout: HOOK_PREFINISH_HOST_TIMEOUT_SECONDS,
+    codeGraph: true,
   },
 ];
+
+const wantedHooks = (codeGraph: boolean) =>
+  EffectArray.filter(MANAGED_HOOKS, entry => codeGraph || entry.codeGraph !== true);
 
 /** Earlier versions installed this entry. An installation removes it. */
 const RETIRED_HOOK = {event: 'PreCompact', command: 'threadnote pre-compact-hook'} as const;
@@ -92,13 +98,14 @@ export {parseAgentClient as parseHookClient};
 /** Changes the hook file of one agent. It does not touch the opt-out. */
 export function runHooksInstall(config: RuntimeConfig, agent: AgentClient, options: HooksInstallOptions) {
   const operation = Effect.gen(function* () {
+    const codeGraph = codeGraphEnabled(config);
     switch (agent) {
       case 'claude':
-        return yield* runClaudeHooksInstall(options);
+        return yield* runClaudeHooksInstall(options, codeGraph);
       case 'codex':
-        return yield* runCodexHooksInstall(options);
+        return yield* runCodexHooksInstall(options, codeGraph);
       case 'cursor':
-        return yield* runCursorHooksInstall(options);
+        return yield* runCursorHooksInstall(options, codeGraph);
       case 'omp':
         return yield* runOmpHooksInstall(options);
       case 'copilot':
@@ -118,7 +125,10 @@ class ClaudeHooksConfigError extends Schema.TaggedError<ClaudeHooksConfigError, 
   },
 ) {}
 
-const runClaudeHooksInstall = Effect.fn('hooks.installClaude')(function* (options: HooksInstallOptions) {
+const runClaudeHooksInstall = Effect.fn('hooks.installClaude')(function* (
+  options: HooksInstallOptions,
+  codeGraph: boolean,
+) {
   const fs = yield* FileSystem.FileSystem;
   const settingsPath = yield* expandPath(CLAUDE_SETTINGS_PATH);
   const linked = Option.isSome(yield* fs.readLink(settingsPath).pipe(Effect.option));
@@ -142,16 +152,17 @@ const runClaudeHooksInstall = Effect.fn('hooks.installClaude')(function* (option
   }
   const remove = options.remove === true;
   const apply = options.apply === true && options.dryRun !== true;
-  const next = remove ? withoutThreadnoteHooks(parsed) : withThreadnoteHooks(parsed);
-  if (remove ? JSON.stringify(parsed) === JSON.stringify(next) : threadnoteHooksAreCurrent(parsed)) {
+  const next = remove ? withoutThreadnoteHooks(parsed) : withThreadnoteHooks(parsed, codeGraph);
+  if (remove ? JSON.stringify(parsed) === JSON.stringify(next) : threadnoteHooksAreCurrent(parsed, codeGraph)) {
     yield* Console.log(`Claude hooks already ${remove ? 'absent' : 'managed'} in ${path}.`);
     return;
   }
 
   yield* Console.log(`${apply ? 'Updating' : 'Would update'} ${path}:`);
-  if (isJsonObject(parsed.hooks) && hasRetiredHook(parsed.hooks))
-    yield* Console.log(`  - ${RETIRED_HOOK.event}: ${RETIRED_HOOK.command}`);
-  for (const entry of MANAGED_HOOKS) {
+  if (isJsonObject(parsed.hooks))
+    for (const {command, event} of unwantedHooks(parsed.hooks, remove || codeGraph))
+      yield* Console.log(`  - ${event}: ${command}`);
+  for (const entry of remove ? MANAGED_HOOKS : wantedHooks(codeGraph)) {
     yield* Console.log(`  ${remove ? '-' : '+'} ${entry.event}: ${entry.command}`);
   }
 
@@ -164,14 +175,14 @@ const runClaudeHooksInstall = Effect.fn('hooks.installClaude')(function* (option
   yield* Console.log(`${remove ? 'Removed' : 'Installed'} threadnote-managed Claude hooks.`);
 });
 
-export function withThreadnoteHooks(input: JsonObject): JsonObject {
+export function withThreadnoteHooks(input: JsonObject, codeGraph = true): JsonObject {
   const hooks: Record<string, unknown> = ensureMutableObject(input.hooks);
-  if (hasRetiredHook(hooks)) {
-    const groups = userGroups(ensureMutableArray(hooks[RETIRED_HOOK.event]));
-    if (groups.length > 0) hooks[RETIRED_HOOK.event] = groups;
-    else delete hooks[RETIRED_HOOK.event];
+  for (const {event} of unwantedHooks(hooks, codeGraph)) {
+    const groups = userGroups(ensureMutableArray(hooks[event]));
+    if (groups.length > 0) hooks[event] = groups;
+    else delete hooks[event];
   }
-  for (const entry of MANAGED_HOOKS) {
+  for (const entry of wantedHooks(codeGraph)) {
     const list = userGroups(ensureMutableArray(hooks[entry.event]));
     list.push({
       [THREADNOTE_HOOK_MARKER]: THREADNOTE_HOOK_MARKER_VALUE,
@@ -189,11 +200,15 @@ export function withThreadnoteHooks(input: JsonObject): JsonObject {
   return {...input, hooks};
 }
 
-const hasRetiredHook = (hooks: JsonObject) =>
-  EffectArray.some(ensureMutableArray(hooks[RETIRED_HOOK.event]), isManagedThreadnoteEntry);
+/** The hooks in the file that an installation removes. */
+const unwantedHooks = (hooks: JsonObject, codeGraph: boolean) =>
+  EffectArray.filter(
+    [RETIRED_HOOK, ...(codeGraph ? [] : EffectArray.filter(MANAGED_HOOKS, entry => entry.codeGraph === true))],
+    ({event}) => EffectArray.some(ensureMutableArray(hooks[event]), isManagedThreadnoteEntry),
+  );
 
 /** Claude Code drops the marker when it saves its settings, so a missing marker alone is no reason to write the file. */
-export function threadnoteHooksAreCurrent(input: JsonObject): boolean {
+export function threadnoteHooksAreCurrent(input: JsonObject, codeGraph = true): boolean {
   if (!isJsonObject(input.hooks)) return false;
   const hooks = EffectRecord.map(input.hooks, groups =>
     EffectArray.isArray(groups)
@@ -204,7 +219,7 @@ export function threadnoteHooksAreCurrent(input: JsonObject): boolean {
         )
       : groups,
   );
-  return JSON.stringify({...input, hooks}) === JSON.stringify(withThreadnoteHooks(input));
+  return JSON.stringify({...input, hooks}) === JSON.stringify(withThreadnoteHooks(input, codeGraph));
 }
 
 function withoutThreadnoteHooks(input: JsonObject): JsonObject {
@@ -314,12 +329,12 @@ export const hasManagedClaudeHooks = Effect.fn('hooks.hasManagedClaudeHooks')(fu
   return false;
 });
 
-export const hasCurrentClaudeHooks = Effect.fn('hooks.hasCurrentClaudeHooks')(function* () {
+export const hasCurrentClaudeHooks = Effect.fn('hooks.hasCurrentClaudeHooks')(function* (codeGraph: boolean) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* expandPath(CLAUDE_SETTINGS_PATH);
   if (!(yield* exists(path))) return false;
   const parsed = parseJsonConfigObject(yield* fs.readFileString(path));
-  return parsed !== undefined && threadnoteHooksAreCurrent(parsed);
+  return parsed !== undefined && threadnoteHooksAreCurrent(parsed, codeGraph);
 });
 
 /**

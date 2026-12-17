@@ -123,7 +123,7 @@ const inspectReversible = Effect.fn('setup.inspectReversible')(function* (
     // An unreadable opt-out counts as off; `ensureHooks` warns about it.
     const [off, current, present] = yield* Effect.all([
       hooksAreOff(adapter.hooks.client).pipe(Effect.orElseSucceed(() => true)),
-      hasCurrentHooks(adapter.hooks.client, hostRoot),
+      hasCurrentHooks(config, adapter.hooks.client, hostRoot),
       hasManagedHooks(adapter.hooks.client, hostRoot),
     ]);
     return {
@@ -334,7 +334,7 @@ const ensureHooks = Effect.fn('setup.ensureHooks')(function* (
     } satisfies SetupOperationOutcome;
   }
   const beforeManaged = yield* hasManagedHooks(adapter.hooks.client, hostRoot);
-  const beforeCurrent = yield* hasCurrentHooks(adapter.hooks.client, hostRoot);
+  const beforeCurrent = yield* hasCurrentHooks(config, adapter.hooks.client, hostRoot);
   const beforeHash = yield* fileHash(hookPath);
   if (beforeCurrent) {
     yield* Console.log(`${adapter.catalog.displayName} hooks are already current.`);
@@ -352,7 +352,7 @@ const ensureHooks = Effect.fn('setup.ensureHooks')(function* (
     hostRoot,
     setupLockHeld: apply,
   });
-  if (apply && !(yield* hasCurrentHooks(adapter.hooks.client, hostRoot)))
+  if (apply && !(yield* hasCurrentHooks(config, adapter.hooks.client, hostRoot)))
     return yield* SetupOperationError.make({message: `${adapter.catalog.displayName} hooks did not become current.`});
   return {
     ...(apply ? {afterHash: yield* fileHash(hookPath)} : {}),
@@ -390,7 +390,7 @@ const removeHooks = Effect.fn('setup.removeHooks')(function* (
     });
   const present = yield* hasManagedHooks(adapter.hooks.client, hostRoot);
   if (!present) return {ownership: 'setup-created', status: 'already-current'} satisfies SetupOperationOutcome;
-  if (!(yield* hasCurrentHooks(adapter.hooks.client, hostRoot)))
+  if (!(yield* hasCurrentHooks(config, adapter.hooks.client, hostRoot)))
     return yield* SetupOperationError.make({
       message: `${adapter.catalog.displayName} hooks changed after setup; refusing automatic rollback.`,
     });

@@ -503,7 +503,7 @@ export const runNativeTaskFinish = (
       const next = finishRetryNext({runId: request.runId, callerCwd: request.callerCwd, proposal});
       return WorkflowAutomationError.make({
         code: error.code,
-        message: `${error.message} After the cited source or its graph snapshot changes, call next; it repeats this finish with the proposal. ${finishProposalPlaceholderHint}`,
+        message: `${error.message} After the cited source${codeGraphEnabled(config) ? ' or its graph snapshot' : ''} changes, call next; it repeats this finish with the proposal. ${finishProposalPlaceholderHint}`,
         next,
       });
     };

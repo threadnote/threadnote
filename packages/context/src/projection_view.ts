@@ -442,11 +442,12 @@ function projectAgentAnswer(
         rationale.freshness === 'fresh' ? 'Rationale' : `Candidate rationale (${rationale.freshness} memory)`;
       return utf8Prefix(`${label}: ${rationale.excerpt}`, 128);
     }
-    return contextBriefAnswerWithSourceReadSignal(
-      brief,
-      projectMissingAgentAnswer(brief, 'No rationale memory retained', cards[0]),
-      cards.slice(0, 1),
-    );
+    if (brief.scope.codeGraph !== 'off')
+      return contextBriefAnswerWithSourceReadSignal(
+        brief,
+        projectMissingAgentAnswer(brief, 'No rationale memory retained', cards[0]),
+        cards.slice(0, 1),
+      );
   }
   if (brief.mode === 'trace' || brief.mode === 'impact') {
     const contract = brief.graph.contracts[0];

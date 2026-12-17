@@ -59,8 +59,12 @@ export function buildOnboardingGuide(state: OnboardingState): string {
         'This local server deliberately has no recall, read, list, remember, resource, or Git-share tools.',
         'Never fall back to personal or VM-local memory when the managed service is unavailable.',
         '',
-        'Use inspect_code_graph before broad text search and analyze_code_graph for repository-wide',
-        'structure in the current checkout. Named worksets are unavailable in this cloud-local profile.',
+        ...(state.codeGraph === false
+          ? []
+          : [
+              'Use inspect_code_graph before broad text search and analyze_code_graph for repository-wide',
+              'structure in the current checkout. Named worksets are unavailable in this cloud-local profile.',
+            ]),
         'Use cursor_cloud_status to check the two planes and confirm the same share binding independently.',
         '',
         'When the managed server returns an attestation challenge, pass its exact metadata to',
@@ -130,8 +134,8 @@ export function buildOnboardingGuide(state: OnboardingState): string {
       '## Capabilities to offer',
       '',
       'Start every reported problem or change request with a Context Brief, before repo search: run it with the task and absolute callerCwd;',
-      `it combines ${codeGraph ? 'bounded graph evidence with freshness, ' : 'the Git state of the checkout with '}decisions, and handoffs. Recall is the memory-focused alternative.`,
-      '  Run context_brief({"task":"<task>","callerCwd":"<abs cwd>","mode":"locate"}); otherwise use',
+      `it combines ${codeGraph ? 'bounded graph evidence with freshness, decisions, and handoffs' : 'the Git state of the checkout, decisions, handoffs, and text matches'}. Recall is the memory-focused alternative.`,
+      `  Run context_brief({"task":"<task>","callerCwd":"<abs cwd>"${codeGraph ? ',"mode":"locate"' : ''}}); otherwise use`,
       '  recall_context({"query":"<repo> latest handoff","callerCwd":"<abs cwd>"}), then read the most relevant',
       '  threadnote:// URI with read_context. Results are unread pointers, not evidence.',
       `  Next ${codeGraph ? 'inspect_code_graph/analyze_code_graph, then ' : ''}verify exact source; use the CLI \`threadnote context check\``,
