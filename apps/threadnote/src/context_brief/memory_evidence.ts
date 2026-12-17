@@ -570,71 +570,73 @@ const readContextBriefMemoryCandidates = Effect.fn('contextBrief.readMemoryCandi
       !!(uri => EffectArray.some(allowedUriScopes, scope => resourceIdIsWithin(uri, scope)))(__effectArrayValue),
   );
   const now = yield* Clock.currentTimeMillis;
-  const scopedUriSet = new Set(scopedUris);
-  const records = EffectArray.filter(
-    yield* readMemoryRecordsByUri(config, scopedUris),
-    record =>
-      scopedUriSet.has(record.uri) &&
-      contextBriefMemoryRecordIsEligible(record) &&
-      !(record.metadata.validFrom !== undefined && Date.parse(record.metadata.validFrom) > now) &&
-      !(record.metadata.validTo !== undefined && Date.parse(record.metadata.validTo) < now) &&
-      !memoryCitesOnlyOtherRepositories(record.metadata, callerRepositoryId) &&
-      !(
-        repositoryCitationRequired !== undefined &&
-        memoryLacksRepositoryCitation(record.metadata, repositoryCitationRequired.repositoryId)
-      ) &&
-      (eligibility === undefined ||
-        recallCandidateIsEligible(eligibility, {
-          ...record.metadata,
-          authority: boundedMemoryAuthority(record.uri, record.metadata),
-          trust: boundedMemoryTrust(record.uri, record.metadata),
-        })),
-  );
-  const recordsByUri = new Map(EffectArray.map(records, record => [record.uri, record]));
-  const memoryIds = [
-    ...new Set(
-      EffectArray.flatMap(records, record =>
-        record.metadata.memoryId !== undefined && isMemoryId(record.metadata.memoryId)
-          ? [record.metadata.memoryId]
-          : [],
-      ),
-    ),
-  ];
-  const identityCandidates =
-    requireResolvableMemoryIdentity && memoryIds.length > 0
-      ? yield* readRecallMemoryIdentities(config, {allowedUriScopes, memoryIds}).pipe(Effect.orElseSucceed(() => []))
-      : [];
-  const resolvableMemoryIds = new Set(
-    EffectArray.filter(
-      memoryIds,
-      memoryId => classifyMemoryIdentityCandidates(identityCandidates, memoryId, allowedUriScopes).state === 'resolved',
-    ),
-  );
   const candidates: ContextBriefMemoryCandidateV1[] = [];
-  const seen = new Set<string>();
   let stableIdentityUnavailable = false;
-  for (const uri of scopedUris) {
-    if (seen.has(uri)) continue;
-    seen.add(uri);
-    const record = recordsByUri.get(uri);
-    if (!contextBriefMemoryRecordIsEligible(record)) continue;
-    const memoryId = record.metadata.memoryId;
-    const identityResolvable =
-      !requireResolvableMemoryIdentity ||
-      (memoryId !== undefined && isMemoryId(memoryId) && resolvableMemoryIds.has(memoryId));
-    if (!identityResolvable) stableIdentityUnavailable = true;
-    const attention = hasTopicMaintenanceEnrollment(record)
-      ? yield* readTopicReviewAttention(config, record)
-      : {attention: 'none' as const};
-    candidates.push(
-      contextBriefMemoryCandidate(
-        record,
-        candidates.length,
-        codeLinkMatchesByUri.get(uri),
-        identityResolvable,
-        attention,
+  // The ranked list is much longer than a brief, so read it in steps and stop when the brief is full.
+  for (const step of EffectArray.chunksOf([...new Set(scopedUris)], Math.max(1, limit))) {
+    const stepUris = new Set(step);
+    const records = EffectArray.filter(
+      yield* readMemoryRecordsByUri(config, step),
+      record =>
+        stepUris.has(record.uri) &&
+        contextBriefMemoryRecordIsEligible(record) &&
+        !(record.metadata.validFrom !== undefined && Date.parse(record.metadata.validFrom) > now) &&
+        !(record.metadata.validTo !== undefined && Date.parse(record.metadata.validTo) < now) &&
+        !memoryCitesOnlyOtherRepositories(record.metadata, callerRepositoryId) &&
+        !(
+          repositoryCitationRequired !== undefined &&
+          memoryLacksRepositoryCitation(record.metadata, repositoryCitationRequired.repositoryId)
+        ) &&
+        (eligibility === undefined ||
+          recallCandidateIsEligible(eligibility, {
+            ...record.metadata,
+            authority: boundedMemoryAuthority(record.uri, record.metadata),
+            trust: boundedMemoryTrust(record.uri, record.metadata),
+          })),
+    );
+    const recordsByUri = new Map(EffectArray.map(records, record => [record.uri, record]));
+    const memoryIds = [
+      ...new Set(
+        EffectArray.flatMap(records, record =>
+          record.metadata.memoryId !== undefined && isMemoryId(record.metadata.memoryId)
+            ? [record.metadata.memoryId]
+            : [],
+        ),
+      ),
+    ];
+    const identityCandidates =
+      requireResolvableMemoryIdentity && memoryIds.length > 0
+        ? yield* readRecallMemoryIdentities(config, {allowedUriScopes, memoryIds}).pipe(Effect.orElseSucceed(() => []))
+        : [];
+    const resolvableMemoryIds = new Set(
+      EffectArray.filter(
+        memoryIds,
+        memoryId =>
+          classifyMemoryIdentityCandidates(identityCandidates, memoryId, allowedUriScopes).state === 'resolved',
       ),
     );
+    for (const uri of step) {
+      const record = recordsByUri.get(uri);
+      if (!contextBriefMemoryRecordIsEligible(record)) continue;
+      const memoryId = record.metadata.memoryId;
+      const identityResolvable =
+        !requireResolvableMemoryIdentity ||
+        (memoryId !== undefined && isMemoryId(memoryId) && resolvableMemoryIds.has(memoryId));
+      if (!identityResolvable) stableIdentityUnavailable = true;
+      const attention = hasTopicMaintenanceEnrollment(record)
+        ? yield* readTopicReviewAttention(config, record)
+        : {attention: 'none' as const};
+      candidates.push(
+        contextBriefMemoryCandidate(
+          record,
+          candidates.length,
+          codeLinkMatchesByUri.get(uri),
+          identityResolvable,
+          attention,
+        ),
+      );
+      if (candidates.length >= limit) break;
+    }
     if (candidates.length >= limit) break;
   }
   return {candidates, stableIdentityUnavailable};
