@@ -27,7 +27,7 @@ import {codeGraphFileContentHashMatchesBytes} from '@threadnote/graph/content_id
 import {assertMemoryCodeCitation, type MemoryCodeCitationV1} from '@threadnote/memory/code/citation';
 import {decodeNativeAuthoringDocument, validateNativeAuthoring} from '@threadnote/workflow-automations/authoring';
 import {WorkflowAutomationError} from '@threadnote/workflow-automations/contracts';
-import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
 import {sha256HexSync} from '../workflow_memory/native_digest.js';
 import {
   inspectWorkflowJournal,
@@ -43,7 +43,7 @@ import {
   memoryCodeRefIsNeverIndexed,
 } from '@threadnote/context/citation/capture';
 import {isMemoryCodeCitationRecovery} from '../memory/deferred/code_anchor_scope.js';
-import {workflowGraphProjectHint} from '../workflow_memory/graph_scope.js';
+import {workflowCitationRefs, workflowGraphProjectHint} from '../workflow_memory/graph_scope.js';
 import {readNativeCycleTreeEntry, nativeCycleRelativePath} from './cycle_git.js';
 import {readNativeWorkflowState} from './store.js';
 import {nativeAuthoringRequestSchema} from './authoring_request_schema.js';
@@ -1159,7 +1159,7 @@ const captureWitness = Effect.fn('nativeJobs.captureWitness')(function* (
     );
   // A merged delivery may cite a file no graph indexes; its blob retained below at the delivered commit is the proof.
   const unindexed = new Set<string>();
-  for (const ref of anchored ? codeRefs : []) {
+  for (const ref of anchored && codeGraphEnabled(config) ? codeRefs : []) {
     const entry = nativeCycleRelativePath(ref) ? yield* readNativeCycleTreeEntry(root, tree, ref) : undefined;
     if (!entry || !['100644', '100755'].includes(entry.mode)) continue;
     const size = Number(yield* gitText(root, ['cat-file', '-s', entry.blob]));
@@ -1171,7 +1171,7 @@ const captureWitness = Effect.fn('nativeJobs.captureWitness')(function* (
       );
     unindexed.add(ref);
   }
-  const graphRefs = EffectArray.filter(codeRefs, ref => !unindexed.has(ref));
+  const graphRefs = EffectArray.filter(workflowCitationRefs(config, codeRefs), ref => !unindexed.has(ref));
   const captured = yield* captureMemoryCodeCitationsForMcp(
     config,
     {
@@ -1203,7 +1203,10 @@ const captureWitness = Effect.fn('nativeJobs.captureWitness')(function* (
     return yield* graphEvidenceRefusal(config, root, state.graphProject, anchored, delivery, graphRefs);
   }
   if (!captured.ok)
-    return yield* fail('job-capability', 'Exact current citation evidence could not be retained before acceptance.');
+    return yield* fail(
+      'job-capability',
+      `Exact current citation evidence could not be retained before acceptance. ${captured.failure.message}`,
+    );
   const citations = captured.citations;
   // The witness retains each cited blob and checks its hash below, so a citation needs no capsule (a large file has none).
   if (
@@ -1216,7 +1219,7 @@ const captureWitness = Effect.fn('nativeJobs.captureWitness')(function* (
   )
     return yield* fail(
       'job-capability',
-      `Background citations require clean committed source evidence at ${firstHead}. Commit or remove uncommitted changes to the cited files, index the graph, then retry. No job was accepted.`,
+      `Background citations require clean committed source evidence at ${firstHead}. Commit or remove uncommitted changes to the cited files, ${codeGraphEnabled(config) ? 'index the graph, ' : ''}then retry. No job was accepted.`,
     );
   const paths = [
     ...new Set([

@@ -365,6 +365,8 @@ export interface ContextBriefProjectedLexicalHitV1 {
 }
 
 export interface ContextBriefGraphEvidenceV1 {
+  /** The code graph is off: the brief has Git facts, text matches and memory, and names no graph state. */
+  readonly codeGraphOff?: true;
   readonly projectCoverage?: import('@threadnote/graph/types').CodeGraphProjectCoverage;
   readonly cards: readonly ContextBriefGraphCardV1[];
   /** @internal Prevents citation validation from mixing graph generations. */
@@ -644,6 +646,9 @@ export interface ContextBriefLogicalResultV1 {
     readonly freshness: ContextBriefFreshness;
     /** Only for a repository graph that is missing or stale: the command that refreshes it. */
     readonly indexCommand?: string;
+    /** Set when the code graph is off. The brief then states `headCommit` in place of the graph state. */
+    readonly codeGraph?: 'off';
+    readonly headCommit?: string;
     readonly kind: ContextBriefScopeV1['kind'];
     readonly name: string;
     readonly readyRepositories: number;
@@ -827,7 +832,9 @@ export interface ContextBriefAgentViewV1 {
   readonly recommendedFollowUps?: readonly ContextBriefFollowUpV1[];
   readonly scope: Pick<
     ContextBriefLogicalResultV1['scope'],
+    | 'codeGraph'
     | 'freshness'
+    | 'headCommit'
     | 'indexCommand'
     | 'readyRepositories'
     | 'requestedRepositories'

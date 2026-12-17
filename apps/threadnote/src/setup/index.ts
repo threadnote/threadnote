@@ -18,7 +18,8 @@ import {resolveRepoRoot} from '../seeding.js';
 import {resolveCodeGraphScopeRoute} from '@threadnote/graph/scope/routing';
 import {readManagerManifestProject, validateManagerProjectGraph} from '../manager/worksets.js';
 import {expandPath} from '@threadnote/platform/paths';
-import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {CodeGraphOffError} from '../code_graph/setting.js';
+import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
 import {errorMessage} from '@threadnote/platform/errors';
 import {readFileIfExists} from '../utils.js';
 import {recordSetupCompletionValueEvent, recordSetupLifecycleValueEvent} from '../value_report/events.js';
@@ -172,6 +173,10 @@ export const setupGraphSelection = Effect.fn('setup.graphSelection')(function* (
   projectRoot: string,
   path: Path.Path,
 ) {
+  if (!codeGraphEnabled(config)) {
+    if (options.graphProject === undefined && (options.graphRoots ?? []).length === 0) return undefined;
+    return yield* CodeGraphOffError.of('A graph project or graph root');
+  }
   const roots: string[] = [];
   for (const root of options.graphRoots ?? []) {
     const normalized = trimTrailingSlash(path.normalize(root));
@@ -310,6 +315,7 @@ export const runSetupWith = Effect.fn('setup.runWith')(function* <R>(
     : undefined;
   let plan = yield* createSetupPlan({
     adapter,
+    codeGraph: codeGraphEnabled(config),
     graph,
     manifestPath: config.manifestPath,
     projectRoot,

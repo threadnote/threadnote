@@ -6,6 +6,7 @@ import {runSemanticDoctor} from '../semantic/doctor.js';
 import {CodeGraphCommandError} from './commands/error.js';
 import {codeGraphRuntimeReplaced, withCodeGraphIndexInterruptionReport} from './index_interruption.js';
 import {startProgress, withProgressLine} from '../cli_ui.js';
+import {purgeAllCodeGraphData} from './commands/purge_all.js';
 import {writeFinalCliOutput} from '../effect/cli/output.js';
 import {readExclusiveFileLockOwner} from '@threadnote/platform/file/lock';
 import {SystemInfo} from '@threadnote/platform/system';
@@ -34,7 +35,6 @@ import {CodeGraphMaintenanceCoordinator} from '@threadnote/graph/maintenance/coo
 import {
   repairCodeGraphIndexes,
   inspectObsoleteCodeGraphStores,
-  purgeAllCodeGraphIndexes,
   purgeCodeGraphIndex,
   purgeObsoleteCodeGraphStores,
   type CodeGraphRepairCompletion,
@@ -1682,8 +1682,10 @@ export const runCodeGraphPurge = Effect.fn('codeGraph.command.purge')(function* 
     if (failure) return yield* Effect.fail(failure);
     return;
   }
-  if (options.apply || options.approval !== undefined || options.json) {
-    return yield* CodeGraphCommandError.make({message: 'Use --apply, --approval, or --json only with --snapshot-id.'});
+  if ((options.apply && !options.all) || options.approval !== undefined || options.json) {
+    return yield* CodeGraphCommandError.make({
+      message: 'Use --approval or --json only with --snapshot-id, and --apply only with --snapshot-id or --all.',
+    });
   }
   if (options.obsolete) {
     let checkoutId = options.checkoutId;
@@ -1714,18 +1716,7 @@ export const runCodeGraphPurge = Effect.fn('codeGraph.command.purge')(function* 
     );
     return;
   }
-  if (options.all) {
-    const root = path.join(config.agentContextHome, 'indexes', 'code-graph');
-    if (options.dryRun) {
-      yield* Console.log(`Would remove derived code graph indexes: ${root}`);
-      return;
-    }
-    const removed = yield* withProgressLine(formatCodeGraphPurgeProgressLine({phase: 'acquiring-gates'}), update =>
-      purgeAllCodeGraphIndexes(config.agentContextHome, progress => update(formatCodeGraphPurgeProgressLine(progress))),
-    );
-    yield* Console.log(`Removed derived code graph indexes: ${removed}`);
-    return;
-  }
+  if (options.all) return yield* purgeAllCodeGraphData(config, options.apply === true && options.dryRun !== true);
   if (options.checkoutId !== undefined) {
     const checkoutId = options.checkoutId;
     const summary = yield* withProgressLine(

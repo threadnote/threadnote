@@ -13,6 +13,7 @@ import {
   finalizeDeferredCodeAnchorsForRoute,
 } from '../memory/deferred/code_anchor.js';
 import {AUTOMATIC_DEFERRED_CODE_ANCHOR_PASS_TIMEOUT_MILLISECONDS} from '../memory/deferred/code_anchor_recovery.js';
+import {isCodeGraphOn} from '../code_graph/setting.js';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 
 export class RecallReadMaintenanceUnavailable extends Schema.TaggedError<
@@ -72,7 +73,12 @@ const run = Effect.fn('recall.readMaintenance')(function* (scope: RecallLexicalS
     return yield* RecallReadMaintenanceUnavailable.make({
       message: 'Optional recall maintenance configuration is unavailable.',
     });
-  const config: RuntimeConfig = {...scope, manifestPath: scope.manifestPath, agentId: 'threadnote'};
+  const config: RuntimeConfig = {
+    ...scope,
+    ...((yield* isCodeGraphOn(scope.agentContextHome)) ? {} : {codeGraph: 'off' as const}),
+    manifestPath: scope.manifestPath,
+    agentId: 'threadnote',
+  };
   if (scope.work.kind === 'synchronize') {
     const shared = yield* syncSharedReposBeforeAgentRead(config, scope.work.teams);
     const sources = scope.work.sources ? yield* syncSourcesBeforeRecall(config) : undefined;

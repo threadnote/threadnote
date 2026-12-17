@@ -1,6 +1,6 @@
 import {Array as EffectArray} from 'effect';
 import {Effect} from 'effect';
-import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
 import {assertMemoryCodeCitation, type MemoryCodeCitationV1} from '@threadnote/memory/code/citation';
 import type {CodeGraphSymbol} from '@threadnote/graph/types';
 import {CodeGraphQueryService} from '@threadnote/graph/query';
@@ -180,7 +180,7 @@ export const captureAutomaticCurrentSymbol = Effect.fn('automaticPreparation.cap
   citation: MemoryCodeCitationV1,
   project?: string,
 ) {
-  if (citation.target.kind !== 'symbol') return undefined;
+  if (citation.target.kind !== 'symbol' || !codeGraphEnabled(config)) return undefined;
   const target = citation.target;
   const query = yield* CodeGraphQueryService;
   const status = yield* query.status(config.agentContextHome, root, {

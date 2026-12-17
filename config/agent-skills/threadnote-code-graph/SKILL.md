@@ -42,6 +42,9 @@ Mermaid: `output: "mermaid"` on local queries.
 `context_brief.codeRefs` accept repository-relative POSIX paths or lowercase `cgs_<32 hex>` IDs, not `cgr_`. Follow retained
 selectors when truncated; bounded cards cannot prove absence. Verify stale/deferred evidence against source.
 
+Memory `codeRefs` accept `cgs_`/`cgr_`: `citationPolicy: "require-current"`, or `"defer"` (`--defer-code-refs`) for a
+private pending anchor, then `finalize_code_refs`.
+
 Preserve the Context Brief `project` selector and `projectCoverage`. Project graphs cover configured roots, forward dependencies, and explicit
 includes, not repository-wide absence. For `outside-project-graph`, partial coverage, or ambiguity, follow returned actions;
 never guess, silently widen, or force a full rebuild.

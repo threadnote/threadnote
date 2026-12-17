@@ -8,6 +8,7 @@ import {
   AGENT_SKILLS,
   CODEX_CLOUD_PERSONAL_AGENT_SKILLS,
   CURSOR_CLOUD_PERSONAL_AGENT_SKILLS,
+  enabledAgentSkills,
 } from '../agent_integration/skills.js';
 import {devSkillsCompatibility, devSkillsRuntimeVersion} from './manifest.js';
 
@@ -31,7 +32,7 @@ export const devSkillsReadiness = Effect.fn('devSkills.readiness')(function* (
       : target.profile === 'cursor-cloud-personal'
         ? CURSOR_CLOUD_PERSONAL_AGENT_SKILLS
         : AGENT_SKILLS;
-  for (const id of coreSkills) {
+  for (const id of enabledAgentSkills(config, coreSkills)) {
     const file = path.join(target.skillRoot, target.layout === 'flat' ? `${id}.md` : `${id}/SKILL.md`);
     const observed = yield* readOptional(file).pipe(Effect.result);
     if (observed._tag === 'Failure' || observed.success === null)

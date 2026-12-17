@@ -239,7 +239,7 @@ export function assembleContextBriefLogicalResult(input: {
       ...input.graph.gaps,
       ...contextBriefGraphWarningGaps(input.graph.warnings),
       ...input.memory.gaps,
-      ...(input.graph.cards.length === 0 ? ['no-graph-evidence'] : []),
+      ...(input.graph.cards.length === 0 && input.graph.codeGraphOff !== true ? ['no-graph-evidence'] : []),
       ...memoryGaps,
     ]),
     gap => !procedureGaps.includes(gap),
@@ -278,7 +278,9 @@ export function assembleContextBriefLogicalResult(input: {
       ...(input.graph.projectCoverage === undefined ? {} : {projectCoverage: input.graph.projectCoverage}),
       ...(input.plan.projectSelection === undefined ? {} : {projectSelection: input.plan.projectSelection}),
       freshness,
-      ...refreshCommand(input.graph, input.plan),
+      ...(input.graph.codeGraphOff === true
+        ? {codeGraph: 'off' as const, ...headCommitOf(input.graph)}
+        : refreshCommand(input.graph, input.plan)),
       kind: input.plan.scope.kind,
       name: input.plan.scope.kind === 'workset' ? input.plan.scope.name : 'current-repository',
       readyRepositories: input.graph.coverage.readyRepositories,
@@ -364,6 +366,9 @@ function prioritizeHandoffs(
     (memory, rank) => ({...memory, rank}),
   );
 }
+
+const headCommitOf = ({resolvedSnapshots: [checkout]}: ContextBriefGraphEvidenceV1) =>
+  checkout === undefined ? {} : {headCommit: EffectString.slice(0, 12)(checkout.commit)};
 
 /** The read ended before it could prove more than the gap says. */
 const graphReadIncomplete = (graph: ContextBriefGraphEvidenceV1) =>
@@ -528,10 +533,11 @@ function exactFollowUps(
   const staleReadyRepository =
     plan.scope.kind === 'repository' && graph.coverage.readyRepositories > 0 && scopeFreshness(graph) === 'stale';
   const graphStatusRequired =
-    graph.coverage.readyRepositories === 0 ||
-    graph.gaps.includes('graph-repository-read-failed') ||
-    graphReadIncomplete(graph) ||
-    staleReadyRepository;
+    graph.codeGraphOff !== true &&
+    (graph.coverage.readyRepositories === 0 ||
+      graph.gaps.includes('graph-repository-read-failed') ||
+      graphReadIncomplete(graph) ||
+      staleReadyRepository);
   if (
     graphStatusRequired &&
     (plan.scope.kind === 'workset' || new TextEncoder().encode(plan.scope.callerCwd).byteLength <= 128)
@@ -608,7 +614,11 @@ function exactFollowUps(
       ),
     ),
   );
-  if (plan.scope.kind === 'repository' && new TextEncoder().encode(plan.scope.callerCwd).byteLength <= 128) {
+  if (
+    graph.codeGraphOff !== true &&
+    plan.scope.kind === 'repository' &&
+    new TextEncoder().encode(plan.scope.callerCwd).byteLength <= 128
+  ) {
     for (const observedNodeId of relocatedNodeIds) {
       if (graphCardRefs.has(observedNodeId)) continue;
       followUps.push({

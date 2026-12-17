@@ -36,11 +36,6 @@ const inside = (root: string, target: string) => {
   );
 };
 
-interface LockOwner {
-  version: number;
-  processId: number;
-  token: string;
-}
 interface ManagerPreview {
   canApply: boolean;
   issues: unknown;
@@ -118,15 +113,6 @@ function stringField(value: unknown, label: string): string {
 function booleanField(value: unknown, label: string): boolean {
   if (typeof value !== 'boolean') throw new Error(`${label} must be a boolean.`);
   return value;
-}
-
-function parseLockOwner(value: unknown): LockOwner {
-  const record = objectRecord(value, 'Lock owner');
-  return {
-    version: numberField(record.version, 'Lock owner version'),
-    processId: numberField(record.processId, 'Lock owner process id'),
-    token: stringField(record.token, 'Lock owner token'),
-  };
 }
 
 function numberField(value: unknown, label: string): number {
@@ -518,25 +504,6 @@ async function withLock<A>(root: string, relativePath: string, label: string, pr
 export const withAccountMutationLock = <A>(root: string, program: () => Promise<A>): Promise<A> =>
   withLock(root, 'data/locks/resources/local/mutations.lock', 'account mutation', program);
 
-async function waitForCompactionScheduler(root: string, manager: ChildProcess) {
-  const lock = join(root, 'data/locks/indexes/code-graph/automatic-compaction-scheduler.lock');
-  const deadline = performance.now() + 10_000;
-  while (performance.now() < deadline) {
-    requireCondition(
-      manager.exitCode === null && manager.signalCode === null,
-      'Manager stopped before its compaction scheduler was ready',
-    );
-    try {
-      const owner = parseLockOwner(readJson(lock));
-      if (owner.version === 1 && owner.processId === manager.pid && owner.token) return;
-    } catch (error) {
-      if (!(error instanceof SyntaxError) && !errorCode(error)) throw error;
-    }
-    await sleep(10);
-  }
-  throw new Error('Manager did not acquire its automatic compaction scheduler lock');
-}
-
 function managerRequest(
   origin: string,
   token: string,
@@ -644,7 +611,6 @@ async function managerChecksWhilePaused(
     );
     await request('/api/dev-skills/catalog', undefined, false, 401);
     await request('/api/dev-skills/catalog');
-    await waitForCompactionScheduler(root, manager);
     const selector = {agent: 'antigravity-cli', scope: 'user'};
     for (const action of ['install', 'update', 'remove']) {
       const preview = await withLock(root, 'data/context-maintenance/state-v2.json.lock', 'maintenance', () =>
@@ -958,6 +924,10 @@ export async function execute(root: string, checkout: string, enforced: boolean,
     await managerChecks(root, binary, environment, checks);
     result.nativeWorkflows = await runNativeWorkflows(root, binary, environment, installed.bundleDigest, profile);
     checks.push(await nativeWatchChecks(root, binary, environment));
+    requireCondition(
+      !fs.existsSync(join(root, 'data/indexes/code-graph')),
+      'The release workflows created code graph data while the graph is off',
+    );
     requireCondition(
       parseJsonArray(readJson(join(root, 'interpreter-attempts.json')), 'Interpreter attempts').length === 0,
       'Product attempted to launch an external interpreter',

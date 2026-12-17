@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import './support/code-graph-on.js';
 import {pipe as EffectArrayPipe} from 'effect';
 import {Array as EffectArray, Option as EffectOption, Predicate} from 'effect';
 

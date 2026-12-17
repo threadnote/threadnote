@@ -1,0 +1,1 @@
+Before changing a shared symbol, get its call sites and tests: `inspect_code_graph({"callerCwd":"/abs/checkout","operation":"contract","symbol":"path#name"})`. Before finishing a code change: `inspect_code_graph({"callerCwd":"/abs/checkout","operation":"check"})`. Skill: `threadnote-code-graph`.

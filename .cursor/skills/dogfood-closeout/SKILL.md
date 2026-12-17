@@ -25,5 +25,5 @@ GitHub issues are the source of truth for dogfood defects; do not maintain a Thr
 
 ## Pending code refs
 
-If a write left pending locators, call `finalize_code_refs` after the graph is ready, or replace the memory with corrected refs.
+If a write left pending locators, call `finalize_code_refs`, or replace the memory with corrected refs.
 ---

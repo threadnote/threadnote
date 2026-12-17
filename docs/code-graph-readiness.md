@@ -1,5 +1,28 @@
 # Code graph readiness
 
+## Turn the code graph on or off
+
+The code graph is optional and off by default, also after an update of a home that has a graph. While it is off,
+Threadnote starts no graph build, watcher or code embedding, and agents get no graph tools, skill or instructions.
+Memory, Context Brief and the development workflows need no graph; they use Git.
+
+```sh
+threadnote graph enable
+threadnote graph disable
+```
+
+Both commands refresh the connected agents; restart the agents after them. The setting is in
+`~/.threadnote/code-graph.json`. `THREADNOTE_CODE_GRAPH=on` or `off` overrides it for one process.
+
+Graph data stays until you delete it. The first command shows its size and the second deletes it:
+
+```sh
+threadnote graph purge --all
+threadnote graph purge --all --apply
+```
+
+The rest of this page applies while the code graph is on.
+
 Threadnote separates useful discovery from claims that require the exact current source.
 
 ## Stale discovery and current claims

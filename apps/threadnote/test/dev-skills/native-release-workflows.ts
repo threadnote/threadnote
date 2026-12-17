@@ -1067,9 +1067,6 @@ function runProfile(
     profile,
     ...(profile === 'desktop' ? {} : {team: 'default'}),
   });
-  // graph-ready never indexes in the call; build the graph it requires first, as its refusal tells a caller to.
-  run([binary, 'graph', 'index', '--no-vectors'], repo, 180_000);
-  call({...common, action: 'graph-ready'});
   const spec: Json = EffectRecord.fromEntries(
     EffectArray.map(
       ['format', 'schemaVersion', 'id', 'project', 'title', 'objective', 'requirements', 'context', 'source', 'review'],

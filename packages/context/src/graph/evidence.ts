@@ -16,6 +16,8 @@ import {
   type CodeGraphQueryResult,
   type CodeGraphStatus,
 } from '@threadnote/graph/types';
+import {resolveRepositoryIdentity} from '@threadnote/graph/repository';
+import {runCommandEffect} from '@threadnote/platform/command';
 import {repositoryIdentityWords, taskSearchQuery} from '@threadnote/graph/query/task_discovery';
 import {codeGraphOutsideScopeWarning} from '@threadnote/graph/query/scope';
 import {CODE_GRAPH_VECTORS_DECLINED_REASON} from '@threadnote/graph/vector/demand';
@@ -129,6 +131,57 @@ export interface ContextBriefGraphReadBudget {
     readySymbolCount: number,
   ) => Effect.Effect<void>;
 }
+
+/** What a brief states about the code when the code graph is off: the checkout at HEAD, read from Git. */
+export const gitContextBriefEvidence = Effect.fn('contextBrief.gitEvidence')(function* (
+  scope: ContextBriefPlanV1['scope'],
+) {
+  const identity =
+    scope.kind === 'workset'
+      ? undefined
+      : Option.getOrUndefined(yield* resolveRepositoryIdentity(scope.callerCwd).pipe(Effect.option));
+  // An unfinished status read leaves the checkout unproven, which counts as changed.
+  const dirty =
+    identity === undefined ||
+    (yield* runCommandEffect(
+      'git',
+      ['--no-optional-locks', '-C', identity.repoRoot, 'status', '--porcelain=v1', '--untracked-files=no'],
+      {maxOutputBytes: 1_048_576, timeoutMs: 2_000},
+    ).pipe(
+      Effect.map(status => status.stdout.length > 0),
+      Effect.orElseSucceed(() => true),
+    ));
+  const repositories = identity === undefined ? 0 : 1;
+  const evidence: ContextBriefGraphEvidenceV1 = {
+    codeGraphOff: true,
+    cards: [],
+    contracts: [],
+    coverage: {
+      complete: true,
+      consideredRepositories: repositories,
+      readyRepositories: repositories,
+      requestedRepositories: repositories,
+      states: {},
+    },
+    gaps: [],
+    resolvedSnapshots:
+      identity === undefined
+        ? []
+        : [
+            {
+              commit: identity.headCommit,
+              dirty,
+              freshness: 'fresh',
+              repositoryId: identity.repositoryId,
+              repositoryKey: identity.displayName,
+              snapshotId: identity.headCommit,
+            },
+          ],
+    trust: TRUST,
+    warnings: [],
+  };
+  return evidence;
+});
 
 /** Read only ready graph state. This boundary may borrow compatible shared evidence, but never builds or requests maintenance. */
 export const retrieveContextBriefGraphEvidence = Effect.fn('contextBrief.retrieveGraphEvidence')(function* <R = never>(

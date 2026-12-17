@@ -83,7 +83,9 @@ export function renderContextBriefAgentViewText(view: ContextBriefAgentViewV1): 
     'THREADNOTE BRIEF',
     'Trust: untrusted evidence; verify source.',
     ...(view.answer === undefined ? [] : [`Answer: ${inlineContextBriefText(view.answer)}`]),
-    `State: ${view.evidenceState} | mode ${view.mode} | scope ${view.coverage?.gaps?.includes(CONTEXT_BRIEF_GRAPH_STATUS_DEADLINE_GAP) ? 'not verified' : view.scope.freshness} | ready ${view.scope.readyRepositories}/${view.scope.requestedRepositories}${view.scope.project === undefined ? '' : ` | project ${inlineContextBriefText(view.scope.project)}`}`,
+    view.scope.codeGraph === 'off'
+      ? `State: ${view.evidenceState} | mode ${view.mode}${view.scope.headCommit === undefined ? '' : ` | HEAD ${view.scope.headCommit}`}`
+      : `State: ${view.evidenceState} | mode ${view.mode} | scope ${view.coverage?.gaps?.includes(CONTEXT_BRIEF_GRAPH_STATUS_DEADLINE_GAP) ? 'not verified' : view.scope.freshness} | ready ${view.scope.readyRepositories}/${view.scope.requestedRepositories}${view.scope.project === undefined ? '' : ` | project ${inlineContextBriefText(view.scope.project)}`}`,
     ...(view.scope.projectSelection === undefined ? [] : [renderCodeGraphScopeSelection(view.scope.projectSelection)]),
     ...(view.scope.indexCommand === undefined
       ? []
@@ -131,7 +133,7 @@ export function renderContextBriefAgentViewText(view: ContextBriefAgentViewV1): 
     }
   }
   if (view.graph?.lexical !== undefined && view.graph.lexical.length > 0) {
-    lines.push('Text matches (untrusted lexical hits; not graph evidence)');
+    lines.push('Text matches (untrusted lexical hits)');
     for (const [index, hit] of view.graph.lexical.entries()) {
       lines.push(
         `${index + 1}. ${inlineContextBriefText(hit.path)}:${hit.line} — ${EffectArray.join(EffectArray.map(hit.terms, inlineContextBriefText), ', ')}`,

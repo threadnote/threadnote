@@ -7,6 +7,10 @@ export const codeGraphReadinessDocsArticle: DocsArticle = {
   keywords: ['stale graph', 'refresh continuity', 'code graph readiness', 'bounded retry', 'cgdq'],
   body: [
     {
+      type: 'note',
+      text: 'The code graph is optional and off by default. Run `threadnote graph enable` to turn it on, `threadnote graph disable` to turn it off, then restart your agents. Memory, Context Brief, and the development workflows do not need it. `threadnote graph purge --all` shows the size of the stored graph data; add `--apply` to delete it.',
+    },
+    {
       type: 'paragraph',
       text: 'Query, node, neighbors, and explain may use an immutable compatible ready snapshot while a durable refresh is active, queued, or deferred. Verify exact literals in source before relying on details. Path, impact, analyze_code_graph, and exact-current citations remain strict; cold reads or reads without usable cards follow the bounded current-refresh path.',
     },

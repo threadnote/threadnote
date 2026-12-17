@@ -210,6 +210,9 @@ Use real CLI and registered MCP, with Manager parity for preview/detail reads.
 
 ## 9. Local graph, analysis, and code-to-memory links
 
+The code graph is off by default. Run `threadnote graph enable` in the fixture home before sections 9 and 10. First, in a
+home with the default setting, complete one compact dev-cycle and verify that no graph file or graph process exists.
+
 | ID     | Tier | Action                                                                                                                                          | Pass invariant / evidence                                                                                                                                       |
 | ------ | ---- | ----------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | GRF-01 | P0   | `graph inventory`, then index F1 and inspect status using the exact F1 cwd/project.                                                             | Scope/eligible languages/ignored files explained; one atomically published current snapshot bound to the right source.                                          |

@@ -29,7 +29,7 @@ import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {preparePersonalMemoryWrite} from '../mcp/server/memory.js';
 import {captureMemoryCodeCitationsForMcp} from '../mcp/memory_code_citation.js';
 import {readCorpusArchivedWorkflowOriginal} from '../memory/context/corpus_change_journal.js';
-import {workflowGraphProjectHint} from './graph_scope.js';
+import {workflowCitationRefs, workflowGraphProjectHint} from './graph_scope.js';
 import {
   assertNativeJobLiveSource,
   CurrentNativeJobReadyPromotion,
@@ -390,7 +390,7 @@ export const prepareWorkflowOperation = (config: RuntimeConfig, state: WorkflowJ
             : {
                 expectedProjectScope: {kind: 'selected-project' as const, project: state.binding.graphProject},
               }),
-          refs: request.codeRefs ?? [],
+          refs: workflowCitationRefs(config, request.codeRefs ?? []),
           ...((yield* standardProfileBinding(config, state.binding.workflowRunId))
             ? {allowStaleGraph: true, omitUnresolved: true}
             : {}),
@@ -420,7 +420,8 @@ export function withWorkflowProjectionCitations<A, E, R>(
   use: (prepare: ProjectionPreparation) => Effect.Effect<A, E, R>,
 ) {
   const ordinary: ProjectionPreparation = (state, request) => prepareWorkflowOperation(config, state, request);
-  if (!refs.length || EffectArray.some(refs, ref => EffectString.startsWith('cgr_')(EffectString.trim(ref))))
+  const citable = workflowCitationRefs(config, refs);
+  if (!citable.length || EffectArray.some(citable, ref => EffectString.startsWith('cgr_')(EffectString.trim(ref))))
     return use(ordinary);
   return Effect.gen(function* () {
     // An anchored closeout job reuses the citations verified at admission, so it captures nothing live here.
@@ -431,7 +432,7 @@ export function withWorkflowProjectionCitations<A, E, R>(
       {
         callerCwd: binding.repo,
         project: yield* workflowGraphProjectHint(config, binding),
-        refs,
+        refs: citable,
         ...(binding.graphProject === undefined
           ? {}
           : {

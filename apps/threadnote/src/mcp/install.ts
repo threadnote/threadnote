@@ -317,7 +317,7 @@ const runMcpInstallInTransaction = Effect.fn('mcp.runInstallInTransaction')(func
       projectDirectory === undefined
         ? (yield* resolveAgentHostPaths('omp', options.hostRoot))!.agentRoot
         : path.join(projectDirectory, '.omp');
-    yield* preflightAgentIntegrationArtifacts(agent, {
+    yield* preflightAgentIntegrationArtifacts(config, agent, {
       ...(projectDirectory === undefined ? {} : {cwd: projectDirectory}),
       hostRoot,
       name,

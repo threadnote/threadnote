@@ -20,7 +20,7 @@ import {CodeGraphQueryService} from '@threadnote/graph/query';
 import {candidateReviewObservationPaths} from '@threadnote/memory/candidate';
 import type {MemoryCodeCitationV1} from '@threadnote/memory/code/citation';
 import {sha256HexSync} from '@threadnote/platform/sha256';
-import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
 import {guidanceHealthObservationPaths} from '../guidance/index.js';
 import {makeManagerLive, type ManagerLive, type ManagerLiveOptions} from './live.js';
 import * as EffectString from 'effect/String';
@@ -273,7 +273,8 @@ export const makeManagerHealthLiveSources = Effect.fn('manager.healthLive.source
   >();
   const observe = (project: string, input: ManagerHealthObservation) =>
     Effect.gen(function* () {
-      if (input.citations.length > LIMITS.sources) return undefined;
+      // Graph status gives these revisions; without it the caller uses its fallback.
+      if (!codeGraphEnabled(config) || input.citations.length > LIMITS.sources) return undefined;
       const canonicalCwd = yield* fs.realPath(input.cwd);
       const resolve = yield* makeCodeGraphCitationRepositoryRouteObservation({
         threadnoteHome: config.agentContextHome,

@@ -93,6 +93,19 @@ export function deriveContextBriefEvidenceState(input: {
   readonly sources: ContextBriefV1['graph']['sources'];
 }): ContextBriefEvidenceState {
   const retainedMemories = [...input.activeHandoffs, ...input.durableDecisions];
+  if (input.logical.graph.codeGraphOff === true) {
+    if (retainedMemories.length === 0)
+      return (input.logical.graph.lexicalHits?.length ?? 0) === 0 ? 'no-match' : 'partial';
+    if (EffectArray.some(retainedMemories, memory => memory.freshness === 'stale')) return 'degraded';
+    const continued =
+      input.logical.mode !== 'resume' ||
+      EffectArray.some(retainedMemories, memory => memory.continuationCard !== undefined);
+    return continued &&
+      EffectArray.every(retainedMemories, memory => memory.freshness === 'fresh') &&
+      EffectArray.every(input.gaps, isContextBriefLexicalGap)
+      ? 'sufficient'
+      : 'partial';
+  }
   const hasEvidence = input.cards.length > 0 || retainedMemories.length > 0;
   if (!hasEvidence)
     return EffectArray.some(input.logical.coverage.gaps, gap => CONTEXT_BRIEF_GRAPH_READ_INCOMPLETE_GAPS.includes(gap))

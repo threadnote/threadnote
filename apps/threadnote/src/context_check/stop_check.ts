@@ -3,7 +3,7 @@ import {declarationKey, readChangedDeclarations, type ChangedFile} from '@thread
 import {selectCodeGraphScopeProject} from '@threadnote/graph/scope/selection';
 import {isTestSourcePath} from '@threadnote/graph/test_source_path';
 import {isTypeScriptSource} from '@threadnote/graph/typescript_runtime';
-import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
 import {openCodeGraphContractSnapshot} from '../code_graph/commands/contract.js';
 import {resolveHookSession} from '../test_runs/hook.js';
 import {openTestRunSessionFiles, type TestRunSessionFiles} from '../test_runs/store.js';
@@ -312,6 +312,7 @@ const checkStop = Effect.fn('stopCheck.check')(function* (
   config: RuntimeConfig,
   input: {readonly cwd?: unknown; readonly sessionId?: unknown},
 ) {
+  if (!codeGraphEnabled(config)) return undefined;
   const started = yield* Clock.currentTimeMillis;
   const session = yield* resolveHookSession(input);
   if (session === undefined) return undefined;
@@ -333,7 +334,8 @@ const checkStop = Effect.fn('stopCheck.check')(function* (
 });
 
 /**
- * The message for the agent at the end of a turn, or `undefined` for silence. It never fails. A returned message counts
+ * The message for the agent at the end of a turn, or `undefined` for silence. It is silent while the code graph is off,
+ * because only the graph names the users and tests of a changed symbol. It never fails. A returned message counts
  * as given: the next call for the session returns `undefined`.
  */
 export const readSessionStopMessage = (

@@ -808,6 +808,7 @@ const createTargetSpecsWithSession = async (root, session) => {
         'apps/website/vite.config.ts',
         'apps/website/index.html',
         'config/agent-instructions.md',
+        'config/agent-instructions-code-graph.md',
         'packages/manager/src/navigation.tsx',
         'packages/manager/src/server.ts',
         'scripts/build.ts',

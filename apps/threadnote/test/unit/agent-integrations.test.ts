@@ -253,9 +253,6 @@ describe('agent integrations', () => {
         for (const skill of ['threadnote-context', 'threadnote-code-graph', 'threadnote-memory', 'threadnote-health']) {
           const installedSkill = yield* fs.readFileString(path.join(userHome, '.cursor', 'skills', skill, 'SKILL.md'));
           expect(installedSkill).toContain(`name: ${skill}`);
-          if (skill === 'threadnote-memory') {
-            expect(installedSkill).toContain('`citationPolicy: "defer"`');
-          }
         }
         expect(yield* fs.exists(path.join(userHome, '.codex', 'AGENTS.md'))).toBe(false);
         expect(yield* fs.exists(path.join(userHome, '.claude', 'CLAUDE.md'))).toBe(false);

@@ -123,7 +123,7 @@ import type {
   StartOptions,
   UninstallOptions,
 } from './types.js';
-import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
 import {assertSafeThreadnoteHomeForErase, formatStatus} from './utils.js';
 import {errorMessage} from '@threadnote/platform/errors';
 import {isSqlError} from 'effect/sql/SqlError';
@@ -568,15 +568,21 @@ export const collectDoctorChecks = Effect.fn('lifecycle.collectDoctorChecks')(fu
     yield* safeDoctorCheck('vector recall index', vectorRecallIndexCheck(config, lexicalStatus, lexicalCatchUp)),
     yield* safeDoctorCheck(
       'native code graph',
-      options.withCodeGraphProgressLine === true && options.codeGraphCheck === undefined
-        ? withProgressLine(formatCodeGraphDoctorProgressLine({current: 0, phase: 'checking', total: 1}), update =>
-            codeGraphDoctorCheck(
-              config.agentContextHome,
-              progress => update(formatCodeGraphDoctorProgressLine(progress)),
-              options.codeGraphCheck,
-            ),
-          )
-        : codeGraphDoctorCheck(config.agentContextHome, options.onCodeGraphProgress, options.codeGraphCheck),
+      !codeGraphEnabled(config)
+        ? Effect.succeed({
+            detail: 'off; run `threadnote graph enable` to turn it on',
+            name: 'native code graph',
+            status: 'ok' as const,
+          })
+        : options.withCodeGraphProgressLine === true && options.codeGraphCheck === undefined
+          ? withProgressLine(formatCodeGraphDoctorProgressLine({current: 0, phase: 'checking', total: 1}), update =>
+              codeGraphDoctorCheck(
+                config.agentContextHome,
+                progress => update(formatCodeGraphDoctorProgressLine(progress)),
+                options.codeGraphCheck,
+              ),
+            )
+          : codeGraphDoctorCheck(config.agentContextHome, options.onCodeGraphProgress, options.codeGraphCheck),
     ),
     yield* safeDoctorCheck('memory project consistency', memoryProjectConsistencyCheck(config)),
     yield* safeDoctorCheck('deferred code anchors', deferredCodeAnchorDoctorCheck(config)),
@@ -851,24 +857,27 @@ export const runRepair = Effect.fn('lifecycle.repair')(function* (config: Runtim
     yield* applyHookDefaults(config, {dryRun});
   }
   let completion: CodeGraphRepairCompletion | undefined;
-  yield* withProgressLine(
-    formatCodeGraphRepairProgressLine({current: 0, phase: 'checking', total: 1}, dryRun),
-    update =>
-      repairCodeGraphIndexes(
-        config.agentContextHome,
-        dryRun,
-        progress => update(formatCodeGraphRepairProgressLine(progress, dryRun)),
-        result => Effect.sync(() => void (completion = result)),
-        {migrateSchema: true, mode: options.deep === true ? 'deep' : 'quick'},
+  if (codeGraphEnabled(config))
+    yield* withProgressLine(
+      formatCodeGraphRepairProgressLine({current: 0, phase: 'checking', total: 1}, dryRun),
+      update =>
+        repairCodeGraphIndexes(
+          config.agentContextHome,
+          dryRun,
+          progress => update(formatCodeGraphRepairProgressLine(progress, dryRun)),
+          result => Effect.sync(() => void (completion = result)),
+          {migrateSchema: true, mode: options.deep === true ? 'deep' : 'quick'},
+        ),
+    ).pipe(
+      Effect.mapError(cause =>
+        LifecycleOperationError.make({message: `Native code graph repair failed: ${errorMessage(cause)}`}),
       ),
-  ).pipe(
-    Effect.mapError(cause =>
-      LifecycleOperationError.make({message: `Native code graph repair failed: ${errorMessage(cause)}`}),
-    ),
-  );
+    );
   if (completion !== undefined) {
     yield* Console.log(codeGraphRepairSummaryMessage(completion.summary, dryRun));
     yield* runDoctor(config, {codeGraphCheck: completion.doctorCheck, dryRun, strict: false});
+  } else if (!codeGraphEnabled(config)) {
+    yield* runDoctor(config, {dryRun, strict: false});
   }
   if (options.postUpdate !== false) {
     yield* maybeRunPostUpdateAfterRepair(config, {dryRun});
@@ -1306,7 +1315,7 @@ export const usableEmbeddingModel = Effect.fn('lifecycle.usableEmbeddingModel')(
 function embeddingModelCheck(config: RuntimeConfig) {
   return Effect.gen(function* () {
     const selection = yield* readModelSelection(config.agentContextHome);
-    const modelId = selectedEmbeddingModelId(selection, 'graph');
+    const modelId = selectedEmbeddingModelId(selection, codeGraphEnabled(config) ? 'graph' : 'recall');
     if (!modelId) {
       return {
         detail: 'missing; run `threadnote repair` to install the core embedding model',

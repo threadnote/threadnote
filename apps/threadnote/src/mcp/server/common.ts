@@ -21,6 +21,7 @@ export interface RuntimeConfig {
   readonly account: string;
   readonly agentContextHome: string;
   readonly agentId: string;
+  readonly codeGraph?: 'off';
   readonly manifestPath: string;
   readonly user: string;
 }

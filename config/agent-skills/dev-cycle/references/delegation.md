@@ -16,4 +16,4 @@ A run is bound to the one checkout where it was started; another checkout, inclu
 
 Worker prompts must require results and artifact links back to the orchestrator, with no handoff-memory writes. The orchestrator records the task handoff once.
 
-Background reviewers check source and evidence against the task, current graph, and approved intent. A reviewer cannot approve for the user, authorize publication, or substitute for tests. Keep messages concise; relay blockers with exact evidence and next action.
+Background reviewers check source and evidence against the task and approved intent. A reviewer cannot approve for the user, authorize publication, or substitute for tests. Keep messages concise; relay blockers with exact evidence and next action.
