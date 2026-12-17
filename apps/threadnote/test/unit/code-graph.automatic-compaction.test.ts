@@ -95,6 +95,7 @@ function availableStorage(
         ...(options.recommended === false ? {} : {reason: options.reason ?? 'freelist'}),
       },
     },
+    scopeBasisBytes: 0,
     shmBytes: 0,
     state: 'available',
     temporaryBytes: 0,
