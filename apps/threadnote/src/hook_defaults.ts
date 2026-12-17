@@ -2,7 +2,7 @@ import {Array as EffectArray, Console, Effect, FileSystem, Option, Path, Predica
 import {errorMessage} from '@threadnote/platform/errors';
 import {expandPath} from '@threadnote/platform/paths';
 import {SystemInfo} from '@threadnote/platform/system';
-import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
 import {resolveAgentHostPaths} from './agent_integration/host_paths.js';
 import {atomicAgentWrite} from './agent_integration/index.js';
 import {
@@ -42,10 +42,15 @@ export const hookFilePath = Effect.fn('hooks.filePath')(function* (client: HookC
   }
 });
 
-export const hasCurrentHooks = Effect.fn('hooks.hasCurrent')(function* (client: AgentClient, hostRoot?: string) {
-  if (client === 'claude') return yield* hasCurrentClaudeHooks();
-  if (client === 'codex') return yield* hasCurrentCodexHooks();
-  if (client === 'cursor') return yield* hasCurrentCursorHooks();
+export const hasCurrentHooks = Effect.fn('hooks.hasCurrent')(function* (
+  config: RuntimeConfig,
+  client: AgentClient,
+  hostRoot?: string,
+) {
+  const codeGraph = codeGraphEnabled(config);
+  if (client === 'claude') return yield* hasCurrentClaudeHooks(codeGraph);
+  if (client === 'codex') return yield* hasCurrentCodexHooks(codeGraph);
+  if (client === 'cursor') return yield* hasCurrentCursorHooks(codeGraph);
   if (client === 'omp') return yield* hasCurrentOmpHooks(hostRoot);
   return false;
 });
@@ -205,7 +210,7 @@ const applyHookDefault = Effect.fn('hooks.applyDefault')(function* (
   dryRun: boolean,
 ) {
   const hostRoot = client === 'omp' ? receipt?.hostRoot : undefined;
-  if (yield* hasCurrentHooks(client, hostRoot)) return 'present';
+  if (yield* hasCurrentHooks(config, client, hostRoot)) return 'present';
   const managed = yield* hasManagedHooks(client, hostRoot);
   if (!managed && !(yield* canAddHooks(config, client, receipt))) return undefined;
   // The output of the installer can hold file content of the user.
@@ -275,7 +280,7 @@ export const readHookStates = Effect.fn('hooks.readStates')(function* (config: R
           detail: managed ? `not updated, by your choice; ${turnOn}; ${remove}` : `off, by your choice; ${turnOn}`,
           needsAttention: false,
         } satisfies HookState;
-      if (yield* hasCurrentHooks(client, hostRoot))
+      if (yield* hasCurrentHooks(config, client, hostRoot))
         return {client, detail: `installed; ${remove}`, needsAttention: false} satisfies HookState;
       // The automatic step also refreshes old hooks on Windows, but it adds none there.
       const automatic = managed || (yield* canAddHooks(config, client, receipt));

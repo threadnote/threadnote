@@ -260,7 +260,7 @@ const prepareEnrollment = Effect.fn('topicMaintenance.prepareEnrollment')(functi
   if (requested.choices !== undefined)
     return conflict(
       'evidence-not-current',
-      'This repository has several graph projects. Select one with project (CLI: --project).',
+      'This repository has several projects. Select one with project (CLI: --project).',
     );
   const scope = {
     kind: 'repository' as const,

@@ -566,24 +566,22 @@ export const collectDoctorChecks = Effect.fn('lifecycle.collectDoctorChecks')(fu
     recallIndexCheck(lexicalStatus, lexicalCatchUp),
     yield* safeDoctorCheck('embedding model', embeddingModelCheck(config)),
     yield* safeDoctorCheck('vector recall index', vectorRecallIndexCheck(config, lexicalStatus, lexicalCatchUp)),
-    yield* safeDoctorCheck(
-      'native code graph',
-      !codeGraphEnabled(config)
-        ? Effect.succeed({
-            detail: 'off; run `threadnote graph enable` to turn it on',
-            name: 'native code graph',
-            status: 'ok' as const,
-          })
-        : options.withCodeGraphProgressLine === true && options.codeGraphCheck === undefined
-          ? withProgressLine(formatCodeGraphDoctorProgressLine({current: 0, phase: 'checking', total: 1}), update =>
-              codeGraphDoctorCheck(
-                config.agentContextHome,
-                progress => update(formatCodeGraphDoctorProgressLine(progress)),
-                options.codeGraphCheck,
-              ),
-            )
-          : codeGraphDoctorCheck(config.agentContextHome, options.onCodeGraphProgress, options.codeGraphCheck),
-    ),
+    ...(codeGraphEnabled(config)
+      ? [
+          yield* safeDoctorCheck(
+            'native code graph',
+            options.withCodeGraphProgressLine === true && options.codeGraphCheck === undefined
+              ? withProgressLine(formatCodeGraphDoctorProgressLine({current: 0, phase: 'checking', total: 1}), update =>
+                  codeGraphDoctorCheck(
+                    config.agentContextHome,
+                    progress => update(formatCodeGraphDoctorProgressLine(progress)),
+                    options.codeGraphCheck,
+                  ),
+                )
+              : codeGraphDoctorCheck(config.agentContextHome, options.onCodeGraphProgress, options.codeGraphCheck),
+          ),
+        ]
+      : []),
     yield* safeDoctorCheck('memory project consistency', memoryProjectConsistencyCheck(config)),
     yield* safeDoctorCheck('deferred code anchors', deferredCodeAnchorDoctorCheck(config)),
   );
