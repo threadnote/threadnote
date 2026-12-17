@@ -350,19 +350,8 @@ async function withMcpClient<T>(
   onTestFinished(() => rm(root, {force: true, recursive: true}));
   const home = join(root, 'home');
   await mkdir(home, {recursive: true});
-  return withMcpClientForFixture({home, root}, fn, options);
-}
-async function withMcpClientForFixture<T>(
-  fixture: McpFixture,
-  fn: (client: NativeToolClient, fixture: McpFixture) => Promise<T>,
-  options: McpClientOptions = {},
-): Promise<T> {
-  const client = await connectMcpClient(fixture, options);
-  try {
-    return await fn(client, fixture);
-  } finally {
-    await client.close().catch(() => undefined);
-  }
+  const fixture = {home, root};
+  return fn(await connectMcpClient(fixture, options), fixture);
 }
 async function connectMcpClient(fixture: McpFixture, options: McpClientOptions = {}): Promise<NativeToolClient> {
   const repoRoot = process.cwd();
@@ -390,13 +379,8 @@ async function connectMcpClient(fixture: McpFixture, options: McpClientOptions =
   });
   const client = new NativeToolClient({name: 'threadnote-test', version: '0.0.0'});
   onTestFinished(() => client.close().catch(() => undefined));
-  try {
-    await client.connect(transport);
-    return client;
-  } catch (error) {
-    await client.close().catch(() => undefined);
-    throw error;
-  }
+  await client.connect(transport);
+  return client;
 }
 async function callCodeGraphUntilReady(client: NativeToolClient, arguments_: Readonly<Record<string, unknown>>) {
   const deadline = Date.now() + 90000;
@@ -1236,17 +1220,14 @@ describe('Threadnote MCP toolsets', () => {
 
   it('initializes legacy stdio tools without an available temporary directory', async () => {
     const root = await mkdtemp(join(tmpdir(), 'threadnote-mcp-missing-tmp-'));
-    try {
-      await withMcpClient(
-        async client => {
-          const tools = await client.listTools();
-          expect(EffectArray.some(tools.tools, tool => tool.name === 'recall_context')).toBe(true);
-        },
-        {environment: {TMPDIR: join(root, 'missing')}, toolset: 'core'},
-      );
-    } finally {
-      await rm(root, {force: true, recursive: true});
-    }
+    onTestFinished(() => rm(root, {force: true, recursive: true}));
+    await withMcpClient(
+      async client => {
+        const tools = await client.listTools();
+        expect(EffectArray.some(tools.tools, tool => tool.name === 'recall_context')).toBe(true);
+      },
+      {environment: {TMPDIR: join(root, 'missing')}, toolset: 'core'},
+    );
   });
 
   it('advertises bounded Threadnote resource discovery without enumerating private memories', async () => {

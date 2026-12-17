@@ -830,6 +830,10 @@ function unregisterThreadnoteProcess(active: Option.Option<ActiveProcessRegistra
   }).pipe(Effect.ignore);
 }
 
+/** These workers can outlive their home and must not create it again. Other processes may create a fresh home here. */
+const isDetachedHomeWorker = (active: ActiveProcessRegistration) =>
+  active.baseOperation === 'graph-embedding' || active.baseOperation === 'recall-embedding';
+
 function writeCurrentRegistration(missingOnly = false): Effect.Effect<void, unknown> {
   return Effect.suspend(() => {
     if (Option.isNone(registration)) return Effect.void;
@@ -846,13 +850,11 @@ function writeCurrentRegistration(missingOnly = false): Effect.Effect<void, unkn
           }
           active.repairFailures = 0;
           if (missingOnly) return;
-        } else if (!(yield* active.fileSystem.exists(active.home))) {
-          // A detached worker can start or still run after its home was deleted. It must not create the home again.
-          return;
         }
         const current = currentProcessActivity();
         const role = current?.role ?? active.baseRole;
         setBestEffortProcessTitle(role);
+        if (!exists && isDetachedHomeWorker(active) && !(yield* active.fileSystem.exists(active.home))) return;
         const currentOperation = current?.operation ?? active.baseOperation;
         const displayContext = currentDisplayContext(active);
         const stateKey = `${role}\0${currentOperation ?? ''}\0${JSON.stringify(displayContext)}`;
