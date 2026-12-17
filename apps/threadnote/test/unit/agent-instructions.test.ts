@@ -77,7 +77,7 @@ describe('agent instructions', () => {
       '`context_brief({"callerCwd":"/abs/checkout","task":"<request>"})`',
       'Repository files',
       'authoritative',
-      '`remember_context({"kind":"handoff","callerCwd":"/abs","text":"<state>"})`',
+      '`remember_context({"kind":"handoff","callerCwd":"/abs/checkout","text":"<state>"})`',
       'secrets, credentials, customer data, or raw production logs',
     ]) {
       expect(normalized).toContain(requiredText);
