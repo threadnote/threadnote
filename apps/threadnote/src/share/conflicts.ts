@@ -21,7 +21,7 @@ import type {
 } from '../types.js';
 
 import {expandPath} from '@threadnote/platform/paths';
-import {portablePath, safeTimestamp} from '../utils.js';
+import {portablePath, requiredExecutable, safeTimestamp} from '../utils.js';
 
 import type {ChangedFile, InspectedShareConflict, ResolvedTeam, ShareConflictSummary} from './core.js';
 
@@ -65,9 +65,12 @@ import {
   assertSharedWorktreeFileReady,
   gitFileContent,
   gitOutput,
+  gitRequired,
+  isShareGitOperationInProgress,
   publishShareGitChange,
   writeSharedWorktreeFile,
 } from './git.js';
+import {shareBranches} from './remote_positions.js';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
@@ -153,7 +156,17 @@ export const listShareConflicts = Effect.fn('share.listShareConflicts')(function
       if (!isShareableMemoryChange(change)) {
         continue;
       }
-      summaries.push(yield* buildShareConflictSummary(config, team, yield* normalizePendingChange(team, change)));
+      // A path that the store refuses must not hide the conflicts of the other memories.
+      yield* normalizePendingChange(team, change).pipe(
+        Effect.flatMap(normalized => buildShareConflictSummary(config, team, normalized)),
+        Effect.matchEffect({
+          onFailure: error =>
+            Console.error(
+              `share conflicts: cannot show ${conflictId(team.name, change.relativePath)}. ${error instanceof Error ? error.message : String(error)}`,
+            ),
+          onSuccess: summary => Effect.sync(() => void summaries.push(summary)),
+        }),
+      );
     }
   }
   return summaries;
@@ -196,7 +209,22 @@ export const resolveShareConflict = Effect.fn('share.resolveShareConflict')(func
   }
   const conflict = yield* readPendingShareConflict(config, reference, options.team);
   if (take !== 'shared') assertShareTeamWritable(conflict.team, 'publish conflict resolutions');
+  yield* assertGitIsSettled(conflict.team);
   const inspected = yield* inspectShareConflict(config, conflict.team, conflict.change);
+  if (
+    take === 'local' &&
+    (conflict.change.previousPurged === true ||
+      (inspected.identityConflict === undefined &&
+        inspected.localContent !== undefined &&
+        inspected.previousContent !== undefined &&
+        (inspected.sharedContent !== undefined || inspected.status === 'removed') &&
+        sharedMemoryContentsEquivalent(inspected.localContent, inspected.previousContent)))
+  ) {
+    // A sync did not finish, for example because of a Git conflict. To publish this would undo the shared change.
+    return yield* ShareOperationError.make({
+      message: `The local copy of ${inspected.id} is the version from before the shared change and has no edit of its own. Run \`threadnote share sync --team ${conflict.team.name}\` to take the shared change.`,
+    });
+  }
   const dryRun = options.dryRun === true;
   if (
     options.expectedRevision !== undefined &&
@@ -289,6 +317,23 @@ export const resolveShareConflict = Effect.fn('share.resolveShareConflict')(func
     yield* clearPendingShareConflict(config, conflict.team.name, inspected.relativePath);
   }
   return {backupPath, gitMessages, id: inspected.id, messages, team: inspected.team, uri: inspected.uri};
+});
+
+/** A resolution commits and pushes, so it needs a branch that no Git operation and no sync still has to change. */
+const assertGitIsSettled = Effect.fn('share.assertGitIsSettled')(function* ({config, name}: ResolvedTeam) {
+  const {worktree} = config;
+  const sync = `\`threadnote share sync --team ${name}\``;
+  if (yield* isShareGitOperationInProgress(yield* requiredExecutable('git'), worktree))
+    return yield* ShareOperationError.make({
+      message: `Shared team "${name}" has an unfinished Git operation in ${worktree}, so no conflict can be resolved here. Resolve the files in-place, run \`git -C ${worktree} add <files>\` and \`git -C ${worktree} rebase --continue\` (or --abort), then ${sync}.`,
+    });
+  const {head, tip} = yield* shareBranches({worktree});
+  if (head === undefined || tip === undefined) return;
+  const counts = yield* gitRequired(worktree, ['rev-list', '--left-right', '--count', `${head}...${tip}`]);
+  if (!EffectArray.some(EffectString.split(/\s+/u)(EffectString.trim(counts)), count => count === '0'))
+    return yield* ShareOperationError.make({
+      message: `The local branch and the remote of shared team "${name}" both have new commits, so no conflict can be resolved here. Run ${sync} first. If it reports a Git conflict, resolve the files in-place, run \`git -C ${worktree} add <files>\` and \`git -C ${worktree} rebase --continue\`, then ${sync} again.`,
+    });
 });
 
 interface TakeSharedPlan {

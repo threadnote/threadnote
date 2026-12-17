@@ -1,5 +1,6 @@
-import {Array as EffectArray, Console, Effect, FileSystem, Path, String as EffectString} from 'effect';
+import {Array as EffectArray, Console, Effect, FileSystem, Order, Path, String as EffectString} from 'effect';
 import {runBinaryCommandEffect} from '@threadnote/platform/command';
+import {sha256HexSync} from '@threadnote/platform/sha256';
 import {isShareableMemoryChange} from './conflicts.js';
 import {
   type ChangedFile,
@@ -16,7 +17,7 @@ import {
   gitRequired,
   listChangedFiles,
   mergeChanges,
-  SHARE_GIT_MAX_OUTPUT_BYTES,
+  SHARE_GIT_MAX_BLOB_BYTES,
 } from './git.js';
 import {
   decodeSharePurgeTombstones,
@@ -30,10 +31,12 @@ import {
 } from './purge_tombstone.js';
 import {named} from './purged_leftovers.js';
 import {
-  earlierSharePositions,
+  acceptEarlierPositions,
   expireReflog,
-  forgetEarlierPositions,
+  moveEarlierPositions,
   readGitFile,
+  readRemotePositions,
+  type RemoteRecord,
   type ShareClone,
   shareBranches,
   writeGitFile,
@@ -78,6 +81,8 @@ interface RawChange {
 
 /** What the local clone knows about the share branch and its remote. */
 export interface ShareHistory {
+  /** The remote-tracking ref of the share branch. */
+  readonly ref: string;
   readonly head: string;
   readonly upstream: string;
   /** The last commit of `head` that the remote branch is known to have had. */
@@ -94,8 +99,8 @@ export interface ShareHistory {
   readonly unpushedRange: readonly string[];
   /** The bases that the remote branch has. */
   readonly remoteBases: readonly string[];
-  /** The commits that only a remote at an earlier URL is known to have had. */
-  readonly earlier: readonly string[];
+  /** The positions that the remotes at earlier URLs had. */
+  readonly remote: RemoteRecord;
 }
 
 const lines = (text: string | undefined) =>
@@ -141,7 +146,7 @@ export const inspectShareHistory = Effect.fn('share.inspectHistory')(function* (
   const {worktree} = clone;
   const {head, ref, tip: upstream} = yield* shareBranches(clone);
   if (head === undefined || ref === undefined || upstream === undefined) return undefined;
-  const {earlier, waiting} = yield* earlierSharePositions(clone);
+  const remote = yield* readRemotePositions(clone);
   // The fork point also reads the value from before the first entry of the reflog, which is the one of the clone.
   const forkPoint = yield* gitRequired(worktree, ['merge-base', '--fork-point', ref, 'HEAD'], {accepted: [1]});
   const reflog = yield* gitRequired(worktree, [
@@ -158,7 +163,7 @@ export const inspectShareHistory = Effect.fn('share.inspectHistory')(function* (
     commit =>
       GIT_COMMIT_ID.test(commit) &&
       commit !== upstream &&
-      !EffectArray.some(waiting, entry => entry.ref === ref && entry.commit === commit),
+      !EffectArray.some(remote.waiting, entry => entry.ref === ref && entry.commit === commit),
   );
   const bases = yield* mergeBases(worktree, head, [upstream, ...positions]);
   const gone = yield* notContained(worktree, upstream, positions);
@@ -181,9 +186,10 @@ export const inspectShareHistory = Effect.fn('share.inspectHistory')(function* (
   const base = remoteBases[0] ?? bases[0];
   return {
     baseKnown: base !== undefined && (base === upstream || positions.includes(base)),
-    earlier,
     head,
     oldCommits,
+    ref,
+    remote,
     remoteBases,
     rewritten: goneBases.length > 0,
     unpushed: Number(EffectString.trim(unpushed)),
@@ -239,7 +245,7 @@ const committedTombstones = Effect.fn('share.committedPurgeTombstones')(function
 type PurgedVersions = (relativePath: string) => ReadonlySet<string> | undefined;
 
 /** Reads the tombstones once and hashes each path once, because a share can have very many of both. */
-const purgedVersionsOf = (tombstones: readonly SharePurgeTombstone[]): PurgedVersions => {
+export const purgedVersionsOf = (tombstones: readonly SharePurgeTombstone[]): PurgedVersions => {
   const byHash = new Map(
     EffectArray.map(tombstones, entry => [
       entry.pathHash,
@@ -262,7 +268,7 @@ const isPurgedBlob = Effect.fn('share.isPurgedBlob')(function* (
 ) {
   // The digest is the one of the bytes, so the content must not go through text.
   const {stdout} = yield* runBinaryCommandEffect('git', ['-C', worktree, 'cat-file', 'blob', object], {
-    maxOutputBytes: SHARE_GIT_MAX_OUTPUT_BYTES,
+    maxOutputBytes: SHARE_GIT_MAX_BLOB_BYTES,
   });
   return versions.has(sharePurgeFileDigest(stdout));
 });
@@ -271,16 +277,24 @@ const isPurgedBlob = Effect.fn('share.isPurgedBlob')(function* (
  * Marks the changes that replace or delete a purged version, so the store drops that version also when a new memory
  * has its path, and no pending change keeps its text.
  */
-const markPurgedShareChanges = (worktree: string, purged: PurgedVersions, changes: readonly ChangedFile[]) =>
-  Effect.forEach(changes, change => {
-    const versions = change.previousRevision === undefined ? undefined : purged(change.relativePath);
-    return versions === undefined
-      ? Effect.succeed(change)
-      : Effect.map(
-          isPurgedBlob(worktree, versions, `${change.previousRevision}:${change.relativePath}`),
-          (matches): ChangedFile => (matches ? {...change, previousPurged: true, previousRevision: undefined} : change),
-        );
-  });
+export const markPurgedShareChanges = (worktree: string, purged: PurgedVersions, changes: readonly ChangedFile[]) =>
+  Effect.forEach(
+    changes,
+    Effect.fnUntraced(function* (change) {
+      const versions = change.previousRevision === undefined ? undefined : purged(change.relativePath);
+      if (versions === undefined) return change;
+      // A pending change can outlive the commit of its earlier version.
+      const blob = EffectString.trim(
+        yield* gitRequired(
+          worktree,
+          ['rev-parse', '--verify', '--quiet', `${change.previousRevision}:${change.relativePath}`],
+          {accepted: [1]},
+        ),
+      );
+      if (blob === '' || !(yield* isPurgedBlob(worktree, versions, blob))) return change;
+      return {...change, previousPurged: true, previousRevision: undefined} satisfies ChangedFile;
+    }),
+  );
 
 /** The paths whose local, unpushed change holds a purged version or starts from one. */
 const locallyPurgedPaths = Effect.fn('share.locallyPurgedPaths')(function* (
@@ -426,9 +440,17 @@ export const changesAtHead = Effect.fn('share.changesAtHead')(function* (
   if (changes.length === 0) return {changes, recased: new Set<string>()};
   const files = yield* filesOf(worktree, 'HEAD');
   const folded = new Set(EffectArray.map([...files.keys()], EffectString.toLowerCase));
-  const isThere = (change: ChangedFile) => files.has(change.relativePath) || present.has(change.relativePath);
-  const removed = EffectArray.filter(changes, change => !isThere(change));
-  const existing = EffectArray.filter(changes, isThere);
+  const recasedAtHead = (path: string) => folded.has(EffectString.toLowerCase(path));
+  const removed = EffectArray.filter(
+    changes,
+    change => !files.has(change.relativePath) && !present.has(change.relativePath),
+  );
+  // A worktree file that HEAD has with another case is that file, so the change of that name is enough.
+  const existing = EffectArray.filter(
+    changes,
+    change =>
+      files.has(change.relativePath) || (present.has(change.relativePath) && !recasedAtHead(change.relativePath)),
+  );
   return {
     changes: [
       ...EffectArray.map(removed, (change): ChangedFile => ({...change, status: 'removed'})),
@@ -439,10 +461,75 @@ export const changesAtHead = Effect.fn('share.changesAtHead')(function* (
     recased: new Set(
       EffectArray.filter(
         EffectArray.map(removed, change => change.relativePath),
-        path => folded.has(EffectString.toLowerCase(path)),
+        recasedAtHead,
       ),
     ),
   };
+});
+
+/** A file version in a list of changes. */
+const versionKey = (change: RawChange) => `${change.blob}\0${change.path}`;
+
+/**
+ * The file versions that a push would bring to the remote, that a remote at an earlier URL had, and that this one lacks
+ * without a purge record for them. One of them can be a purged memory whose record is not complete. The own commits of
+ * the user, which no remote had, do not count. That is also so for a push to a wrong URL, when the clone is back at a
+ * URL that lost nothing without a record.
+ */
+const unprovenVersions = Effect.fn('share.unprovenVersions')(function* (
+  worktree: string,
+  {head, ref, remote, unpushedRange, upstream}: ShareHistory,
+  tombstones: readonly SharePurgeTombstone[],
+) {
+  const all = [...remote.earlier, ...remote.known];
+  const objects = yield* gitRequired(worktree, ['cat-file', '--batch-check=%(objectname) %(objecttype)'], {
+    input: EffectArray.join(
+      EffectArray.flatMap(all, ({commit, fetched}) => [`${commit}\n`, `${fetched}\n`]),
+      '',
+    ),
+  });
+  const here = new Set(
+    EffectArray.map(
+      EffectArray.filter(lines(objects), EffectString.endsWith(' commit')),
+      line => EffectString.split(' ')(line)[0],
+    ),
+  );
+  const bases = yield* mergeBases(worktree, head, [upstream]);
+  if (bases.length === 0) {
+    // A purge of the first commit leaves no common commit, but the other memories are the same. Without one, the remote
+    // is another share, and `share set-url` merges the memories of both.
+    const mine = yield* filesOf(worktree, head, SHAREABLE_MEMORY_KIND_DIRS);
+    const theirs = yield* filesOf(worktree, upstream, SHAREABLE_MEMORY_KIND_DIRS);
+    if (!EffectArray.some([...theirs], ([path, blob]) => mine.get(path) === blob)) return [];
+  }
+  const log = [...GIT_LOG_CONFIG, 'log', '-m', ...RAW_OPTIONS, '--format='];
+  const versionsFrom = Effect.fnUntraced(function* (positions: readonly string[]) {
+    // Without one of the positions, each commit can be one that a remote had.
+    const shared = EffectArray.every(positions, commit => here.has(commit))
+      ? yield* mergeBases(worktree, head, positions)
+      : [head];
+    const lacking = yield* notContained(worktree, upstream, shared);
+    if (lacking.length === 0) return [];
+    const changes = rawChanges(yield* gitRequired(worktree, [...log, ...lacking, ...unpushedRange.slice(1)]));
+    const purged = yield* locallyPurgedPaths(worktree, purgedVersionsOf(tombstones), changes);
+    const onRemote = new Set(
+      EffectArray.map(
+        rawChanges(yield* gitRequired(worktree, [...log, upstream, ...EffectArray.map(bases, base => `^${base}`)])),
+        versionKey,
+      ),
+    );
+    return EffectArray.filter(
+      [...new Map(EffectArray.map(changes, change => [versionKey(change), change])).values()],
+      change =>
+        !ABSENT_BLOB.test(change.blob) &&
+        change.path !== SHARE_PURGE_TOMBSTONE_FILE &&
+        !purged.has(change.path) &&
+        !onRemote.has(versionKey(change)),
+    );
+  });
+  const own = EffectArray.filter(all, entry => entry.url === remote.url && entry.ref === ref);
+  const back = own.length > 0 && (yield* versionsFrom(EffectArray.map(own, entry => entry.commit))).length === 0;
+  return yield* versionsFrom(EffectArray.map(all, entry => (back ? entry.fetched : entry.commit)));
 });
 
 /**
@@ -450,64 +537,43 @@ export const changesAtHead = Effect.fn('share.changesAtHead')(function* (
  * - The remote has another history without a common commit and without a new purge. That is rather another remote, and
  *   to follow it would remove every memory here.
  * - The tombstone file is damaged, and the clone does not know what the remote had.
- * - The remote lacks commits that the remote at an earlier URL had, and it has no purge on record. Then a purge whose
- *   record is gone looks like an older copy of the remote, and a push would bring the purged text back.
+ * - After a change of the URL, a push would add `unprovenVersions`. `approval` is the digest of exactly that list; only
+ *   the user can give it, in a manual sync.
  */
 const assertSafeToFollow = Effect.fn('share.assertSafeToFollow')(function* (
   {clone, name}: {readonly clone: ShareClone; readonly name: string},
   history: ShareHistory,
   tombstones: readonly SharePurgeTombstone[] | undefined,
+  approval: string | undefined,
 ) {
   const {worktree} = clone;
-  const {earlier, head, unpushed, upstream} = history;
   const stop = (message: string) =>
     ShareOperationError.make({message: `${message} Threadnote stopped and changed no memory.`});
-  const address = `\`threadnote share set-url <address> --team ${name}\``;
-  const unrelated = Effect.map(mergeBases(worktree, head, [upstream]), bases => bases.length === 0);
-  if (history.rewritten && (yield* unrelated) && !(yield* isPurgeRewrite(worktree, history)))
+  const restore = `ask the share administrator to restore the current purge record from the server, then run \`threadnote share sync --team ${name}\` again.`;
+  const unrelated = Effect.map(mergeBases(worktree, history.head, [history.upstream]), bases => bases.length === 0);
+  if (history.rewritten && (yield* unrelated) && !(yield* isPurgeRewrite(worktree, history))) {
+    const address = `\`threadnote share set-url <address> --team ${name}\``;
     return yield* stop(
       `The remote of shared team "${name}" has no common commit with this clone and no new purge record. Probably its address now names another remote. Look at \`git -C ${worktree} remote get-url ${DEFAULT_GIT_REMOTE_NAME}\`. If the address is wrong, set the right one with ${address}. If the share moved to this remote, run the same command with this address: then the next sync adds your memories to it and removes none.`,
     );
-  if (tombstones === undefined && !history.baseKnown && unpushed > 0)
+  }
+  if (tombstones === undefined && !history.baseKnown && history.unpushed > 0)
     return yield* stop(
-      `The purge tombstone file of shared team "${name}" is damaged on the remote, and this clone does not know which of its commits the remote already had, for example after a change of the remote URL. A push could bring a purged memory back. Do not delete ${SHARE_PURGE_TOMBSTONE_FILE}: ask the person who manages the remote to restore its last valid version, then run \`threadnote share sync\` again.`,
+      `The purge tombstone file of shared team "${name}" is damaged on the remote, and this clone does not know which of its commits the remote already had, for example after a change of the remote URL. A push could bring a purged memory back. Do not delete ${SHARE_PURGE_TOMBSTONE_FILE}: ${restore}`,
     );
-  if (earlier.length === 0) return;
-  if ((tombstones ?? []).length === 0 && unpushed > 0) {
-    // A commit that is gone here was no local work, but what the clone shared with it is not known any more.
-    const known = EffectArray.filter(
-      lines(
-        yield* gitRequired(worktree, ['cat-file', '--batch-check=%(objectname) %(objecttype)'], {
-          input: EffectArray.join(
-            EffectArray.map(earlier, commit => `${commit}\n`),
-            '',
-          ),
-        }),
-      ),
-      EffectString.endsWith(' commit'),
+  if (history.remote.earlier.length === 0) return;
+  const unproven = history.unpushed === 0 ? [] : yield* unprovenVersions(worktree, history, tombstones ?? []);
+  if (unproven.length > 0) {
+    const digest = sha256HexSync(
+      EffectArray.join(EffectArray.sort(EffectArray.map(unproven, versionKey), Order.String), '\n'),
     );
-    const shared =
-      known.length === 0
-        ? []
-        : yield* mergeBases(
-            worktree,
-            head,
-            EffectArray.map(known, line => EffectString.split(' ')(line)[0]),
-          );
-    const lacking = known.length < earlier.length || (yield* notContained(worktree, upstream, shared)).length > 0;
-    // A purge of the first commit leaves no common commit, but the other memories are the same.
-    const sameShare = Effect.gen(function* () {
-      if (!(yield* unrelated)) return true;
-      const mine = yield* filesOf(worktree, head, SHAREABLE_MEMORY_KIND_DIRS);
-      const theirs = yield* filesOf(worktree, upstream, SHAREABLE_MEMORY_KIND_DIRS);
-      return EffectArray.some([...theirs], ([path, blob]) => mine.get(path) === blob);
-    });
-    if (lacking && (yield* sameShare))
+    const paths = [...new Set(EffectArray.map(unproven, change => change.path))];
+    if (approval !== digest)
       return yield* stop(
-        `The remote of shared team "${name}" lacks commits that the remote at its earlier address had, and it has no purge record. It can be an older copy, or somebody purged a memory and the record in ${SHARE_PURGE_TOMBSTONE_FILE} is gone; then a push would bring that memory back. Ask the person who manages the remote to update it or to restore that file, then run \`threadnote share sync\` again. Or go back to the earlier address with ${address}.`,
+        `A sync of shared team "${name}" would add ${unproven.length} version(s) of ${paths.length} file(s) that the remote at an earlier address had, that this remote lacks, and that no purge record names: ${named(paths)}. This remote can be behind, or somebody purged one of these memories and its purge record is not complete. If one was purged, ${restore} If all of them belong on this remote, run \`threadnote share sync --team ${name} --approval ${digest}\`.`,
       );
   }
-  yield* forgetEarlierPositions(clone);
+  yield* acceptEarlierPositions(clone);
 });
 
 /**
@@ -525,6 +591,7 @@ export const prepareShareReplay = Effect.fn('share.prepareReplay')(function* <E,
   team: {readonly clone: ShareClone; readonly name: string},
   history: ShareHistory,
   options: {
+    readonly approval?: string | undefined;
     /** HEAD before this sync committed anything: the version that the store has. */
     readonly beforeRev: string;
     readonly message: string;
@@ -537,7 +604,7 @@ export const prepareShareReplay = Effect.fn('share.prepareReplay')(function* <E,
   const {head, upstream} = history;
   const path = yield* Path.Path;
   const readable = yield* committedTombstones(worktree, upstream);
-  yield* assertSafeToFollow(team, history, readable);
+  yield* assertSafeToFollow(team, history, readable, options.approval);
   const tombstones = readable ?? [];
   const local =
     history.unpushed === 0
@@ -606,7 +673,6 @@ export const prepareShareReplay = Effect.fn('share.prepareReplay')(function* <E,
   const net = rawChanges(yield* gitRequired(worktree, ['diff', ...RAW_OPTIONS, base, head]));
   // When the clone lost the position that it started from, the base is too old, and the difference also holds changes
   // of other people. The remote had those versions, so they are no local work.
-  const versionKey = (change: RawChange) => `${change.blob}\0${change.path}`;
   const remoteVersions = new Set(
     history.baseKnown
       ? []
@@ -747,6 +813,7 @@ export const removeOldShareHistory = Effect.fn('share.removeOldHistory')(functio
       [branch, ref, `refs/remotes/${DEFAULT_GIT_REMOTE_NAME}/HEAD`],
       old,
     );
+    yield* moveEarlierPositions(clone, old, tip);
     for (const name of GIT_TEMPORARY_HEADS) yield* fs.remove(path.join(gitDir, name), {force: true});
     // Not `--all`: the stash is a reflog, and the other branches are the user's own.
     for (const name of ['HEAD', branch, ...EffectArray.map(tracking, entry => entry.ref)])

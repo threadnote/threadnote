@@ -93,7 +93,9 @@ import {
   changesAtHead,
   inspectShareHistory,
   isPurgeRewrite,
+  markPurgedShareChanges,
   prepareShareReplay,
+  purgedVersionsOf,
   removeOldShareHistory,
   restoreSharePurgeTombstones,
   type ShareHistory,
@@ -101,6 +103,7 @@ import {
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
+import {parseResourceId} from '@threadnote/store/resource-id';
 import {ResourceStore} from '@threadnote/store/resource-store';
 
 /** Git reads `.gitmodules` for a fetch otherwise, and a damaged one, which anyone can push, stops every later fetch. */
@@ -551,6 +554,7 @@ const runShareSyncForTeam = Effect.fn('share.runShareSyncForTeam')(function* (
       });
     }
     return yield* prepareShareSync(config, team, clone, state, history, {
+      approval: options.approval,
       beforeRev,
       report: line => Console.warn(`share sync: ${line}`),
       ...(options.message === undefined ? {} : {message: options.message}),
@@ -595,13 +599,8 @@ const runShareSyncForTeam = Effect.fn('share.runShareSyncForTeam')(function* (
         yield* Console.warn(
           `share sync: ${result.failed.length} file(s) could not be ingested on this run; they are persisted and will be retried on the next sync or agent recall/read.`,
         );
-        // A path that the store refuses also fails here, and the push must not depend on it.
-        yield* listShareConflicts(config, {team: team.name}).pipe(
-          Effect.flatMap(conflicts => Console.warn(formatShareConflictNextSteps(team.name, conflicts))),
-          Effect.catch(error =>
-            Console.warn(`share sync: could not list them. ${error instanceof Error ? error.message : String(error)}`),
-          ),
-        );
+        const conflicts = yield* listShareConflicts(config, {team: team.name});
+        yield* Console.warn(formatShareConflictNextSteps(team.name, conflicts));
       }
     }
   }
@@ -649,6 +648,7 @@ const prepareShareSync = Effect.fn('share.prepareSync')(function* (
   state: AutoShareState,
   history: ShareHistory,
   options: {
+    readonly approval?: string | undefined;
     readonly beforeRev: string;
     readonly message?: string;
     readonly report: (line: string) => Effect.Effect<void>;
@@ -657,12 +657,19 @@ const prepareShareSync = Effect.fn('share.prepareSync')(function* (
   yield* loadPendingReindexes(config, state);
   const pending = state.pendingReindexes.get(team.name) ?? [];
   const prepared = yield* prepareShareReplay({clone, name: team.name}, history, {
+    approval: options.approval,
     beforeRev: options.beforeRev,
     message: options.message ?? `share: sync ${DateTime.formatIso(yield* DateTime.now)}`,
     persist: changes => keepPendingChanges(config, team.name, state, mergeChanges(pending, changes)),
     report: options.report,
   });
-  return {...prepared, changes: mergeChanges(pending, prepared.changes), clone};
+  // A pending change can start from a purged version too.
+  const changes = yield* markPurgedShareChanges(
+    clone.worktree,
+    purgedVersionsOf(prepared.tombstones),
+    mergeChanges(pending, prepared.changes),
+  );
+  return {...prepared, changes, clone};
 });
 
 /** After the ingest: removes what is left of an old history and of the purged memories. Returns the lines to report. */
@@ -691,8 +698,8 @@ const runShareSyncQuiet = Effect.fn('share.runShareSyncQuiet')(function* (
   if (yield* isShareGitOperationInProgress(git, worktree)) {
     return {
       synced: false,
+      // Not the pending changes: they can be those of the stopped rebase, which are no conflicts to resolve in the store.
       warnings: [
-        ...pendingMemoryIngestWarnings(state, team.name),
         `Shared team "${team.name}" has a Git operation already in progress; automatic sync left its index and worktree untouched. Finish or abort the operation, then rerun recall/read.`,
       ],
     };
@@ -766,7 +773,6 @@ const runShareSyncQuiet = Effect.fn('share.runShareSyncQuiet')(function* (
   });
   const pullResult = yield* runCommand(git, ['-C', worktree, 'rebase', ...prepared.rebase], {allowFailure: true});
   if (pullResult.exitCode !== 0) {
-    yield* keepPendingChanges(config, team.name, state, prepared.changes);
     if (yield* isShareGitOperationInProgress(git, worktree)) {
       throw ShareOperationError.make({
         message: `Automatic share sync hit git conflicts in ${worktree}. Resolve them in-place, run \`git -C ${worktree} rebase --continue\` (or --abort), then rerun recall/read.`,
@@ -841,6 +847,8 @@ const applyChangesToCanonicalStore = Effect.fn('share.applyChangesToCanonicalSto
     if (!artifact && !isShareableMemoryChange(change)) {
       continue;
     }
+    // Such a path was never in the store, and it can stay in the list after its file is gone.
+    if (change.status === 'removed' && !(yield* isStorablePath(change.relativePath))) continue;
     let normalizedChange = change;
     let changeLabel = conflictId(team.name, change.relativePath);
     const applyResult = yield* Effect.result(
@@ -856,25 +864,29 @@ const applyChangesToCanonicalStore = Effect.fn('share.applyChangesToCanonicalSto
           [uri, ...identityLockPlan.lockKeys],
           Effect.gen(function* () {
             // Under the URI lock: a worktree file that appeared or went away since the change was listed fails the
-            // change, and the caller lists it again. This is the same test as in that list, where a directory is there
-            // too; the read below refuses what is no file of the share.
+            // change, and the caller lists it again.
             if (
               options.verifyPresence === true &&
-              (yield* fs.exists(normalizedChange.path)) !== (normalizedChange.status !== 'removed')
+              (yield* isShareFile(team.worktree, normalizedChange.path)) !== (normalizedChange.status !== 'removed')
             )
               return yield* ShareOperationError.make({message: `${uri} changed in the worktree during the apply.`});
             if (normalizedChange.status === 'removed') {
+              const recased = options.recased?.has(normalizedChange.relativePath) === true;
               const currentContent = yield* readExistingMemoryContent(config, ov, uri).pipe(
                 // A crash after the ingest of the other spelling: the store has no resource with this one.
-                Effect.catchTag('ResourcePathUnsafe', error =>
-                  options.recased?.has(normalizedChange.relativePath) === true ? Effect.void : Effect.fail(error),
-                ),
+                Effect.catchTag('ResourcePathUnsafe', error => (recased ? Effect.void : Effect.fail(error))),
               );
-              if (currentContent === undefined) {
-                return;
+              if (currentContent !== undefined) {
+                invalidatedUris.add(uri);
+                yield* removeMemoryUri(config, ov, uri, false, options);
               }
-              invalidatedUris.add(uri);
-              yield* removeMemoryUri(config, ov, uri, false, options);
+              if (recased)
+                // Without it, the add of the other name fails with a message and stays in the list.
+                yield* removeEmptyDirectories(
+                  config,
+                  EffectString.slice(0, uri.length - normalizedChange.relativePath.length)(uri),
+                  normalizedChange.relativePath,
+                ).pipe(Effect.ignore);
               return;
             }
             if (!(yield* isShareFile(team.worktree, normalizedChange.path))) {
@@ -967,6 +979,31 @@ const applyChangesToCanonicalStore = Effect.fn('share.applyChangesToCanonicalSto
     }
   }
   return {failed, invalidatedUris: [...invalidatedUris]};
+});
+
+/** True for a path that can be in the store. Anyone who pushes can give a file another name, such as with a line break. */
+const isStorablePath = (relativePath: string) =>
+  Effect.try({
+    catch: () => ShareOperationError.make({message: 'No resource name.'}),
+    try: () => parseResourceId(`threadnote://user/share/${assertSafeShareRelativePath(relativePath)}`),
+  }).pipe(Effect.match({onFailure: () => false, onSuccess: () => true}));
+
+/** Removes the directories above a removed memory that are empty now, so the same name with another case fits there. */
+const removeEmptyDirectories = Effect.fn('share.removeEmptyDirectories')(function* (
+  config: ShareRuntime,
+  root: string,
+  relativePath: string,
+) {
+  const store = yield* ResourceStore;
+  const location = resourceStoreLocation(config);
+  const names = EffectString.split('/')(relativePath);
+  // The first name is the kind of the memory, and the store keeps its directory.
+  for (let length = names.length - 1; length > 1; length--) {
+    const uri = `${root}${EffectArray.join(names.slice(0, length), '/')}`;
+    const entries = yield* store.list(location, uri, {recursive: true});
+    if (EffectArray.some(entries, entry => entry.type === 'file')) return;
+    yield* store.remove(location, uri, {recursive: true});
+  }
 });
 
 const sharedIdentityLockPlan = Effect.fn('share.identityLockPlan')(function* (

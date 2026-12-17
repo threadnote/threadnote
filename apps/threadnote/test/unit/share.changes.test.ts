@@ -4,6 +4,7 @@ import {tmpdir} from '@threadnote/testing/node-os';
 import {dirname, join} from '@threadnote/testing/node-path';
 import {describe, expect, it} from 'vitest';
 import {isShareFile} from '@threadnote/threadnote/share/core';
+import {changesAtHead} from '@threadnote/threadnote/share/rewritten_history';
 import {listChangedFiles, mergeChanges} from '@threadnote/threadnote/share/index';
 import type {ChangedFile} from '@threadnote/threadnote/share/index';
 import {runCommand as runCommandEffect} from '@threadnote/threadnote/utils';
@@ -41,6 +42,53 @@ describe('isShareFile', () => {
         expect(await answer(path), path).toBe(false);
     } finally {
       await rm(root, {force: true, recursive: true});
+    }
+  });
+});
+
+describe('changesAtHead', () => {
+  it('takes the status from the exact names in HEAD, with the deletions first', async () => {
+    const repo = await mkdtemp(join(tmpdir(), 'threadnote-share-at-head-'));
+    try {
+      const git = (args: readonly string[], input?: string) =>
+        runCommand('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], {
+          ...(input === undefined ? {} : {input: new TextEncoder().encode(input)}),
+        });
+      await git(['init', '--quiet']);
+      const blob = (await git(['hash-object', '-w', '--stdin'], 'text')).stdout;
+      // Through the index, so the names do not depend on the file system.
+      for (const name of ['case.md', 'kept.md'])
+        await git(['update-index', '--add', '--cacheinfo', `100644,${EffectString.trim(blob)},${name}`]);
+      await git(['commit', '--quiet', '-m', 'names']);
+      const change = (relativePath: string, status: ChangedFile['status']): ChangedFile => ({
+        path: join(repo, relativePath),
+        relativePath,
+        status,
+      });
+      const {changes, recased} = await runEffect(
+        changesAtHead(
+          repo,
+          [
+            change('case.md', 'added'),
+            change('kept.md', 'removed'),
+            change('Case.md', 'modified'),
+            change('gone.md', 'removed'),
+            change('KEPT.md', 'added'),
+            change('ignored.md', 'added'),
+          ],
+          new Set(['KEPT.md', 'ignored.md']),
+        ),
+      );
+      expect(EffectArray.map(changes, ({relativePath, status}) => `${status} ${relativePath}`)).toEqual([
+        'removed Case.md',
+        'removed gone.md',
+        'added case.md',
+        'modified kept.md',
+        'added ignored.md',
+      ]);
+      expect([...recased]).toEqual(['Case.md']);
+    } finally {
+      await rm(repo, {force: true, recursive: true});
     }
   });
 });

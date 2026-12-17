@@ -352,7 +352,9 @@ describe('share administration', () => {
     // The other readers run no Git command at all.
     expect(commands).toHaveLength(firstReader);
     // No output of Git can fill the memory of this process.
-    expect(EffectArray.map(commands, ([, , options]) => options?.maxOutputBytes)).not.toContain(0);
+    const limits = EffectArray.map(commands, ([, , options]) => options?.maxOutputBytes ?? 1);
+    expect(Math.min(...limits)).toBeGreaterThan(0);
+    expect(Math.max(...limits)).toBeLessThanOrEqual(32 * 1024 * 1024);
     await expect(
       readFile(join(config.agentContextHome, 'share', 'fetch-receipts', 'default.json'), 'utf8'),
     ).resolves.toContain('"succeeded":true');

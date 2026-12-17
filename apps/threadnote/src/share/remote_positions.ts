@@ -12,10 +12,13 @@ import {GIT_COMMIT_ID} from './purge_tombstone.js';
  * This file in the Git directory has one entry in each line:
  * - `url <hash>`: the remote URL that the known positions belong to. A hash, because a URL can hold a password. Without
  *   it, the positions belong to the URL in the team settings.
- * - `waiting <commit> <ref>`: a position of an earlier URL that its ref still has, because the new remote did not
- *   answer with that branch yet.
- * - `earlier <commit>`: a commit that the remote at an earlier URL had, until a sync found out that no local commit
- *   before it can go to the new remote by mistake.
+ * - `waiting <commit> <ref> <fetched> <hash>`: a position of an earlier URL that its ref still has, because the new
+ *   remote did not answer with that branch yet.
+ * - `earlier <commit> <ref> <fetched> <hash>`: the last position of the remote at an earlier URL, until a sync found
+ *   out that no commit before it can go to the new remote by mistake.
+ * - `known <commit> <ref> <fetched> <hash>`: the same after that. It tells that the clone had a later URL before.
+ *
+ * `<fetched>` is the last position that came from the remote itself, before the pushes of this clone.
  */
 const REMOTE_FILE = 'threadnote-share-remote';
 const TRACKING = `refs/remotes/${DEFAULT_GIT_REMOTE_NAME}/`;
@@ -26,15 +29,18 @@ export interface ShareClone {
   readonly worktree: string;
 }
 
-interface TrackingRef {
+export interface EarlierPosition {
   readonly commit: string;
+  readonly fetched: string;
   readonly ref: string;
+  readonly url: string;
 }
 
-interface RemoteRecord {
-  readonly earlier: readonly string[];
+export interface RemoteRecord {
+  readonly earlier: readonly EarlierPosition[];
+  readonly known: readonly EarlierPosition[];
   readonly url?: string;
-  readonly waiting: readonly TrackingRef[];
+  readonly waiting: readonly EarlierPosition[];
 }
 
 const lines = (text: string) => EffectArray.filter(EffectString.split('\n')(text), line => line !== '');
@@ -78,7 +84,7 @@ export const readGitFile = Effect.fn('share.readGitFile')(function* ({gitDir}: S
  * The checked out branch with its commit, its remote-tracking ref and the commit of that; `undefined` for what does not
  * exist, such as all of it during a rebase. `tracking` has every ref of the share remote, which needs no branch.
  */
-export const shareBranches = Effect.fn('share.branches')(function* ({worktree}: ShareClone) {
+export const shareBranches = Effect.fn('share.branches')(function* ({worktree}: Pick<ShareClone, 'worktree'>) {
   const refs = EffectArray.map(
     lines(
       yield* gitRequired(worktree, [
@@ -104,32 +110,65 @@ export const shareBranches = Effect.fn('share.branches')(function* ({worktree}: 
   };
 });
 
-const readRemote = Effect.fn('share.readRemoteOfPositions')(function* (clone: ShareClone) {
+export const readRemotePositions = Effect.fn('share.readRemotePositions')(function* (clone: ShareClone) {
   const entries = EffectArray.map(yield* readGitFile(clone, REMOTE_FILE), EffectString.split(' '));
-  const of = (kind: string) => EffectArray.filter(entries, ([name, value]) => name === kind && value !== undefined);
+  const of = (kind: string) =>
+    EffectArray.flatMap(entries, ([name, commit = '', ref = '', fetched = commit, url = '']) =>
+      name === kind && GIT_COMMIT_ID.test(commit) ? [{commit, fetched, ref, url}] : [],
+    );
+  const url = Option.getOrUndefined(EffectArray.findFirst(entries, ([name]) => name === 'url'))?.[1];
   return {
-    earlier: EffectArray.filter(
-      EffectArray.map(of('earlier'), ([, commit = '']) => commit),
-      commit => GIT_COMMIT_ID.test(commit),
-    ),
-    waiting: EffectArray.map(of('waiting'), ([, commit = '', ref = '']) => ({commit, ref})),
-    ...(of('url').length === 0 ? {} : {url: of('url')[0][1]}),
+    earlier: of('earlier'),
+    known: of('known'),
+    waiting: of('waiting'),
+    ...(url === undefined ? {} : {url}),
   } satisfies RemoteRecord;
 });
 
-const writeRemote = (clone: ShareClone, {earlier, url, waiting}: RemoteRecord) =>
+const writeRemote = (clone: ShareClone, {url, ...record}: RemoteRecord) =>
   writeGitFile(clone, REMOTE_FILE, [
     ...(url === undefined ? [] : [`url ${url}`]),
-    ...new Set(EffectArray.map(waiting, ({commit, ref}) => `waiting ${commit} ${ref}`)),
-    ...new Set(EffectArray.map(earlier, commit => `earlier ${commit}`)),
+    ...EffectArray.flatMap(['waiting', 'earlier', 'known'] as const, kind =>
+      EffectArray.map(record[kind], entry => `${kind} ${entry.commit} ${entry.ref} ${entry.fetched} ${entry.url}`),
+    ),
   ]);
 
-/** The commits that only a remote at an earlier URL is known to have had. See `REMOTE_FILE`. */
-export const earlierSharePositions = readRemote;
+/** After a sync found that no commit of an earlier remote goes to the new one by mistake. One stays for each URL. */
+export const acceptEarlierPositions = Effect.fn('share.acceptEarlierPositions')(function* (clone: ShareClone) {
+  const record = yield* readRemotePositions(clone);
+  const known = new Map(
+    EffectArray.map([...record.known, ...record.earlier], entry => [`${entry.url} ${entry.ref}`, entry]),
+  );
+  yield* writeRemote(clone, {...record, earlier: [], known: [...known.values()]});
+});
 
-/** Forgets the commits of the earlier remote, after a sync found that none of them goes to the new one by mistake. */
-export const forgetEarlierPositions = Effect.fn('share.forgetEarlierPositions')(function* (clone: ShareClone) {
-  yield* writeRemote(clone, {...(yield* readRemote(clone)), earlier: []});
+/** Before the old history goes: a position in it becomes the commit whose history took its place. */
+export const moveEarlierPositions = Effect.fn('share.moveEarlierPositions')(function* (
+  clone: ShareClone,
+  old: ReadonlySet<string>,
+  commit: string,
+) {
+  const record = yield* readRemotePositions(clone);
+  const move = (entries: readonly EarlierPosition[]) =>
+    EffectArray.map(entries, entry => ({
+      ...entry,
+      commit: old.has(entry.commit) ? commit : entry.commit,
+      fetched: old.has(entry.fetched) ? commit : entry.fetched,
+    }));
+  if (record.known.length > 0) yield* writeRemote(clone, {...record, known: move(record.known)});
+});
+
+/** The last position of a tracking ref that a fetch gave it; its present one when the reflog does not tell. */
+const lastFetched = Effect.fn('share.lastFetchedPosition')(function* (worktree: string, ref: string, tip: string) {
+  const entries = lines(yield* gitRequired(worktree, ['reflog', 'show', '--format=%H %gs', ref, '--']));
+  const fetched = EffectArray.findFirst(entries, entry => !EffectString.endsWith(' update by push')(entry));
+  if (Option.isSome(fetched)) return EffectString.split(' ')(fetched.value)[0];
+  if (entries.length === 0) return tip;
+  // One more than the entries is the position from before the first push.
+  const before = yield* gitRequired(worktree, ['rev-parse', '--verify', '--quiet', `${ref}@{${entries.length}}`], {
+    accepted: [1],
+  });
+  return GIT_COMMIT_ID.test(EffectString.trim(before)) ? EffectString.trim(before) : tip;
 });
 
 /** Empties the reflog of one ref. Git has no reflog for each ref, and then the command would fail. */
@@ -150,7 +189,7 @@ export const fetchSharePositions = Effect.fn('share.fetchPositions')(function* <
   R,
 >(clone: ShareClone, remote: string, fetch: Effect.Effect<A, E, R>, moved = false) {
   const {worktree} = clone;
-  const known = yield* readRemote(clone);
+  const known = yield* readRemotePositions(clone);
   const url = sha256HexSync(
     EffectString.trim(
       yield* gitRequired(worktree, ['config', '--get', `remote.${DEFAULT_GIT_REMOTE_NAME}.url`], {accepted: [1]}),
@@ -158,10 +197,21 @@ export const fetchSharePositions = Effect.fn('share.fetchPositions')(function* <
   );
   const before = yield* shareBranches(clone);
   let record: RemoteRecord = known;
-  if (moved || url !== (known.url ?? sha256HexSync(EffectString.trim(remote)))) {
+  const left = known.url ?? sha256HexSync(EffectString.trim(remote));
+  if (moved || url !== left) {
+    const positions = yield* Effect.forEach(
+      EffectArray.filter(
+        before.tracking,
+        ({commit, ref}) =>
+          // That one only names another ref.
+          ref !== `${TRACKING}HEAD` &&
+          !EffectArray.some(known.waiting, entry => entry.ref === ref && entry.commit === commit),
+      ),
+      ({commit, ref}) => Effect.map(lastFetched(worktree, ref, commit), fetched => ({commit, fetched, ref, url: left})),
+    );
     // The file comes last: a crash before it starts again here, and the refs still have their positions.
     for (const {ref} of before.tracking) yield* expireReflog(worktree, ref);
-    record = {...known, url, waiting: [...known.waiting, ...before.tracking]};
+    record = {...known, url, waiting: [...known.waiting, ...positions]};
     yield* writeRemote(clone, record);
   }
   // During a rebase there is no branch, and then each ref counts.
@@ -182,13 +232,7 @@ export const fetchSharePositions = Effect.fn('share.fetchPositions')(function* <
       for (const ref of answered) yield* expireReflog(worktree, ref);
       yield* writeRemote(clone, {
         ...record,
-        earlier: [
-          ...record.earlier,
-          ...EffectArray.map(
-            EffectArray.filter(record.waiting, ({ref}) => answered.has(ref)),
-            ({commit}) => commit,
-          ),
-        ],
+        earlier: [...record.earlier, ...EffectArray.filter(record.waiting, ({ref}) => answered.has(ref))],
         waiting: EffectArray.filter(record.waiting, ({ref}) => !answered.has(ref)),
       });
     }

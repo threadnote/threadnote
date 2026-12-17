@@ -45,12 +45,14 @@ export const GIT_RAW_CHANGES = ['--raw', '--no-renames', '--no-abbrev', '--no-ex
 /** Files in the Git directory that keep a commit reachable after its branch moved. */
 export const GIT_TEMPORARY_HEADS = ['FETCH_HEAD', 'ORIG_HEAD', 'REBASE_HEAD', 'AUTO_MERGE'] as const;
 
-/** Far above each real share, so only a hostile one reaches it, before it fills the memory of this process. */
-export const SHARE_GIT_MAX_OUTPUT_BYTES = 256 * 1024 * 1024;
+/** For lists of paths and commits: more than 100,000 changes, so only a hostile share reaches it. */
+const MAX_LIST_BYTES = 32 * 1024 * 1024;
+/** For the content of one file. */
+export const SHARE_GIT_MAX_BLOB_BYTES = 256 * 1024 * 1024;
 
 /**
  * Runs a Git command whose answer decides what a sync keeps, removes or pushes. A failure, and also more output than
- * `SHARE_GIT_MAX_OUTPUT_BYTES`, stops the sync: an empty answer would look like "no change" or "no old history".
+ * `MAX_LIST_BYTES`, stops the sync: an empty answer would look like "no change" or "no old history".
  * `accepted` names exit codes that are an answer, such as 1 for "none".
  */
 export const gitRequired = Effect.fn('share.gitRequired')(function* (
@@ -65,7 +67,7 @@ export const gitRequired = Effect.fn('share.gitRequired')(function* (
   const {accepted = [], input, ...rest} = options;
   const result = yield* runCommand('git', ['-C', worktree, ...args], {
     allowFailure: true,
-    maxOutputBytes: SHARE_GIT_MAX_OUTPUT_BYTES,
+    maxOutputBytes: MAX_LIST_BYTES,
     ...rest,
     ...(input === undefined ? {} : {input: new TextEncoder().encode(input)}),
   });
@@ -929,12 +931,15 @@ export function mergeChanges(...lists: ReadonlyArray<readonly ChangedFile[]>): r
   const map = new Map<string, ChangedFile>();
   for (const list of lists) {
     for (const change of list) {
-      // The store can still hold the purged version that an earlier change was about.
-      const purged = map.get(change.relativePath)?.previousPurged === true;
-      map.set(
-        change.relativePath,
-        purged ? {...change, previousPurged: true, previousContent: undefined, previousRevision: undefined} : change,
-      );
+      // No earlier change reached the store, so it still has the version from before the first one.
+      const earlier = map.get(change.relativePath);
+      const previous =
+        earlier?.previousPurged === true
+          ? {previousContent: undefined, previousPurged: true, previousRevision: undefined}
+          : earlier?.previousRevision !== undefined && change.previousPurged !== true
+            ? {previousRevision: earlier.previousRevision}
+            : {};
+      map.set(change.relativePath, {...change, ...previous});
     }
   }
   return [...map.values()];
