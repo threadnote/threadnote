@@ -73,6 +73,8 @@ export interface RecallRankContext {
   readonly includeInactive?: boolean;
   readonly includeTemporallyInvalid?: boolean;
   readonly minimumScore?: number;
+  /** Drop results that are clearly weaker than the best one. */
+  readonly closeResultsOnly?: boolean;
   readonly now?: Date;
   readonly project?: string;
   /** Canonically verified one-hop memories that occupy a protected result prefix. */
@@ -412,22 +414,15 @@ export function rankRecallCandidates(
       compareCodeUnits(left.candidate.uri, right.candidate.uri)
     );
   });
-  // A caller that sets a minimum wants good results only, so drop what is clearly weaker than the best one.
-  const closeToBest =
-    EffectArray.head(admitted).pipe(
-      EffectOption.map(result => result.finalScore),
-      EffectOption.getOrElse(() => 0),
-    ) * CLOSE_TO_BEST_SCORE_RATIO;
   const ranked =
-    context.minimumScore === undefined
-      ? admitted
-      : EffectArray.filter(
+    context.closeResultsOnly === true
+      ? closeToBestResults(
           admitted,
           result =>
-            result.finalScore >= closeToBest ||
             codeLinkRank(result.candidate) !== undefined ||
             protectedRecallOrdinal(result.candidate, protectedOrdinalByUri) !== undefined,
-        );
+        )
+      : admitted;
   const originalQueryTerms = queryTermVariants[0] ?? [];
   if (EffectArray.some(ranked, result => codeLinkRank(result.candidate) !== undefined)) {
     const explicit = (result: RankedRecallCandidate) =>
@@ -441,6 +436,25 @@ export function rankRecallCandidates(
   const confidence = assessConfidence(ranked, query, originalQueryTerms);
   const ordered = blendClosingRecallOrder(query, originalQueryTerms, ranked, confidence, context, recencyIntent);
   return {...ordered, rankerVersion: recallOrderingVersion(ordered.results[0])};
+}
+
+/**
+ * Explicit results always stay, and they do not set the level for the others. Recency, status and trust change the final
+ * score but not the relevance, so a result that is as relevant as the best one stays too.
+ */
+function closeToBestResults(
+  results: readonly RankedRecallCandidate[],
+  explicit: (result: RankedRecallCandidate) => boolean,
+): readonly RankedRecallCandidate[] {
+  const others = EffectArray.filter(results, result => !explicit(result));
+  const best = (score: (result: RankedRecallCandidate) => number) =>
+    CLOSE_TO_BEST_SCORE_RATIO * EffectArray.reduce(others, 0, (highest, result) => Math.max(highest, score(result)));
+  const finalMinimum = best(result => result.finalScore);
+  const relevanceMinimum = best(result => result.relevanceScore);
+  return EffectArray.filter(
+    results,
+    result => explicit(result) || result.finalScore >= finalMinimum || result.relevanceScore >= relevanceMinimum,
+  );
 }
 
 /** The sort key of a memory that is not cited to a requested code reference: after every cited one. */
@@ -1105,15 +1119,15 @@ function timestampIsKnown(timestamp: string | undefined): boolean {
   return timestamp !== undefined && Number.isFinite(Date.parse(timestamp));
 }
 
-/** Without a semantic score the words must carry its weight, or a clear word match stays below every threshold. */
-function bm25Weight(signals: RecallSignals): number {
-  return SIGNAL_WEIGHTS.bm25 + (signals.semantic <= SIGNAL_ABSENCE_MAXIMUM ? SIGNAL_WEIGHTS.semantic : 0);
+/** Words that match better than the meaning take the weight of the meaning, so a semantic score never lowers a result. */
+function bm25Contribution(signals: RecallSignals): number {
+  return signals.bm25 * SIGNAL_WEIGHTS.bm25 + Math.max(0, signals.bm25 - signals.semantic) * SIGNAL_WEIGHTS.semantic;
 }
 
 function weightedScore(signals: RecallSignals): number {
   return (
     signals.semantic * SIGNAL_WEIGHTS.semantic +
-    signals.bm25 * bm25Weight(signals) +
+    bm25Contribution(signals) +
     signals.exact * SIGNAL_WEIGHTS.exact +
     signals.field * SIGNAL_WEIGHTS.field +
     signals.graph * SIGNAL_WEIGHTS.graph +
@@ -1593,7 +1607,7 @@ function explainSignals(
       signals.semantic * SIGNAL_WEIGHTS.semantic,
       `semantic similarity ${signals.semantic.toFixed(2)}`,
     ),
-    reason('bm25_lexical', signals.bm25 * bm25Weight(signals), `BM25/IDF lexical score ${signals.bm25.toFixed(2)}`),
+    reason('bm25_lexical', bm25Contribution(signals), `BM25/IDF lexical score ${signals.bm25.toFixed(2)}`),
     reason(
       'exact_term_match',
       signals.exact * SIGNAL_WEIGHTS.exact,

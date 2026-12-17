@@ -921,7 +921,7 @@ export function registerSearchTool(
         callerCwd: McpInput.string('Absolute cwd'),
         inferScope: McpInput.boolean('false: no implicit scope'),
         project: McpInput.string('Exact project + projectless; default checkout projects'),
-        nodeLimit: McpInput.integer(undefined, {minimum: 1, maximum: 100}),
+        nodeLimit: McpInput.integer('Default: best 5', {minimum: 1, maximum: 100}),
         includeArchived: McpInput.boolean(),
         codeRefs: McpInput.stringOrStrings('Repo paths/cgs_', {
           maximumItems: MAX_RECALL_CODE_LINK_ANCHORS,
@@ -1281,6 +1281,7 @@ function runRecallTool(
                   limit: recallLimit,
                   memoryRefs: params.memoryRefs,
                   minimumScore: hybridMinimumScore,
+                  closeResultsOnly: params.nodeLimit === undefined,
                   preferredUriScopes: params.pinnedUri ? undefined : [...scopedRecallUris],
                   project: recallProjectName,
                   query,
@@ -1450,7 +1451,7 @@ function runRecallTool(
                     const selectionCandidates = buildRecallSelectionCandidates(
                       recallSections.ranked,
                       recallSections.expansionCandidates,
-                      Math.max(params.nodeLimit ?? 12, 12) * 2,
+                      Math.max(recallLimit, 12) * 2,
                     );
                     const selectedIds = yield* selectRecallCandidates({
                       candidates: selectionCandidates,
@@ -1551,7 +1552,7 @@ function runRecallTool(
                 warnings: operationalWarnings,
                 queryExpansions: expansionQueries,
                 rankerVersion: recallOrderingVersion(recallSections.ranked[0]),
-                results: recallSections.ranked.slice(0, params.nodeLimit ?? RECALL_DEFAULT_RESULT_LIMIT),
+                results: recallSections.ranked.slice(0, recallLimit),
               },
               params,
             ),

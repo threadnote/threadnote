@@ -602,6 +602,7 @@ const runRecallProgram = Effect.fn('runRecall')(function* (config: RuntimeConfig
             limit: recallLimit,
             memoryRefs: memoryConnections?.memoryRefs,
             minimumScore: hybridMinimumScore,
+            closeResultsOnly: nodeLimit === undefined,
             preferredUriScopes: explicitUri ? undefined : [...scopedRecallUris],
             project: recallProjectName,
             query,
@@ -750,7 +751,7 @@ const runRecallProgram = Effect.fn('runRecall')(function* (config: RuntimeConfig
         const selectionCandidates = buildRecallSelectionCandidates(
           recallSections.ranked,
           recallSections.expansionCandidates,
-          Math.max(nodeLimit ?? 12, 12) * 2,
+          Math.max(recallLimit, 12) * 2,
         );
         const selectedIds = yield* withAnonymousTelemetryPhase(
           'model.inference',

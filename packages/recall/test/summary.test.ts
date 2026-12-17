@@ -1,3 +1,4 @@
+import {Array as EffectArray} from 'effect';
 import {describe, expect, it} from 'vitest';
 import {rankRecallCandidates, type RecallCandidate} from '@threadnote/recall/rank';
 import {buildRecallSections} from '@threadnote/recall/results';
@@ -12,7 +13,14 @@ const memory = (topic: string, text: string, timestamp?: string): RecallCandidat
 });
 const now = new Date('2026-06-30T00:00:00.000Z');
 const recall = (query: string, indexedCandidates: readonly RecallCandidate[]) =>
-  buildRecallSections([], [], 5, {indexedCandidates, minimumScore: 0.3, now, project: 'demo', query});
+  buildRecallSections([], [], 5, {
+    closeResultsOnly: true,
+    indexedCandidates,
+    minimumScore: 0.3,
+    now,
+    project: 'demo',
+    query,
+  });
 
 describe('recall for a person who asks a question', () => {
   it('drops the filler words of a question, but keeps a question of filler words only', () => {
@@ -48,7 +56,7 @@ describe('recall for a person who asks a question', () => {
     expect(semanticSection).toContain('Nothing relevant was found');
   });
 
-  it('keeps only results that are close to the best one when the caller sets a minimum', () => {
+  it('keeps only results that are close to the best one when the caller asks for it', () => {
     const candidates = [
       memory('backup-restore-drill', 'Restore the backup each month. The drill proves the backup.'),
       memory('backup-cost', 'The backup is cheap. Nobody planned a restore of old invoices yet, or a monthly report.'),
@@ -56,8 +64,48 @@ describe('recall for a person who asks a question', () => {
     const query = 'backup restore drill';
 
     expect(rankRecallCandidates(query, candidates, {now}).results).toHaveLength(2);
-    expect(rankRecallCandidates(query, candidates, {minimumScore: 0.3, now}).results).toMatchObject([
+    expect(rankRecallCandidates(query, candidates, {closeResultsOnly: true, now}).results).toMatchObject([
       {candidate: {uri: candidates[0]?.uri}},
     ]);
+  });
+
+  it('keeps an equally relevant result that only recency, status or trust puts lower', () => {
+    const topic = 'invoice-export';
+    const text = 'The invoice export runs each night.';
+    const candidates = [
+      memory(topic, text, '2026-06-29T00:00:00.000Z'),
+      {
+        ...memory(topic, text, '2026-06-10T00:00:00.000Z'),
+        uri: 'threadnote://user/me/memories/durable/projects/demo/b.md',
+      },
+      {
+        ...memory(topic, text, '2026-06-10T00:00:00.000Z'),
+        status: 'archived' as const,
+        uri: 'threadnote://user/me/memories/durable/projects/demo/c.md',
+      },
+    ];
+
+    const uris = (closeResultsOnly: boolean) =>
+      EffectArray.map(
+        rankRecallCandidates('latest invoice export', candidates, {closeResultsOnly, includeInactive: true, now})
+          .results,
+        result => result.candidate.uri,
+      );
+    expect(uris(false)).toHaveLength(3);
+    expect(uris(true)).toEqual(uris(false));
+  });
+
+  it('never lowers a result because it also has a semantic score', () => {
+    const word = memory('invoice-export', 'The invoice export runs each night.');
+    const [first] = rankRecallCandidates('invoice export', [word], {now}).results;
+    const [second] = rankRecallCandidates('invoice export', [{...word, semantic: 0.3}], {now}).results;
+
+    expect(second?.finalScore).toBeGreaterThanOrEqual(first?.finalScore ?? 1);
+  });
+
+  it('removes control characters from the content line', () => {
+    const {ranked} = recall('invoice export', [memory('invoice-export', 'The invoice\u001b[2J export runs.')]);
+
+    expect(ranked[0]?.summary?.line).toBe('The invoice [2J export runs.');
   });
 });

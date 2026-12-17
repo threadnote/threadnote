@@ -75,6 +75,6 @@ function recallResultAge(timestamp: string | undefined, now: Date | undefined): 
   return `${Math.floor(days / 30)} months old`;
 }
 
-const oneLine = (value: string) => Effect.pipe(value, EffectString.replace(/\s+/gu, ' '), EffectString.trim);
+const oneLine = (value: string) => Effect.pipe(value, EffectString.replace(/[\s\p{Cc}]+/gu, ' '), EffectString.trim);
 const shorten = (value: string, characters: number) =>
   value.length <= characters ? value : `${Effect.pipe(value, EffectString.slice(0, characters - 1))}…`;

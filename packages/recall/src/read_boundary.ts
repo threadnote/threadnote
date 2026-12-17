@@ -139,6 +139,7 @@ const sectionsFields = {
   includeInactive: Schema.Boolean,
   limit: count,
   minimumScore: optional(Schema.Finite),
+  closeResultsOnly: optional(Schema.Boolean),
   memoryRefs: optional(Schema.Array(text).check(Schema.isMaxLength(8))),
   preferredUriScopes: optional(strings),
   project: optional(text),
