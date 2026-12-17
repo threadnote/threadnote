@@ -1,10 +1,6 @@
 import {Array as EffectArray, Console, Effect, FileSystem, Option, Path, PlatformError} from 'effect';
 import * as EffectString from 'effect/String';
-import {
-  isWorkflowRunRecord,
-  readMemoryFileHeader,
-  readWorkflowRecordIdentities,
-} from '@threadnote/memory/workflow-record';
+import {isWorkflowRunRecordFile, readWorkflowRecordIdentities} from '@threadnote/memory/workflow-record';
 import {threadnoteStorageLayout} from '@threadnote/store/layout';
 import {resourceAccountMutationLockPolicy} from '@threadnote/store/resource/lock';
 import {
@@ -64,11 +60,7 @@ const personalFiles = Effect.fn('workflowRecords.personalFiles')(function* (root
   return files;
 });
 
-const isRecordFile = (file: string) =>
-  readMemoryFileHeader(file).pipe(
-    Effect.map(isWorkflowRunRecord),
-    Effect.orElseSucceed(() => false),
-  );
+const isRecordFile = (file: string) => isWorkflowRunRecordFile(file).pipe(Effect.orElseSucceed(() => false));
 
 /**
  * Move workflow records between `memories` and `workflow-records`. A rename moves each file, and the place of a file is

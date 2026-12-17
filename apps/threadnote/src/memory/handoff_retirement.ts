@@ -189,7 +189,8 @@ export const planHandoffRetirement = Effect.fn('handoffRetirement.plan')(functio
     yield* readMaintenanceMemoryRecords(config, {
       directory: path.join('handoffs', 'active', ...(options.project ? [uriSegment(options.project)] : [])),
     }),
-    ({metadata}) => metadata.kind === 'handoff' && metadata.status === 'active' && !isWorkflowRunArtifact(metadata),
+    ({body, metadata}) =>
+      metadata.kind === 'handoff' && metadata.status === 'active' && !isWorkflowRunArtifact(metadata, body),
   );
   const repository = options.cwd === undefined ? undefined : yield* readRepository(options.cwd);
   return yield* withoutLinkedHandoffs(config, selectRetirements(records, repository, yield* Clock.currentTimeMillis));

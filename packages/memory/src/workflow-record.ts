@@ -9,6 +9,8 @@ import {canonicalResourceUri, resourceIdIsWithin} from '@threadnote/store/resour
 import {uriSegment} from '@threadnote/store/resource-segment';
 
 interface WorkflowRecordMark {
+  readonly kind?: string | undefined;
+  readonly project?: string | undefined;
   readonly sourceAgentClient?: string | undefined;
   readonly sourceSessionId?: string | undefined;
   readonly topic?: string | undefined;
@@ -20,12 +22,68 @@ const ARCHITECTURE_TOPIC = /^workflow-.+-architecture(?:-v\d+)?$/u;
 const RUN_TOPIC = /^workflow-/u;
 const LINEAGE_TOPIC = /^workflow-.+-lineage-v\d+$/u;
 
+const SkillDraftIdentity = Schema.Struct({
+  kind: Schema.String,
+  memoryKind: Schema.String,
+  project: Schema.String,
+  schemaVersion: Schema.Literal(1),
+});
+const decodePlanDraft = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      ...SkillDraftIdentity.fields,
+      kind: Schema.Literals(['current', 'phase', 'root', 'target']),
+      planId: Schema.NonEmptyString,
+      runId: Schema.String.check(Schema.isPattern(/^[0-9a-f]{12}$/u)),
+    }),
+  ),
+);
+const decodeSpecDraft = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      ...SkillDraftIdentity.fields,
+      featureId: Schema.NonEmptyString,
+      kind: Schema.Literals(['contract', 'domain', 'root', 'workflow']),
+    }),
+  ),
+);
+const SKILL_DRAFT_TRAILER = /\n<!-- dev-(plan|spec):v1 (\{[^\n]*\}) -->$/u;
+
+/**
+ * The first dev-plan and dev-spec skills saved each draft with the client of the agent. The last line of such a draft is
+ * a machine payload, and its identity must agree with the header, so a note that only quotes a draft never matches. An
+ * `implemented` plan and a `verified` specification tell what was built, so they are not drafts.
+ */
+const isSkillDraft = (metadata: WorkflowRecordMark, text: string): boolean => {
+  const [, skill, payload] = SKILL_DRAFT_TRAILER.exec(EffectString.trimEnd(text)) ?? [];
+  if (payload === undefined || metadata.topic === undefined) return false;
+  const sameHeader = (draft: typeof SkillDraftIdentity.Type) =>
+    draft.memoryKind === metadata.kind && draft.project === metadata.project;
+  const topic = metadata.topic;
+  return skill === 'plan'
+    ? Option.exists(
+        decodePlanDraft(payload),
+        draft => sameHeader(draft) && EffectString.startsWith(`${draft.planId}-${draft.runId}-`)(topic),
+      )
+    : Option.exists(
+        decodeSpecDraft(payload),
+        draft =>
+          sameHeader(draft) &&
+          EffectString.startsWith(`${draft.featureId}-`)(topic) &&
+          /^[0-9a-f]{12}-/u.test(EffectString.slice(draft.featureId.length + 1)(topic)),
+      );
+};
+
 /**
  * Tell a file that a workflow run owns from a memory that an agent or a person wrote. The mark is the client and the
  * session that the workflow writers set, so a note with a similar name never matches. A lineage record has no session;
- * it needs the client and its own topic form.
+ * it needs the client and its own topic form. A draft of the first skills has its mark at the end of `text`, which is
+ * the body or the complete document.
  */
-export const isWorkflowRunArtifact = (metadata: WorkflowRecordMark): boolean => {
+export const isWorkflowRunArtifact = (metadata: WorkflowRecordMark, text: string): boolean =>
+  hasRunWriterMark(metadata) || isSkillDraft(metadata, text);
+
+const hasRunWriterMark = (metadata: WorkflowRecordMark): boolean => {
   if (metadata.sourceAgentClient === 'threadnote-portable-plan') return true;
   if (metadata.sourceAgentClient !== 'threadnote' || metadata.topic === undefined) return false;
   if (!RUN_TOPIC.test(metadata.topic)) return false;
@@ -35,8 +93,8 @@ export const isWorkflowRunArtifact = (metadata: WorkflowRecordMark): boolean => 
 };
 
 /** A run file that is only state. The architecture closeout tells what was built, so it stays a normal memory. */
-export const isWorkflowRunRecord = (metadata: WorkflowRecordMark): boolean =>
-  isWorkflowRunArtifact(metadata) && !(metadata.topic !== undefined && ARCHITECTURE_TOPIC.test(metadata.topic));
+export const isWorkflowRunRecord = (metadata: WorkflowRecordMark, text: string): boolean =>
+  isWorkflowRunArtifact(metadata, text) && !(metadata.topic !== undefined && ARCHITECTURE_TOPIC.test(metadata.topic));
 
 interface WorkflowRecordRuntime {
   readonly account: string;
@@ -48,7 +106,7 @@ const HEADER_BYTES = 4096;
 const IDENTITY_CACHE_FILE = '.identities.json';
 
 /** Read the identity fields from the start of a memory file. The complete document is not parsed. */
-export const readMemoryFileHeader = Effect.fn('memory.readFileHeader')(function* (file: string) {
+const readMemoryFileHeader = Effect.fn('memory.readFileHeader')(function* (file: string) {
   const fs = yield* FileSystem.FileSystem;
   const text = yield* Effect.scoped(
     Effect.gen(function* () {
@@ -58,6 +116,10 @@ export const readMemoryFileHeader = Effect.fn('memory.readFileHeader')(function*
       return new TextDecoder().decode(bytes.subarray(0, count));
     }),
   );
+  return memoryHeaderMark(text);
+});
+
+const memoryHeaderMark = (text: string) => {
   const fields = new Map<string, string>();
   for (const line of EffectString.split(/\r?\n/u)(text)) {
     if (line === '') break;
@@ -65,12 +127,21 @@ export const readMemoryFileHeader = Effect.fn('memory.readFileHeader')(function*
     if (match !== null && !fields.has(match[1])) fields.set(match[1], match[2]);
   }
   return {
+    kind: fields.get('kind'),
     memoryId: fields.get('memory_id'),
+    project: fields.get('project'),
     sourceAgentClient: fields.get('source_agent_client'),
     sourceSessionId: fields.get('source_session_id'),
     status: fields.get('status'),
     topic: fields.get('topic'),
   };
+};
+
+/** Read a complete memory file, because the mark of a draft is in its last line. */
+export const isWorkflowRunRecordFile = Effect.fn('memory.isWorkflowRunRecordFile')(function* (file: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const text = yield* fs.readFileString(file);
+  return isWorkflowRunRecord(memoryHeaderMark(text), text);
 });
 
 const IdentityCache = Schema.Record(
