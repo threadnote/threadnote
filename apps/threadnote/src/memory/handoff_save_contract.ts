@@ -4,8 +4,19 @@ import {Context, Effect, Schema} from 'effect';
 import type {PreparedPersonalMemoryWrite} from '../mcp/server/memory.js';
 
 export const HANDOFF_SAVE_WORKER_ARGUMENT = '--threadnote-handoff-save-worker-v1';
-export const HANDOFF_SAVE_READY_MILLISECONDS = 3_000;
-export const HANDOFF_SAVE_RESULT_MILLISECONDS = 1_000;
+/**
+ * How long one save call waits. A busy computer needs many seconds to start the worker, and a short wait made the agent
+ * send the same handoff again. The waits end at once when the worker answers, and their sum stays below the 60 seconds
+ * that MCP clients commonly allow for a call.
+ */
+export const CurrentHandoffSaveWaits = Context.Reference<{
+  /** The worker waits for the save of another session before it refuses. It is part of the ready wait. */
+  readonly admissionMilliseconds: number;
+  readonly readyMilliseconds: number;
+  readonly resultMilliseconds: number;
+}>('threadnote/HandoffSaveWaits', {
+  defaultValue: () => ({admissionMilliseconds: 10_000, readyMilliseconds: 25_000, resultMilliseconds: 20_000}),
+});
 export const HANDOFF_SAVE_RECEIPT_BYTES = 32 * 1024;
 export const HANDOFF_SAVE_HISTORY_LIMIT = 64;
 export const handoffSaveOperationIdSchema = Schema.String.check(
@@ -53,6 +64,8 @@ export const handoffSaveStageSchema = Schema.Literals([
 export const HANDOFF_SAVE_FAILURE_CODES = [
   'write-rejected',
   'canonical-unverified',
+  // The file is verified and only the search index is behind, so `memory_write_status` reports the save as complete.
+  // The receipt keeps this form because a running session of an older version refuses another form of completion.
   'lexical-unverified',
   'worker-error',
 ] as const;

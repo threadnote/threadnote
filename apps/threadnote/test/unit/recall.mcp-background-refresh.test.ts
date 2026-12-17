@@ -438,7 +438,7 @@ describe('MCP recall background vector refresh', () => {
       expect(
         EffectArray.some(
           result.content,
-          block => block.type === 'text' && EffectString.includes('instead of creating it again')(block.text),
+          block => block.type === 'text' && EffectString.startsWith('Stored memory: ')(block.text),
         ),
       ).toBe(true);
     }).pipe(provideTestLayer(ApplicationLayer)),

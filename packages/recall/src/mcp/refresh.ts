@@ -187,6 +187,18 @@ export const refreshRecallDerivedIndexesFromSelection = Effect.fn('recall.refres
   },
 );
 
+/** Ask the background worker to bring the lexical index up to date, and tell if it has the request. */
+const queueLexicalRefresh = (config: McpRecallRefreshConfig) =>
+  requestRecallLexicalRefresh({...config, includeInactive: false}).pipe(
+    // The demand lock can wait up to 1 s behind other writers and the worker.
+    Effect.timeout('3 seconds'),
+    Effect.as(true),
+    Effect.catchCauseIf(
+      cause => !Cause.hasInterrupts(cause),
+      () => Effect.succeed(false),
+    ),
+  );
+
 /** Canonical memory commits are durable even when optional derived-index repair fails. */
 export const refreshRecallDerivedIndexesAfterCanonicalMutation = Effect.fn(
   'recall.refreshDerivedIndexesAfterCanonicalMutation',
@@ -201,24 +213,16 @@ export const refreshRecallDerivedIndexesAfterCanonicalMutation = Effect.fn(
     Effect.catchIf(
       error => Schema.is(RecallIndexSourceChanged)(error),
       () =>
-        requestRecallLexicalRefresh({...config, includeInactive: false}).pipe(
-          // The demand lock can wait up to 1 s behind other writers and the worker.
-          Effect.timeout('3 seconds'),
-          Effect.as({
+        queueLexicalRefresh(config).pipe(
+          Effect.map(queued => ({
             lexicalPending: true as const,
             state: 'deferred' as const,
-            repair: 'Recall indexes are catching up with concurrent memory changes; queued a background refresh.',
-          }),
-          Effect.catchCauseIf(
-            cause => !Cause.hasInterrupts(cause),
-            () =>
-              Effect.succeed({
-                lexicalPending: true as const,
-                state: 'deferred' as const,
-                repair:
-                  'Recall indexes are catching up with concurrent memory changes; the background refresh or the next memory write adds this memory.',
-              }),
-          ),
+            repair: `Recall indexes are catching up with concurrent memory changes; ${
+              queued
+                ? 'queued a background refresh.'
+                : 'the background refresh or the next memory write adds this memory.'
+            }`,
+          })),
         ),
     ),
     Effect.catchCauseIf(
@@ -230,6 +234,7 @@ export const refreshRecallDerivedIndexesAfterCanonicalMutation = Effect.fn(
           stage: 'mutation-hook',
           error: Cause.squash(cause),
         }).pipe(
+          Effect.andThen(queueLexicalRefresh(config)),
           Effect.as({
             repair: 'Canonical memory was committed, but lexical recall refresh failed; run `threadnote repair`.',
             state: 'blocked' as const,
