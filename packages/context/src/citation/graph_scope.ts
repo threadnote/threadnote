@@ -2,7 +2,11 @@ import {Array as EffectArray, Effect, FileSystem, Option, Path} from 'effect';
 import {codeGraphProjectScopeIdentity} from '@threadnote/graph/index_scope';
 import {codeGraphLayout} from '@threadnote/graph/layout';
 import {resolveRepositoryIdentity} from '@threadnote/graph/repository';
-import {callerRepositoryGraphs, resolveMemoryGraphProject} from '@threadnote/graph/scope/routing';
+import {
+  callerRepositoryGraphs,
+  codeGraphProjectListExists,
+  resolveMemoryGraphProject,
+} from '@threadnote/graph/scope/routing';
 import {codeGraphScopeProjectOfPath, type CodeGraphScopeProject} from '@threadnote/graph/scope/selection';
 import {CodeGraphStore} from '@threadnote/graph/store';
 import type {MemoryCodeCitationV1} from '@threadnote/memory/code/citation';
@@ -83,11 +87,7 @@ export const citationGraphScopes = Effect.fn('contextHealth.citationGraphScopes'
   if (scope.kind !== 'repository') return same(scope);
   const {project: label, ...unnamed} = scope;
   // Without a project list every name is only a label.
-  if (
-    config.manifestSource === 'bundled-example' ||
-    !(yield* (yield* FileSystem.FileSystem).exists(config.manifestPath))
-  )
-    return same(unnamed);
+  if (!(yield* codeGraphProjectListExists(config.manifestPath))) return same(unnamed);
   const named = yield* resolveMemoryGraphProject(config.manifestPath, scope.callerCwd, label);
   if (named.project !== undefined) return same(scope);
   // A folder of one project still reads citations of the others.

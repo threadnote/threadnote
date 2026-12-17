@@ -17,6 +17,7 @@ import {
 import {makeCodeGraphCitationRepositoryRouteObservation} from '@threadnote/graph/citation/recovery';
 import {observeLiveWorktree} from '@threadnote/graph/live_observation';
 import {CodeGraphQueryService} from '@threadnote/graph/query';
+import {graphProjectOfMemoryName} from '@threadnote/graph/scope/routing';
 import {candidateReviewObservationPaths} from '@threadnote/memory/candidate';
 import type {MemoryCodeCitationV1} from '@threadnote/memory/code/citation';
 import {sha256HexSync} from '@threadnote/platform/sha256';
@@ -300,6 +301,7 @@ export const makeManagerHealthLiveSources = Effect.fn('manager.healthLive.source
       ].sort();
       if (roots.length > LIMITS.sources) return undefined;
       const directories = new Set<string>();
+      const graphProject = yield* graphProjectOfMemoryName(config.manifestPath, project);
       const revisions: unknown[] = [
         EffectArray.map(routes, route => [
           route.generation,
@@ -313,7 +315,7 @@ export const makeManagerHealthLiveSources = Effect.fn('manager.healthLive.source
         for (const directory of worktree.watchDirectories) directories.add(directory);
         const status = yield* query.status(config.agentContextHome, root, {
           manifestPath: config.manifestPath,
-          ...(root === canonicalCwd ? {project} : {}),
+          ...(root === canonicalCwd ? {project: graphProject} : {}),
           observeWorktree: false,
           requestMaintenance: false,
         });

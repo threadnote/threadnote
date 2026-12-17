@@ -4,9 +4,9 @@ import {Clock, DateTime, Deferred, Effect, FileSystem, Path, Schema, Stream} fro
 import {TestClock} from 'effect/testing';
 import {describe, expect, vi} from 'vitest';
 import {withExclusiveFileLock} from '@threadnote/platform/file/lock';
-import {runCommandEffect} from '@threadnote/platform/command';
 import {resourceAccountMutationLockPath, resourceAccountMutationLockPolicy} from '@threadnote/store/resource/lock';
 import {advanceCanonicalMutationGeneration} from '@threadnote/store/resource/mutation_generation';
+import {runCommandEffect} from '@threadnote/platform/command';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {ApplicationLayer} from '../../src/effect/runtime.js';
 import {provideTestLayer} from '../helpers/effect-layer.js';
@@ -79,6 +79,35 @@ const registrationFixture = Effect.fn('managerProjectRegistration.fixture')(func
 });
 
 describe('Manager project live integration', () => {
+  effectIt.effect('observes the sources of a memory project without a project list', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const home = yield* fs.makeTempDirectoryScoped({prefix: 'manager-health-label-'});
+      yield* runCommandEffect('git', ['-C', home, 'init', '-q']);
+      const identity = ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false'];
+      yield* runCommandEffect('git', ['-C', home, ...identity, 'commit', '-q', '--allow-empty', '-m', 'fixture']);
+      const available = yield* Deferred.make<string>();
+      const sources = yield* healthSources
+        .makeManagerHealthLiveSources(
+          {
+            account: 'local',
+            agentContextHome: home,
+            agentId: 'test',
+            user: 'tester',
+            manifestPath: `${home}/absent.yaml`,
+          },
+          {
+            onInvalidate: () => Effect.void,
+            onAvailability: (project, ready) => (ready ? Deferred.succeed(available, project) : Effect.void),
+          },
+        )
+        .pipe(Effect.provideService(FileSystem.FileSystem, {...fs, watch: () => Stream.never}));
+      yield* sources.subscribe('label', ['memory-label']);
+      yield* sources.hints.register('memory-label', {cwd: home, citations: []});
+      expect(yield* Deferred.await(available).pipe(Effect.timeout('15 seconds'))).toBe('memory-label');
+    }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
+  );
+
   effectIt.effect('refuses selector overflow without trimming coverage and clears retained selectors on release', () =>
     Effect.gen(function* () {
       const f = yield* registrationFixture();

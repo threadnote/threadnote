@@ -101,6 +101,23 @@ const projectWithoutManifest = Effect.fn('codeGraph.projectWithoutManifest')(fun
   });
 });
 
+/** Whether a project list exists. The packaged example is not a project list of the user. */
+export const codeGraphProjectListExists = Effect.fn('codeGraph.projectListExists')(function* (manifestPath: string) {
+  const fs = yield* FileSystem.FileSystem;
+  return (yield* fs.exists(manifestPath)) && !(yield* isPackagedExampleManifest(manifestPath));
+});
+
+/**
+ * The graph project to read for a request whose one project name selects memories too. Without a project list the name
+ * is only a memory label, so it names no graph project. With a list, routing accepts or refuses the name.
+ */
+export const graphProjectOfMemoryName = Effect.fn('codeGraph.graphProjectOfMemoryName')(function* (
+  manifestPath: string,
+  name: string | undefined,
+) {
+  return name !== undefined && (yield* codeGraphProjectListExists(manifestPath)) ? name : undefined;
+});
+
 /**
  * Route only a caller that lies in exactly one configured graph project. A
  * root-level caller of a multi-project repository therefore remains explicit
@@ -118,18 +135,18 @@ export const resolveCodeGraphScopeRoute = Effect.fn('codeGraph.resolveScopeRoute
   const manifestPath = Predicate.isString(selected) ? selected : selected.manifestPath;
   // A blank name is no name.
   const named = selection !== 'full' && explicitProject !== undefined && EffectString.trim(explicitProject) !== '';
-  if (!(yield* fs.exists(manifestPath))) {
-    if (expectedManifestRevision !== undefined && expectedManifestRevision !== CODE_GRAPH_ABSENT_MANIFEST_REVISION)
-      return yield* manifestRevisionChanged();
-    if (named) return yield* projectWithoutManifest(cwd, explicitProject, manifestPath);
-    return {state: 'full'} as const satisfies CodeGraphScopeRoute;
+  const present = yield* fs.exists(manifestPath);
+  if (
+    !present &&
+    expectedManifestRevision !== undefined &&
+    expectedManifestRevision !== CODE_GRAPH_ABSENT_MANIFEST_REVISION
+  )
+    return yield* manifestRevisionChanged();
+  if (named && !(yield* codeGraphProjectListExists(manifestPath))) {
+    const example = Predicate.isString(selected) ? undefined : path.join(selected.agentContextHome, USER_MANIFEST_NAME);
+    return yield* projectWithoutManifest(cwd, explicitProject, present ? example : manifestPath);
   }
-  if (named && (yield* isPackagedExampleManifest(manifestPath)))
-    return yield* projectWithoutManifest(
-      cwd,
-      explicitProject,
-      Predicate.isString(selected) ? undefined : path.join(selected.agentContextHome, USER_MANIFEST_NAME),
-    );
+  if (!present) return {state: 'full'} as const satisfies CodeGraphScopeRoute;
   const raw = yield* fs
     .readFileString(manifestPath)
     .pipe(

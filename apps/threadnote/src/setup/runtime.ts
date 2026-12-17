@@ -13,6 +13,7 @@ import {runCodeGraphScopeSet} from '../effect/graph_scope_cli.js';
 import {worktreeBuildRequestState} from '@threadnote/graph/inventory';
 import {resolveRepositoryIdentity} from '@threadnote/graph/repository';
 import {compileSetupSourceVerificationBrief} from '../context_brief/index.js';
+import {contextBriefGraphScope} from '../context_brief/project_selection.js';
 import {retrieveContextBriefGraphEvidence} from '@threadnote/context/graph/evidence';
 import {planContextBrief} from '@threadnote/context/planner';
 import {USER_MANIFEST_NAME} from '../constants.js';
@@ -562,7 +563,13 @@ const verifyContextBrief = Effect.fn('setup.verifyContextBrief')(function* (
   return yield* verifySetupSourceVerificationWith(
     {
       compileFinal: request => compileSetupSourceVerificationBrief(config, request),
-      graphLocator: request => retrieveContextBriefGraphEvidence(config, planContextBrief(request).graph),
+      graphLocator: request =>
+        Effect.gen(function* () {
+          const {graph: plan} = planContextBrief(request);
+          const scope =
+            plan.scope.kind === 'repository' ? yield* contextBriefGraphScope(config, plan.scope) : plan.scope;
+          return yield* retrieveContextBriefGraphEvidence(config, {...plan, scope});
+        }),
       guidanceAnchor: setupGuidanceAnchor,
       // A named graph project selects the scoped graph that setup built; the brief only verifies source evidence.
       resolveProject: root => (graph === undefined ? resolveRepoName(root) : Effect.succeed(graph.project)),

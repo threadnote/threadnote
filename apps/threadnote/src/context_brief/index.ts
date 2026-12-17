@@ -13,7 +13,7 @@ import type {Evidence} from '@threadnote/semantic/contracts';
 import {compileContextBriefNavigationWith, type NavigationLaneDependencies} from '@threadnote/context/navigation/lane';
 import {makeNavigationSemanticDependency} from './navigation_semantic_adapter.js';
 import {readNavigationEvidenceWithMemory} from './navigation_memory.js';
-import {configuredContextBriefProject, selectContextBriefProject} from './project_selection.js';
+import {configuredContextBriefProject, contextBriefGraphScope, selectContextBriefProject} from './project_selection.js';
 export {compileContextBriefWith, type ContextBriefCompilerDependencies} from '@threadnote/context/compiler';
 import {Cause, Clock, DateTime, Effect, Exit, Schema} from 'effect';
 import {CodeGraphScopeRoutingError} from '@threadnote/graph/scope/routing';
@@ -417,6 +417,8 @@ const compileSelectedContextBrief = Effect.fn('contextBrief.compileSelected')(fu
   // The scope owns the prestarted native read worker for this one brief.
   const compilation = Effect.gen(function* () {
     yield* reporter.annotate;
+    const graphScope =
+      request.scope.kind === 'repository' ? yield* contextBriefGraphScope(config, request.scope) : request.scope;
     const dependencies = instrumentContextBriefCompilerDependencies(
       reporter,
       yield* withNativeContextBriefReadSources(
@@ -502,6 +504,8 @@ const compileSelectedContextBrief = Effect.fn('contextBrief.compileSelected')(fu
       // The text scan runs in this process, never in the native read worker. Symbol-bound briefs skip it.
       {
         ...dependencies,
+        graphEvidence: (graphPlan, readBudget) =>
+          dependencies.graphEvidence({...graphPlan, scope: graphScope}, readBudget),
         deadlines,
         ...(selection === undefined ? {} : {projectSelection: selection}),
         graphProject: requested => configuredContextBriefProject(config, requested),

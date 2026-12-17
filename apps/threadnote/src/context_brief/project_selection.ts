@@ -9,7 +9,7 @@ import {
   type CodeGraphScopeEvidenceTier,
   type CodeGraphScopeRepository,
 } from '@threadnote/graph/scope/selection';
-import {requestedCodeGraphProjectName} from '@threadnote/graph/scope/routing';
+import {graphProjectOfMemoryName, requestedCodeGraphProjectName} from '@threadnote/graph/scope/routing';
 import {CommandExecutor} from '@threadnote/platform/command';
 import {
   isReadCleanupUnconfirmed,
@@ -101,15 +101,26 @@ type ContextBriefEvidenceTier = CodeGraphScopeEvidenceTier<
   Effect.Services<EvidenceRead>
 >;
 
+/** The scope for the graph reads of a brief. Its project name also selects memories, so here it can be only a label. */
+export const contextBriefGraphScope = Effect.fn('contextBrief.graphScope')(function* (
+  config: Pick<RuntimeConfig, 'manifestPath'>,
+  {project: name, ...scope}: Extract<ContextBriefScopeV1, {readonly kind: 'repository'}>,
+) {
+  const project = yield* graphProjectOfMemoryName(config.manifestPath, name);
+  return project === undefined ? scope : {...scope, project};
+});
+
 /**
  * The configured project that the requested name or graph root selects, for a graph read that expired or failed before
- * it could report its project. Absent for a name that the manifest does not know: that is only a memory label.
+ * it could report its project. Absent without a project list and for a name that the list does not know: that is only
+ * a memory label.
  */
 export const configuredContextBriefProject = (config: Pick<RuntimeConfig, 'manifestPath'>, requested: string) =>
-  readSeedManifest(config.manifestPath).pipe(
-    Effect.map(manifest => requestedCodeGraphProjectName(manifest?.projects ?? [], requested)),
-    Effect.orElseSucceed(() => undefined),
-  );
+  Effect.gen(function* () {
+    const name = yield* graphProjectOfMemoryName(config.manifestPath, requested);
+    if (name === undefined) return undefined;
+    return requestedCodeGraphProjectName((yield* readSeedManifest(config.manifestPath)).projects, name);
+  }).pipe(Effect.orElseSucceed(() => undefined));
 
 /**
  * Select the graph project of a brief before its reads start, strongest evidence first: code refs, then paths in the
