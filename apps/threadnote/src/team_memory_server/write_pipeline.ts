@@ -934,7 +934,7 @@ export const makeTeamMemoryWriter = Effect.fnUntraced(function* (options: TeamMe
       case 'git-unavailable':
         return `Restore Git access for the share, then run: threadnote serve admin retry-share ${lane.share}`;
       case 'rebase-stuck':
-        return `A rebase in the share worktree could not be aborted. Abort it in the worktree, then run: threadnote serve admin retry-share ${lane.share}`;
+        return `The server could not rebase the share worktree on the remote branch. If a rebase is open there, abort it. If none is open, Git could not check out the remote branch, for example because a file name is too long: remove or rename that file in Git with a normal commit. Then run: threadnote serve admin retry-share ${lane.share}`;
       case 'store-sync-age':
         return `The server store does not follow Git. Check the writer log for the files that fail, fix them, then run: threadnote serve admin retry-share ${lane.share}`;
       case 'unresolved-remote-files':

@@ -28,6 +28,18 @@ const BOT = 'threadnote-replica[bot] <1+threadnote-replica[bot]@users.noreply.gi
 const RUN = Date.now().toString(36);
 const USER_AGENT = 'cursor-agent/replica';
 const BUCKET_PREFIX = 'replica/';
+/** The rules of the minimum agent contract, as the markers of `teamMemoryContractText` in the server. */
+const CONTRACT_MARKERS = [
+  'recall-at-start',
+  'recall-on-new-area',
+  'recall-before-decision',
+  'save-decisions',
+  'handoff-at-end',
+  'pass-project',
+  'share-for-new-project',
+];
+/** Every label that a metric may carry. A new one needs a look: no label may hold a URI, a project or memory text. */
+const METRIC_LABELS = ['le', 'push_result', 'reason', 'result', 'route', 'share', 'status_class', 'tool'];
 
 type Fields = Record<string, unknown>;
 interface Result {
@@ -152,6 +164,7 @@ const portOf = async (service: string, port: number) => {
   return `http://${out.replace('0.0.0.0', '127.0.0.1')}`;
 };
 let bearer = '';
+let readOnlyBearer = '';
 const http = async (url: string, init: RequestInit & {timeoutMs?: number} = {}) => {
   const response = await fetch(url, {...init, signal: AbortSignal.timeout(init.timeoutMs ?? 30_000)});
   return {body: await response.text(), headers: response.headers, status: response.status};
@@ -182,15 +195,18 @@ interface Mcp {
   readonly text: string;
   readonly ms: number;
 }
-/** One stateless MCP call. Through the gateway (default), the gateway adds the bearer token; direct calls send it. */
+/**
+ * One stateless MCP call. Through the gateway (default), the gateway adds the bearer token; direct calls send it.
+ * `readOnly` takes the gateway route with the token that allows no writes.
+ */
 const mcp = async (
   method: string,
   params: Fields,
-  options: {url?: string; name?: string; requestId?: string; timeoutMs?: number} = {},
+  options: {url?: string; name?: string; readOnly?: boolean; requestId?: string; timeoutMs?: number} = {},
 ): Promise<Mcp> => {
   const direct = options.url !== undefined;
   const begin = Date.now();
-  const response = await http(`${options.url ?? GATEWAY}/mcp`, {
+  const response = await http(`${options.url ?? `${GATEWAY}${options.readOnly ? '/read-only' : ''}`}/mcp`, {
     body: JSON.stringify({id: 1, jsonrpc: '2.0', method, params: {...params, _meta: STATELESS_META}}),
     headers: {
       accept: 'application/json, text/event-stream',
@@ -227,12 +243,45 @@ const tool = (name: string, args: Fields, options: Parameters<typeof mcp>[2] = {
 
 const metricsOf = async (base: string) =>
   (await http(`${base}/metrics`, {headers: {authorization: `Bearer ${bearer}`}})).body;
-const metricValue = (text: string, name: string, labels = '') => {
-  const line = text
-    .split('\n')
-    .find(entry => entry.startsWith(name) && (labels === '' || entry.includes(labels)) && !entry.startsWith('#'));
+const metricValue = (text: string, name: string, ...labels: readonly string[]) => {
+  const line = text.split('\n').find(entry => entry.startsWith(name) && labels.every(label => entry.includes(label)));
   return line === undefined ? undefined : Number(line.split(' ').at(-1));
 };
+/** The labels of a metrics text that have an unknown name, or a value with one of these texts. */
+const metricLabelLeaks = (text: string, privateTexts: readonly string[]) =>
+  text
+    .split('\n')
+    .filter(line => !line.startsWith('#'))
+    .flatMap(line => [...line.matchAll(/([a-zA-Z_]\w*)="((?:[^"\\]|\\.)*)"/gu)])
+    .filter(
+      ([, name = '', value = '']) =>
+        !METRIC_LABELS.includes(name) || ['threadnote://', '/', ...privateTexts].some(entry => value.includes(entry)),
+    )
+    .map(([label]) => label);
+/** The log text of these services, and its structured lines of one event. */
+const serverLog = async (...services: readonly string[]) => {
+  const text = await composeMust(['logs', '--no-color', '--no-log-prefix', ...services]);
+  const events = (event: string) =>
+    text.split('\n').flatMap(line => {
+      try {
+        const parsed: unknown = JSON.parse(line);
+        return typeof parsed === 'object' && parsed !== null && (parsed as Fields).event === event
+          ? [parsed as Fields]
+          : [];
+      } catch {
+        return [];
+      }
+    });
+  return {events, text};
+};
+/** The contract markers that the descriptions of the two main tools miss. */
+const missingContractMarkers = (listed: Mcp) =>
+  ['recall_context', 'remember_context'].flatMap(name => {
+    const description = String(
+      ((listed.result.tools ?? []) as Fields[]).find(entry => entry.name === name)?.description,
+    );
+    return CONTRACT_MARKERS.filter(marker => !description.includes(`[${marker}]`)).map(marker => `${name}:${marker}`);
+  });
 const shareHealth = async (base: string) => {
   const response = await http(`${base}/healthz/shares`, {headers: {authorization: `Bearer ${bearer}`}});
   return JSON.parse(response.body) as Fields;
@@ -267,9 +316,52 @@ const latestSnapshotSequence = async () => {
   return sequences.length === 0 ? -1 : Math.max(...sequences);
 };
 
+/** The objects of the bucket whose content, also inside gzip, holds one of these texts. */
+const objectsWith = async (texts: readonly string[]) => {
+  const found: string[] = [];
+  for (const key of await objectKeys('')) {
+    const object = s3.file(key);
+    let bytes: Uint8Array<ArrayBuffer>;
+    try {
+      bytes = await object.bytes();
+    } catch (error) {
+      // The writer can remove an object between the list and the read.
+      if (await object.exists()) throw error;
+      continue;
+    }
+    const content = new TextDecoder().decode(bytes[0] === 0x1f && bytes[1] === 0x8b ? Bun.gunzipSync(bytes) : bytes);
+    if (texts.some(text => content.includes(text))) found.push(key);
+  }
+  return found;
+};
+
 /** A file on `main` of a bare repository of the git server; it fails when the file is not there. */
 const remoteFile = (repo: string, path: string) =>
   onGitServer(`git -C /srv/git/${repo}-memory.git show 'main:${path}'`);
+/** How many lines of all objects that a ref of a bare repository reaches hold one of these texts. */
+const remoteHistoryLines = async (repo: string, texts: readonly string[]) =>
+  Number(
+    await onGitServer(
+      `cd /srv/git/${repo}-memory.git; git rev-list --objects --no-object-names --all | git cat-file --batch | grep -cF ${texts.map(text => `-e '${text}'`).join(' ')} || true`,
+    ),
+  );
+/** Runs a purge in the writer container, as an operator does, and waits for its end. */
+const purge = async (target: string, reason: string) => {
+  const admin = async (...args: readonly string[]) => {
+    const out = await composeMust(['exec', '-T', 'writer', 'threadnote', 'serve', 'admin', ...args]);
+    return JSON.parse(out.slice(out.indexOf('{'))) as Fields;
+  };
+  const id = String((await admin('purge', target, '--reason', reason, '--yes')).id);
+  return eventually(
+    `the end of purge ${id}`,
+    async () => {
+      const status = await admin('purge-status', id);
+      return ['failed', 'partial', 'success'].includes(String(status.state)) ? status : undefined;
+    },
+    300_000,
+    3000,
+  );
+};
 const writeStatus = async (operationId: string, options: Parameters<typeof mcp>[2] = {}) =>
   (await tool('memory_write_status', {operationId}, options)).structured;
 const waitPushed = (operationId: string, timeoutMs = 90_000, options: Parameters<typeof mcp>[2] = {}) =>
@@ -351,7 +443,10 @@ const upShape = async (shape: 'single' | 'scaled') => {
       ? ['writer', 'gateway', 'prometheus']
       : ['writer', 'reader-a', 'reader-b', 'gateway', 'prometheus'];
   await composeMust(['up', '-d', ...services], {timeoutMs: 600_000});
-  bearer = (await composeMust(['exec', '-T', 'writer', 'cat', '/var/run/secrets/threadnote/bearer/token'])).trim();
+  const tokenOf = async (file: string) =>
+    (await composeMust(['exec', '-T', 'writer', 'cat', `/var/run/secrets/threadnote/bearer/${file}`])).trim();
+  bearer = await tokenOf('token');
+  readOnlyBearer = await tokenOf('read-only');
   // The gateway resolves its upstreams again every 2 seconds; wait until it reaches a pod.
   await eventually(
     'the gateway to reach the server',
@@ -386,9 +481,9 @@ const single = async () => {
     );
     await waitReady(writer);
     const anonymous = await http(`${writer}/healthz/shares`);
-    const health = await eventually('both shares served', async () => {
+    const health = await eventually('every share served', async () => {
       const value = await shareHealth(writer);
-      return ['threadnote', 'platform'].every(
+      return ['threadnote', 'platform', 'archive'].every(
         share => healthOf(value, share).state === 'healthy' || healthOf(value, share).health === 'healthy',
       )
         ? value
@@ -396,8 +491,11 @@ const single = async () => {
     });
     check(anonymous.status === 401, `/healthz/shares without a token answered ${anonymous.status}`);
     const teams = await composeMust(['exec', '-T', 'writer', 'cat', '/var/lib/threadnote/share/teams.json']);
-    check(teams.includes('"platform"') && teams.includes('"threadnote"'), 'teams.json misses a share');
-    return `/healthz 200, /readyz 200, /healthz/shares 401 without token, both shares healthy: ${JSON.stringify(health).slice(0, 200)}`;
+    check(
+      ['"platform"', '"threadnote"', '"archive"'].every(share => teams.includes(share)),
+      'teams.json misses a share',
+    );
+    return `/healthz 200, /readyz 200, /healthz/shares 401 without token, every share healthy: ${JSON.stringify(health).slice(0, 200)}`;
   });
 
   await scenario(
@@ -408,13 +506,13 @@ const single = async () => {
       const names = ((listed.result.tools ?? []) as Fields[]).map(entry => String(entry.name)).sort();
       const expected = ['list_context', 'memory_write_status', 'read_context', 'recall_context', 'remember_context'];
       check(JSON.stringify(names) === JSON.stringify(expected), `tools ${names.join(',')}`);
-      const recall = ((listed.result.tools ?? []) as Fields[]).find(entry => entry.name === 'recall_context');
-      check(String(recall?.description).includes('recall-at-start'), 'recall description lacks the contract');
+      const missing = missingContractMarkers(listed);
+      check(missing.length === 0, `tool descriptions lack the contract markers ${missing.join(', ')}`);
       check(
         listed.body.includes('minSequence') && listed.body.includes('expectedContentHash'),
         'schemas lack minSequence or expectedContentHash',
       );
-      return `stateless tools/list through the gateway: ${names.join(', ')}; contract markers and minSequence/expectedContentHash present`;
+      return `stateless tools/list through the gateway: ${names.join(', ')}; all ${CONTRACT_MARKERS.length} contract markers and minSequence/expectedContentHash present`;
     },
   );
 
@@ -434,7 +532,9 @@ const single = async () => {
       });
       const session = response.headers.get('mcp-session-id');
       check(response.status === 200 && session, `2025 initialize answered ${response.status} without a session`);
-      return `the single server accepts a 2025 initialize: 200 with mcp-session-id`;
+      const missing = CONTRACT_MARKERS.filter(marker => !response.body.includes(`[${marker}]`));
+      check(missing.length === 0, `the server instructions lack the contract markers ${missing.join(', ')}`);
+      return `the single server accepts a 2025 initialize: 200 with mcp-session-id; its instructions have all ${CONTRACT_MARKERS.length} contract markers`;
     },
   );
 
@@ -497,17 +597,8 @@ const single = async () => {
     'single-request-log',
     'Observability (one structured request log line per MCP call on stdout)',
     async () => {
-      const logs = await composeMust(['logs', '--no-color', '--no-log-prefix', 'writer']);
-      const entries = logs.split('\n').flatMap(line => {
-        try {
-          const parsed: unknown = JSON.parse(line);
-          return typeof parsed === 'object' && parsed !== null && (parsed as Fields).event === 'mcp-request'
-            ? [parsed as Fields]
-            : [];
-        } catch {
-          return [];
-        }
-      });
+      const log = await serverLog('writer');
+      const entries = log.events('mcp-request');
       const entry = entries.find(candidate => candidate.requestId === requestId);
       check(entry !== undefined, `no request log line carries the gateway x-request-id (${entries.length} lines)`);
       check(
@@ -523,8 +614,8 @@ const single = async () => {
         (entry?.caller as Fields | undefined)?.client === `unverified:${USER_AGENT}`,
         `caller ${JSON.stringify(entry?.caller)}`,
       );
-      check(!logs.includes(`The replica smoke ${RUN} wrote this memory.`), 'the server log holds memory content');
-      check(bearer === '' || !logs.includes(bearer), 'the server log holds the bearer token');
+      check(!log.text.includes(`The replica smoke ${RUN} wrote this memory.`), 'the server log holds memory content');
+      check(bearer === '' || !log.text.includes(bearer), 'the server log holds the bearer token');
       return `${entries.length} request log lines; the write has ${JSON.stringify(entry)}; no memory text or token`;
     },
   );
@@ -893,11 +984,11 @@ const single = async () => {
       60_000,
       2000,
     );
-    const leaks = ['threadnote://', topic, `zebra-${RUN}`, 'release train'].filter(value => metrics.includes(value));
+    const leaks = metricLabelLeaks(metrics, [topic, `zebra-${RUN}`, 'release train']);
     check(anonymous.status === 401, `/metrics without a token answered ${anonymous.status}`);
     check(missing.length === 0, `alert metrics missing on /metrics: ${missing.join(',')}`);
     check(promtool.code === 0, `promtool: ${promtool.out}${promtool.err}`);
-    check(ruleCount === 7, `Prometheus loaded ${ruleCount} rules`);
+    check(ruleCount === 8, `Prometheus loaded ${ruleCount} rules`);
     check(leaks.length === 0, `metrics carry ${leaks.join(',')}`);
     return `/metrics 401 without token; ${names.length} alert metric names present (reader follow counter on readers); promtool SUCCESS; Prometheus loaded ${ruleCount} rules and scrapes the writer (${String(up.health)}); no URI, project or memory text in labels`;
   });
@@ -1051,6 +1142,218 @@ const single = async () => {
       return `volume deleted; the writer restored from the snapshot and the feed: handoff back, durable memory readable, the feed-only write committed and pushed (${pushed.length} bytes), pendingRestores ${String(pending.pendingRestores ?? 0)}`;
     },
   );
+
+  // The server reads its limits only at its start, so this scenario restarts the writer with a small write rate. The
+  // scenarios after it keep that rate: their refused writes take no token.
+  const refused = {handoff: `ledger-work-${RUN}`, topic: `refused-${RUN}`};
+  await scenario(
+    'single-write-rate-limit',
+    'Write rate limit (busy, retryAfterMs; handoffs are not limited)',
+    async () => {
+      await asOperator(
+        `sed -i 's|"version": 1,|"version": 1, "limits": {"durableWritesPerMinute": 1, "durableWriteBurst": 1},|' /run/replica/config/config.json`,
+      );
+      await composeMust(['stop', 'writer']);
+      await composeMust(['start', 'writer']);
+      writer = await portOf('writer', 8080);
+      await waitReady(writer);
+      const limited = {
+        kind: 'durable',
+        project: 'payments',
+        share: 'platform',
+        text: `The second write in one minute ${RUN}.`,
+        topic: `rate-2-${RUN}`,
+      };
+      const first = await eventually(
+        'a durable write after the restart',
+        async () => {
+          const value = await tool('remember_context', {
+            kind: 'durable',
+            project: 'payments',
+            share: 'platform',
+            text: `The first write in one minute ${RUN}.`,
+            topic: `rate-1-${RUN}`,
+          });
+          return typeof value.structured.sequence === 'number' ? value : undefined;
+        },
+        120_000,
+        2000,
+      );
+      const second = await tool('remember_context', limited);
+      const waitMs = Number(second.structured.retryAfterMs);
+      check(
+        second.structured.failureCode === 'busy' &&
+          second.structured.retrySafe === true &&
+          waitMs > 0 &&
+          waitMs <= 60_000,
+        `second write: ${second.text.slice(0, 300)} ${JSON.stringify(second.structured)}`,
+      );
+      const handoffs = await Promise.all(
+        [1, 2, 3].map(index =>
+          tool('remember_context', {
+            kind: 'handoff',
+            project: 'payments',
+            text: `Handoff ${index} while the durable rate is used up.`,
+            topic: `rate-handoff-${index}-${RUN}`,
+          }),
+        ),
+      );
+      check(
+        handoffs.every(handoff => typeof handoff.structured.memoryUri === 'string'),
+        `handoffs: ${handoffs.map(handoff => handoff.text.slice(0, 120)).join(' | ')}`,
+      );
+      await sleep(waitMs);
+      const third = await tool('remember_context', limited);
+      check(typeof third.structured.sequence === 'number', `write after the wait: ${third.text.slice(0, 300)}`);
+      const metrics = await metricsOf(writer);
+      const counted = metricValue(metrics, 'threadnote_write_rate_limited_total', 'share="platform"');
+      check(counted === 1, `threadnote_write_rate_limited_total of platform is ${String(counted)}`);
+      check(
+        metricValue(metrics, 'threadnote_write_rate_limited_total', 'share="threadnote"') === 0,
+        'the rate limit of one share counted for another share',
+      );
+      return `one write per minute: the first write has seq ${String(first.structured.sequence)}; the second is busy, retrySafe true, retryAfterMs ${waitMs}; three handoffs pass meanwhile; the same write after the wait has seq ${String(third.structured.sequence)}; write_rate_limited_total{share="platform"} 1`;
+    },
+  );
+
+  await scenario('single-read-only-share', 'Write policy (share-read-only)', async () => {
+    const worktree = '/var/lib/threadnote/share/worktrees/archive';
+    const state = async () => ({
+      clone: await composeMust([
+        ...['exec', '-T', 'writer', 'sh', '-ec'],
+        `git -C ${worktree} rev-parse HEAD; git -C ${worktree} status --porcelain; ls -R ${worktree}`,
+      ]),
+      remote: await onGitServer('git -C /srv/git/archive-memory.git for-each-ref'),
+    });
+    const before = await state();
+    const write = {
+      kind: 'durable',
+      project: 'ledger',
+      text: `The archive refuses this text ${RUN}.`,
+      topic: refused.topic,
+    };
+    // The project is in the read-only share, so a write without a share goes there too, and to no other share.
+    const writes = [
+      await tool('remember_context', {...write, share: 'archive'}, {requestId: `replica-share-policy-${RUN}`}),
+      await tool('remember_context', write),
+    ];
+    for (const value of writes)
+      check(
+        value.structured.failureCode === 'share-read-only' &&
+          value.structured.retrySafe === false &&
+          value.structured.share === 'archive' &&
+          value.structured.memoryUri === undefined,
+        `write to the read-only share: ${value.text.slice(0, 200)} ${JSON.stringify(value.structured)}`,
+      );
+    const after = await state();
+    check(JSON.stringify(after) === JSON.stringify(before), `the share changed: ${JSON.stringify({after, before})}`);
+    const recall = await tool('recall_context', {project: 'ledger', query: 'ledger closed accounts retention'});
+    const read = await tool('read_context', {
+      uri: 'threadnote://user/team-memory/memories/shared/archive/durable/projects/ledger/retention.md',
+    });
+    const handoff = await tool('remember_context', {
+      kind: 'handoff',
+      project: 'ledger',
+      text: `The ledger work stops here ${RUN}.`,
+      topic: refused.handoff,
+    });
+    const handoffRead = await tool('read_context', {uri: handoff.structured.memoryUri});
+    check(recall.text.includes('retention'), `recall: ${recall.text.slice(0, 200)}`);
+    check(!recall.text.includes(refused.topic), 'recall has the refused memory');
+    check(read.text.includes('seven years'), `read: ${read.text.slice(0, 200)}`);
+    check(handoffRead.text.includes('ledger work stops'), `handoff: ${handoff.text.slice(0, 200)}`);
+    return 'a durable write with the share and one with only its project: share-read-only, retrySafe false; the clone and the remote did not change; recall, read and a handoff of the project work';
+  });
+
+  await scenario('single-read-only-token', 'Write policy (token-read-only); Observability (token label)', async () => {
+    const id = (name: string) => `replica-token-${name}-${RUN}`;
+    const write = {project, text: `A read-only token wrote this ${RUN}.`, topic: refused.topic};
+    const durable = await tool(
+      'remember_context',
+      {...write, kind: 'durable', share: 'threadnote'},
+      {readOnly: true, requestId: id('durable')},
+    );
+    const handoff = await tool(
+      'remember_context',
+      {...write, kind: 'handoff'},
+      {readOnly: true, requestId: id('handoff')},
+    );
+    for (const value of [durable, handoff])
+      check(
+        value.structured.failureCode === 'token-read-only' && value.structured.retrySafe === false,
+        `write with the read-only token: ${value.text.slice(0, 200)} ${JSON.stringify(value.structured)}`,
+      );
+    const recall = await tool(
+      'recall_context',
+      {project, query: 'release train Thursday'},
+      {readOnly: true, requestId: id('recall')},
+    );
+    const read = await tool(
+      'read_context',
+      {uri: 'threadnote://user/team-memory/memories/shared/threadnote/durable/projects/threadnote/release-train.md'},
+      {readOnly: true, requestId: id('read')},
+    );
+    check(recall.text.includes('release-train'), `recall: ${recall.text.slice(0, 200)}`);
+    check(read.text.includes('every Thursday at noon'), `read: ${read.text.slice(0, 200)}`);
+    const entries = (await serverLog('writer')).events('mcp-request');
+    const entryOf = (requestId: string) => entries.find(entry => entry.requestId === requestId) ?? {};
+    for (const [name, outcome] of [
+      ['durable', 'token-read-only'],
+      ['handoff', 'token-read-only'],
+      ['recall', 'ok'],
+      ['read', 'ok'],
+    ] as const) {
+      const entry = entryOf(id(name));
+      check(
+        entry.token === 'common-portal' && entry.outcome === outcome,
+        `request log of ${name}: ${JSON.stringify(entry)}`,
+      );
+    }
+    const writable = entryOf(`replica-share-policy-${RUN}`);
+    check(
+      writable.token === 'gateway' && writable.outcome === 'share-read-only',
+      `request log of the other token: ${JSON.stringify(writable)}`,
+    );
+    return 'through the second gateway route: token-read-only for a durable write and a handoff, recall and read work; the request log has the token label common-portal with each outcome, and gateway for the other token';
+  });
+
+  await scenario(
+    'single-policy-metrics-log',
+    'Observability (refusal metrics; privacy of metrics and log)',
+    async () => {
+      const metrics = await metricsOf(writer);
+      const refusals = (share: string, reason: string) =>
+        metricValue(metrics, 'threadnote_write_refusals_total{', `share="${share}"`, `reason="${reason}"`);
+      const counts = {
+        archive: refusals('archive', 'share-read-only'),
+        none: refusals('_none', 'token-read-only'),
+        threadnote: refusals('threadnote', 'token-read-only'),
+      };
+      check(
+        counts.archive === 2 && counts.none === 1 && counts.threadnote === 1,
+        `threadnote_write_refusals_total: ${JSON.stringify(counts)}`,
+      );
+      const leaks = metricLabelLeaks(metrics, ['ledger', 'payments', RUN]);
+      check(leaks.length === 0, `metric labels carry ${leaks.join(', ')}`);
+      const log = await serverLog('writer');
+      const texts = [
+        `The archive refuses this text ${RUN}`,
+        `A read-only token wrote this ${RUN}`,
+        `write in one minute ${RUN}`,
+        `The ledger work stops here ${RUN}`,
+        refused.topic,
+        refused.handoff,
+        bearer,
+        readOnlyBearer,
+      ].filter(text => log.text.includes(text));
+      check(texts.length === 0, `the server log holds ${texts.length} private texts`);
+      const uris = log.events('mcp-request').filter(entry => JSON.stringify(entry).includes('threadnote://'));
+      check(uris.length === 0, `${uris.length} request log lines hold a URI`);
+      const busy = log.events('mcp-request').filter(entry => entry.outcome === 'busy');
+      check(busy.length >= 1, 'the request log has no busy outcome');
+      return `write_refusals_total: share-read-only of archive 2, token-read-only of threadnote 1 and without a share 1; metric labels hold no URI, project or run text; the log has the outcome busy and no memory text, topic, URI or token`;
+    },
+  );
 };
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1108,6 +1411,8 @@ const scaled = async () => {
       `2025 initialize answered ${response.status}`,
     );
     check(((listed.result.tools ?? []) as unknown[]).length === 5, 'stateless tools/list through the readers failed');
+    const missing = missingContractMarkers(listed);
+    check(missing.length === 0, `tool descriptions of a reader lack the contract markers ${missing.join(', ')}`);
     return `2025 initialize through the gateway -> 400 unsupported-protocol-version; stateless tools/list -> 5 tools`;
   });
 
@@ -1331,6 +1636,287 @@ const scaled = async () => {
     );
     check(up.length >= 2, `${up.length} reader targets up in Prometheus`);
     return `reader /metrics has tool, queue, process and follow-failure metrics; ${up.length} reader targets up in Prometheus`;
+  });
+
+  await scenario(
+    'scaled-write-policy',
+    'Write policy (a reader forwards the write, the writer refuses it)',
+    async () => {
+      const write = {kind: 'durable', text: 'A refused write through a reader.', topic: `refused-${RUN}`};
+      const share = await tool('remember_context', {...write, project: 'ledger', share: 'archive'});
+      const token = await tool('remember_context', {...write, project, share: 'threadnote'}, {readOnly: true});
+      const read = await tool('recall_context', {project, query: 'release train Thursday'}, {readOnly: true});
+      check(share.structured.failureCode === 'share-read-only', `read-only share: ${share.text.slice(0, 200)}`);
+      check(token.structured.failureCode === 'token-read-only', `read-only token: ${token.text.slice(0, 200)}`);
+      check(read.text.includes('release-train'), `recall with the read-only token: ${read.text.slice(0, 200)}`);
+      return 'through the gateway and a reader: share-read-only, token-read-only, and a recall with the read-only token';
+    },
+  );
+
+  // A purge removes the text of every version. Each version has its own word, and no query has one of them.
+  const vault = {project: `vault-${RUN}`, topic: `cellar-${RUN}`, words: [`persimmon-${RUN}`, `quince-${RUN}`]};
+  const vaultFile = `durable/projects/${vault.project}/${vault.topic}.md`;
+  const vaultWrite = (word: string) => ({
+    kind: 'durable',
+    project: vault.project,
+    share: 'threadnote',
+    text: `The cellar door opens with the fruit ${word}.`,
+    topic: vault.topic,
+  });
+  const pods = [
+    ['writer', writer],
+    ['reader A', readerA],
+    ['reader B', readerB],
+  ] as const;
+  /** Waits until a read and a recall of a memory on every pod have these words, or neither them nor the memory. */
+  const onEveryPod = async (
+    served: boolean,
+    memory: {readonly recall: Fields; readonly topic: string; readonly uri: string; readonly words: readonly string[]},
+  ) => {
+    for (const [pod, url] of pods)
+      await eventually(
+        `${pod} ${served ? 'to serve' : 'not to serve'} ${memory.topic}`,
+        async () => {
+          const read = await tool('read_context', {uri: memory.uri}, {url});
+          const recall = await tool('recall_context', memory.recall, {url});
+          if (read.status !== 200 || recall.status !== 200) return undefined;
+          const found = (value: Mcp) => memory.words.some(word => value.body.includes(word));
+          return served
+            ? found(read) && recall.body.includes(memory.topic)
+            : !found(read) && !found(recall) && !recall.body.includes(memory.topic);
+        },
+        150_000,
+        3000,
+      );
+  };
+  const vaultMemory = {
+    recall: {project: vault.project, query: 'which fruit opens the cellar door'},
+    topic: vault.topic,
+    uri: '',
+    words: vault.words,
+  };
+  let vaultBytes = '';
+
+  await scenario('scaled-durable-purge', 'Purge (durable memory: Git, reads, recall, object store)', async () => {
+    const first = await tool('remember_context', vaultWrite(vault.words[0]!));
+    vaultMemory.uri = String(first.structured.memoryUri);
+    await waitPushed(String(first.structured.operationId));
+    const second = await tool('remember_context', {...vaultWrite(vault.words[1]!), replaceUri: vaultMemory.uri});
+    await waitPushed(String(second.structured.operationId));
+    vaultBytes = await remoteFile('threadnote', vaultFile);
+    await onEveryPod(true, vaultMemory);
+    await eventually(
+      'a snapshot with the memory',
+      async () => ((await latestSnapshotSequence()) >= Number(second.structured.sequence) ? true : undefined),
+      150_000,
+      5000,
+    );
+    const before = {
+      git: await remoteHistoryLines('threadnote', vault.words),
+      objects: await objectsWith(vault.words),
+    };
+    check(before.git >= 2, `the remote history holds ${before.git} lines of the two versions before the purge`);
+    for (const prefix of ['feed/', 'parts/'])
+      check(
+        before.objects.some(key => key.startsWith(`${BUCKET_PREFIX}${prefix}`)),
+        `no ${prefix} object holds the memory before the purge`,
+      );
+
+    const status = await purge(vaultMemory.uri, `replica smoke ${RUN}`);
+    check(
+      status.state === 'success' &&
+        ['drain', 'delete', 'push', 'clean', 'objects'].every(step => (status.steps as Fields)[step] === 'done'),
+      `purge-status: ${JSON.stringify(status)}`,
+    );
+    check(
+      ![vault.project, vault.topic, ...vault.words].some(text => JSON.stringify(status).includes(text)),
+      'purge-status names the memory',
+    );
+    const history = await remoteHistoryLines('threadnote', vault.words);
+    const objects = await objectsWith(vault.words);
+    check(history === 0, `the remote history still holds ${history} lines of the memory`);
+    check(objects.length === 0, `live objects still hold the memory: ${objects.join(', ')}`);
+    await onEveryPod(false, vaultMemory);
+    const volume = await composeMust([
+      ...['exec', '-T', 'writer', 'sh', '-ec'],
+      `grep -rlF ${vault.words.map(word => `-e '${word}'`).join(' ')} /var/lib/threadnote || true`,
+    ]);
+    check(volume.trim() === '', `files of the writer volume still hold the memory: ${volume}`);
+    await remoteFile('threadnote', 'durable/projects/threadnote/release-train.md');
+    return `two versions in ${before.git} lines of the remote history and ${before.objects.length} objects; purge-status success with every step done; then 0 lines in all refs of the remote, 0 live objects, 0 files of the writer volume, and no read or recall on the writer and both readers; another memory of the share stays`;
+  });
+
+  await scenario('scaled-purged-content-refused', 'Purge (content-purged)', async () => {
+    const before = await onGitServer('git -C /srv/git/threadnote-memory.git rev-parse main');
+    for (const word of vault.words) {
+      const again = await tool('remember_context', vaultWrite(word));
+      check(
+        again.structured.failureCode === 'content-purged' && again.structured.retrySafe === false,
+        `write back: ${again.text.slice(0, 200)} ${JSON.stringify(again.structured)}`,
+      );
+    }
+    const after = await onGitServer('git -C /srv/git/threadnote-memory.git rev-parse main');
+    check(before === after, 'a refused write reached the remote');
+    await onEveryPod(false, vaultMemory);
+    return 'a write of the first and of the second version through the gateway: content-purged, retrySafe false; the remote and the reads did not change';
+  });
+
+  await scenario(
+    'scaled-purged-memory-returned',
+    'Purge (tombstone: a clone pushes the purged file again)',
+    async () => {
+      check(vaultBytes !== '', 'no file from before the purge');
+      await onGitServer(
+        `w=$(mktemp -d); git clone -q /srv/git/threadnote-memory.git "$w"; mkdir -p "$w/$(dirname '${vaultFile}')"; ` +
+          `echo '${Buffer.from(vaultBytes).toString('base64')}' | base64 -d > "$w/${vaultFile}"; ` +
+          `git -C "$w" add -A; git -C "$w" -c user.name=laptop -c user.email=laptop@example.invalid commit -q -m 'old file'; git -C "$w" push -q origin HEAD:main; rm -r "$w"`,
+      );
+      check((await remoteHistoryLines('threadnote', vault.words)) > 0, 'the laptop push did not bring the file back');
+      const notify = await http(`${writer}/notifications/share-published`, {
+        body: JSON.stringify({share: 'threadnote'}),
+        method: 'POST',
+      });
+      check(notify.status === 202, `notification answered ${notify.status}`);
+      const hits = await eventually(
+        'the tombstone hit',
+        async () => {
+          const value = metricValue(
+            await metricsOf(writer),
+            'threadnote_purge_tombstone_hits_total',
+            'share="threadnote"',
+          );
+          return value === undefined || value === 0 ? undefined : value;
+        },
+        120_000,
+        2000,
+      );
+      await onEveryPod(false, vaultMemory);
+      await eventually(
+        'the second purge of the remote',
+        async () => ((await remoteHistoryLines('threadnote', vault.words)) === 0 ? true : undefined),
+        240_000,
+        3000,
+      );
+      const again = await eventually(
+        'the log line of the second purge',
+        async () => (await serverLog('writer')).events('purge').find(entry => entry.trigger === 'tombstone'),
+        120_000,
+        3000,
+      );
+      check(again.outcome === 'success', `second purge: ${JSON.stringify(again)}`);
+      check((await objectsWith(vault.words)).length === 0, 'a live object holds the memory that came back');
+      return `a laptop commit brought the purged file back: ${hits} tombstone hit; no pod served it, and the writer purged it from the remote again (trigger tombstone, ${String(again.outcome)})`;
+    },
+  );
+
+  await scenario('scaled-handoff-purge', 'Purge (handoff: reads, recall, object store)', async () => {
+    const topic = `cellar-handoff-${RUN}`;
+    const words = [`medlar-${RUN}`];
+    const saved = await tool('remember_context', {
+      kind: 'handoff',
+      project,
+      text: `The cellar inventory stops at the ${words[0]} shelf.`,
+      topic,
+    });
+    const memory = {
+      recall: {handoffScope: topic, project, query: 'where does the cellar inventory stop'},
+      topic,
+      uri: String(saved.structured.memoryUri),
+      words,
+    };
+    await onEveryPod(true, memory);
+    const before = await eventually(
+      'the handoff in the feed and in a snapshot',
+      async () => {
+        const keys = await objectsWith(words);
+        return ['feed/', 'parts/'].every(prefix => keys.some(key => key.startsWith(`${BUCKET_PREFIX}${prefix}`)))
+          ? keys
+          : undefined;
+      },
+      150_000,
+      5000,
+    );
+    const remote = () => onGitServer('git -C /srv/git/threadnote-memory.git for-each-ref');
+    const refs = await remote();
+    const status = await purge(memory.uri, `replica smoke ${RUN}`);
+    const steps = (status.steps ?? {}) as Fields;
+    check(
+      status.state === 'success' &&
+        status.kind === 'handoff' &&
+        ['delete', 'objects'].every(step => steps[step] === 'done') &&
+        ['drain', 'push', 'clean'].every(step => steps[step] === 'not-needed'),
+      `purge-status: ${JSON.stringify(status)}`,
+    );
+    const objects = await objectsWith(words);
+    check(objects.length === 0, `live objects still hold the handoff: ${objects.join(', ')}`);
+    // The recall has the scope in its arguments only, so its answer names the topic only for a found handoff.
+    await onEveryPod(false, memory);
+    check((await remote()) === refs, 'the purge of a handoff changed the share remote');
+    return `the handoff was in ${before.length} objects and on every pod; purge-status success, Git steps not-needed; then 0 live objects, no read or recall on the writer and both readers, and the share remote did not change`;
+  });
+
+  await scenario('scaled-purge-metrics-log', 'Observability (purge metrics; privacy of metrics and log)', async () => {
+    const metrics = await metricsOf(writer);
+    const counts = {
+      contentPurged: metricValue(
+        metrics,
+        'threadnote_write_refusals_total{',
+        'share="threadnote"',
+        'reason="content-purged"',
+      ),
+      purges: metricValue(metrics, 'threadnote_purges_total{', 'result="success"'),
+      shareReadOnly: metricValue(
+        metrics,
+        'threadnote_write_refusals_total{',
+        'share="archive"',
+        'reason="share-read-only"',
+      ),
+      tokenReadOnly: metricValue(
+        metrics,
+        'threadnote_write_refusals_total{',
+        'share="threadnote"',
+        'reason="token-read-only"',
+      ),
+      tombstoneHits: metricValue(metrics, 'threadnote_purge_tombstone_hits_total{', 'share="threadnote"'),
+    };
+    check(
+      JSON.stringify(Object.values(counts)) === JSON.stringify([2, 3, 1, 1, 1]),
+      `counters: ${JSON.stringify(counts)}`,
+    );
+    const privateTexts = [...vault.words, `medlar-${RUN}`, vault.topic, vault.project, `cellar-handoff-${RUN}`];
+    for (const [pod, url] of pods) {
+      const leaks = metricLabelLeaks(await metricsOf(url), ['ledger', 'vault', RUN]);
+      check(leaks.length === 0, `metric labels of ${pod} carry ${leaks.join(', ')}`);
+    }
+    const log = await serverLog('writer', 'reader-a', 'reader-b');
+    const held = [...privateTexts, bearer, readOnlyBearer].filter(text => log.text.includes(text));
+    check(
+      held.length === 0,
+      `the logs hold ${held.length} private texts: ${held.filter(text => text.includes(RUN)).join(', ')}`,
+    );
+    const purges = log.events('purge');
+    check(
+      purges
+        .map(entry => `${String(entry.kind)}/${String(entry.trigger)}/${String(entry.outcome)}`)
+        .sort()
+        .join(' ') === 'durable/operator/success durable/tombstone/success handoff/operator/success',
+      `purge log lines: ${JSON.stringify(purges)}`,
+    );
+    check(
+      purges.every(entry => typeof entry.uriHash === 'string' && !JSON.stringify(entry).includes('threadnote://')),
+      'a purge log line holds a URI or has no hash',
+    );
+    const requests = log.events('mcp-request');
+    check(
+      requests.some(entry => entry.role === 'all' && entry.outcome === 'content-purged') &&
+        requests.some(entry => entry.role === 'reader' && entry.outcome === 'forwarded'),
+      'the request log misses content-purged on the writer or forwarded on a reader',
+    );
+    check(
+      requests.every(entry => !JSON.stringify(entry).includes('threadnote://')),
+      'a request log line holds a URI',
+    );
+    return `${JSON.stringify(counts)}; metric labels of the three pods hold no URI, project or run text; three purge log lines with uriHash; no memory text, topic, project or token in the logs of the three pods`;
   });
 };
 

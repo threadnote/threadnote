@@ -249,6 +249,39 @@ const storeFileOf = (fixture: WriterHome) =>
 
 describe('team memory writer over a local bare Git remote', () => {
   effectIt.live(
+    'a remote file name that is too long makes the share stuck without an open rebase, and the hint leads out',
+    () =>
+      Effect.gen(function* () {
+        const fixture = yield* makeWriterHome();
+        const {tool, writer} = yield* startWriter(fixture);
+        // The name does not fit in a file system, so the commit is made without a worktree.
+        const longName = `durable/projects/demo/${EffectString.repeat(300)('a')}.md`;
+        const blob = yield* git(fixture.bare, 'rev-parse', 'main:README.md');
+        const seed = `${fixture.root}/seed`;
+        yield* git(seed, 'update-index', '--add', '--cacheinfo', `100644,${blob},${longName}`);
+        yield* git(seed, 'commit', '-m', 'a long name');
+        yield* git(seed, 'push', 'origin', 'HEAD:main');
+        yield* tool('remember_context', remember('cache', 'Written before the fetch.'));
+        const status = Effect.map(writer.shareStatuses, statuses => statuses[0]);
+        const stuck = yield* eventually(status, value => value?.state === 'stuck', 'a stuck share');
+        expect(stuck?.reason).toBe('rebase-stuck');
+        expect((yield* runCommand('git', ['-C', fixture.worktree, 'status'])).stdout).not.toContain('rebas');
+        expect(stuck?.operatorHint).toMatch(/If none is open.*too long.*normal commit.*retry-share docs/u);
+        yield* git(seed, 'rm', '--cached', '--quiet', longName);
+        yield* git(seed, 'commit', '-m', 'remove the long name');
+        yield* git(seed, 'push', 'origin', 'HEAD:main');
+        yield* writer.retryShare(SHARE);
+        yield* eventually(
+          git(fixture.bare, 'log', '--format=%s', 'main', '--', 'durable/projects/demo/cache.md'),
+          log => log !== '',
+          'the push of the write',
+        );
+        expect((yield* status)?.state).toBe('healthy');
+      }).pipe(provideTestLayer(ApplicationLayer)),
+    60_000,
+  );
+
+  effectIt.live(
     'returns receipts before one batched push, retries without new commits, journals handoffs, and reads without Git',
     () =>
       Effect.gen(function* () {

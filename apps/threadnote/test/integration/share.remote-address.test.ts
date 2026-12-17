@@ -1,6 +1,5 @@
 import {Array as EffectArray} from 'effect';
 import {TestError} from '@threadnote/testing/test-error';
-import {} from '@threadnote/testing/node-fs-promises';
 import {dirname, join} from '@threadnote/testing/node-path';
 import {Cause, Effect, Exit, FileSystem} from 'effect';
 import {describe, expect} from 'vitest';
@@ -105,7 +104,7 @@ describe('share sync after the remote address was changed', () => {
         } else {
           expect(message).toMatch(/changed nothing.*share remove.*share init/u);
           expect(EffectString.includes('git clone')(message)).toBe(copy === 'old remote');
-          expect(/git -C .*worktrees.* push.*can have text that was purged/u.test(message)).toBe(copy === 'clone');
+          expect(/can have text that was purged.*git -C .*worktrees.* push/u.test(message)).toBe(copy === 'clone');
           expect(message).not.toContain(address);
           expect(yield* cloneState(fixture)).toEqual(before);
           if (gone) yield* fs.rename(`${remote}.away`, remote);
@@ -351,7 +350,7 @@ describe('share sync after the remote address was changed', () => {
         expect(yield* gitIn(worktree, 'show', `HEAD:${noteFile('mine')}`)).toContain('Mine.');
         if (empty) {
           const message = yield* failureOf(sync());
-          expect(message).toContain('has no branch main any more');
+          expect(message).toMatch(/has no branch main any more.*renamed.*share init.*purged there: `git -C/u);
           expect(yield* gitIn(remote, 'for-each-ref')).toBe('');
           expect(yield* stored(late)).toContain('Late.');
           expect(yield* runPrinted(root, message, '', '')).toHaveLength(1);
@@ -363,6 +362,24 @@ describe('share sync after the remote address was changed', () => {
         expect(tree).toContain(noteFile('mine'));
       }),
     );
+
+  rewriteTest('a share branch name that changes the terminal text is cleaned and is in no command', fixture =>
+    Effect.gen(function* () {
+      const {config, remote, root, sync, worktree} = fixture;
+      const branch = 'ma\u202ein\u009b';
+      yield* gitIn(remote, 'branch', branch, 'main');
+      yield* gitIn(worktree, 'fetch', '--quiet', 'origin');
+      yield* gitIn(worktree, 'checkout', '--quiet', '-b', branch, '--track', `origin/${branch}`);
+      const older = yield* otherRemote(root, false);
+      const refused = yield* failureOf(runShareSetUrlEffect(config, older, {}));
+      yield* gitIn(remote, 'branch', '-D', branch);
+      for (const message of [refused, yield* failureOf(sync())]) {
+        expect(message).toContain('has no branch ma');
+        expect(message).toContain('share init');
+        expect(message).not.toMatch(/[\u202e\u009b]|`git /u);
+      }
+    }),
+  );
 
   rewriteTest('a sync does not fill a remote that goes back between its fetch and its push', fixture =>
     Effect.gen(function* () {

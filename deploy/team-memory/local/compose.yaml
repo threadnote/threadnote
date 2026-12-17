@@ -146,7 +146,11 @@ services:
     profiles: [single, scaled]
     entrypoint: ['/bin/sh', '-ec']
     command:
-      - GATEWAY_BEARER_TOKEN="$$(cat /var/run/secrets/threadnote/bearer/token)"; export GATEWAY_BEARER_TOKEN; exec /docker-entrypoint.sh nginx -g 'daemon off;'
+      - |
+        GATEWAY_BEARER_TOKEN="$$(cat /var/run/secrets/threadnote/bearer/token)"
+        GATEWAY_READ_ONLY_TOKEN="$$(cat /var/run/secrets/threadnote/bearer/read-only)"
+        export GATEWAY_BEARER_TOKEN GATEWAY_READ_ONLY_TOKEN
+        exec /docker-entrypoint.sh nginx -g 'daemon off;'
     environment:
       GATEWAY_UPSTREAMS: ${GATEWAY_UPSTREAMS:-server writer:8080 resolve;}
       NGINX_ENVSUBST_FILTER: ^GATEWAY_

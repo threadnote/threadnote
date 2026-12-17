@@ -1,6 +1,5 @@
 import {ingestSharedWorktree} from '@threadnote/threadnote/share/sync';
 import {Array as EffectArray, Record as EffectRecord} from 'effect';
-import {} from '@threadnote/testing/node-fs-promises';
 import {dirname, join} from '@threadnote/testing/node-path';
 import {it as effectIt} from '@effect/vitest';
 import {Effect, Exit, FileSystem} from 'effect';

@@ -624,7 +624,7 @@ const runShareSyncForTeam = Effect.fn('share.runShareSyncForTeam')(function* (
   } else if (options.push !== false) {
     // After the rebase, HEAD contains the remote position, and without unpushed commits it is that position.
     const pushResult =
-      prepared === undefined || (prepared.history.unpushed === 0 && !prepared.history.rewritten)
+      prepared === undefined || prepared.history.unpushed === 0
         ? undefined
         : yield* runCommand(
             git,

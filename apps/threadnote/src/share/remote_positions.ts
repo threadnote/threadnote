@@ -114,6 +114,12 @@ export const notContained = (worktree: string, commit: string, others: readonly 
         EffectArray.filter(lines(text), line => line !== commit),
       );
 
+/**
+ * True for a branch name that a message shows as it is. The owner of the remote chooses the name, and Git allows
+ * characters in it that change what a terminal shows, so a printed command never has another name.
+ */
+const isPlainName = (branch: string) => shownPath(branch) === branch;
+
 const urlHash = (url: string) => sha256HexSync(url);
 
 const readShareRemote = Effect.fn('share.readRemote')(function* (worktree: string) {
@@ -228,21 +234,22 @@ const assertContinues = Effect.fn('share.assertContinues')(function* (
   }
   // The printed push has no force, so the new branch must be a part of what it sends.
   const source = old ?? tip;
-  const canCopy =
+  const isPart =
     source !== undefined &&
     (yield* notContained(comparison, source, next === undefined ? known : [...known, next])).length === 0;
+  const canCopy = isPart && isPlainName(remoteBranch);
   const target = shellQuote(`refs/heads/${remoteBranch}`);
   const clone = shellQuote(worktree);
   return yield* ShareOperationError.make({
     message: EffectArray.join(
       [
-        `Threadnote did not accept the new remote address of shared team "${name}" and changed nothing. ${next === undefined ? `The remote there has no branch ${shownPath(remoteBranch)}.` : `The branch ${shownPath(remoteBranch)} there does not continue the history of the old remote: ${canCopy ? 'it is an older copy' : 'it has other commits'}.`} A sync could lose memories or bring purged ones back.`,
+        `Threadnote did not accept the new remote address of shared team "${name}" and changed nothing. ${next === undefined ? `The remote there has no branch ${shownPath(remoteBranch)}.` : `The branch ${shownPath(remoteBranch)} there does not continue the history of the old remote: ${isPart ? 'it is an older copy' : 'it has other commits'}.`} A sync could lose memories or bring purged ones back.`,
         ...(silent === undefined ? [] : [silent]),
         ...(!canCopy
           ? []
           : old === undefined
             ? [
-                `To move the share, copy the share branch from this clone: \`git -C ${clone} push <new address> ${shellQuote(`${ref}:refs/heads/${remoteBranch}`)}\`. This clone can have text that was purged on the old remote since its last sync.`,
+                `This clone can have text that was purged on the old remote since its last sync. To move the share, copy the share branch from this clone: \`git -C ${clone} push <new address> ${shellQuote(`${ref}:refs/heads/${remoteBranch}`)}\`.`,
               ]
             : [
                 `To move the share, copy the share branch: \`git clone --bare --single-branch --no-tags --branch ${shellQuote(remoteBranch)} <old address> share.git\`, then \`git -C share.git push <new address> ${target}\`.`,
@@ -338,7 +345,19 @@ export const assertRemoteBranch = Effect.fn('share.assertRemoteBranch')(function
   const fetched = yield* readGitFile(clone, 'FETCH_HEAD');
   if (EffectArray.some(fetched, EffectString.includes(`\tbranch '${remoteBranch}' of `))) return;
   return yield* ShareOperationError.make({
-    message: `The remote of shared team "${name}" has no branch ${shownPath(remoteBranch)} any more: somebody removed it or created the repository again. Threadnote pushed nothing and changed no memory. Restore the branch there, or fill it from this clone with \`git -C ${shellQuote(clone.worktree)} push ${DEFAULT_GIT_REMOTE_NAME} ${shellQuote(`${ref}:refs/heads/${remoteBranch}`)}\`. This clone can have text that was purged there.`,
+    message: EffectArray.join(
+      [
+        `The remote of shared team "${name}" has no branch ${shownPath(remoteBranch)} any more: somebody removed or renamed it, or created the repository again. Threadnote pushed nothing and changed no memory.`,
+        `If it was renamed, initialize the team again from the new branch: \`threadnote share remove --team ${name}\`, then \`threadnote share init <address> --team ${name}\`. First copy the files that only this clone has out of ${clone.worktree}.`,
+        `If it was removed, restore it there.`,
+        ...(isPlainName(remoteBranch)
+          ? [
+              `You can also fill it from this clone, but this clone can have text that was purged there: \`git -C ${shellQuote(clone.worktree)} push ${DEFAULT_GIT_REMOTE_NAME} ${shellQuote(`${ref}:refs/heads/${remoteBranch}`)}\`.`,
+            ]
+          : []),
+      ],
+      ' ',
+    ),
   });
 });
 
