@@ -230,7 +230,9 @@ export function instrumentContextBriefCompilerDependencies<
               !Schema.is(ReadDeadlineExceeded)(error) &&
               !isReadCleanupUnconfirmed(error),
             () =>
-              Effect.succeed(unavailableContextBriefGraphEvidence('graph-query-unavailable', requestedRepositories)),
+              Effect.succeed(
+                unavailableContextBriefGraphEvidence('graph-repository-read-failed', requestedRepositories),
+              ),
           ),
         ),
     ...(sources.codeLinkedMemoryEvidence === undefined

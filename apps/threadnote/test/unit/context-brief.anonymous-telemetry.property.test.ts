@@ -607,10 +607,11 @@ describe('Context Brief anonymous telemetry', () => {
       expect(result.structuredContent.coverage.gaps).toEqual(
         expect.arrayContaining([
           'code-anchor-resolution-unavailable',
-          'graph-query-unavailable',
+          'graph-repository-read-failed',
           'memory-recall-unavailable',
         ]),
       );
+      expect(result.structuredContent.evidenceState).toBe('degraded');
       const attributes = EffectArray.map(capture.spans, spanAttributes);
       for (const phase of [
         'context.brief.code-linked-memory',
