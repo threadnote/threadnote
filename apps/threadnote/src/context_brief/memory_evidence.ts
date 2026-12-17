@@ -50,8 +50,13 @@ import type {
   ContextBriefPlanV1,
   ContextBriefScopeV1,
 } from '@threadnote/context/types';
-/** Uncited projectless memories are dropped after the ranked read, which considers ten times its limit. */
-const REPOSITORY_CITATION_RETRIEVAL_MULTIPLIER = 2;
+/**
+ * The ranked read considers, checks and ranks ten memories for each unit of its limit, and this is most of the time of a
+ * warm brief. The limit of `recall` already considers 120, and the brief still keeps every ranked one it needs.
+ */
+const RANKED_READ_LIMIT = 12;
+/** Uncited projectless memories are dropped after the ranked read, so it considers more of them. */
+const REPOSITORY_CITATION_RANKED_READ_LIMIT = 48;
 const CONTEXT_BRIEF_CODE_ANCHOR_READ_RETRIES = 2;
 const CONTEXT_BRIEF_CODE_ANCHOR_RETRY_MILLISECONDS = 25;
 import {CONTEXT_BRIEF_NO_PROJECT_MEMORY_GAP, MEMORY_RECALL_EMPTY_GAP} from '@threadnote/context/memory-evidence';
@@ -250,22 +255,26 @@ export const retrieveContextBriefMemoryEvidence = Effect.fn('contextBrief.retrie
   deadline?: ReadDeadline,
 ) {
   const scopedEligibility = yield* contextBriefMemoryEligibility(config, plan.scope, plan.query);
-  const ranking = yield* rankContextBriefMemories(config, {
-    allowedUriScopes,
-    deadline,
-    eligibility: scopedEligibility.policy,
-    limit:
-      scopedEligibility.repositoryCitationRequired === true
-        ? plan.candidateLimit * REPOSITORY_CITATION_RETRIEVAL_MULTIPLIER
-        : plan.candidateLimit,
-    project: scopedEligibility.project,
-    query: plan.query,
-    resume: plan.resume,
-  });
-  const callerRepository =
-    plan.scope.kind === 'repository'
-      ? yield* resolveRepositoryIdentity(plan.scope.callerCwd).pipe(Effect.option)
-      : Option.none();
+  const [ranking, callerRepository] = yield* Effect.all(
+    [
+      rankContextBriefMemories(config, {
+        allowedUriScopes,
+        deadline,
+        eligibility: scopedEligibility.policy,
+        limit:
+          scopedEligibility.repositoryCitationRequired === true
+            ? REPOSITORY_CITATION_RANKED_READ_LIMIT
+            : RANKED_READ_LIMIT,
+        project: scopedEligibility.project,
+        query: plan.query,
+        resume: plan.resume,
+      }),
+      plan.scope.kind === 'repository'
+        ? resolveRepositoryIdentity(plan.scope.callerCwd).pipe(Effect.option)
+        : Effect.succeedNone,
+    ],
+    {concurrency: 2},
+  );
   const read = yield* readContextBriefMemoryCandidates(
     config,
     EffectArray.filter(ranking.uris, uri => THREADNOTE_MEMORY_URI.test(uri)),
