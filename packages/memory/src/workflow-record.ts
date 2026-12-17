@@ -9,6 +9,7 @@ import {canonicalResourceUri, resourceIdIsWithin} from '@threadnote/store/resour
 import {uriSegment} from '@threadnote/store/resource-segment';
 
 interface WorkflowRecordMark {
+  readonly kind?: string | undefined;
   readonly sourceAgentClient?: string | undefined;
   readonly sourceSessionId?: string | undefined;
   readonly topic?: string | undefined;
@@ -19,6 +20,47 @@ const LEGACY_RUN_SESSION = /^[0-9a-f]{32}$/u;
 const ARCHITECTURE_TOPIC = /^workflow-.+-architecture(?:-v\d+)?$/u;
 const RUN_TOPIC = /^workflow-/u;
 const LINEAGE_TOPIC = /^workflow-.+-lineage-v\d+$/u;
+
+const RunId = Schema.String.check(Schema.isPattern(/^[0-9a-f]{12}$/u));
+const decodePlanDraft = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      kind: Schema.Literals(['current', 'index', 'phase', 'root', 'target']),
+      memoryKind: Schema.String,
+      planId: Schema.NonEmptyString,
+      runId: RunId,
+      schemaVersion: Schema.Literal(1),
+    }),
+  ),
+);
+const decodeSpecDraft = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      data: Schema.Struct({runId: RunId}),
+      featureId: Schema.NonEmptyString,
+      kind: Schema.Literals(['capability', 'contract', 'domain', 'root', 'workflow']),
+      memoryKind: Schema.String,
+      schemaVersion: Schema.Literal(1),
+    }),
+  ),
+);
+const SKILL_DRAFT_TRAILER = /\n<!-- dev-(plan|spec):v1 (\{[^\n]*\}) -->$/u;
+
+/**
+ * The first dev-plan and dev-spec skills saved each draft with the client of the agent. The last line of such a draft is
+ * a machine payload. Its memory kind and its run must agree with the header, so a note that only quotes a draft never
+ * matches. The project is not compared, because a project rename changes only the header. An `implemented` plan and a
+ * `verified` specification tell what was built, so they are not drafts.
+ */
+const isSkillDraft = ({kind, topic}: WorkflowRecordMark, text: string): boolean => {
+  const [, skill, payload] = SKILL_DRAFT_TRAILER.exec(EffectString.trimEnd(text)) ?? [];
+  if (payload === undefined || topic === undefined) return false;
+  const matches = (memoryKind: string, id: string, runId: string) =>
+    memoryKind === kind && EffectString.startsWith(`${id}-${runId}-`)(topic);
+  return skill === 'plan'
+    ? Option.exists(decodePlanDraft(payload), draft => matches(draft.memoryKind, draft.planId, draft.runId))
+    : Option.exists(decodeSpecDraft(payload), draft => matches(draft.memoryKind, draft.featureId, draft.data.runId));
+};
 
 /**
  * Tell a file that a workflow run owns from a memory that an agent or a person wrote. The mark is the client and the
@@ -34,9 +76,13 @@ export const isWorkflowRunArtifact = (metadata: WorkflowRecordMark): boolean => 
     : NATIVE_RUN_SESSION.test(metadata.sourceSessionId) || LEGACY_RUN_SESSION.test(metadata.sourceSessionId);
 };
 
-/** A run file that is only state. The architecture closeout tells what was built, so it stays a normal memory. */
-export const isWorkflowRunRecord = (metadata: WorkflowRecordMark): boolean =>
-  isWorkflowRunArtifact(metadata) && !(metadata.topic !== undefined && ARCHITECTURE_TOPIC.test(metadata.topic));
+/**
+ * A run file that is only state. The architecture closeout tells what was built, so it stays a normal memory. `text` is
+ * the body or the complete document: a draft of the first skills has its mark in the last line.
+ */
+export const isWorkflowRunRecord = (metadata: WorkflowRecordMark, text: string): boolean =>
+  (isWorkflowRunArtifact(metadata) && !(metadata.topic !== undefined && ARCHITECTURE_TOPIC.test(metadata.topic))) ||
+  isSkillDraft(metadata, text);
 
 interface WorkflowRecordRuntime {
   readonly account: string;
@@ -48,7 +94,7 @@ const HEADER_BYTES = 4096;
 const IDENTITY_CACHE_FILE = '.identities.json';
 
 /** Read the identity fields from the start of a memory file. The complete document is not parsed. */
-export const readMemoryFileHeader = Effect.fn('memory.readFileHeader')(function* (file: string) {
+const readMemoryFileHeader = Effect.fn('memory.readFileHeader')(function* (file: string) {
   const fs = yield* FileSystem.FileSystem;
   const text = yield* Effect.scoped(
     Effect.gen(function* () {
@@ -58,6 +104,10 @@ export const readMemoryFileHeader = Effect.fn('memory.readFileHeader')(function*
       return new TextDecoder().decode(bytes.subarray(0, count));
     }),
   );
+  return memoryHeaderMark(text);
+});
+
+const memoryHeaderMark = (text: string) => {
   const fields = new Map<string, string>();
   for (const line of EffectString.split(/\r?\n/u)(text)) {
     if (line === '') break;
@@ -65,12 +115,20 @@ export const readMemoryFileHeader = Effect.fn('memory.readFileHeader')(function*
     if (match !== null && !fields.has(match[1])) fields.set(match[1], match[2]);
   }
   return {
+    kind: fields.get('kind'),
     memoryId: fields.get('memory_id'),
     sourceAgentClient: fields.get('source_agent_client'),
     sourceSessionId: fields.get('source_session_id'),
     status: fields.get('status'),
     topic: fields.get('topic'),
   };
+};
+
+/** Read a complete memory file, because the mark of a draft is in its last line. */
+export const isWorkflowRunRecordFile = Effect.fn('memory.isWorkflowRunRecordFile')(function* (file: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const text = yield* fs.readFileString(file);
+  return isWorkflowRunRecord(memoryHeaderMark(text), text);
 });
 
 const IdentityCache = Schema.Record(
