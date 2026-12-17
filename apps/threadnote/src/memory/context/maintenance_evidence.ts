@@ -43,7 +43,7 @@ const requestPersistenceError = () =>
   ContextMaintenanceEvidenceRequestError.make({message: 'Unable to persist requested citation evidence work.'});
 
 interface SourceObservation {
-  /** Git alone gives the citation evidence, because the code graph is off. */
+  /** Checkout root, set only while the code graph is off and Git alone gives the citation evidence. */
   readonly gitRoot?: string;
   readonly epoch: string;
   readonly repositoryId?: string;

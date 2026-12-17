@@ -196,21 +196,18 @@ describe('topic maintenance manifest', () => {
   it.each([
     ['git-blob-v1', undefined],
     ['native-code-graph-13', /recoverable/i],
-  ])(
-    'reads the source of a %s citation without a capsule from the cited commit or refuses it',
-    (extractorSet, error) => {
-      const {id: _id, anchorId: _anchorId, evidenceRetention: _retention, ...input} = citation;
-      const source = record();
-      const uncapsuled = createMemoryCodeCitation({...input, extractorSet});
-      const build = () =>
-        buildTopicMaintenanceManifest(
-          {...source, metadata: {...source.metadata, codeCitations: [uncapsuled]}},
-          decisions(uncapsuled.id),
-        );
-      if (error === undefined) expect(build).not.toThrow();
-      else expect(build).toThrow(error);
-    },
-  );
+  ])('accepts a citation without a capsule only from Git (%s)', (extractorSet, error) => {
+    const {id: _id, anchorId: _anchorId, evidenceRetention: _retention, ...input} = citation;
+    const source = record();
+    const uncapsuled = createMemoryCodeCitation({...input, extractorSet});
+    const build = () =>
+      buildTopicMaintenanceManifest(
+        {...source, metadata: {...source.metadata, codeCitations: [uncapsuled]}},
+        decisions(uncapsuled.id),
+      );
+    if (error === undefined) expect(build).not.toThrow();
+    else expect(build).toThrow(error);
+  });
 
   it('rejects stale body, unknown citation, dirty citation, and over-budget enrollment', () => {
     const source = record();
