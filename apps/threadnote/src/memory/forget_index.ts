@@ -22,6 +22,6 @@ export const dropForgottenFromRecall = Effect.fn('memory.dropForgottenFromRecall
   if (archived === 'queued')
     return 'The memory is deleted, but its words are still in the local index of archived memories. A background refresh that removes them is queued.';
   if (archived === 'pending')
-    return 'The memory is deleted, but its words are still in the local index of archived memories. Run `threadnote recall --include-archived "refresh"` to remove them now.';
+    return 'The memory is deleted, but its words are still in the local index of archived memories. Run `threadnote recall --include-archived "refresh"` later to queue their removal.';
   return undefined;
 });

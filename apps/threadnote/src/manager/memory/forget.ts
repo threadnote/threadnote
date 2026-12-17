@@ -19,9 +19,9 @@ export const forgetMemoryFolder = Effect.fn('manager.forgetMemoryFolder')(functi
   if (Result.isFailure(removal)) return yield* Effect.fail(removal.failure);
 });
 
-/** Refresh the search indexes one time after a bulk forget, and add the notice to each deleted item. */
+/** Refresh the search indexes one time after a bulk forget, and add the notice to each item. */
 export const finishBulkForget = Effect.fn('manager.finishBulkForget')(function* <
-  Item extends {readonly ok: boolean; readonly output?: string; readonly uri: string},
+  Item extends {readonly ok: boolean; readonly error?: string; readonly output?: string; readonly uri: string},
 >(config: RuntimeConfig, results: readonly Item[]) {
   // A failed item can also be deleted already, so the refresh covers each requested memory.
   const pending = yield* dropForgottenFromRecall(
@@ -30,6 +30,8 @@ export const finishBulkForget = Effect.fn('manager.finishBulkForget')(function* 
   );
   if (pending === undefined) return results;
   return EffectArray.map(results, result =>
-    result.ok ? {...result, output: EffectArray.join([result.output ?? '', pending], '\n')} : result,
+    result.ok
+      ? {...result, output: EffectArray.join([result.output ?? '', pending], '\n')}
+      : {...result, error: EffectArray.join([result.error ?? '', pending], '\n')},
   );
 });
