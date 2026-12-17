@@ -96,23 +96,31 @@ hosts, a `matched` record means that the host sent a session id, not that Thread
 Earlier versions also installed a hook that ran before a compaction. It stored one private handoff memory for each
 project, with the topic `auto-precompact`. This memory has the repository name and path, the branch, the commit, the
 names of the changed and untracked files, the Git status and the diff statistics. From Cursor it also has the session
-id. From Claude Code it also has the session id, the names of used tools and the start of up to five user prompts.
+id. From Claude Code it also has the session id, the names of used tools and the start of up to five user prompts, at
+most 160 characters each. Only recognized secrets were removed from these prompts, so a snapshot can still hold others.
 
-Current versions store no such memory. Install, repair and update remove the old hook entry, and the commands
-`threadnote pre-compact-hook` and `threadnote cursor-hook preCompact` do nothing. After `--no-hooks`, Threadnote does
-not change the hook file, so an old entry stays there until you remove or install the hooks. For a committed
-`.cursor/hooks.json`, run `threadnote install-hooks cursor --project <repository> --apply` again, with `--target cloud`
-for hosted Cloud.
+Current versions store no such memory. Install, repair and update remove the old hook entry. For Cursor, they remove
+only an entry with the Threadnote marker (`"_threadnote": "managed"`). The commands `threadnote pre-compact-hook` and
+`threadnote cursor-hook preCompact` do nothing, so an entry that stays is harmless. After `--no-hooks`, an old entry
+stays until you remove or install the hooks. For a committed `.cursor/hooks.json`, run
+`threadnote install-hooks cursor --project <repository> --apply` again, with `--target cloud` for hosted Cloud.
 
-Threadnote does not delete an existing `auto-precompact` memory, and the memory does not expire. Agents can find it with
-recall. To find and delete it, use these commands. `<user>` is your Threadnote user name, by default the name of your
-account:
+Existing snapshots stay and do not expire, and agents can find them with recall. The name of an archived snapshot does
+not contain `auto-precompact`, but each snapshot has the line `topic: auto-precompact`. This command lists all of them:
 
 ```sh
-threadnote list --recursive --simple threadnote://user/<user>/memories/handoffs/active
-threadnote forget --dry-run threadnote://user/<user>/memories/handoffs/active/<project>/auto-precompact.md
+grep -rl '^topic: auto-precompact' ~/.threadnote/data
+```
+
+To delete one, put `threadnote://` before the part of its path that starts with `user/`:
+
+```sh
 threadnote forget threadnote://user/<user>/memories/handoffs/active/<project>/auto-precompact.md
 ```
+
+The local search index drops the text at the next recall, or at once with `threadnote index rebuild`. For an archived
+snapshot, only a recall with `--include-archived` does this. An unused part of an index file can keep old text for
+longer.
 
 Some hooks add text to the conversation, so this text goes to the model provider of the agent:
 
