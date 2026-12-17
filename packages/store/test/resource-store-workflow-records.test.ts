@@ -76,6 +76,9 @@ effectIt.effect('a workflow record keeps its exact URI and stays out of every in
       expect(
         EffectArray.filter(yield* store.list(location, MEMORIES, {recursive: true}), entry => entry.type === 'file'),
       ).toEqual([]);
+      expect(yield* store.list(location, `${MEMORIES}/durable/projects/demo`, {workflowRecords: true})).toMatchObject([
+        {type: 'file', uri: URI},
+      ]);
       expect(yield* store.glob(location, MEMORIES, '**/*.md')).toEqual([]);
       expect(yield* store.grep(location, MEMORIES, 'plan')).toEqual([]);
 

@@ -153,11 +153,12 @@ export const reserveWorkflowNameFamily = Effect.fn('workflowAutomation.reserveNa
         ),
       );
       const entries: string[] = [];
-      for (const [index, uri] of roots.entries()) {
-        const found = yield* store
-          .list({account: config.account, home: config.agentContextHome, user: config.user}, uri)
+      const list = (uri: string, workflowRecords: boolean) =>
+        store
+          .list({account: config.account, home: config.agentContextHome, user: config.user}, uri, {workflowRecords})
           .pipe(Effect.catchTag('ResourceNotFound', () => Effect.succeed([])));
-        for (const entry of found) {
+      for (const [index, uri] of roots.entries()) {
+        for (const entry of [...(yield* list(uri, true)), ...(yield* list(uri, false))]) {
           const lowered = Effect2.pipe(entry.uri, EffectString.toLowerCase);
           if (Effect2.pipe(lowered, EffectString.startsWith(familyPrefixes[index]))) entries.push(lowered);
         }

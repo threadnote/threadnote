@@ -186,7 +186,11 @@ export interface ResourceStoreShape {
   readonly list: (
     location: ResourceStoreLocation,
     uri: string,
-    options?: {readonly recursive?: boolean},
+    options?: {
+      readonly recursive?: boolean;
+      /** List the workflow records below this URI instead of the memories. */
+      readonly workflowRecords?: boolean;
+    },
   ) => Effect.Effect<readonly ResourceStoreEntry[], ResourceStoreError>;
   readonly makeDirectory: (location: ResourceStoreLocation, uri: string) => Effect.Effect<void, ResourceStoreError>;
   readonly mutate: (
@@ -623,6 +627,11 @@ function createResourceStoreOperations(
       }).pipe(mapIoError('grep', uri)),
     list: (location, uri, options) =>
       resolve(location, uri).pipe(
+        Effect.map(resolved =>
+          options?.workflowRecords === true && resolved.recordPath !== undefined
+            ? {...resolved, path: resolved.recordPath}
+            : resolved,
+        ),
         Effect.flatMap(resolved => listEntries(fs, path, resolved, options?.recursive === true)),
         Effect.flatMap(entries => visibleEntries(location, entries)),
         mapIoError('list', uri),
