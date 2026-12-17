@@ -45,7 +45,7 @@ export function parseResourceId(input: string): ResourceId {
   const anchor = parsed.anchor ? decodeAnchor(parsed.anchor, input) : undefined;
   return {
     ...(anchor ? {anchor} : {}),
-    canonicalUri: canonicalResourceUri(namespace, segments, anchor),
+    canonicalUri: formatResourceUri(namespace, segments, anchor),
     inputScheme,
     namespace,
     segments,
@@ -102,8 +102,13 @@ function resourceIdScheme(value: string): ResourceIdScheme {
 export function canonicalResourceUri(namespace: string, segments: readonly string[], anchor?: string): string {
   validatePortableSegment(namespace, namespace);
   for (const segment of segments) validatePortableSegment(segment, segment);
+  return formatResourceUri(namespace, segments, anchor ? validateAnchor(anchor, anchor) : undefined);
+}
+
+/** The parts must be valid already: a parsed identifier is not validated a second time. */
+function formatResourceUri(namespace: string, segments: readonly string[], anchor: string | undefined): string {
   const path = segments.length > 0 ? `/${EffectArray.join(EffectArray.map(segments, encodeURIComponent), '/')}` : '';
-  const fragment = anchor ? `#${encodeURIComponent(validateAnchor(anchor, anchor))}` : '';
+  const fragment = anchor ? `#${encodeURIComponent(anchor)}` : '';
   return `threadnote://${encodeURIComponent(namespace)}${path}${fragment}`;
 }
 
@@ -179,7 +184,9 @@ export function validatePortableSegment(value: string, input = value): string {
   }
   if (/[ .]$/.test(value)) return invalid(input, 'path segment may not end with a space or dot');
   if (WINDOWS_RESERVED_NAME.test(value)) return invalid(input, 'path segment is a Windows reserved name');
-  if (new TextEncoder().encode(value).byteLength > 255) return invalid(input, 'path segment exceeds 255 UTF-8 bytes');
+  // One UTF-16 code unit takes at most 3 UTF-8 bytes, so a short segment needs no encoding.
+  if (value.length > 85 && new TextEncoder().encode(value).byteLength > 255)
+    return invalid(input, 'path segment exceeds 255 UTF-8 bytes');
   return value;
 }
 
@@ -218,15 +225,8 @@ function validateAnchor(value: string, input: string): string {
 }
 
 function hasControlCharacter(value: string): boolean {
-  return EffectArray.some(
-    [...value],
-    character =>
-      Effect.pipe(
-        character,
-        EffectString.codePointAt(0),
-        Effect.Option.getOrElse(() => undefined),
-      )! <= 0x1f,
-  );
+  for (const character of value) if (character <= '\u001f') return true;
+  return false;
 }
 
 function invalid(input: string, reason: string): never {

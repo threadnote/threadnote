@@ -43,6 +43,7 @@ import {
 } from '../../effect/ai/recall.js';
 import {sha256Hex} from '@threadnote/platform/digest';
 import {withMemoryUriLocks} from '@threadnote/memory/lock';
+import {codeGraphEnabled} from '@threadnote/workspace/config';
 import {SystemInfo} from '@threadnote/platform/system';
 import {
   canonicalMemoryDocumentContent,
@@ -923,7 +924,7 @@ export function registerSearchTool(
         project: McpInput.string('Exact project + projectless; default checkout projects'),
         nodeLimit: McpInput.integer('Default: best 5', {minimum: 1, maximum: 100}),
         includeArchived: McpInput.boolean(),
-        codeRefs: McpInput.stringOrStrings('Repo paths/cgs_', {
+        codeRefs: McpInput.stringOrStrings(codeGraphEnabled(config) ? 'Repo paths/cgs_' : 'Repo paths', {
           maximumItems: MAX_RECALL_CODE_LINK_ANCHORS,
         }),
         memoryRefs: McpInput.stringOrStrings('IDs/URIs', {

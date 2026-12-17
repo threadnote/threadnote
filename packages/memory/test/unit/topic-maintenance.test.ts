@@ -60,14 +60,14 @@ function record(text = body) {
   )!;
 }
 
-function decisions() {
+function decisions(citationId = citation.id) {
   return {
     paragraphs: [
-      {role: 'descriptive' as const, support: 'direct' as const, citationIds: [citation.id]},
-      {role: 'historical' as const, support: 'contextual' as const, citationIds: [citation.id]},
+      {role: 'descriptive' as const, support: 'direct' as const, citationIds: [citationId]},
+      {role: 'historical' as const, support: 'contextual' as const, citationIds: [citationId]},
       {role: 'normative' as const, support: 'unresolved' as const, citationIds: []},
     ],
-    additionalDependencies: [{kind: 'configuration' as const, citationId: citation.id}],
+    additionalDependencies: [{kind: 'configuration' as const, citationId}],
   };
 }
 
@@ -191,6 +191,22 @@ describe('topic maintenance manifest', () => {
       parseMemoryDocument(uri, formatMemoryDocumentWithKeywords(proposal.content, ['updated']))?.metadata
         .topicMaintenance,
     ).toEqual(proposal.manifest);
+  });
+
+  it.each([
+    ['git-blob-v1', undefined],
+    ['native-code-graph-13', /recoverable/i],
+  ])('accepts a citation without a capsule only from Git (%s)', (extractorSet, error) => {
+    const {id: _id, anchorId: _anchorId, evidenceRetention: _retention, ...input} = citation;
+    const source = record();
+    const uncapsuled = createMemoryCodeCitation({...input, extractorSet});
+    const build = () =>
+      buildTopicMaintenanceManifest(
+        {...source, metadata: {...source.metadata, codeCitations: [uncapsuled]}},
+        decisions(uncapsuled.id),
+      );
+    if (error === undefined) expect(build).not.toThrow();
+    else expect(build).toThrow(error);
   });
 
   it('rejects stale body, unknown citation, dirty citation, and over-budget enrollment', () => {

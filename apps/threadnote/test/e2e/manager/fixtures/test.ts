@@ -55,6 +55,8 @@ export const test = base.extend<ManagerFixtures>({
   manager: async ({managerMode, managerScenario}, use, testInfo) => {
     if (managerScenario === 'graph-pair') testInfo.setTimeout(60_000);
     const manager = await ManagerRuntime.create();
+    // Graph cases turn the code graph on; every other case runs with it off, as a new installation does.
+    if (EffectString.endsWith('graph.spec.ts')(testInfo.file)) manager.environment.THREADNOTE_CODE_GRAPH = 'on';
     try {
       if (managerScenario === 'graph-pair') {
         // Finish manifest mutations before live authority starts issuing tickets.

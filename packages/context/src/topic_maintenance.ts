@@ -7,7 +7,7 @@ import {
   type MemoryObsidianEvidenceV1,
   type MemoryRecord,
 } from '@threadnote/memory/document';
-import type {MemoryCodeCitationV1} from '@threadnote/memory/code/citation';
+import {hasRecoverableSource, type MemoryCodeCitationV1} from '@threadnote/memory/code/citation';
 import {
   topicMaintenanceAcceptedCitation,
   isCodeTopicMaintenanceManifest,
@@ -117,7 +117,7 @@ export function projectTopicMaintenanceObservation(
       (source.current.repositoryId !== original.repositoryId ||
         source.current.target.kind !== original.target.kind ||
         source.current.sourceDirty ||
-        source.current.evidenceRetention !== 'capsule-retained')
+        !hasRecoverableSource(source.current))
     )
       throw new Error('Topic current evidence changed repository, kind, cleanliness, or retention.');
     return source;
@@ -332,7 +332,7 @@ export const observeTopicMaintenanceEvidence = Effect.fn('topicMaintenance.obser
         if (
           !current ||
           current.sourceDirty ||
-          current.evidenceRetention !== 'capsule-retained' ||
+          !hasRecoverableSource(current) ||
           current.repositoryId !== baseline.repositoryId ||
           current.target.kind !== baseline.target.kind ||
           current.path !== (receipt.observedPath ?? baseline.path) ||

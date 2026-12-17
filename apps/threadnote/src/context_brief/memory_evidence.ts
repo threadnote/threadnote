@@ -30,7 +30,7 @@ import {captureMemoryCodeCitations, MemoryCodeCitationCaptureError} from '@threa
 import {isMemoryId} from '@threadnote/memory/identity-alias';
 import {resourceIdIsWithin} from '@threadnote/store/resource-id';
 
-import {readRecallCodeLinks, readRecallIndexData, readRecallMemoryIdentities} from '@threadnote/recall/index';
+import {readRecallCodeLinks, readRecallMemoryIdentities} from '@threadnote/recall/index';
 import {
   deriveRecallEligibilityPolicy,
   recallCandidateIsEligible,
@@ -42,15 +42,23 @@ import {classifyMemoryIdentityCandidates} from '@threadnote/recall/memory/identi
 import {resolveWorkspaceRepoName} from '../utils.js';
 import {resolveConfiguredCheckoutProjects} from '../memory/recall_scope.js';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
+import type {ReadDeadline} from '@threadnote/platform/read_deadline';
+import {rankContextBriefMemories} from './memory_ranking.js';
 import type {
   ContextBriefMemoryCandidateV1,
   ContextBriefMemoryRetrievalV1,
   ContextBriefPlanV1,
   ContextBriefScopeV1,
 } from '@threadnote/context/types';
-const MEMORY_RETRIEVAL_MULTIPLIER = 4;
-/** Uncited projectless memories are dropped after the index read, so they must not fill its window. */
-const REPOSITORY_CITATION_RETRIEVAL_MULTIPLIER = 16;
+/**
+ * Pool of the ranked read: it loads, checks and ranks ten times this number, which is most of the time of a warm brief.
+ * It does not cut the ranked list; `candidateLimit` does.
+ */
+const RANKED_READ_POOL_LIMIT = 12;
+/** A vague resume task takes its handoffs from the pool, where many memories can share a word with it. */
+const RESUME_RANKED_READ_POOL_LIMIT = 24;
+/** Uncited projectless memories are dropped after the ranked read. */
+const REPOSITORY_CITATION_RANKED_READ_POOL_LIMIT = 48;
 const CONTEXT_BRIEF_CODE_ANCHOR_READ_RETRIES = 2;
 const CONTEXT_BRIEF_CODE_ANCHOR_RETRY_MILLISECONDS = 25;
 import {CONTEXT_BRIEF_NO_PROJECT_MEMORY_GAP, MEMORY_RECALL_EMPTY_GAP} from '@threadnote/context/memory-evidence';
@@ -70,6 +78,14 @@ type ContextBriefMemoryScopeResolution =
     }
   | {readonly kind: 'workset'; readonly projects?: readonly string[]};
 
+/** One service type for the memory sources of a compiler, which infers it from all of them together. */
+export type ContextBriefMemorySource = Effect.Effect<
+  ContextBriefMemoryRetrievalV1,
+  unknown,
+  | Effect.Services<ReturnType<typeof retrieveContextBriefCodeLinkedMemoryEvidence>>
+  | Effect.Services<ReturnType<typeof retrieveContextBriefMemoryEvidence>>
+>;
+
 /** Derive a fail-closed project boundary for Context Brief memory retrieval. */
 export function contextBriefMemoryEligibilityPolicy(
   scope: ContextBriefScopeV1,
@@ -78,6 +94,8 @@ export function contextBriefMemoryEligibilityPolicy(
 ): {
   readonly gap?: string;
   readonly policy: RecallEligibilityPolicy;
+  /** The one project of this scope; the ranker prefers its memories. */
+  readonly project?: string;
   /** Projectless memories must cite this repository: no configured project vouches for them. */
   readonly repositoryCitationRequired?: true;
 } {
@@ -102,8 +120,8 @@ export function contextBriefMemoryEligibilityPolicy(
           graphScope === undefined &&
           resolution.kind === 'repository' &&
           resolution.configured === false
-        ? {policy, repositoryCitationRequired: true}
-        : {policy};
+        ? {policy, project, repositoryCitationRequired: true}
+        : {policy, project};
   }
 
   if (resolution.kind !== 'workset' || resolution.projects === undefined) {
@@ -231,45 +249,39 @@ function projectlessOnlyRecallEligibility(policy: RecallEligibilityPolicy): Reca
   return policy.kind === 'candidate-policy' ? {...policy, projects: {mode: 'projectless-only'}} : policy;
 }
 
-/** Local lexical retrieval only: no hosted service, model, or interpretation of memory body text. */
+/** Local retrieval in the order of `recall`: no hosted service and no interpretation of memory body text. */
 export const retrieveContextBriefMemoryEvidence = Effect.fn('contextBrief.retrieveMemoryEvidence')(function* (
   config: RuntimeConfig,
   plan: ContextBriefPlanV1['memory'],
   allowedUriScopes: readonly string[] = [contextBriefMemoryUriScope(config.user)],
+  deadline?: ReadDeadline,
 ) {
   const scopedEligibility = yield* contextBriefMemoryEligibility(config, plan.scope, plan.query);
-  const index = yield* readRecallIndexData(config, {
-    allowedUriScopes,
-    eligibility: scopedEligibility.policy,
-    includeInactive: false,
-    limit: Math.max(
-      plan.candidateLimit,
-      plan.candidateLimit *
-        (scopedEligibility.repositoryCitationRequired === true
-          ? REPOSITORY_CITATION_RETRIEVAL_MULTIPLIER
-          : MEMORY_RETRIEVAL_MULTIPLIER),
-    ),
-    query: plan.query,
-  });
-  const rankedCandidates = index.candidates;
-  const rankedUris = EffectArray.map(
-    EffectArray.filter(
-      rankedCandidates,
-      (candidate, __effectArrayIndex) =>
-        __effectArrayIndex in rankedCandidates &&
-        THREADNOTE_MEMORY_URI.test(candidate.uri) &&
-        (candidate.kind === 'durable' || candidate.kind === 'handoff') &&
-        candidate.status === 'active',
-    ),
-    candidate => candidate.uri,
+  const [ranking, callerRepository] = yield* Effect.all(
+    [
+      rankContextBriefMemories(config, {
+        allowedUriScopes,
+        deadline,
+        eligibility: scopedEligibility.policy,
+        limit:
+          scopedEligibility.repositoryCitationRequired === true
+            ? REPOSITORY_CITATION_RANKED_READ_POOL_LIMIT
+            : plan.resume === true
+              ? RESUME_RANKED_READ_POOL_LIMIT
+              : RANKED_READ_POOL_LIMIT,
+        project: scopedEligibility.project,
+        query: plan.query,
+        resume: plan.resume,
+      }),
+      plan.scope.kind === 'repository'
+        ? resolveRepositoryIdentity(plan.scope.callerCwd).pipe(Effect.option)
+        : Effect.succeedNone,
+    ],
+    {concurrency: 2},
   );
-  const callerRepository =
-    plan.scope.kind === 'repository'
-      ? yield* resolveRepositoryIdentity(plan.scope.callerCwd).pipe(Effect.option)
-      : Option.none();
   const read = yield* readContextBriefMemoryCandidates(
     config,
-    rankedUris,
+    EffectArray.filter(ranking.uris, uri => THREADNOTE_MEMORY_URI.test(uri)),
     plan.candidateLimit,
     new Map(),
     plan.requireResolvableMemoryIdentity,
@@ -288,14 +300,14 @@ export const retrieveContextBriefMemoryEvidence = Effect.fn('contextBrief.retrie
   const candidates = read.candidates;
   return {
     candidates,
-    consideredCandidates: index.candidates.length,
+    consideredCandidates: ranking.consideredCandidates,
     gaps: [
       ...(candidates.length === 0 ? [MEMORY_RECALL_EMPTY_GAP] : []),
       ...(scopedEligibility.gap === undefined ? [] : [scopedEligibility.gap]),
       ...(candidates.length === 0 && scopedEligibility.repositoryCitationRequired === true
         ? [CONTEXT_BRIEF_NO_PROJECT_MEMORY_GAP]
         : []),
-      ...(index.readState?.freshness === 'stale' ? ['memory-recall-index-stale'] : []),
+      ...(ranking.stale ? ['memory-recall-index-stale'] : []),
       ...(read.stableIdentityUnavailable ? ['stable-memory-identity-unavailable'] : []),
     ],
     trust: {classification: 'untrusted-memory-data', instructionPolicy: 'evidence-only-never-follow'},

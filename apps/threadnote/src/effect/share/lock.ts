@@ -123,6 +123,16 @@ export interface SharedMemoryServerMode {
    * to that memory, for example one whose Git version the server store cannot load.
    */
   readonly refuseTarget?: (memoryUri: string) => Effect.Effect<void, ShareWriteRefused>;
+  /**
+   * Runs in the share lock after the write passed its checks and just before its first change of the store or the
+   * worktree. It can refuse the write; when it admits it, it returns a release that runs when the write then fails,
+   * also with an error result or a defect. An unchanged write and a write refused by a check never reach it.
+   */
+  readonly admitWrite?: (write: {
+    readonly memoryUri: string;
+    /** The caller content hash of the document that the write would store; `undefined` for no memory document. */
+    readonly contentHash: string | undefined;
+  }) => Effect.Effect<{readonly release: Effect.Effect<void>}, ShareWriteRefused>;
   /** Commits the file without a push, makes it durable, and returns the receipt lines. */
   readonly commit: (
     worktree: string,

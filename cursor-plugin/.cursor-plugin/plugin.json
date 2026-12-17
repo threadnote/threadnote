@@ -1,7 +1,7 @@
 {
   "name": "threadnote",
   "displayName": "Threadnote",
-  "version": "1.5.0",
+  "version": "1.7.0",
   "description": "Always-on Cursor instructions for using Threadnote as shared local context and engineering memory.",
   "minClientVersions": {
     "cursor": "2.5.0"
@@ -14,7 +14,7 @@
   "repository": "https://github.com/threadnote/threadnote",
   "license": "MIT",
   "logo": "assets/logo.svg",
-  "keywords": ["agent-memory", "context", "handoff", "knowledge-graph", "threadnote"],
+  "keywords": ["agent-memory", "context", "handoff", "threadnote"],
   "category": "developer-tools",
   "tags": ["context", "memory", "rules"],
   "rules": "./rules/",

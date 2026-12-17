@@ -2,13 +2,16 @@ import {Array as EffectArray, Effect, FileSystem, Path, type Scope, String as Ef
 import {TestClock} from 'effect/testing';
 import * as HttpEffect from 'effect/http/HttpEffect';
 import type * as HttpServerRequest from 'effect/http/HttpServerRequest';
-import type {EffectMcpServerAdapter} from '@threadnote/threadnote/effect/ai/mcp';
+import type {EffectMcpServerAdapter, McpRequestContext} from '@threadnote/threadnote/effect/ai/mcp';
 import type {SharedMemoryServerMode} from '@threadnote/threadnote/effect/share/lock';
 import {writeSharedWorktreeFile} from '@threadnote/threadnote/share/git';
+import {sharePurgedVersion} from '@threadnote/threadnote/share/purge_tombstone';
 import {
   DEFAULT_TEAM_MEMORY_LIMITS,
   makeTeamMemoryConfigSource,
+  teamMemoryRequestIdentity,
   type TeamMemoryLimits,
+  type TeamMemoryServerConfig,
 } from '@threadnote/threadnote/team_memory_server/config';
 import {makeTeamMemoryHttpApp, type TeamMemoryHttpAppOptions} from '@threadnote/threadnote/team_memory_server/http';
 import type {CommandResult} from '@threadnote/platform/command';
@@ -57,8 +60,9 @@ export function registerIdentityFixtureTool(server: EffectMcpServerAdapter): voi
   );
 }
 
-/** A configured share: its ID, or its ID and Git remote. */
-export type TeamMemoryFixtureShare = string | {readonly id: string; readonly remote: string};
+/** A configured share: its ID, or its ID, Git remote, and remote write flag. */
+export type TeamMemoryFixtureShare =
+  string | {readonly id: string; readonly remote?: string; readonly remoteWrites?: boolean};
 
 export const writeTeamMemoryFixtureConfig = Effect.fnUntraced(function* (
   configPath: string,
@@ -67,15 +71,21 @@ export const writeTeamMemoryFixtureConfig = Effect.fnUntraced(function* (
   extra: Readonly<Record<string, unknown>> = {},
 ) {
   const fs = yield* FileSystem.FileSystem;
+  const {reloadMarker: sizeMarker, ...configExtra} = extra;
+  const bearer = 'bearerTokenFile' in configExtra || 'bearerTokens' in configExtra ? {} : {bearerTokenFile: 'token'};
+  // Trailing spaces change the file size so a reload cannot miss the stat. JSON parse ignores them.
+  const padding = typeof sizeMarker === 'string' ? `\n${EffectString.repeat(sizeMarker.length)(' ')}` : '';
   yield* fs.writeFileString(
     configPath,
-    JSON.stringify({
-      ...extra,
-      bearerTokenFile: 'token',
+    `${JSON.stringify({
+      ...bearer,
+      ...configExtra,
       limits,
-      shares: EffectArray.map(shares, share => (typeof share === 'string' ? {id: share} : share)),
+      shares: EffectArray.map(shares, share =>
+        typeof share === 'string' ? {id: share, remoteWrites: true} : {remoteWrites: true, ...share},
+      ),
       version: 1,
-    }),
+    })}${padding}`,
   );
 });
 
@@ -175,6 +185,37 @@ export const makeTeamMemoryFixture = Effect.fnUntraced(function* (
   return {app, configPath, directory, initialize, request, stateless};
 });
 
+/** A gateway request context whose write permission comes from the live config. */
+export const gatewayRequestContext = (
+  config: TeamMemoryServerConfig,
+  headers: Readonly<Record<string, string | undefined>> = {},
+  token: {readonly label: string; readonly writes: boolean} = {label: 'gateway', writes: true},
+): McpRequestContext => ({
+  identity: teamMemoryRequestIdentity(config, headers, token),
+  transport: 'http',
+});
+
+/** Calls the identity fixture tool. `token` omitted sends the fixture bearer token. */
+export const callIdentity = <E, R>(
+  fixture: {readonly request: (input: TeamMemoryFixtureRequest) => Effect.Effect<TeamMemoryFixtureResponse, E, R>},
+  options: {readonly headers?: Readonly<Record<string, string>>; readonly token?: string | null} = {},
+) =>
+  fixture.request({
+    body: {
+      id: 2,
+      jsonrpc: '2.0',
+      method: 'tools/call',
+      params: {_meta: STATELESS_META, arguments: {}, name: TEAM_MEMORY_IDENTITY_TOOL},
+    },
+    headers: {
+      'mcp-method': 'tools/call',
+      'mcp-name': TEAM_MEMORY_IDENTITY_TOOL,
+      'mcp-protocol-version': '2026-07-28',
+      ...options.headers,
+    },
+    ...(options.token === undefined ? {} : {token: options.token}),
+  });
+
 /** The JSON-RPC payload of a JSON or single-event SSE response. */
 export function teamMemoryJsonRpc(body: string): unknown {
   const trimmed = EffectString.trim(body);
@@ -228,6 +269,7 @@ export function makeScriptedShareGit(
         }
         if (command === 'rev-parse --abbrev-ref HEAD') return Effect.succeed(gitResult('main\n'));
         if (command === 'rev-parse HEAD') return Effect.succeed(gitResult(`${scriptedSha(commits.length)}\n`));
+        if (args[1] === '--git-path') return Effect.succeed(gitResult(`.git/${args[2] ?? ''}\n`));
         if (args[0] === 'rev-list') return Effect.succeed(gitResult(`${unpushed}\n`));
         if (args[0] === 'merge-base') return Effect.succeed(gitResult(`${scriptedSha(0)}\n`));
         if (args[0] === 'rev-parse' && args.length === 2) return Effect.succeed(gitResult(`${scriptedSha(0)}\n`));
@@ -382,9 +424,13 @@ export const makeBareShareRemote = Effect.fnUntraced(function* (root: string, na
 export const fakeSharedWrite = (worktree: string, topic: string, root: string) => (mode: SharedMemoryServerMode) =>
   Effect.gen(function* () {
     const relativePath = `durable/projects/demo/${topic}.md`;
+    const memoryUri = `${root}/${relativePath}`;
+    const content = `MEMORY\ntopic: ${topic}\n`;
     return yield* mode.lock(
       Effect.gen(function* () {
-        yield* writeSharedWorktreeFile(worktree, relativePath, `MEMORY\ntopic: ${topic}\n`);
+        const {contentHash} = sharePurgedVersion(memoryUri, content);
+        yield* mode.admitWrite?.({contentHash, memoryUri}) ?? Effect.void;
+        yield* writeSharedWorktreeFile(worktree, relativePath, content);
         const lines = yield* mode.commit(worktree, relativePath, `cloud: store ${relativePath}`);
         return {
           content: [{type: 'text' as const, text: EffectArray.join(lines, '\n')}],

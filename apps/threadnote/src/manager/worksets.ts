@@ -1941,7 +1941,7 @@ function publicWorksetError(error: unknown): string {
   ];
   return EffectArray.some(allowed, prefix => Effect2.pipe(message, EffectString.startsWith(prefix)))
     ? message
-    : 'The workset operation failed without changing repository graphs.';
+    : 'The workset operation failed without changing repositories.';
 }
 
 function response(status: number, body: unknown): ManagerWorksetApiResponse {

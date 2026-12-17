@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.7.0
+
+- Tell agents of the remote team memory server when to recall again, when to save a decision, and what to do after a
+  refused write.
+
+## 1.6.0
+
+- Name only tools that the local server and the remote team memory server both have: start with `recall_context` instead
+  of `context_brief`.
+- Remove the code graph section from the `threadnote-team-memory` skill.
+
 ## 1.5.0
 
 - Remove the code-graph calls and skill from the always-applied rule; the code graph is now off by default.

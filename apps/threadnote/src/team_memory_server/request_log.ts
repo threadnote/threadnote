@@ -1,4 +1,4 @@
-import {Array as EffectArray, Console, Context, DateTime, Effect, Predicate} from 'effect';
+import {Array as EffectArray, Clock, Console, Context, DateTime, Effect, Predicate} from 'effect';
 import type {McpToolResult} from '../effect/ai/mcp.js';
 import {teamMemorySourceAgentClient} from './config.js';
 import {teamMemoryToolLabel} from './metrics.js';
@@ -13,6 +13,8 @@ export interface TeamMemoryRequestLogEntry {
   method?: string;
   /** The gateway identity of an authorized request, as the server uses it for the author attribution. */
   identity?: unknown;
+  /** The bearer token entry matched for this request. The label is logged; the secret is not. */
+  matchedToken?: {readonly label: string; readonly writes: boolean};
   tool?: string;
   outcome?: string;
   sequence?: number;
@@ -93,8 +95,8 @@ export interface TeamMemoryRequestLogInput {
 
 /**
  * One structured JSON line for one MCP request. It holds only the timestamp, the request ID, the role, the MCP method
- * and tool, the outcome, the HTTP status, the duration, the change-feed sequence of a write, and the caller as the
- * author attribution names it. It never holds arguments, memory content, tokens or other headers.
+ * and tool, the outcome, the HTTP status, the duration, the change-feed sequence of a write, the token label, and the
+ * caller as the author attribution names it. It never holds arguments, memory content, token secrets, or other headers.
  */
 export function teamMemoryRequestLogLine(input: TeamMemoryRequestLogInput): string {
   const method =
@@ -106,6 +108,7 @@ export function teamMemoryRequestLogLine(input: TeamMemoryRequestLogInput): stri
   // A tool call without a recorded outcome was refused before its tool ran, for example for invalid arguments.
   const outcome =
     input.entry.outcome ?? (input.status >= 400 ? `http-${input.status}` : method === 'tools/call' ? 'rejected' : 'ok');
+  const token = plainToken(input.entry.matchedToken?.label);
   return JSON.stringify({
     caller:
       input.entry.identity === undefined
@@ -122,6 +125,7 @@ export function teamMemoryRequestLogLine(input: TeamMemoryRequestLogInput): stri
     role: input.role,
     status: input.status,
     timestamp: DateTime.formatIso(DateTime.makeUnsafe(input.endedAt)),
+    ...(token === undefined ? {} : {token}),
     ...(tool === undefined ? {} : {tool}),
     ...(input.entry.sequence === undefined ? {} : {sequence: input.entry.sequence}),
   });
@@ -135,3 +139,38 @@ const principalOf = (identity: unknown) =>
 /** Writes one request log line to stdout. */
 export const writeTeamMemoryRequestLog = (input: TeamMemoryRequestLogInput) =>
   Console.log(teamMemoryRequestLogLine(input));
+
+export interface TeamMemoryPurgeLogInput {
+  readonly kind: 'durable' | 'handoff';
+  readonly outcome: 'failed' | 'partial' | 'success';
+  readonly purgeId: string;
+  /** The reason that the operator gave. */
+  readonly reason: string;
+  readonly share: string | undefined;
+  readonly steps: Readonly<Record<string, string>>;
+  readonly trigger: string;
+  readonly uriHash: string;
+}
+
+/**
+ * Writes the one structured line of a finished purge to stdout. It names the memory by the hash of its URI, and holds
+ * no memory text, no URI and no path.
+ */
+export const writeTeamMemoryPurgeLog = (input: TeamMemoryPurgeLogInput) =>
+  Effect.gen(function* () {
+    const at = yield* Clock.currentTimeMillis;
+    yield* Console.log(
+      JSON.stringify({
+        event: 'purge',
+        kind: input.kind,
+        outcome: input.outcome,
+        purgeId: input.purgeId,
+        reason: input.reason,
+        steps: input.steps,
+        timestamp: DateTime.formatIso(DateTime.makeUnsafe(at)),
+        trigger: input.trigger,
+        uriHash: input.uriHash,
+        ...(input.share === undefined ? {} : {share: input.share}),
+      }),
+    );
+  });

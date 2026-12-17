@@ -1,4 +1,5 @@
 import {Array as EffectArray, Effect, FileSystem, Option, Order, Path, Schema, String as EffectString} from 'effect';
+import {syncDirectoryBestEffort} from '@threadnote/platform/file/durability';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import {writeJsonFileDurably} from './lane.js';
 
@@ -111,9 +112,40 @@ export const makeTeamMemoryConflictStore = Effect.fn('teamMemory.conflictStore')
       return resolved;
     }).pipe(Effect.provideContext(services));
 
+  /** Every record of a share, open or resolved, that `matches`; a purge reads the versions that they hold. */
+  const recordsFor = (share: string, matches: (record: TeamMemoryServerConflict) => boolean) =>
+    Effect.gen(function* () {
+      const found: TeamMemoryServerConflict[] = [];
+      for (const entry of yield* fs.readDirectory(directory)) {
+        const id = EffectString.endsWith('.json')(entry) ? EffectString.slice(0, -'.json'.length)(entry) : '';
+        const record = CONFLICT_ID.test(id) ? yield* readRecord(id) : undefined;
+        if (record?.share === share && matches(record)) found.push(record);
+      }
+      return found;
+    }).pipe(Effect.provideContext(services));
+
+  /**
+   * Removes every record of a share that `matches`, open or resolved, with both versions, and the temporary files that a
+   * crash left. Returns the journal sequences of the open ones.
+   */
+  const purge = (share: string, matches: (record: TeamMemoryServerConflict) => boolean) =>
+    Effect.gen(function* () {
+      const found = yield* recordsFor(share, matches);
+      for (const entry of yield* fs.readDirectory(directory))
+        if (EffectString.endsWith('.json.tmp')(entry)) yield* fs.remove(path.join(directory, entry), {force: true});
+      for (const record of found) {
+        yield* fs.remove(fileOf(record.id), {force: true});
+        summaries.delete(record.id);
+      }
+      if (found.length > 0) yield* syncDirectoryBestEffort(fs, directory);
+      return EffectArray.flatMap(found, record => (record.resolvedAt === undefined ? record.sequences : []));
+    }).pipe(Effect.provideContext(services));
+
   return {
     directory,
+    purge,
     record,
+    recordsFor,
     resolve,
     /** The newest conflicts of a share first, at most `limit`, and the total count. */
     list: (share: string, limit = MAX_TEAM_MEMORY_CONFLICT_SUMMARIES) => {

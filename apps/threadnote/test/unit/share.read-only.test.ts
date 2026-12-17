@@ -1,3 +1,4 @@
+import {sha256HexSync} from '@threadnote/platform/sha256';
 import {Array as EffectArray} from 'effect';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 import {it as effectIt} from '@effect/vitest';
@@ -33,6 +34,8 @@ vi.mock('@threadnote/threadnote/utils', async importOriginal => {
 
 const ok = (stdout = ''): CommandResult => ({exitCode: 0, stderr: '', stdout});
 
+const REMOTE = 'git@example.com:team/memories.git';
+
 describe('read-only shared teams', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -40,6 +43,12 @@ describe('read-only shared teams', () => {
     vi.mocked(utils.maybeRun).mockReturnValue(succeedUndefined);
     vi.mocked(utils.runCommand).mockImplementation((_executable, args) => {
       if (args.includes('--porcelain')) return Effect.succeed(ok());
+      if (args.includes('--get-regexp')) return Effect.succeed(ok(`remote.origin.url ${REMOTE}\n`));
+      if (args.includes('--absolute-git-dir')) return Effect.succeed(ok(`${args[1]}/../../teams/reference.gitdir\n`));
+      if (args.includes('for-each-ref'))
+        return Effect.succeed(
+          ok('*abc123 refs/heads/main refs/remotes/origin/main\n abc123 refs/remotes/origin/main \n'),
+        );
       if (args.includes('rev-list')) return Effect.succeed(ok('0\n'));
       if (args.includes('rev-parse')) return Effect.succeed(ok('abc123\n'));
       return Effect.succeed(ok());
@@ -60,7 +69,7 @@ describe('read-only shared teams', () => {
         };
         yield* fs.makeDirectory(path.join(home, 'share', 'worktrees', 'reference'), {recursive: true});
 
-        yield* runShareInit(config, 'git@example.com:team/memories.git', {
+        yield* runShareInit(config, REMOTE, {
           readOnly: true,
           team: 'reference',
         });
@@ -69,7 +78,12 @@ describe('read-only shared teams', () => {
           Schema.Struct({teams: Schema.Struct({reference: Schema.Struct({access: Schema.String})})}),
         )(JSON.parse(yield* fs.readFileString(path.join(home, 'share', 'teams.json'))));
         expect(stored.teams.reference.access).toBe('read-only');
-        expect(vi.mocked(utils.runCommand)).not.toHaveBeenCalled();
+        // Only a read of the branches and the record of the remote address.
+        expect(EffectArray.map(vi.mocked(utils.runCommand).mock.calls, ([, args]) => args.slice(2))).toEqual([
+          ['for-each-ref', '--format=%(HEAD)%(objectname) %(refname) %(upstream)', 'refs/heads', 'refs/remotes'],
+          ['config', '--get-regexp', '^(remote\\.origin\\.url|threadnote.shareremotehash)$'],
+          ['config', 'threadnote.shareremotehash', sha256HexSync(REMOTE)],
+        ]);
       }),
     ).pipe(provideTestLayer(ApplicationLayer)),
   );
@@ -177,6 +191,7 @@ const readOnlyFixture = Effect.fn('test.shareReadOnlyFixture')(function* (access
   const teamsPath = path.join(home, 'share', 'teams.json');
   yield* fs.makeDirectory(worktree, {recursive: true});
   yield* fs.makeDirectory(gitdir, {recursive: true});
+  yield* fs.writeFileString(path.join(gitdir, 'FETCH_HEAD'), `abc123\t\tbranch 'main' of ${REMOTE}\n`);
   yield* fs.writeFileString(
     teamsPath,
     `${JSON.stringify(
@@ -188,7 +203,7 @@ const readOnlyFixture = Effect.fn('test.shareReadOnlyFixture')(function* (access
             addedAt: '2026-08-10T00:00:00.000Z',
             gitdir,
             name: 'reference',
-            remote: 'git@example.com:team/memories.git',
+            remote: REMOTE,
             worktree,
           },
         },

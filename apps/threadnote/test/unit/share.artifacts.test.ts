@@ -98,6 +98,7 @@ describe('shared agent artifacts', () => {
 
   beforeEach(() => {
     vi.mocked(utils.runCommand).mockReset();
+    mockPublishCommands();
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
   });
 

@@ -517,6 +517,7 @@ function handleRequestEffect(context: ApiContext, request: ManagerRequest, respo
       const state = yield* readManagerRuntimeState(context.config);
       writeJson(response, 200, {
         ...state,
+        codeGraph: codeGraphEnabled(context.config),
         config: publicConfig(context.config),
       });
     });

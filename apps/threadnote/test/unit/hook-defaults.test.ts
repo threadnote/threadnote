@@ -130,7 +130,7 @@ const fixture = Effect.gen(function* () {
     );
   const command = (agent: AgentClient, remove = false) =>
     runHooksCommand(config, agent, {apply: true, remove}).pipe(provide, captureConsole);
-  const current = Effect.filter(HOOK_CLIENTS, client => provide(hasCurrentHooks(client)));
+  const current = Effect.filter(HOOK_CLIENTS, client => provide(hasCurrentHooks(config, client)));
   return {
     at,
     claude,
@@ -184,6 +184,36 @@ describe('hook defaults', () => {
       });
       expect((yield* f.fs.stat(f.files.claude)).mode & 0o777).toBe(0o644);
       expect(yield* f.step()).toBe('');
+    }),
+  );
+
+  example(
+    'installs the finish check only while the code graph is on, and keeps user hooks',
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      yield* f.connect(allConnected);
+      const own = {hooks: [{type: 'command', command: 'own-hook'}]};
+      yield* f.write(f.files.claude, JSON.stringify({hooks: {Stop: [{...own, matcher: ''}]}}));
+      yield* f.write(f.files.codex, JSON.stringify({hooks: {Stop: [own]}}));
+      const files = [f.files.claude, f.files.codex, f.files.cursor];
+      const contents = Effect.forEach(files, file => f.fs.readFileString(file));
+      yield* f.step();
+      const on = yield* contents;
+      for (const content of on) expect(content).toContain('prefinish-hook');
+
+      const off: RuntimeConfig = {...f.config, codeGraph: 'off'};
+      yield* f.provide(applyHookDefaults(off, {dryRun: false}));
+      const [claude, codex, cursor] = yield* contents;
+      for (const content of [claude, codex, cursor]) expect(content).not.toContain('prefinish-hook');
+      expect(JSON.parse(claude)).toMatchObject({hooks: {Stop: [own]}});
+      expect(JSON.parse(codex)).toMatchObject({hooks: {Stop: [own]}});
+      // Claude test runs also verify the outcome of a stored memory. Cursor test runs serve only the finish check.
+      expect(claude).toContain('test-run-hook');
+      expect(EffectRecord.keys(JSON.parse(cursor).hooks)).toEqual(['sessionStart']);
+      for (const client of HOOK_CLIENTS) expect(yield* f.provide(hasCurrentHooks(off, client))).toBe(true);
+
+      yield* f.step();
+      expect(yield* contents).toEqual(on);
     }),
   );
 
@@ -475,9 +505,9 @@ describe('hook defaults', () => {
       const hostRoot = `${f.home}/other-omp`;
       yield* f.connect({omp: {...userReceipt, hostRoot}});
       yield* f.step();
-      expect(yield* f.provide(hasCurrentHooks('omp', hostRoot))).toBe(true);
+      expect(yield* f.provide(hasCurrentHooks(f.config, 'omp', hostRoot))).toBe(true);
       yield* f.command('omp', true);
-      expect(yield* f.provide(hasCurrentHooks('omp', hostRoot))).toBe(false);
+      expect(yield* f.provide(hasCurrentHooks(f.config, 'omp', hostRoot))).toBe(false);
     }),
   );
 

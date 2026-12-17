@@ -1,5 +1,5 @@
 import {LibraryReaderHeader, LibraryScopeControls, LibraryContentTabs} from './library_controls.js';
-import {ManagerLiveProjectScope} from './live/provider.js';
+import {ManagerRuntimeScope} from './code_graph_setting.js';
 import {
   isCheckssharesResponse,
   isCodeGraphLocalDiagnosticsReport,
@@ -14,8 +14,7 @@ import {
   isTreeResponse,
 } from './api/response_guards.js';
 import {mountManagerApp} from './mount.js';
-import {Option as EffectOption} from 'effect';
-import {Array as EffectArray} from 'effect';
+import {Array as EffectArray, Option as EffectOption} from 'effect';
 import {requestGraphAdministrationAction} from './graph/index_action.js';
 import {useManualSupportEdit} from './attention/manual_edit.js';
 import {ConsolidationPanel} from './consolidation_review.js';
@@ -422,7 +421,7 @@ function App({
     let nextTree: TreeResponse | undefined;
     const failures = await settleManagerRefreshTasks([
       {
-        label: 'Graph indexes',
+        label: 'Projects',
         run: async () => {
           try {
             const catalog = await readManagerGraphCatalog();
@@ -1989,7 +1988,11 @@ function App({
       {manualEdit.dialog}
     </div>
   );
-  return <ManagerLiveProjectScope projects={liveProjects}>{app}</ManagerLiveProjectScope>;
+  return (
+    <ManagerRuntimeScope projects={liveProjects} state={state}>
+      {app}
+    </ManagerRuntimeScope>
+  );
 }
 
 export function mountManager(options: {readonly integrations: readonly IntegrationRegistration[]}): void {

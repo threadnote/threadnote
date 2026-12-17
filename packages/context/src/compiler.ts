@@ -151,8 +151,14 @@ export const CONTEXT_BRIEF_READ_MILLISECONDS = 5_000;
 export const CONTEXT_BRIEF_MAXIMUM_READ_MILLISECONDS = 15_000;
 
 /**
- * Memory recall ends this long before the shared brief deadline, so citation validation, which runs after recall,
- * keeps about 1 s plus the native read boundary's 1.1 s cleanup-and-decode reserve.
+ * Memory recall can use this much time after the shared deadline. A cold local model needs seconds to score the
+ * meaning of a task on a busy computer, and only those scores put the right memories first.
+ */
+export const CONTEXT_BRIEF_MEMORY_EXTRA_MILLISECONDS = 3_000;
+
+/**
+ * Citation validation runs after memory recall and keeps at least this long after it: about 1 s plus the native read
+ * boundary's 1.1 s cleanup-and-decode reserve.
  */
 export const CONTEXT_BRIEF_CITATION_VALIDATION_RESERVE_MILLISECONDS = 2_100;
 
@@ -166,6 +172,14 @@ export const makeContextBriefDeadlines: Effect.Effect<ContextBriefDeadlines> = E
   readDeadline: makeReadDeadline(CONTEXT_BRIEF_READ_MILLISECONDS),
   maximumDeadline: makeReadDeadline(CONTEXT_BRIEF_MAXIMUM_READ_MILLISECONDS),
 });
+
+/** Memory recall ends here at the latest, so the citation validation after it still fits inside the maximum. */
+export const contextBriefMemoryDeadline = ({maximumDeadline, readDeadline}: ContextBriefDeadlines): ReadDeadline => {
+  const extended = readDeadline.expiresAtNanos + BigInt(CONTEXT_BRIEF_MEMORY_EXTRA_MILLISECONDS) * 1_000_000n;
+  const latest =
+    maximumDeadline.expiresAtNanos - BigInt(CONTEXT_BRIEF_CITATION_VALIDATION_RESERVE_MILLISECONDS) * 1_000_000n;
+  return Object.freeze({expiresAtNanos: extended < latest ? extended : latest});
+};
 
 /** Move the shared deadline by the time that the lanes waited before they could start, inside the maximum. */
 export const extendContextBriefDeadlines = (
@@ -199,10 +213,7 @@ export const compileContextBriefWith = Effect.fn('contextBrief.compileWith')(fun
     (plan.mode === 'brief' || plan.mode === 'explain') &&
     plan.graph.codeRefs.length === 0;
   const {readDeadline, maximumDeadline} = dependencies.deadlines ?? (yield* makeContextBriefDeadlines);
-  const memoryReadDeadline: ReadDeadline = Object.freeze({
-    expiresAtNanos:
-      readDeadline.expiresAtNanos - BigInt(CONTEXT_BRIEF_CITATION_VALIDATION_RESERVE_MILLISECONDS) * 1_000_000n,
-  });
+  const memoryDeadline = contextBriefMemoryDeadline({maximumDeadline, readDeadline});
   const scaledGraph = dependencies.scaledGraphDeadline === true;
   const graphDeadline: ReadDeadline = scaledGraph
     ? Object.freeze({
@@ -216,7 +227,7 @@ export const compileContextBriefWith = Effect.fn('contextBrief.compileWith')(fun
     deadline: graphDeadline,
     ...(scaledGraph ? {baseDeadline: readDeadline} : {}),
   };
-  // Lanes after the graph keep the shared deadline unless a large graph used extended time.
+  // Lanes after the graph keep the shared deadline unless a large graph or slow memory recall used extended time.
   let afterGraphDeadline = readDeadline;
   let graphExpired = false;
   const readGraph = (graphPlan: ContextBriefPlanV1['graph']) =>
@@ -305,11 +316,22 @@ export const compileContextBriefWith = Effect.fn('contextBrief.compileWith')(fun
     [
       plan.mode === 'resume' ? succeedUndefined : readGraph(plan.graph),
       withinReadDeadline(
-        memoryReadDeadline,
-        Effect.suspend(() => dependencies.memoryEvidence(plan.memory, memoryReadDeadline)),
+        memoryDeadline,
+        Effect.suspend(() => dependencies.memoryEvidence(plan.memory, memoryDeadline)),
       ).pipe(
         Effect.catchIf(Schema.is(ReadDeadlineExceeded), () =>
           Effect.succeed({...unavailableContextBriefMemoryEvidence(), gaps: ['memory-recall-budget-exhausted']}),
+        ),
+        // Memories that come late bring one citation validation reserve for the lanes after them. A resume brief reads
+        // its graph only then.
+        Effect.tap(() =>
+          Effect.map(citationReserveFromNow(maximumDeadline), reserved => {
+            if (reserved.expiresAtNanos <= afterGraphDeadline.expiresAtNanos) return;
+            afterGraphDeadline = reserved;
+            if (plan.mode !== 'resume') return;
+            if (scaledGraph) readBudget.baseDeadline = reserved;
+            else readBudget.deadline = reserved;
+          }),
         ),
       ),
       dependencies.memoryEvidenceAfterGraph || dependencies.codeLinkedMemoryAfterGraph
@@ -332,9 +354,9 @@ export const compileContextBriefWith = Effect.fn('contextBrief.compileWith')(fun
   const initialGraph =
     eagerGraph ??
     (yield* readGraph(withResumeMemoryGraphAnchors(plan.graph, lexicalMemory, plan.codeAnchors.candidateLimit)));
-  // Only a graph large enough to earn size-scaled time may move the lanes after it past the shared deadline.
+  // A graph moves the lanes after it past the shared deadline only if it is large enough to earn size-scaled time.
   if (scaledGraph && !graphExpired && (readBudget.readySymbolCount ?? 0) > CONTEXT_BRIEF_GRAPH_BASE_SYMBOLS)
-    afterGraphDeadline = yield* deadlineAfterGraph(readDeadline, maximumDeadline);
+    afterGraphDeadline = yield* deadlineAfterGraph(afterGraphDeadline, maximumDeadline);
   if (scaledGraph) {
     // A follow-up read only adds detail to evidence the brief already has, so it never waits for size-scaled time.
     readBudget.deadline = readDeadline;
@@ -541,8 +563,8 @@ export const compileContextBriefWith = Effect.fn('contextBrief.compileWith')(fun
       : undefined;
   if (dependencies.testNames !== undefined && scope.kind === 'repository' && (testScan?.names.length ?? 0) > 0) {
     const {gaps, matches} = yield* withinReadDeadline(
-      readDeadline,
-      Effect.suspend(() => dependencies.testNames!(scope.callerCwd, testScan!, readDeadline)),
+      afterGraphDeadline,
+      Effect.suspend(() => dependencies.testNames!(scope.callerCwd, testScan!, afterGraphDeadline)),
     ).pipe(
       Effect.catchIf(
         error => !isReadCleanupUnconfirmed(error),
@@ -578,12 +600,17 @@ export const compileContextBriefWith = Effect.fn('contextBrief.compileWith')(fun
 
 /**
  * A graph read that returned evidence after the shared deadline used size-scaled time: the lanes after it get one
- * citation validation reserve from now, never past the hard cap. Every other brief keeps the shared deadline.
+ * citation validation reserve from now, never past the hard cap. Every other brief keeps the given deadline.
  */
 const deadlineAfterGraph = (shared: ReadDeadline, maximum: ReadDeadline) =>
+  Effect.flatMap(readDeadlineRemaining(shared), remaining =>
+    remaining > 0 ? Effect.succeed(shared) : citationReserveFromNow(maximum),
+  );
+
+/** One citation validation reserve from now, never past the hard cap. */
+const citationReserveFromNow = (maximum: ReadDeadline) =>
   Clock.monotonicTimeNanos.pipe(
     Effect.map((now): ReadDeadline => {
-      if (now < shared.expiresAtNanos) return shared;
       const reserved = now + BigInt(CONTEXT_BRIEF_CITATION_VALIDATION_RESERVE_MILLISECONDS) * 1_000_000n;
       return Object.freeze({
         expiresAtNanos: reserved < maximum.expiresAtNanos ? reserved : maximum.expiresAtNanos,

@@ -956,7 +956,7 @@ export const runNativeCloseout = <R>(config: RuntimeConfig, input: unknown, nati
           if (journal.approvalDigest && journal.approvalDigest !== result.approvalDigest)
             return yield* fail(
               'publication-approval-changed',
-              'The durable destination or concrete publication graph changed.',
+              'The durable destination or concrete publication content changed.',
             );
           yield* save({...journal, approvalDigest: result.approvalDigest});
           return {protocolVersion: 1, executorVersion: 1, status: 'ok', publication: result, revision: saved.revision};
@@ -987,7 +987,7 @@ export const runNativeCloseout = <R>(config: RuntimeConfig, input: unknown, nati
           if (!journal.approvalDigest || journal.decision !== 'approve')
             return yield* fail(
               'publication-incomplete',
-              'Keep task-local drafts until their exact durable graph is approved.',
+              'Keep task-local drafts until their exact durable memories are approved.',
             );
           const admitted = yield* CurrentNativeJobSourceView;
           if (admitted) yield* assertNativeJobLiveSource(admitted);

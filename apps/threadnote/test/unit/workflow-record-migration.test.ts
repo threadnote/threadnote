@@ -24,7 +24,10 @@ const MEMORIES = 'threadnote://user/tester/memories';
 const RUN = `native-v1-task-${EffectString.repeat(48)('a')}`;
 const id = (digit: string) => `tn_${EffectString.repeat(20)(digit)}`;
 
-const document = (metadata: Partial<MemoryMetadata> & {readonly topic: string; readonly memoryId: string}) =>
+const document = (
+  metadata: Partial<MemoryMetadata> & {readonly topic: string; readonly memoryId: string},
+  body = `Body of ${metadata.topic}`,
+) =>
   formatMemoryDocument(
     'MEMORY',
     {
@@ -35,8 +38,20 @@ const document = (metadata: Partial<MemoryMetadata> & {readonly topic: string; r
       timestamp: '2026-01-01T00:00:00.000Z',
       ...metadata,
     },
-    `Body of ${metadata.topic}`,
+    body,
   );
+
+/** The last line that the first dev-plan and dev-spec skills gave each draft. */
+const draft = (skill: 'plan' | 'spec', kind: string, memoryKind: 'durable' | 'handoff') =>
+  `# Draft\n\nText of the draft.\n\n<!-- dev-${skill}:v1 ${JSON.stringify({
+    ...(skill === 'plan'
+      ? {planId: 'demo-export', runId: '0123456789ab'}
+      : {data: {runId: '0123456789ab'}, featureId: 'demo-export'}),
+    kind,
+    memoryKind,
+    project: 'demo',
+    schemaVersion: 1,
+  })} -->`;
 
 const records = {
   'durable/projects/demo/workflow-demo-source.md': document({
@@ -60,8 +75,39 @@ const records = {
     sourceSessionId: RUN,
     topic: 'workflow-demo-state',
   }),
+  // The first skills saved drafts with the client of the agent and no session.
+  'handoffs/active/demo/demo-export-0123456789ab-phase-write-00aa.md': document(
+    {
+      kind: 'handoff',
+      memoryId: id('c'),
+      sourceAgentClient: 'codex',
+      topic: 'demo-export-0123456789ab-phase-write-00aa',
+    },
+    draft('plan', 'phase', 'handoff'),
+  ),
+  'handoffs/active/demo/demo-export-0123456789ab-root-00bb.md': document(
+    {kind: 'handoff', memoryId: id('d'), sourceAgentClient: 'codex', topic: 'demo-export-0123456789ab-root-00bb'},
+    draft('spec', 'root', 'handoff'),
+  ),
 };
 const notes = {
+  'durable/projects/demo/demo-export-0123456789ab-implemented-architecture.md': document(
+    {memoryId: id('e'), sourceAgentClient: 'codex', topic: 'demo-export-0123456789ab-implemented-architecture'},
+    draft('plan', 'implemented', 'durable'),
+  ),
+  // A draft with text after its last line, and notes of another memory kind or topic that end with a copied line.
+  'handoffs/active/demo/demo-export-0123456789ab-phase-review.md': document(
+    {kind: 'handoff', memoryId: id('f'), sourceAgentClient: 'codex', topic: 'demo-export-0123456789ab-phase-review'},
+    `${draft('plan', 'phase', 'handoff')}\n\nI checked this phase.`,
+  ),
+  'durable/projects/demo/demo-export-0123456789ab-lessons.md': document(
+    {memoryId: id('b'), sourceAgentClient: 'codex', topic: 'demo-export-0123456789ab-lessons'},
+    draft('plan', 'phase', 'handoff'),
+  ),
+  'handoffs/active/demo/export-findings.md': document(
+    {kind: 'handoff', memoryId: id('0'), sourceAgentClient: 'codex', topic: 'export-findings'},
+    draft('plan', 'phase', 'handoff'),
+  ),
   // The closeout that tells what a run built stays a memory.
   'durable/projects/demo/workflow-demo-architecture.md': document({
     memoryId: id('8'),
@@ -126,7 +172,7 @@ it.effect('moves every workflow record once, keeps its address, and can move it 
     const before = yield* f.snapshot('memories');
 
     const preview = yield* migrateWorkflowRecords(f.config, {apply: false});
-    expect(preview).toMatchObject({conflicts: 0, moved: 4});
+    expect(preview).toMatchObject({conflicts: 0, moved: 6});
     expect(yield* f.snapshot('memories')).toEqual(before);
     expect(yield* f.snapshot('workflow-records')).toEqual({});
 
@@ -141,7 +187,7 @@ it.effect('moves every workflow record once, keeps its address, and can move it 
     for (const [name, content] of EffectRecord.toEntries(records))
       expect(yield* store.read(f.location, `${MEMORIES}/${name}`)).toBe(content);
 
-    expect((yield* migrateWorkflowRecords(f.config, {apply: true, undo: true})).moved).toBe(4);
+    expect((yield* migrateWorkflowRecords(f.config, {apply: true, undo: true})).moved).toBe(6);
     expect(yield* f.snapshot('memories')).toEqual(before);
     expect(yield* f.snapshot('workflow-records')).toEqual({});
   }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
@@ -170,7 +216,7 @@ it.effect('continues after an interruption and never replaces a file that has th
     const remaining = 'handoffs/active/demo/workflow-demo-state.md';
     yield* f.put('workflow-records', remaining, 'an earlier copy');
     const resumed = yield* migrateWorkflowRecords(f.config, {apply: true});
-    expect(resumed).toMatchObject({conflicts: 1, moved: 1});
+    expect(resumed).toMatchObject({conflicts: 1, moved: 3});
     expect((yield* f.snapshot('workflow-records'))[remaining]).toBe('an earlier copy');
     expect((yield* f.snapshot('memories'))[remaining]).toBe(records[remaining]);
   }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),

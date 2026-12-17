@@ -692,7 +692,7 @@ const runBackgroundCitationRepair = Effect.fn('managerAttention.runBackgroundCit
         ...(scan.unresolvedCount === 0
           ? {}
           : {
-              warning: `${scan.unresolvedCount.toLocaleString()} citation issue${scan.unresolvedCount === 1 ? '' : 's'} still need current graph evidence or manual review. If project source changed while this ran, start repair again after the source is stable.`,
+              warning: `${scan.unresolvedCount.toLocaleString()} citation issue${scan.unresolvedCount === 1 ? '' : 's'} still need ${codeGraph ? 'current graph evidence or ' : ''}manual review. If project source changed while this ran, start repair again after the source is stable.`,
             }),
       };
     }

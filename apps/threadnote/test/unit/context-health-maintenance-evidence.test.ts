@@ -29,6 +29,8 @@ import type {
 } from '@threadnote/context/types';
 
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
+import {captureMemoryCodeCitations} from '@threadnote/context/citation/capture';
+import {validateContextHealthMemoryCitations} from '@threadnote/context/citation_validation';
 import {contextHealthCitationCoverageV2} from '@threadnote/context/health_maintenance';
 import {
   collectContextMaintenanceCitationEvidence,
@@ -1172,6 +1174,54 @@ describe('generation-bound maintenance citation evidence', () => {
   });
 
   effectIt.layer(citationPlatformLayer)(test => {
+    test.effect('keeps the changed citation that Git finds while the code graph is off', () =>
+      TestClock.withLive(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const root = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-evidence-git-'});
+          const home = path.join(root, 'home');
+          const repo = path.join(root, 'repository');
+          yield* fs.makeDirectory(home);
+          yield* fs.makeDirectory(repo);
+          const git = (args: readonly string[]) => runCommandEffect('git', ['-C', repo, ...args]);
+          yield* git(['init', '--quiet']);
+          yield* git(['config', 'user.name', 'Test']);
+          yield* git(['config', 'user.email', 'test@example.invalid']);
+          yield* fs.writeFileString(path.join(repo, 'source.ts'), 'export const supported = true;\n');
+          yield* fs.writeFileString(path.join(repo, '.gitignore'), 'ignored.ts\n');
+          yield* fs.writeFileString(path.join(repo, 'ignored.ts'), 'export const ignored = true;\n');
+          yield* git(['add', '.']);
+          yield* git(['commit', '--quiet', '-m', 'fixture']);
+          const config = runtimeConfigForTest({agentContextHome: home, codeGraph: 'off'});
+          const citations = yield* captureMemoryCodeCitations(config, {
+            callerCwd: repo,
+            refs: ['source.ts', 'ignored.ts'],
+          });
+          const records = [recordWithCitations(0, citations)];
+          const collect = (mode: 'worker' | 'foreground') =>
+            collectContextMaintenanceCitationEvidence(config, 'fixture', records, [candidate(records[0], 0)], repo, {
+              mode,
+              validate: selected =>
+                validateContextHealthMemoryCitations(config, {callerCwd: repo, kind: 'repository'}, selected),
+            }).pipe(
+              Effect.map(validations =>
+                EffectArray.flatMap(validations, validation =>
+                  EffectArray.map(validation.receipts, ({status: state}) => state),
+                ).sort(),
+              ),
+            );
+          yield* fs.writeFileString(path.join(repo, 'source.ts'), 'export const supported = false;\n');
+          // Git does not report a change of the ignored file, so only the worker, which reads it, gives its state.
+          expect(yield* collect('worker')).toEqual(['changed', 'exact']);
+          expect(yield* collect('foreground')).toEqual(['changed']);
+          // The stored receipt is not valid for another state of the checkout.
+          yield* fs.writeFileString(path.join(repo, 'source.ts'), 'export const supported = true;\n');
+          expect(yield* collect('foreground')).toEqual([]);
+        }).pipe(provideTestLayer(ApplicationLayer)),
+      ),
+    );
+
     test.effect.each(['selected', 'omitted'] as const)(
       'does not accept %s alias proof drift through another candidate',
       scenario =>

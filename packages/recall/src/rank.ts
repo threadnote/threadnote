@@ -83,6 +83,11 @@ export interface RecallRankContext {
   readonly seedUris?: readonly string[];
   /** Supersedes edges from current, eligible active memories, proved by the authorized link index. */
   readonly supersedesEdges?: readonly RecallSupersedesEdge[];
+  /**
+   * The caller has no meaning scores and wants the best word matches: two distinctive query words in the text are
+   * enough evidence, and `no_answer` does not hide the results.
+   */
+  readonly wordsOnly?: boolean;
   readonly workspaceBranch?: string;
   readonly workspaceScope?: string;
 }
@@ -1025,7 +1030,8 @@ function scoreCandidate(
   const focusedLexicalEvidence =
     topicalBm25 >= LEXICAL_ONLY_BM25_MINIMUM ||
     hasExactDistinctiveIdentifierMatch(query, originalQueryTerms, candidate.fields) ||
-    EffectArray.some(exactTerms, term => /[\p{N}_.-]/u.test(term));
+    EffectArray.some(exactTerms, term => /[\p{N}_.-]/u.test(term)) ||
+    (context.wordsOnly === true && exactTerms.length >= 2);
   const passedRelevanceGate =
     Math.max(semantic, reranker, topicalBm25, exact, topicalField) >= RELEVANCE_GATE_MINIMUM &&
     (semantic > SIGNAL_ABSENCE_MAXIMUM ||

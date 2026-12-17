@@ -1,7 +1,7 @@
 #!/bin/sh
 # One-shot setup of the local team memory replica. It runs in the git server image and writes, once per volume set:
-# the bearer token and the Git token (random test values, never real credentials), the SSH key of the writer and the
-# host key of the git server, the server configs, and two seeded bare share repositories.
+# the two bearer tokens and the Git token (random test values, never real credentials), the SSH key of the writer and
+# the host key of the git server, the server configs, and three seeded bare share repositories.
 set -eu
 
 umask 077
@@ -9,6 +9,7 @@ mkdir -p /run/replica/bearer /run/replica/git-token /run/replica/ssh /run/replic
 
 random() { head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
 [ -s /run/replica/bearer/token ] || random > /run/replica/bearer/token
+[ -s /run/replica/bearer/read-only ] || random > /run/replica/bearer/read-only
 [ -s /run/replica/git-token/token ] || random > /run/replica/git-token/token
 [ -f /run/replica/gitkeys/ssh_host_ed25519_key ] || ssh-keygen -q -t ed25519 -N '' -f /run/replica/gitkeys/ssh_host_ed25519_key
 [ -f /run/replica/ssh/id_ed25519 ] || ssh-keygen -q -t ed25519 -N '' -C threadnote-replica-writer -f /run/replica/ssh/id_ed25519
@@ -16,22 +17,38 @@ printf 'gitserver %s\n' "$(cut -d' ' -f1,2 /run/replica/gitkeys/ssh_host_ed25519
 [ -f /run/replica/gitkeys/authorized_keys ] || cp /run/replica/ssh/id_ed25519.pub /run/replica/gitkeys/authorized_keys
 
 store='"objectStore": {"bucket": "threadnote-team-memory", "prefix": "replica", "region": "us-east-1", "endpoint": "http://s3:8333"}'
-shares='"shares": [
-    {"id": "threadnote", "remote": "ssh://git@gitserver/srv/git/threadnote-memory.git"},
-    {"id": "platform", "remote": "ssh://git@gitserver/srv/git/platform-memory.git"}
+tokens='"bearerTokens": [
+    {"label": "gateway", "tokenFile": "/var/run/secrets/threadnote/bearer/token"},
+    {"label": "common-portal", "tokenFile": "/var/run/secrets/threadnote/bearer/read-only", "writes": false}
   ]'
-cat > /run/replica/config/config.json <<JSON
+# The share `archive` has no `remoteWrites`, so it takes no durable write of a remote agent.
+shares='"shares": [
+    {"id": "threadnote", "remote": "ssh://git@gitserver/srv/git/threadnote-memory.git", "remoteWrites": true},
+    {"id": "platform", "remote": "ssh://git@gitserver/srv/git/platform-memory.git", "remoteWrites": true},
+    {"id": "archive", "remote": "ssh://git@gitserver/srv/git/archive-memory.git"}
+  ]'
+# `docker compose start` runs this script again, so a config that the smoke changed must stay.
+# A complete file gets the name at once, so an interrupted first run leaves no partial config.
+config() {
+  if [ -f "$1" ]; then
+    cat > /dev/null
+  else
+    cat > "$1.new"
+    mv "$1.new" "$1"
+  fi
+}
+config /run/replica/config/config.json <<JSON
 {
   "version": 1,
-  "bearerTokenFile": "/var/run/secrets/threadnote/bearer/token",
+  ${tokens},
   ${store},
   ${shares}
 }
 JSON
-cat > /run/replica/config/reader.json <<JSON
+config /run/replica/config/reader.json <<JSON
 {
   "version": 1,
-  "bearerTokenFile": "/var/run/secrets/threadnote/bearer/token",
+  ${tokens},
   "writerUrl": "http://writer:8080",
   ${store},
   ${shares}
@@ -56,11 +73,12 @@ seed() {
 }
 seed threadnote threadnote release-train 'The release train leaves every Thursday at noon.'
 seed platform payments deploy-window 'Payments deploys only between 09:00 and 15:00 UTC.'
+seed archive ledger retention 'The ledger keeps closed accounts for seven years.'
 
 chown -R 2000:2000 /srv/git
 chown -R 10001:10001 /run/replica/bearer /run/replica/git-token /run/replica/ssh /run/replica/config
 chmod 0755 /run/replica/bearer /run/replica/git-token /run/replica/ssh /run/replica/config
-chmod 0444 /run/replica/bearer/token /run/replica/config/config.json /run/replica/config/reader.json
+chmod 0444 /run/replica/bearer/token /run/replica/bearer/read-only /run/replica/config/config.json /run/replica/config/reader.json
 chmod 0400 /run/replica/git-token/token /run/replica/ssh/id_ed25519
 chmod 0444 /run/replica/ssh/known_hosts
 chmod 0755 /run/replica/gitkeys

@@ -3,6 +3,8 @@ import {mkdir, mkdtemp, rm, symlink, writeFile} from '@threadnote/testing/node-f
 import {tmpdir} from '@threadnote/testing/node-os';
 import {dirname, join} from '@threadnote/testing/node-path';
 import {describe, expect, it} from 'vitest';
+import {isShareFile} from '@threadnote/threadnote/share/core';
+import {changesAtHead} from '@threadnote/threadnote/share/rewritten_history';
 import {listChangedFiles, mergeChanges} from '@threadnote/threadnote/share/index';
 import type {ChangedFile} from '@threadnote/threadnote/share/index';
 import {runCommand as runCommandEffect} from '@threadnote/threadnote/utils';
@@ -22,6 +24,74 @@ const GIT_ENV_KEYS = [
   'GIT_ALTERNATE_OBJECT_DIRECTORIES',
   'GIT_QUARANTINE_PATH',
 ] as const;
+
+describe('isShareFile', () => {
+  it('refuses a file that is a link or is read through a link, and a path outside the share', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'threadnote-share-file-'));
+    try {
+      const share = join(root, 'share');
+      await mkdir(join(share, 'directory'), {recursive: true});
+      await mkdir(join(root, 'private'));
+      await writeFile(join(root, 'private', 'note.md'), 'private');
+      await writeFile(join(share, 'directory', 'note.md'), 'shared');
+      await symlink(join(root, 'private'), join(share, 'linked'));
+      await symlink(join(root, 'private', 'note.md'), join(share, 'directory', 'link.md'));
+      const answer = (path: string) => runEffect(isShareFile(share, join(share, path)));
+      expect(await answer('directory/note.md')).toBe(true);
+      for (const path of ['linked/note.md', 'directory/link.md', 'directory', 'absent.md', '../private/note.md'])
+        expect(await answer(path), path).toBe(false);
+    } finally {
+      await rm(root, {force: true, recursive: true});
+    }
+  });
+});
+
+describe('changesAtHead', () => {
+  it('takes the status from the exact names in HEAD, with the deletions first', async () => {
+    const repo = await mkdtemp(join(tmpdir(), 'threadnote-share-at-head-'));
+    try {
+      const git = (args: readonly string[], input?: string) =>
+        runCommand('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], {
+          ...(input === undefined ? {} : {input: new TextEncoder().encode(input)}),
+        });
+      await git(['init', '--quiet']);
+      const blob = (await git(['hash-object', '-w', '--stdin'], 'text')).stdout;
+      // Through the index, so the names do not depend on the file system.
+      for (const name of ['case.md', 'kept.md'])
+        await git(['update-index', '--add', '--cacheinfo', `100644,${EffectString.trim(blob)},${name}`]);
+      await git(['commit', '--quiet', '-m', 'names']);
+      const change = (relativePath: string, status: ChangedFile['status']): ChangedFile => ({
+        path: join(repo, relativePath),
+        relativePath,
+        status,
+      });
+      const {changes, recased} = await runEffect(
+        changesAtHead(
+          repo,
+          [
+            change('case.md', 'added'),
+            change('kept.md', 'removed'),
+            change('Case.md', 'modified'),
+            change('gone.md', 'removed'),
+            change('KEPT.md', 'added'),
+            change('ignored.md', 'added'),
+          ],
+          new Set(['KEPT.md', 'ignored.md']),
+        ),
+      );
+      expect(EffectArray.map(changes, ({relativePath, status}) => `${status} ${relativePath}`)).toEqual([
+        'removed Case.md',
+        'removed gone.md',
+        'added case.md',
+        'modified kept.md',
+        'added ignored.md',
+      ]);
+      expect([...recased]).toEqual(['Case.md']);
+    } finally {
+      await rm(repo, {force: true, recursive: true});
+    }
+  });
+});
 
 describe('mergeChanges', () => {
   const make = (relativePath: string, status: ChangedFile['status']): ChangedFile => ({

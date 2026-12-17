@@ -93,6 +93,11 @@ export function renderContextBriefAgentViewText(view: ContextBriefAgentViewV1): 
   ];
   renderAgentViewMemories(lines, 'Handoffs', view.activeHandoffs);
   renderAgentViewMemories(lines, 'Decisions', view.durableDecisions);
+  if (view.moreDecisions !== undefined) {
+    lines.push('More decisions (title only; read the URI if it applies)');
+    for (const {title, uri} of view.moreDecisions)
+      lines.push(`- ${inlineContextBriefText(title)} — ${inlineContextBriefText(uri)}`);
+  }
   const sources = view.graph?.sources ?? [];
   const attachedSourceIds = new Set<string>();
   if (view.graph?.cards !== undefined && view.graph.cards.length > 0) {

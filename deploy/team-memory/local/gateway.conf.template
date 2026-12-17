@@ -6,6 +6,12 @@ map $http_x_request_id $replica_request_id {
   default $http_x_request_id;
 }
 
+# One gateway registration for each bearer token: `/mcp` may write, `/read-only/mcp` has the token without writes.
+map $request_uri $replica_bearer_token {
+  default        "${GATEWAY_BEARER_TOKEN}";
+  /read-only/mcp "${GATEWAY_READ_ONLY_TOKEN}";
+}
+
 # The upstream names resolve again through the Docker DNS, so a restarted pod with a new address is found.
 upstream threadnote {
   zone threadnote 64k;
@@ -15,10 +21,11 @@ upstream threadnote {
 
 server {
   listen 8080;
-  location = /mcp {
+  location ~ ^(/read-only)?/mcp$ {
+    rewrite ^ /mcp break;
     proxy_pass http://threadnote;
     proxy_http_version 1.1;
-    proxy_set_header Authorization "Bearer ${GATEWAY_BEARER_TOKEN}";
+    proxy_set_header Authorization "Bearer $replica_bearer_token";
     proxy_set_header X-Forwarded-User-Agent $http_user_agent;
     proxy_set_header X-Request-Id $replica_request_id;
     proxy_set_header Connection '';

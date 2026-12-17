@@ -67,7 +67,10 @@ const runtimeAt = (home: string) => ({
 const config = (remote: string, notes?: string) => ({
   bearerTokenFile: 'token',
   limits: DEFAULT_TEAM_MEMORY_LIMITS,
-  shares: [{id: SHARE, remote}, ...(notes === undefined ? [] : [{id: NOTES, remote: notes}])],
+  shares: [
+    {id: SHARE, remote, remoteWrites: true},
+    ...(notes === undefined ? [] : [{id: NOTES, remote: notes, remoteWrites: true}]),
+  ],
 });
 
 /** The writer role, onboarded from the remote, behind a real HTTP server that `stop` closes. */
@@ -316,6 +319,27 @@ describe('team memory scaled-deployment readers', () => {
         const reread = yield* b.call('read_context', {minSequence: conflict.sequence, responseFormat: 'dual', uri});
         expect(structured(reread).contentHash).toBe(conflict.contentHash);
         expect(text(reread)).toContain('within one hour');
+
+        // A purge: both readers get the delete from the feed, also the one that lags, and the cleanup breaks neither.
+        const seedPath = `shared/${SHARE}/durable/projects/${PROJECT}/release-train.md`;
+        const seedQuery = {project: PROJECT, query: 'mobile release train Thursday'};
+        for (const reader of [a, b]) expect(text(yield* reader.call('recall_context', seedQuery))).toContain(seedPath);
+        const purge = yield* writer.role.purges.start({reason: 'TICKET-1', target: seedUri});
+        yield* eventually(
+          'the purge',
+          Effect.sync(() => writer.role.purges.status(purge.id)?.state === 'success'),
+        );
+        const purgeSequence = writer.role.writer.journal.lastSequence();
+        for (const reader of [a, b]) {
+          const gone = yield* reader.call('read_context', {minSequence: purgeSequence, uri: seedUri});
+          expect(text(gone)).not.toContain('every Thursday at noon');
+          expect(text(yield* reader.call('read_context', {minSequence: purgeSequence, uri}))).toContain(
+            'within one hour',
+          );
+          expect(text(yield* reader.call('recall_context', {...seedQuery, minSequence: purgeSequence}))).not.toContain(
+            seedPath,
+          );
+        }
 
         // P8-A4: consecutive stateless calls work across a reader restart and on a new reader that starts from the
         // newest snapshot.

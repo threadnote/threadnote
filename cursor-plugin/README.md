@@ -12,7 +12,9 @@ on the branded dark rounded square so the mint geometry remains legible on both 
 The plugin also ships the `threadnote-team-memory` skill. It applies only to agents that use the remote team memory
 server through the `threadnote` MCP Gateway entry, such as Cursor Cloud agents. It tells the agent to pass `project`,
 to pass `share` for a new project, to pass the receipt sequence as `minSequence`, to use the branch or the run ID as
-the handoff topic and `handoffScope`, and to pass `expectedContentHash` when it updates a durable memory.
+the handoff topic and `handoffScope`, and to pass `expectedContentHash` when it updates a durable memory. It also tells
+the agent to recall again for a new area and before a decision, to save reusable decisions as durable memories, and
+what to do after a refused write.
 
 ## Prerequisites
 

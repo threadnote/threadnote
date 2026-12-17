@@ -1,59 +1,12 @@
 import {test, expect} from './fixtures/test.js';
-import {createRepository, indexRepository, rememberCited} from './fixtures/repositories.js';
+import {createRepository, rememberCited} from './fixtures/repositories.js';
 import {Array as EffectArray, pipe} from 'effect';
-
-test('S10 repository Context Brief reads real graph anchors and cited canonical memory', async ({page, manager}) => {
-  test.setTimeout(60_000);
-  const repository = await createRepository(manager);
-  await indexRepository(manager, repository);
-  const uri = await rememberCited(manager, repository);
-  await page
-    .getByRole('navigation', {name: 'Manager sections'})
-    .getByRole('button', {name: 'Context', exact: true})
-    .click();
-  await page
-    .getByRole('textbox', {name: 'Task', exact: true})
-    .fill('Explain alphaGreeting and the greeting-contract decision.');
-  await page.getByRole('combobox', {name: 'Repository', exact: true}).selectOption(repository.root);
-  await page.getByRole('combobox', {name: 'Mode', exact: true}).selectOption('explain');
-  await page.getByText('Evidence and budget', {exact: true}).click();
-  await page.getByRole('textbox', {name: /^Code anchors/u}).fill('src/entry.ts');
-  await page.getByRole('combobox', {name: 'Evidence detail', exact: true}).selectOption('source');
-  const response = page.waitForResponse(reply => new URL(reply.url()).pathname === '/api/context/brief');
-  await page.getByRole('button', {name: 'Build brief', exact: true}).click();
-  expect((await response).ok()).toBe(true);
-  const result = page.locator('.context-brief-result');
-  await expect(result).toContainText('src/entry.ts');
-  await expect(result).toContainText('Keep the alphaGreeting greeting contract stable.');
-  const memory = result
-    .locator('.context-memory-card')
-    .filter({hasText: 'Keep the alphaGreeting greeting contract stable.'});
-  await memory.getByRole('button', {name: 'Open memory', exact: true}).click();
-  const reader = page.getByRole('complementary', {name: 'Canonical context reader'});
-  await expect(reader).toContainText(uri);
-  await expect(reader.locator('pre')).toContainText('Keep the alphaGreeting greeting contract stable.');
-  expect(
-    await manager.cli([
-      'context',
-      'brief',
-      '--cwd',
-      repository.root,
-      '--project',
-      repository.name,
-      '--task',
-      'Explain alphaGreeting and the greeting-contract decision.',
-      '--code-ref',
-      'src/entry.ts',
-    ]),
-  ).toContain('src/entry.ts');
-});
 
 test('S10 empty scope and unsafe anchors are refused, and an interrupted request can be retried', async ({
   page,
   manager,
 }) => {
   const repository = await createRepository(manager);
-  await indexRepository(manager, repository);
   await page
     .getByRole('navigation', {name: 'Manager sections'})
     .getByRole('button', {name: 'Context', exact: true})
@@ -79,23 +32,25 @@ test('S10 empty scope and unsafe anchors are refused, and an interrupted request
   await expect(page.locator('.context-brief-result')).toContainText('src/entry.ts');
 });
 
-test('S10 an unprepared repository reports missing graph evidence without silently indexing it', async ({
+test('S10 a Context Brief with the graph off shows matching files and cited memory without graph wording', async ({
   page,
   manager,
 }) => {
   const repository = await createRepository(manager);
+  await rememberCited(manager, repository);
   await page
     .getByRole('navigation', {name: 'Manager sections'})
     .getByRole('button', {name: 'Context', exact: true})
     .click();
-  await page
-    .getByRole('textbox', {name: 'Task', exact: true})
-    .fill('Explain alphaGreeting in this unprepared repository.');
+  await page.getByRole('textbox', {name: 'Task', exact: true}).fill('Explain alphaGreeting.');
   await page.getByRole('combobox', {name: 'Repository', exact: true}).selectOption(repository.root);
+  await page.getByText('Evidence and budget', {exact: true}).click();
+  await page.getByRole('textbox', {name: /^Code anchors/u}).fill('src/entry.ts');
   await page.getByRole('button', {name: 'Build brief', exact: true}).click();
-  await expect(page.locator('.context-brief-result')).toContainText('0/1 ready');
-  await expect(page.locator('.context-evidence-card')).toContainText(/missing|unavailable|not.ready/iu);
-  expect((await manager.api('/api/graphs')).repositories).toEqual([]);
+  const result = page.locator('.context-brief-result');
+  await expect(result).toContainText('src/entry.ts');
+  await expect(result).toContainText('Keep the alphaGreeting greeting contract stable.');
+  await expect(page.locator('.manager-content')).not.toContainText(/\bgraph\b/iu);
 });
 
 test('S10 bounded canonical pages retain the entire Unicode memory and scoped recall excludes neighbors', async ({
