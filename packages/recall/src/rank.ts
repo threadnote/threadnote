@@ -9,15 +9,15 @@ import {stripFragment} from '@threadnote/platform/string-boundaries';
 import type {MemoryKind, MemoryStatus} from '@threadnote/memory/types';
 import {hasExactCasedCodeIdentifierMatch} from './identifier.js';
 import {recallRankCandidateIsEligible, type RecallEligibilityPolicy} from './eligibility.js';
-import {cachedRecallLexicalTerms, iterateRecallLexicalTerms, recallQueryTerms} from './tokenize.js';
+import {cachedRecallLexicalTerms, iterateRecallLexicalTerms, withRecallLexicalTermCache} from './tokenize.js';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
 import {Option as EffectOption} from 'effect';
 
-export const RECALL_RANKER_VERSION = 'hybrid-v10';
+export const RECALL_RANKER_VERSION = 'hybrid-v8';
 /** Native shortlist with a normalized body BM25 and dense closing blend. */
-export const RECALL_BLEND_RANKER_VERSION = 'hybrid-v11';
+export const RECALL_BLEND_RANKER_VERSION = 'hybrid-v9';
 export type RecallRankerVersion = typeof RECALL_RANKER_VERSION | typeof RECALL_BLEND_RANKER_VERSION;
 
 export function recallOrderingVersion(first: {readonly blendScore?: number} | undefined): RecallRankerVersion {
@@ -73,8 +73,6 @@ export interface RecallRankContext {
   readonly includeInactive?: boolean;
   readonly includeTemporallyInvalid?: boolean;
   readonly minimumScore?: number;
-  /** Drop results that are clearly weaker than the best one. */
-  readonly closeResultsOnly?: boolean;
   readonly now?: Date;
   readonly project?: string;
   /** Canonically verified one-hop memories that occupy a protected result prefix. */
@@ -183,9 +181,6 @@ const FIELD_WEIGHTS = {
 const BM25_SATURATION = 1.2;
 const BM25_LENGTH_NORMALIZATION = 0.75;
 const BM25_IDF_SMOOTHING = 0.5;
-/** In a small corpus every word looks common, so a word match would score too low to be an answer. */
-const BM25_MINIMUM_DOCUMENT_COUNT = 100;
-const FOCUSED_TERM_FREQUENCY_BONUS = 3;
 const FIELD_QUERY_COVERAGE_WEIGHT = 0.4;
 const FIELD_VALUE_PRECISION_WEIGHT = 0.6;
 const FIELD_EXACT_SUBSET_BONUS = 0.2;
@@ -193,12 +188,13 @@ const RELEVANCE_GATE_MINIMUM = 0.08;
 const EXACT_TERM_RESCUE_MINIMUM = 0.75;
 const EXACT_TERM_RESCUE_FIELD_MINIMUM = 0.35;
 const EXACT_CONTEXTUAL_TERM_SCORE = 1;
+const EXACT_MULTI_TERM_BASE_SCORE = 0.4;
+const EXACT_MULTI_TERM_IDF_COVERAGE_WEIGHT = 0.6;
 const EXACT_IDENTIFIER_SCORE = 0.9;
 const EXACT_MULTI_TERM_MINIMUM = 2;
 const NO_ANSWER_SCORE_MINIMUM = 0.2;
-const CLOSE_TO_BEST_SCORE_RATIO = 0.85;
-const LEXICAL_ONLY_ANSWER_MINIMUM = 0.25;
-const LEXICAL_ONLY_BM25_MINIMUM = 0.25;
+const LEXICAL_ONLY_ANSWER_MINIMUM = 0.5;
+const LEXICAL_ONLY_FOCUSED_FIELD_MINIMUM = 0.08;
 const SEMANTIC_ONLY_ANSWER_MINIMUM = 0.271;
 const SIGNAL_ABSENCE_MAXIMUM = 0.05;
 const TEMPORALLY_INVALID_SCORE_MULTIPLIER = 0.25;
@@ -318,6 +314,14 @@ export function rankRecallCandidates(
   candidates: readonly RecallCandidate[],
   context: RecallRankContext = {},
 ): RankedRecallSet {
+  return withRecallLexicalTermCache(() => rankCandidates(query, candidates, context));
+}
+
+function rankCandidates(
+  query: string,
+  candidates: readonly RecallCandidate[],
+  context: RecallRankContext,
+): RankedRecallSet {
   const eligibility = context.eligibility;
   const eligibleCandidates = eligibility
     ? EffectArray.filter(
@@ -332,7 +336,7 @@ export function rankRecallCandidates(
     context.now ?? DETERMINISTIC_DEFAULT_NOW,
   );
   const queryTermVariants = [
-    recallQueryTerms(query),
+    tokenize(query),
     ...EffectOption.getOrElse(
       EffectOption.map(EffectOption.fromNullishOr(context.queryVariants), variants =>
         EffectArray.map(
@@ -344,7 +348,7 @@ export function rankRecallCandidates(
               ),
             ),
           ],
-          recallQueryTerms,
+          tokenize,
         ),
       ),
       () => [],
@@ -378,13 +382,13 @@ export function rankRecallCandidates(
       : undefined;
   const recencyIntent = originalQueryRequestsRecency(query);
   const scoredCandidates = EffectArray.map(logicalCandidates, candidate =>
-    scoreCandidate(query, candidate, queryTermVariants, corpusStatistics, graphDistances, {
+    scoreCandidate(candidate, queryTermVariants, corpusStatistics, graphDistances, {
       ...context,
       now,
       recencyIntent,
     }),
   );
-  const admitted = EffectArray.filter(scoredCandidates, (result, index) => {
+  const ranked = EffectArray.filter(scoredCandidates, (result, index) => {
     if (!(index in scoredCandidates)) return false;
     const protectedResult = protectedRecallOrdinal(result.candidate, protectedOrdinalByUri) !== undefined;
     const semanticRescue =
@@ -419,15 +423,6 @@ export function rankRecallCandidates(
       compareCodeUnits(left.candidate.uri, right.candidate.uri)
     );
   });
-  const ranked =
-    context.closeResultsOnly === true
-      ? closeToBestResults(
-          admitted,
-          result =>
-            codeLinkRank(result.candidate) !== undefined ||
-            protectedRecallOrdinal(result.candidate, protectedOrdinalByUri) !== undefined,
-        )
-      : admitted;
   const originalQueryTerms = queryTermVariants[0] ?? [];
   if (EffectArray.some(ranked, result => codeLinkRank(result.candidate) !== undefined)) {
     const explicit = (result: RankedRecallCandidate) =>
@@ -441,34 +436,6 @@ export function rankRecallCandidates(
   const confidence = assessConfidence(ranked, query, originalQueryTerms);
   const ordered = blendClosingRecallOrder(query, originalQueryTerms, ranked, confidence, context, recencyIntent);
   return {...ordered, rankerVersion: recallOrderingVersion(ordered.results[0])};
-}
-
-/**
- * Explicit results always stay, and they do not set the level for the others. Recency, status and trust change the final
- * score but not the relevance, so a result that is as relevant as the best one stays too. The best match by meaning
- * also stays, because an answer in other words than the question has no word score.
- */
-function closeToBestResults(
-  results: readonly RankedRecallCandidate[],
-  explicit: (result: RankedRecallCandidate) => boolean,
-): readonly RankedRecallCandidate[] {
-  const others = EffectArray.filter(results, result => !explicit(result));
-  const best = (score: (result: RankedRecallCandidate) => number) =>
-    EffectArray.reduce(others, 0, (highest, result) => Math.max(highest, score(result)));
-  const finalMinimum = CLOSE_TO_BEST_SCORE_RATIO * best(result => result.finalScore);
-  const relevanceMinimum = CLOSE_TO_BEST_SCORE_RATIO * best(result => result.relevanceScore);
-  const semanticMinimum = Math.max(
-    CORROBORATING_SIGNAL_MINIMUM,
-    best(result => result.signals.semantic),
-  );
-  return EffectArray.filter(
-    results,
-    result =>
-      explicit(result) ||
-      result.finalScore >= finalMinimum ||
-      result.relevanceScore >= relevanceMinimum ||
-      result.signals.semantic >= semanticMinimum,
-  );
 }
 
 /** The sort key of a memory that is not cited to a requested code reference: after every cited one. */
@@ -964,7 +931,6 @@ function strongestOptionalScore(left: number | undefined, right: number | undefi
 }
 
 function scoreCandidate(
-  query: string,
   candidate: RecallCandidate,
   queryTermVariants: readonly (readonly string[])[],
   corpusStatistics: RecallCorpusStatistics,
@@ -977,17 +943,14 @@ function scoreCandidate(
   const semantic = clamp(candidate.semantic ?? 0);
   const reranker = clamp(candidate.reranker ?? 0);
   const topicalDocumentTerms = recallTopicalDocumentTerms(candidate);
-  const focusedTerms = focusedFieldTerms(candidate.fields);
   const bm25DocumentTerms = Effect.pipe(context.workspaceScope, effectOptionalString =>
     effectOptionalString == null ? undefined : Effect.pipe(effectOptionalString, EffectString.trim),
   )
     ? topicalDocumentTerms
     : recallDocumentTerms(candidate);
-  const bm25 = strongestVariant(queryTerms =>
-    normalizedBm25(queryTerms, bm25DocumentTerms, focusedTerms, corpusStatistics),
-  );
+  const bm25 = strongestVariant(queryTerms => normalizedBm25(queryTerms, bm25DocumentTerms, corpusStatistics));
   const topicalBm25 = strongestVariant(queryTerms =>
-    normalizedBm25(queryTerms, topicalDocumentTerms, focusedTerms, corpusStatistics),
+    normalizedBm25(queryTerms, topicalDocumentTerms, corpusStatistics),
   );
   const field = strongestVariant(queryTerms => fieldScore(queryTerms, candidate.fields, {includeProject: true}));
   const topicalField = strongestVariant(queryTerms =>
@@ -1028,8 +991,7 @@ function scoreCandidate(
     workspace,
   };
   const focusedLexicalEvidence =
-    topicalBm25 >= LEXICAL_ONLY_BM25_MINIMUM ||
-    hasExactDistinctiveIdentifierMatch(query, originalQueryTerms, candidate.fields) ||
+    topicalField >= LEXICAL_ONLY_FOCUSED_FIELD_MINIMUM ||
     EffectArray.some(exactTerms, term => /[\p{N}_.-]/u.test(term)) ||
     (context.wordsOnly === true && exactTerms.length >= 2);
   const passedRelevanceGate =
@@ -1066,6 +1028,11 @@ function scoreCandidate(
         ]
       : []),
   ].sort((left, right) => right.contribution - left.contribution);
+  const lexicalOnly =
+    semantic <= SIGNAL_ABSENCE_MAXIMUM &&
+    reranker <= SIGNAL_ABSENCE_MAXIMUM &&
+    graph <= SIGNAL_ABSENCE_MAXIMUM &&
+    Math.max(bm25, exact, field) >= RELEVANCE_GATE_MINIMUM;
   const warnings = [
     ...(candidate.identityConflict ? ['logical memory id has divergent bodies; review before relying on it'] : []),
     ...(candidate.status && candidate.status !== 'active' ? [`memory is ${candidate.status}`] : []),
@@ -1075,6 +1042,7 @@ function scoreCandidate(
     ...(context.recencyIntent && recencyRanking.timestampState === 'unknown'
       ? ['recency requested, but memory timestamp is unavailable']
       : []),
+    ...(lexicalOnly ? ['lexical-only result; no semantic or graph corroboration'] : []),
     ...(!passedRelevanceGate ? ['failed topical relevance gate'] : []),
   ];
   return {candidate, finalScore, passedRelevanceGate, reasons, relevanceScore, signals, warnings};
@@ -1134,15 +1102,10 @@ function timestampIsKnown(timestamp: string | undefined): boolean {
   return timestamp !== undefined && Number.isFinite(Date.parse(timestamp));
 }
 
-/** Words that match better than the meaning take the weight of the meaning, so a semantic score never lowers a result. */
-function bm25Contribution(signals: RecallSignals): number {
-  return signals.bm25 * SIGNAL_WEIGHTS.bm25 + Math.max(0, signals.bm25 - signals.semantic) * SIGNAL_WEIGHTS.semantic;
-}
-
 function weightedScore(signals: RecallSignals): number {
   return (
     signals.semantic * SIGNAL_WEIGHTS.semantic +
-    bm25Contribution(signals) +
+    signals.bm25 * SIGNAL_WEIGHTS.bm25 +
     signals.exact * SIGNAL_WEIGHTS.exact +
     signals.field * SIGNAL_WEIGHTS.field +
     signals.graph * SIGNAL_WEIGHTS.graph +
@@ -1210,7 +1173,13 @@ function exactTermScore(
       0,
       (total, term) => total + inverseDocumentFrequency(term, corpusStatistics),
     );
-    return totalQueryWeight === 0 ? queryCoverage : clamp(matchedQueryWeight / totalQueryWeight);
+    const idfWeightedCoverage = totalQueryWeight === 0 ? queryCoverage : matchedQueryWeight / totalQueryWeight;
+    return clamp(
+      Math.max(
+        EXACT_TERM_RESCUE_MINIMUM,
+        EXACT_MULTI_TERM_BASE_SCORE + idfWeightedCoverage * EXACT_MULTI_TERM_IDF_COVERAGE_WEIGHT,
+      ),
+    );
   }
   if (matches === 1 && exactPrecision === 1 && /[\p{N}_.-]/u.test(matchedTerms[0] ?? '')) {
     return EXACT_IDENTIFIER_SCORE;
@@ -1226,16 +1195,19 @@ function exactTermScore(
   return queryCoverage * exactPrecision;
 }
 
-/** Terms of the fields that say what a memory is about. */
-function focusedFieldTerms(fields: RecallFields | undefined): ReadonlySet<string> {
-  return new Set(tokenize([fields?.title ?? '', fields?.topic ?? '', ...(fields?.keywords ?? [])]));
-}
-
 function focusedFieldContainsTerm(fields: RecallFields | undefined, term: string): boolean {
   if (!fields || term.length === 0) {
     return false;
   }
-  const focusedTerms = new Set([...focusedFieldTerms(fields), ...tokenize(fields.identifiers ?? [])]);
+  const focusedTerms = new Set(
+    EffectArray.flatMap(
+      EffectArray.filter(
+        [fields.title, fields.topic, ...(fields.keywords ?? []), ...(fields.identifiers ?? [])],
+        (value): value is string => typeof value === 'string',
+      ),
+      tokenize,
+    ),
+  );
   return EffectArray.some(tokenize(term), token => focusedTerms.has(token));
 }
 
@@ -1259,7 +1231,6 @@ function metaTopicMismatch(queryTerms: readonly string[], fields: RecallFields |
 function normalizedBm25(
   queryTerms: readonly string[],
   documentTerms: readonly string[],
-  focusedTerms: ReadonlySet<string>,
   corpusStatistics: RecallCorpusStatistics,
 ): number {
   if (queryTerms.length === 0 || documentTerms.length === 0) {
@@ -1269,13 +1240,7 @@ function normalizedBm25(
   for (const term of documentTerms) {
     termFrequency.set(term, (termFrequency.get(term) ?? 0) + 1);
   }
-  return normalizedBm25FromCounts(
-    new Set(queryTerms),
-    termFrequency,
-    documentTerms.length,
-    corpusStatistics,
-    focusedTerms,
-  );
+  return normalizedBm25FromCounts(new Set(queryTerms), termFrequency, documentTerms.length, corpusStatistics);
 }
 
 function normalizedBm25FromCounts(
@@ -1283,28 +1248,29 @@ function normalizedBm25FromCounts(
   termFrequency: ReadonlyMap<string, number>,
   documentLength: number,
   corpusStatistics: RecallCorpusStatistics,
-  focusedTerms: ReadonlySet<string> = new Set(),
 ): number {
   let score = 0;
   let maximum = 0;
-  const lengthNormalization =
-    1 -
-    BM25_LENGTH_NORMALIZATION +
-    BM25_LENGTH_NORMALIZATION * (documentLength / Math.max(1, corpusStatistics.averageDocumentLength));
   for (const term of queryTerms) {
+    const frequency = termFrequency.get(term) ?? 0;
     const idf = inverseDocumentFrequency(term, corpusStatistics);
     maximum += idf * (BM25_SATURATION + 1);
-    // A title says the same in a long document as in a short one, so document length does not reduce it.
-    const frequency =
-      (termFrequency.get(term) ?? 0) / lengthNormalization +
-      (focusedTerms.has(term) ? FOCUSED_TERM_FREQUENCY_BONUS : 0);
-    score += idf * ((frequency * (BM25_SATURATION + 1)) / (frequency + BM25_SATURATION));
+    if (frequency === 0) {
+      continue;
+    }
+    const denominator =
+      frequency +
+      BM25_SATURATION *
+        (1 -
+          BM25_LENGTH_NORMALIZATION +
+          BM25_LENGTH_NORMALIZATION * (documentLength / Math.max(1, corpusStatistics.averageDocumentLength)));
+    score += idf * ((frequency * (BM25_SATURATION + 1)) / denominator);
   }
   return maximum === 0 ? 0 : clamp(score / maximum);
 }
 
 function inverseDocumentFrequency(term: string, corpusStatistics: RecallCorpusStatistics): number {
-  const documentCount = Math.max(BM25_MINIMUM_DOCUMENT_COUNT, corpusStatistics.documentCount);
+  const documentCount = Math.max(1, corpusStatistics.documentCount);
   const documentsWithTerm = EffectRecord.has(corpusStatistics.documentFrequency, term)
     ? (corpusStatistics.documentFrequency[term] ?? 0)
     : 0;
@@ -1622,7 +1588,7 @@ function explainSignals(
       signals.semantic * SIGNAL_WEIGHTS.semantic,
       `semantic similarity ${signals.semantic.toFixed(2)}`,
     ),
-    reason('bm25_lexical', bm25Contribution(signals), `BM25/IDF lexical score ${signals.bm25.toFixed(2)}`),
+    reason('bm25_lexical', signals.bm25 * SIGNAL_WEIGHTS.bm25, `BM25/IDF lexical score ${signals.bm25.toFixed(2)}`),
     reason(
       'exact_term_match',
       signals.exact * SIGNAL_WEIGHTS.exact,
@@ -1739,7 +1705,7 @@ function assessConfidence(
     return {
       level: 'no_answer',
       margin,
-      reason: 'Nothing relevant was found. No memory matches this question well enough.',
+      reason: 'No candidate passed the minimum combined relevance threshold.',
       score: first,
     };
   }

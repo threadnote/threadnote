@@ -35,6 +35,7 @@
     "./reranker-score": "./src/reranker-score.ts",
     "./resource-invalidation": "./src/resource-invalidation.ts",
     "./results": "./src/results.ts",
+    "./summary": "./src/summary.ts",
     "./runtime": "./src/runtime.ts",
     "./semantic_scores": "./src/semantic_scores.ts",
     "./selection": "./src/selection.ts",

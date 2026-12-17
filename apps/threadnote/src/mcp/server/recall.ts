@@ -1228,7 +1228,9 @@ function runRecallTool(
         const selectRecallCandidates = makeMcpRecallCandidateSelector(config, effectAi, workspaceContext.jev, sections);
         let hybridMinimumScore = recallHybridMinimumScore(Number(threshold));
         const expansionQueries: string[] = [];
-        const recallLimit = params.nodeLimit ?? RECALL_DEFAULT_RESULT_LIMIT;
+        // Rank as many as before, so a short default list keeps the same order.
+        const recallLimit = params.nodeLimit ?? 12;
+        const shownLimit = params.nodeLimit ?? RECALL_DEFAULT_RESULT_LIMIT;
         let semanticResult: McpRecallSemanticScoresResult['result'] = {
           corpusGeneration: Option.none(),
           scores: Option.none(),
@@ -1282,7 +1284,6 @@ function runRecallTool(
                   limit: recallLimit,
                   memoryRefs: params.memoryRefs,
                   minimumScore: hybridMinimumScore,
-                  closeResultsOnly: params.nodeLimit === undefined,
                   preferredUriScopes: params.pinnedUri ? undefined : [...scopedRecallUris],
                   project: recallProjectName,
                   query,
@@ -1553,7 +1554,7 @@ function runRecallTool(
                 warnings: operationalWarnings,
                 queryExpansions: expansionQueries,
                 rankerVersion: recallOrderingVersion(recallSections.ranked[0]),
-                results: recallSections.ranked.slice(0, recallLimit),
+                results: recallSections.ranked.slice(0, shownLimit),
               },
               params,
             ),

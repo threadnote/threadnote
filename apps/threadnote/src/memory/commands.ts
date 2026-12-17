@@ -550,7 +550,9 @@ const runRecallProgram = Effect.fn('runRecall')(function* (config: RuntimeConfig
   let operationalWarnings: readonly RecallOperationalWarning[] = [];
   let hybridMinimumScore = recallHybridMinimumScore(Number(recallThreshold));
   const expansionQueries: string[] = [];
-  const recallLimit = nodeLimit ?? RECALL_DEFAULT_RESULT_LIMIT;
+  // Rank as many as before, so a short default list keeps the same order.
+  const recallLimit = nodeLimit ?? 12;
+  const shownLimit = nodeLimit ?? RECALL_DEFAULT_RESULT_LIMIT;
   let semanticResult = Option.some(emptyRecallSemanticScoresResult());
   const surfacedSemanticWarnings = new Set<string>();
   const surfacedOperationalWarningCodes = new Set<RecallOperationalWarning['code']>();
@@ -603,7 +605,6 @@ const runRecallProgram = Effect.fn('runRecall')(function* (config: RuntimeConfig
             limit: recallLimit,
             memoryRefs: memoryConnections?.memoryRefs,
             minimumScore: hybridMinimumScore,
-            closeResultsOnly: nodeLimit === undefined,
             preferredUriScopes: explicitUri ? undefined : [...scopedRecallUris],
             project: recallProjectName,
             query,
@@ -822,7 +823,7 @@ const runRecallProgram = Effect.fn('runRecall')(function* (config: RuntimeConfig
     ...(recallSections.memoryConnections ? {memoryConnections: recallSections.memoryConnections} : {}),
     ...(recallProjectName === undefined ? {} : {project: recallProjectName}),
     queryExpansions: expansionQueries,
-    ranked: recallSections.ranked.slice(0, recallLimit),
+    ranked: recallSections.ranked.slice(0, shownLimit),
     rankerVersion: recallOrderingVersion(recallSections.ranked[0]),
     totalRanked: recallSections.ranked.length,
     warnings: operationalWarnings,

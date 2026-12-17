@@ -94,7 +94,6 @@ export interface PrepareRecallSectionsInput<R> {
   readonly includeInactive: boolean;
   readonly limit: number;
   readonly minimumScore?: number;
-  readonly closeResultsOnly?: boolean;
   readonly memoryRefs?: readonly string[];
   readonly passes: ReadonlyArray<readonly RecallHit[]>;
   readonly preferredUriScopes?: readonly string[];
@@ -764,7 +763,6 @@ const prepareRecallSectionsAttempt = Effect.fn('recall.prepareSectionsAttempt')(
       includeInactive: input.includeInactive,
       indexedCandidates,
       minimumScore: input.minimumScore,
-      closeResultsOnly: input.closeResultsOnly,
       now,
       project: input.project,
       query: input.query,

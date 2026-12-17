@@ -706,6 +706,7 @@ describe('recall runtime orchestration', () => {
         {topic: 'invoice-export', body: 'Each invoice export lists monthly totals for accounting.'},
         {topic: 'voucher-ledger', body: 'A voucher is reconciled against the original invoice for audit.'},
       ];
+      const distractorUris = EffectArray.map(distractors, ({topic}) => `${scope}/projects/${projects[0]}/${topic}.md`);
       for (const project of projects) {
         const directory = join(root, 'projects', project);
         yield* fs.makeDirectory(directory, {recursive: true});
@@ -769,7 +770,18 @@ describe('recall runtime orchestration', () => {
       expect(refined.ranked).toContainEqual(
         expect.objectContaining({uri: semanticUri, rankSignals: expect.objectContaining({semantic: 0.88})}),
       );
-      expect(refined.ranked[0]?.uri).toBe(semanticUri);
+      const compared = EffectArray.filter(
+        refined.ranked,
+        hit => hit.uri === semanticUri || distractorUris.includes(hit.uri),
+      );
+      expect(compared[0]?.uri).toBe(semanticUri);
+      expect(compared.slice(1)).toEqual(
+        expect.arrayContaining(
+          EffectArray.map(distractorUris, uri =>
+            expect.objectContaining({uri, rankSignals: expect.objectContaining({semantic: 0})}),
+          ),
+        ),
+      );
     }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
   );
   effectIt.effect('ranks an exact identifier above a semantic lookalike', () =>

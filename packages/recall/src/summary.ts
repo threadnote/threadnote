@@ -2,7 +2,7 @@ import {Array as EffectArray} from 'effect';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
 import type {RecallCandidate, RecallSignals} from './rank.js';
-import {cachedRecallLexicalTerms, recallQueryTerms} from './tokenize.js';
+import {cachedRecallLexicalTerms} from './tokenize.js';
 
 const SUMMARY_LINE_CHARACTERS = 160;
 const SUMMARY_TITLE_CHARACTERS = 100;
@@ -18,6 +18,28 @@ export interface RecallResultSummary {
   readonly line: string;
   /** Why the result matches, in words. */
   readonly why: string;
+}
+
+/** Words that shape an English question but do not say what it is about. */
+const RECALL_FILLER_WORDS: ReadonlySet<string> = new Set(
+  Effect.pipe(
+    "about after again all also and any anyone anything are aren't because been before being both but can can't " +
+      "cannot could couldn't did didn't does doesn't doing don't each either ever every few for from get gets getting " +
+      "give given goes going gone got had has hasn't have haven't having her here him his how into is isn't it's its " +
+      "just keep know let let's like make makes many may maybe might more most much must need needs not now off once one " +
+      "only other our ours out over own please put same say says see seem seems shall she should shouldn't some someone " +
+      "something still such take tell than that that's the their them then there these they thing things this those through " +
+      "too under until upon use used uses using very want wants was wasn't way were weren't what what's when where whether which while who " +
+      "whom whose why will with within without won't would wouldn't yes yet you your yours",
+    EffectString.split(' '),
+  ),
+);
+
+/** `recallLexicalTerms` of a query without its filler words. A query of filler words only keeps all its terms. */
+export function recallQueryTerms(value: string): readonly string[] {
+  const terms = cachedRecallLexicalTerms(value);
+  const topical = EffectArray.filter(terms, term => !RECALL_FILLER_WORDS.has(term));
+  return topical.length === 0 ? terms : topical;
 }
 
 export function recallResultSummary(

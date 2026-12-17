@@ -35,9 +35,9 @@ describe('hybrid recall result presentation', () => {
       ]),
     });
     expect(blended.ranked).toMatchObject([
-      {uri: second, blendScore: 0.5, finalScore: native.ranked[1]?.finalScore},
+      {uri: second, blendScore: 0.5, finalScore: native.ranked[0]?.finalScore},
       {uri: third, finalScore: native.ranked[2]?.finalScore},
-      {uri: first, blendScore: 0, finalScore: native.ranked[0]?.finalScore},
+      {uri: first, blendScore: 0, finalScore: native.ranked[1]?.finalScore},
     ]);
     expect(blended.confidence?.level).toBe(native.confidence?.level);
 
@@ -59,11 +59,11 @@ describe('hybrid recall result presentation', () => {
       {
         uri: second,
         blendScore: 0.5,
-        finalScore: native.ranked[1]?.finalScore,
-        confidence: nativeMcp.structuredContent.results[1]?.confidence,
+        finalScore: native.ranked[0]?.finalScore,
+        confidence: nativeMcp.structuredContent.results[0]?.confidence,
       },
       {uri: third, finalScore: native.ranked[2]?.finalScore},
-      {uri: first, blendScore: 0, finalScore: native.ranked[0]?.finalScore},
+      {uri: first, blendScore: 0, finalScore: native.ranked[1]?.finalScore},
     ]);
     expect(detailed.text).toContain('Body BM25 and dense blend rank: 0.5');
     expect(detailed.text).toContain('Native ranking details');

@@ -44,9 +44,9 @@ import {
 } from '@threadnote/store/resource/mutation_generation';
 import {SystemInfo} from '@threadnote/platform/system';
 import {errorMessage} from '@threadnote/platform/errors';
-import {postingLexicalScore, selectQueryTerms, stripRecallAnchor} from './index/lexical.js';
+import {indexTerms, postingLexicalScore, selectQueryTerms, stripRecallAnchor} from './index/lexical.js';
 import {deduplicateLogicalRecallCandidates, type RecallCandidate, type RecallCorpusStatistics} from './rank.js';
-import {normalizeRecallSearchText, recallQueryTerms} from './tokenize.js';
+import {normalizeRecallSearchText} from './tokenize.js';
 import {recallIndexCandidateIsEligible} from './index/candidate.js';
 import {removeLegacyRecallIndexArtifacts} from './index/cleanup.js';
 import {recallEligibilityPolicyRestrictsCandidates, type RecallEligibilityPolicy} from './eligibility.js';
@@ -1381,7 +1381,7 @@ const selectRecallIndexData = Effect.fn('recall.selectIndexData')(function* (
   }
   const resultLimit = options.limit ?? DEFAULT_QUERY_RESULT_LIMIT;
   const postingPoolLimit = Math.max(MINIMUM_QUERY_POSTING_POOL, resultLimit * QUERY_POSTING_POOL_MULTIPLIER);
-  const indexedQueryTerms = [...new Set(recallQueryTerms(options.query))];
+  const indexedQueryTerms = [...new Set(indexTerms(options.query))];
   const siblingWorkspaceSelection = options.workspaceScopeMode === 'sibling' && options.workspaceScope !== undefined;
   if (siblingWorkspaceSelection && !(yield* recallSelectionHasDocuments(sql, options))) {
     return {
