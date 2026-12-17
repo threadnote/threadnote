@@ -154,7 +154,8 @@ Codex captures nothing, so its run status is `unknown`. Cursor and Grok Build ag
 conversation id, but their MCP server process does not receive that id, so their run status through MCP is `unknown`.
 Their agent shells export the same id as `CURSOR_CONVERSATION_ID`, so `threadnote context prefinish` in that shell
 uses those runs; `--session <id>` names the id directly.
-Install capture with `threadnote install-hooks <claude|cursor> --apply`. In Cursor, start the test command with
+Threadnote installs capture for a connected Claude Code or Cursor by default. If you turned hooks off, run
+`threadnote install-hooks <claude|cursor> --apply`. In Cursor, start the test command with
 `cd <worktree root> &&`; see [test-run capture](test-run-capture.md).
 
 A target matches a test file as follows:
@@ -285,12 +286,13 @@ JSON keeps them and also states whether symbol vectors are present. The check no
 
 ## Claude Code Stop hook
 
-`threadnote install-hooks claude --apply` also installs a `Stop` hook. When Claude ends a turn, the hook reads what
-changed in the worktree since the session started. It can give Claude one short message: unchanged files use an
-unchanged declaration that [shares a literal](#declarations-that-share-a-literal) with a changed one. The message has the
-places, the shared text and both declarations, at most 1,000 bytes and no source lines. It asks Claude to check the
-places or to say why they need no change. It is not a full check: for the changed symbols, the tests and the memories,
-use one of the routes above.
+Threadnote installs a `Stop` hook for a connected Claude Code by default; see [Agent hooks run by
+default](security.md#agent-hooks-run-by-default). `threadnote install-hooks claude --apply` installs it by hand. When
+Claude ends a turn, the hook reads what changed in the worktree since the session started. It can give Claude one short
+message: unchanged files use an unchanged declaration that [shares a literal](#declarations-that-share-a-literal) with a
+changed one. The message has the places, the shared text and both declarations, at most 1,000 bytes and no source lines.
+It asks Claude to check the places or to say why they need no change. It is not a full check: for the changed symbols,
+the tests and the memories, use one of the routes above.
 
 The hook reads only TypeScript and JavaScript sources that are not tests, up to 256 KB each and 1 MB in total. It speaks
 for a shared literal only when all of these are true:
@@ -331,17 +333,19 @@ The hook uses it to find the changes:
   also left out, with its places. When no place is left, the hook is silent.
 
 `threadnote install-hooks claude --remove --apply` removes the hook together with the other managed Claude hooks. Your
-own `Stop` hooks stay. [Security](security.md) describes the stored files and the Git commands.
+own `Stop` hooks stay. Install, repair and update do not add the managed hooks again. [Security](security.md) describes
+the stored files and the Git commands.
 
 ## Codex and Cursor stop hooks
 
-`threadnote install-hooks <codex|cursor> --apply` installs the same check for Codex and Cursor. The rules, the limits,
-the time limits and the message are the same as for [Claude Code](#claude-code-stop-hook).
+Threadnote installs the same check for a connected Codex or Cursor by default. `threadnote install-hooks <codex|cursor>
+--apply` installs it by hand. The rules, the limits, the time limits and the message are the same as for [Claude
+Code](#claude-code-stop-hook).
 
-`threadnote repair` and an update, also an automatic one, rewrite the user hook files `~/.codex/hooks.json` and
-`~/.cursor/hooks.json` when these already have Threadnote entries. They add the new entries and keep your own hooks. An
-install, a repair and a removal refuse a hook file that is a symbolic link or that its owner cannot write. They keep the
-mode of an existing file.
+`threadnote install`, `mcp-install`, `repair` and an update, also an automatic one, add missing Threadnote entries to
+`~/.codex/hooks.json` and `~/.cursor/hooks.json` and refresh old ones. They keep your own hooks. They change nothing for
+an agent whose hooks you removed or turned off. An install, a repair and a removal refuse a hook file that is a symbolic
+link or that its owner cannot write. They keep the mode of an existing file.
 
 | Host and surface                                          | Support       | Evidence                                         |
 | --------------------------------------------------------- | ------------- | ------------------------------------------------ |

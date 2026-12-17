@@ -55,12 +55,17 @@ export const cliCommands: CliCommandReference[] = [
   {
     command: 'install',
     summary: 'Initialize the data home and maintain the shared standalone installation and user integrations.',
-    examples: ['threadnote install', 'threadnote install --with-hooks'],
+    examples: ['threadnote install', 'threadnote install --no-hooks', 'threadnote install --with-hooks'],
   },
   {
     command: 'mcp-install',
-    summary: 'Preview or install one host-specific MCP configuration, compact bootstrap, and Threadnote skill bundle.',
-    examples: ['threadnote mcp-install codex --apply', 'threadnote mcp-install claude --toolset full --apply'],
+    summary:
+      'Preview or install one host-specific MCP configuration, compact bootstrap, Threadnote skill bundle, and user hooks.',
+    examples: [
+      'threadnote mcp-install codex --apply',
+      'threadnote mcp-install claude --toolset full --apply',
+      'threadnote mcp-install cursor --no-hooks --apply',
+    ],
   },
   {
     command: 'guidance import / project / status / remove',
@@ -215,7 +220,12 @@ export const cliCommands: CliCommandReference[] = [
     command: 'update',
     summary:
       'Install a verified standalone release and repair Threadnote-owned integrations while preserving owned data; Cursor Marketplace state remains Cursor-owned.',
-    examples: ['threadnote update', 'threadnote update --beta', 'threadnote update --stable'],
+    examples: [
+      'threadnote update',
+      'threadnote update --beta',
+      'threadnote update --stable',
+      'threadnote update --status',
+    ],
   },
   {
     command: 'local-ai',
@@ -444,7 +454,7 @@ export const docsSections: DocsSection[] = [
         body: [
           {
             type: 'paragraph',
-            text: 'Core install does not modify any agent host. Each applied mcp-install writes a compact bootstrap and progressively loaded Threadnote skills only for the selected [supported agent surface](/agents/). Checked-in AGENTS.md, CLAUDE.md, and equivalent repository guidance remain authoritative and take precedence.',
+            text: 'Core install connects no agent host. For an agent that is already connected, it adds missing Threadnote hooks. Each applied mcp-install writes a compact bootstrap and progressively loaded Threadnote skills only for the selected [supported agent surface](/agents/). Checked-in AGENTS.md, CLAUDE.md, and equivalent repository guidance remain authoritative and take precedence.',
           },
           {
             type: 'list',
@@ -470,12 +480,19 @@ threadnote install-hooks cursor --dry-run
 threadnote install-hooks cursor --apply
 threadnote install-hooks cursor --target cloud --project . --apply
 threadnote install-hooks cursor --target cloud --project . --remove --apply
-# Or install home, instructions, and Claude hooks together:
+# Keep hooks off:
+threadnote install-hooks cursor --remove --apply
+threadnote install --no-hooks
+# Turn hooks on again for all connected agents:
 threadnote install --with-hooks`,
           },
           {
             type: 'paragraph',
-            text: 'Codex supports a managed UserPromptSubmit hook in ~/.codex/hooks.json. Threadnote uses it to preload one bounded, source-current continuation before the first eligible turn in a session, then suppresses repeats while repository evidence is unchanged. Partial, stale, unknown, or missing handoffs are never injected, and THREADNOTE_CODEX_RESUME_PRELOAD=off disables the preload for controlled evaluations. Codex skips a new or changed hook until you review it: use /hooks in the Codex CLI, or Settings > Hooks in the app. Claude Code supports managed SessionStart and PreCompact hooks. Cursor desktop supports managed sessionStart and preCompact hooks in ~/.cursor/hooks.json, or in a repository with --project. A managed stop hook in Claude Code, Codex, Cursor desktop and Cursor Cloud names, at most once per session, unchanged code that the changes of the session can affect; Cursor desktop shows this message as a user prompt. Cursor hosted Cloud uses --target cloud --project: the preCompact command hook is installed. Commit .cursor/hooks.json, provision threadnote on the Cloud VM PATH before the first prompt, and build the code graph with threadnote graph index --no-vectors before the agent edits. Local user hooks do not carry into Cloud VMs; sessionStart, sessionEnd, and workspaceOpen are unavailable there, and hooks begin only once the environment is writable. Cloud session recall remains instruction-driven. Cursor snapshots are state-only; its transcript format is not parsed. Desktop session recall uses additional_context, with the first workspace_roots entry selecting the repository in multi-root workspaces. Installation is explicit and preserves unrelated hooks; --remove removes only Threadnote entries. See the [Codex hook reference](https://learn.chatgpt.com/docs/hooks) and [Cursor hook reference](https://cursor.com/docs/hooks) for provider capabilities. Every supported host uses its native user-level instruction and skill surfaces. The optional Cursor Marketplace plugin can provide Cursor instructions instead. Threadnote never injects a Cursor plugin under ~/.cursor/plugins/local. Hooks do not replace agent judgment or start a Threadnote daemon.',
+            text: 'Threadnote installs hooks by default. Install, mcp-install, repair and update, also an automatic update, add missing managed user hooks for each connected agent and refresh existing ones. An agent is connected when the personal ~/.threadnote home has a user-scope MCP registration for it. Threadnote adds no hooks automatically for a project registration or on Windows. A removal and --no-hooks record your choice in ~/.threadnote/integrations/hooks.json, and then install, repair and update do not touch the hooks of that agent. --no-hooks keeps existing hooks. Earlier versions did not record a removal, so the first update adds the hooks again. Run threadnote doctor to see the state, and threadnote update --status after an automatic update. Each hook runs threadnote from the PATH of the agent.',
+          },
+          {
+            type: 'paragraph',
+            text: 'Codex supports a managed UserPromptSubmit hook in ~/.codex/hooks.json. Threadnote uses it to preload one bounded, source-current continuation before the first eligible turn in a session, then suppresses repeats while repository evidence is unchanged. Partial, stale, unknown, or missing handoffs are never injected, and THREADNOTE_CODEX_RESUME_PRELOAD=off disables the preload for controlled evaluations. Codex skips a new or changed hook until you review it: use /hooks in the Codex CLI, or Settings > Hooks in the app. Claude Code supports managed SessionStart and PreCompact hooks. Cursor desktop supports managed sessionStart and preCompact hooks in ~/.cursor/hooks.json, or in a repository with --project. A managed stop hook in Claude Code, Codex, Cursor desktop and Cursor Cloud names, at most once per session, unchanged code that the changes of the session can affect; Cursor desktop shows this message as a user prompt. Cursor hosted Cloud uses --target cloud --project: the preCompact command hook is installed. Commit .cursor/hooks.json, provision threadnote on the Cloud VM PATH before the first prompt, and build the code graph with threadnote graph index --no-vectors before the agent edits. Local user hooks do not carry into Cloud VMs; sessionStart, sessionEnd, and workspaceOpen are unavailable there, and hooks begin only once the environment is writable. Cloud session recall remains instruction-driven. Cursor snapshots are state-only; its transcript format is not parsed. Desktop session recall uses additional_context, with the first workspace_roots entry selecting the repository in multi-root workspaces. Installation preserves unrelated hooks, and --remove removes only Threadnote entries. See the [Codex hook reference](https://learn.chatgpt.com/docs/hooks) and [Cursor hook reference](https://cursor.com/docs/hooks) for provider capabilities. Every supported host uses its native user-level instruction and skill surfaces. The optional Cursor Marketplace plugin can provide Cursor instructions instead. Threadnote never injects a Cursor plugin under ~/.cursor/plugins/local. Hooks do not replace agent judgment or start a Threadnote daemon.',
           },
         ],
       },
@@ -1677,11 +1694,11 @@ threadnote repair`,
           },
           {
             type: 'paragraph',
-            text: 'Doctor checks the self-contained home, canonical layout, core model, recall indexes, readable code-graph snapshots and pending maintenance, plus MCP, instructions, and skills for registered [supported agent surfaces](/agents/) only. Merely installing an unrelated host does not create a warning. A supported older graph that is still queryable is reported as migrating or maintenance-pending, not corrupt or incompatible. Strict mode exits non-zero when a check fails.',
+            text: 'Doctor checks the self-contained home, canonical layout, core model, recall indexes, readable code-graph snapshots and pending maintenance, plus MCP, instructions, skills, and hooks for registered [supported agent surfaces](/agents/) only. Merely installing an unrelated host does not create a warning. A supported older graph that is still queryable is reported as migrating or maintenance-pending, not corrupt or incompatible. Strict mode exits non-zero when a check fails.',
           },
           {
             type: 'paragraph',
-            text: 'Repair can reassert storage layout, provision the core embedding model, rebuild derived lexical/vector state, schedule additive code-graph migrations, clean state proven corrupt or abandoned, and repair registered hooks or agent integrations. During upgrade it infers registrations from existing Threadnote MCP entries, migrates their host bundles, and removes only orphaned Threadnote-managed legacy instructions. It preserves readable older graphs during migration, never manages Cursor Marketplace state, and does not modify repositories or delete canonical memories.',
+            text: 'Repair can reassert storage layout, provision the core embedding model, rebuild derived lexical/vector state, schedule additive code-graph migrations, clean state proven corrupt or abandoned, add or refresh the hooks of connected agents unless you turned them off, and repair registered agent integrations. During upgrade it infers registrations from existing Threadnote MCP entries, migrates their host bundles, and removes only orphaned Threadnote-managed legacy instructions. It preserves readable older graphs during migration, never manages Cursor Marketplace state, and does not modify repositories or delete canonical memories.',
           },
           {
             type: 'note',

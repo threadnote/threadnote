@@ -31,6 +31,47 @@ the tracked files in one scope of one worktree, including files that the ignore 
 resolved scope. It never holds file contents. Directories are `0700` and files are `0600`. A file has at most 4 MiB, and
 a checkout keeps the newest 32. `threadnote graph purge` removes them with the repository graph.
 
+### Agent hooks run by default
+
+`threadnote install`, `mcp-install <agent> --apply`, `agents install <surface> --apply`, `repair` and `update`, also an
+automatic update, add the managed user hooks of each connected agent without a question. They also refresh existing
+managed hooks. An agent is connected when the personal home `~/.threadnote` has a user-scope MCP registration for it.
+Threadnote adds no hooks automatically for a project registration, for another home, or on Windows. Run
+`threadnote install-hooks <agent> --apply` there.
+
+| Agent  | File                                  | Commands and when they run                                                                                                                                                                    |
+| ------ | ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Claude | `~/.claude/settings.json`             | `session-start-hook` at the session start, `code-brief-hook` before an edit, `test-run-hook` after a Bash call, `pre-compact-hook` before a compaction, `prefinish-hook` at the end of a turn |
+| Codex  | `~/.codex/hooks.json`                 | `codex-resume-hook` at a prompt, `prefinish-hook` at the end of a turn                                                                                                                        |
+| Cursor | `~/.cursor/hooks.json`                | `cursor-hook sessionStart` at the session start, `cursor-hook preCompact` before a compaction, `test-run-hook` after a shell call, `prefinish-hook` at a prompt and at the end of a turn      |
+| omp    | `hooks/pre/threadnote.ts` in its root | `session-start-hook` at the session start, `pre-compact-hook` before a compaction                                                                                                             |
+
+The hook text runs `threadnote` from the `PATH` of the agent, with the permissions of your account. A program with this
+name that comes first on that `PATH` runs instead. Codex runs a new or changed hook only after you review it.
+
+To turn the hooks off:
+
+- `threadnote install-hooks <agent> --remove --apply` removes the hooks of one agent.
+- `threadnote mcp-install <agent> --no-hooks --apply` connects one agent without hooks.
+- `threadnote install --no-hooks` applies to all agents. The two `--no-hooks` options keep existing hooks.
+
+Each command records your choice in `~/.threadnote/integrations/hooks.json`. Install, repair and update then neither add
+nor refresh hooks for that agent. The file stays after `threadnote uninstall`, unless you erase the home. When Threadnote
+cannot read it, the automatic step changes no hooks and prints a warning. To turn hooks on again, run
+`threadnote install-hooks <agent> --apply`, or `threadnote install --with-hooks` for all connected agents.
+
+Earlier versions did not record a removal. The first update to this version therefore adds the hooks again. Remove them
+once more to keep them off.
+
+`threadnote doctor` shows the hook state of each connected agent. `threadnote update --status` lists the installed hooks
+with the removal command, because an automatic update shows no output.
+
+Threadnote changes only its own entries. It does not change a file that is not valid JSON or that its owner cannot write.
+The automatic step also refuses a symbolic link. For a linked `~/.claude/settings.json`, run `install-hooks claude`
+yourself: it changes the target and keeps the link.
+
+### Data that the hooks store
+
 The test-run capture hook (`threadnote test-run-hook`) stores only the runner, repo-relative targets, the whole-suite
 flag, the exit status and the observation time of a recognized test command. It never stores the command line,
 environment values or output. Records live under `~/.threadnote/test-runs` in `0700` directories and `0600` files,
@@ -71,6 +112,8 @@ Content filters stay active, because Git LFS needs them: when Git compares a cha
 `process` filter that the Git configuration defines. A cloned repository cannot define such a command by itself, but an
 unpacked archive with its own `.git` directory can. Do not start a session in a repository whose Git configuration you
 do not trust.
+
+### Network, telemetry and releases
 
 The manager binds to loopback, uses a per-process bearer token, and never exposes a model or memory server. MCP uses
 stdio. Threadnote has no background daemon, listening storage port, or native HTTP MCP endpoint.
