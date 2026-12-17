@@ -1,3 +1,5 @@
+import {Database} from 'bun:sqlite';
+import {recallIndexDatabaseFilename} from '@threadnote/recall/index';
 import {cryptoLayer} from '@threadnote/platform/crypto';
 import {
   mkdir as boundaryMkdir,
@@ -34,6 +36,7 @@ import {
   launchOwnedHandoffSave,
 } from '../../src/memory/handoff_save_operation.js';
 import {
+  CurrentHandoffSaveWaits,
   eligibleOwnedHandoff,
   handoffSaveReceiptSchema,
   type HandoffSaveReceipt,
@@ -228,12 +231,15 @@ const fixture = Effect.gen(function* () {
     },
   };
 });
+const WAITS = {admissionMilliseconds: 500, readyMilliseconds: 3_000, resultMilliseconds: 1_000};
 const withSource = <A, E, R>(program: Effect.Effect<A, E, R>, live = true) =>
   Effect.acquireUseRelease(
     Effect.sync(() => vi.stubGlobal('THREADNOTE_RUNTIME_SOURCE_IDENTITY', source)),
     () => program,
     () => Effect.sync(() => vi.unstubAllGlobals()),
   ).pipe(
+    // Held children reach each limit, so the tests use short waits.
+    Effect.provideService(CurrentHandoffSaveWaits, WAITS),
     program => (live ? TestClock.withLive(program) : program),
     program =>
       Effect.scoped(
@@ -629,10 +635,11 @@ for (const hold of ['journal', 'metadata', 'prepared', 'authorized', 'uri-lock',
                 text: 'Required-stage fixture.',
               }).pipe(Effect.provideService(CurrentHandoffSaveSpawn, spawn));
               const preGo = hold === 'journal' || hold === 'metadata' || hold === 'prepared';
-              expect(result.structuredContent).toMatchObject({
-                state: preGo ? 'not-started' : 'pending',
-                authorized: !preGo,
-              });
+              // Only work of the index remains, and the file is verified.
+              const saved = hold === 'lexical' || hold === 'recall-demand';
+              expect(result.structuredContent).toMatchObject(
+                saved ? {state: 'saved'} : {state: preGo ? 'not-started' : 'pending', authorized: !preGo},
+              );
               expect((yield* Clock.currentTimeMillis) - started).toBeLessThan(preGo ? 3_750 : 4_750);
               expect(yield* fs.readFileString(home + '/fixture-held-stage')).toBe(hold);
               if (!preGo) expect(child?.exitCode).toBeNull();
@@ -1378,6 +1385,72 @@ effectIt.effect(
       }),
     ),
   {timeout: 15_000},
+);
+
+const LONG_WAITS = {admissionMilliseconds: 20_000, readyMilliseconds: 25_000, resultMilliseconds: 20_000};
+
+effectIt.effect(
+  'two sessions that save at the same time both get a complete result from one call',
+  () =>
+    withSource(
+      Effect.gen(function* () {
+        const f = yield* actualHandoff;
+        const results = yield* Effect.forEach(
+          ['first', 'second'],
+          topic => f.start({THREADNOTE_TEST_HANDOFF_ADMISSION: '20000'}, topic),
+          {concurrency: 2},
+        ).pipe(Effect.provideService(CurrentHandoffSaveWaits, LONG_WAITS));
+        for (const result of results) expect(result.structuredContent).toMatchObject({state: 'complete'});
+        expect(f.children).toHaveLength(2);
+      }),
+    ),
+  {timeout: 60_000},
+);
+
+effectIt.effect(
+  'a verified file is a saved handoff while the search index still works',
+  () =>
+    withSource(
+      Effect.gen(function* () {
+        const f = yield* actualHandoff;
+        const result = yield* f
+          .start({THREADNOTE_TEST_HANDOFF_HOLD_STAGE: 'lexical'})
+          .pipe(Effect.provideService(CurrentHandoffSaveWaits, {...LONG_WAITS, resultMilliseconds: 5_000}));
+        expect(result).not.toHaveProperty('isError', true);
+        expect(result.structuredContent).toMatchObject({
+          state: 'saved',
+          memoryUri: 'threadnote://user/tester/memories/handoffs/active/threadnote/protocol-history.md',
+        });
+        const {operationId} = yield* Schema.decodeUnknownEffect(Schema.Struct({operationId: Schema.String}))(
+          result.structuredContent,
+        );
+        expect((yield* inspectHandoffSaveOperation(f.config, operationId)).structuredContent).toMatchObject({
+          state: 'saved',
+        });
+      }),
+    ),
+  {timeout: 60_000},
+);
+
+effectIt.effect(
+  'an index that cannot be refreshed does not make a verified save fail',
+  () =>
+    withSource(
+      Effect.gen(function* () {
+        const f = yield* actualHandoff;
+        const start = (topic: string) =>
+          f.start({}, topic).pipe(Effect.provideService(CurrentHandoffSaveWaits, LONG_WAITS));
+        yield* start('earlier');
+        const index = new Database(f.home + '/indexes/lexical/' + recallIndexDatabaseFilename(false));
+        index.run("UPDATE metadata SET value = '999' WHERE key = 'schema_version'");
+        index.close();
+        const result = yield* start('later');
+        expect(result).not.toHaveProperty('isError', true);
+        expect(result.structuredContent).toMatchObject({state: 'complete', memoryUri: expect.any(String)});
+        expect(result.content[0]).toMatchObject({text: expect.stringMatching(/^Stored memory: /u)});
+      }),
+    ),
+  {timeout: 60_000},
 );
 
 effectIt.effect(

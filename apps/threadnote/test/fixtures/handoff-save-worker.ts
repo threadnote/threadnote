@@ -4,6 +4,7 @@ import {ApplicationLayer} from '../../src/effect/runtime.js';
 import {BackgroundInferenceAdmission} from '@threadnote/inference/background/admission';
 import {SystemInfo} from '@threadnote/platform/system';
 import {succeedUndefined} from '@threadnote/platform/optional';
+import {CurrentHandoffSaveWaits} from '../../src/memory/handoff_save_contract.js';
 import {runHandoffSaveWorker} from '../../src/memory/handoff_save_operation.js';
 
 Object.assign(globalThis, {
@@ -51,6 +52,11 @@ const program = Effect.gen(function* () {
   yield* (yield* BackgroundInferenceAdmission).withForeground(
     home,
     runHandoffSaveWorker().pipe(
+      Effect.provideService(CurrentHandoffSaveWaits, {
+        admissionMilliseconds: Number(system.environment().THREADNOTE_TEST_HANDOFF_ADMISSION ?? 500),
+        readyMilliseconds: 3_000,
+        resultMilliseconds: 1_000,
+      }),
       Effect.provideService(FileSystem.FileSystem, controlled),
       Effect.provideService(SystemInfo, {
         ...system,

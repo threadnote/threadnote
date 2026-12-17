@@ -241,6 +241,15 @@ export const refreshRecallDerivedIndexesAfterCanonicalMutation = Effect.fn(
           stage: 'mutation-hook',
           error: Cause.squash(cause),
         }).pipe(
+          Effect.andThen(
+            requestRecallLexicalRefresh({...config, includeInactive: false}).pipe(
+              Effect.timeout('3 seconds'),
+              Effect.catchCauseIf(
+                retryCause => !Cause.hasInterrupts(retryCause),
+                () => Effect.void,
+              ),
+            ),
+          ),
           Effect.as({
             repair: 'Canonical memory was committed, but lexical recall refresh failed; run `threadnote repair`.',
             state: 'blocked' as const,

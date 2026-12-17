@@ -31,32 +31,12 @@ test('S11 proposed memories require an explicit decision and survive defer/reope
   await page.getByRole('button', {name: 'Review and decide →', exact: true}).first().click();
   const decisionPath = '/api/reviews/decide';
   const expectedUri = 'threadnote://user/playwright/memories/durable/projects/manager-e2e/browser-review.md';
-  const pending = `Canonical memory committed at ${expectedUri}; lexical recall is pending. Run threadnote repair. Read the existing record instead of creating it again.`;
-  manager.expectedErrors.push({path: decisionPath, status: 409, error: pending});
   const approve = async () => {
     const response = page.waitForResponse(value => new URL(value.url()).pathname === decisionPath);
     await dialog.getByRole('button', {name: 'Approve and apply', exact: true}).click();
     return response;
   };
-  const decision = await approve();
-  if (decision.status() === 409) {
-    expect(await decision.json()).toEqual({error: pending});
-    await expect(dialog.getByRole('alert')).toHaveText(pending);
-    const committed = await manager.cli(['read', expectedUri]);
-    expect(parseMemoryDocument(expectedUri, committed)?.metadata.candidateId).toBe(identity.candidateId);
-    const current = await manager.api('/api/reviews/preview', {project: 'manager-e2e', reviewId: identity.reviewId});
-    expect(current.review).toMatchObject({
-      reviewId: identity.reviewId,
-      candidates: [{candidateId: identity.candidateId, state: 'applying', applyTargetUri: expectedUri}],
-    });
-    // Retry the same approval to recover its receipt.
-    const recovered = await approve();
-    expect(recovered.request().postData()).toBe(decision.request().postData());
-    expect(recovered.status()).toBe(200);
-    expect(await manager.cli(['read', expectedUri])).toBe(committed);
-  } else {
-    expect(decision.status()).toBe(200);
-  }
+  expect((await approve()).status()).toBe(200);
   await expect(dialog).not.toBeVisible();
   const history = await manager.api('/api/reviews?project=manager-e2e&view=history');
   expect(JSON.stringify(history)).toContain('applied');

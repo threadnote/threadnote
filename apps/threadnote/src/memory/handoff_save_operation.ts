@@ -4,6 +4,7 @@ import {
   Array as EffectArray,
   Cause,
   Clock,
+  Console,
   Context,
   Effect,
   Fiber,
@@ -29,9 +30,8 @@ import {
   eligibleOwnedHandoff,
   CurrentHandoffSaveObserver,
   HANDOFF_SAVE_HISTORY_LIMIT,
-  HANDOFF_SAVE_READY_MILLISECONDS,
   HANDOFF_SAVE_RECEIPT_BYTES,
-  HANDOFF_SAVE_RESULT_MILLISECONDS,
+  CurrentHandoffSaveWaits,
   HANDOFF_SAVE_WORKER_ARGUMENT,
   HANDOFF_SAVE_FAILURE_MESSAGE_CHARACTERS,
   handoffSaveOperationIdSchema,
@@ -276,7 +276,30 @@ const reviewIntake = Effect.fn('handoffSave.reviewIntake')(function* (
   }
   return {liveOwner, room: count < HANDOFF_SAVE_HISTORY_LIMIT};
 });
+/** The file is verified, so the save is done for the agent. What remains is work of the search index. */
+const isSaved = (value: HandoffSaveReceipt) =>
+  value.canonicalObserved &&
+  value.prepared !== undefined &&
+  value.stage !== 'complete' &&
+  value.failure?.code !== 'write-rejected' &&
+  value.failure?.code !== 'canonical-unverified';
 function resultForReceipt(value: HandoffSaveReceipt): CallToolResult {
+  if (isSaved(value))
+    return {
+      content: [
+        {
+          type: 'text',
+          text: `Stored memory: ${value.prepared!.uri}\nIt is saved. Search can need a moment before it finds the handoff; no further step is needed.`,
+        },
+      ],
+      structuredContent: {
+        memoryUri: value.prepared!.uri,
+        operationId: value.operationId,
+        state: 'saved',
+        canonicalObserved: true,
+        lexicalVerified: value.lexicalVerified,
+      },
+    };
   if (value.stage === 'complete' && value.response)
     return {
       ...value.response,
@@ -415,8 +438,9 @@ export const inspectHandoffSaveOperation = Effect.fn('handoffSave.inspect')(
         sequence: value.sequence,
         stage: value.stage,
         alive,
-        state:
-          value.stage === 'complete' && alive
+        state: isSaved(value)
+          ? 'saved'
+          : value.stage === 'complete' && alive
             ? 'pending'
             : terminal(value)
               ? value.stage
@@ -546,7 +570,7 @@ const closeUnstarted = Effect.fn('handoffSave.closeUnstarted')(
     return yield* withExclusiveFileLock(
       yield* FileSystem.FileSystem,
       location.intake,
-      {...lockOptions, waitTimeoutMilliseconds: HANDOFF_SAVE_READY_MILLISECONDS},
+      {...lockOptions, waitTimeoutMilliseconds: 3_000},
       Effect.gen(function* () {
         const current = yield* readReceipt(scope.config, operationId);
         if (
@@ -664,6 +688,7 @@ export const launchOwnedHandoffSave = Effect.fn('handoffSave.launch')(function* 
   const system = yield* SystemInfo;
   const fs = yield* FileSystem.FileSystem;
   const spawn = yield* CurrentHandoffSaveSpawn;
+  const waits = yield* CurrentHandoffSaveWaits;
   const operationId = yield* (yield* SecureRandom.SecureRandom).uuidV4();
   let owned: {child: HandoffSaveChild; authorized: boolean} | undefined;
   let preparedUri: string | undefined;
@@ -746,11 +771,11 @@ export const launchOwnedHandoffSave = Effect.fn('handoffSave.launch')(function* 
       source: identity,
       intentDigest: sha256HexSync(JSON.stringify(args)),
     }).pipe(Effect.forkDetach);
-    const closed = yield* Fiber.join(closing).pipe(Effect.timeoutOption(HANDOFF_SAVE_RESULT_MILLISECONDS));
+    const closed = yield* Fiber.join(closing).pipe(Effect.timeoutOption('1 second'));
     return Option.isSome(closed) && closed.value ? resultForReceipt(closed.value) : pendingResult(operationId, false);
   });
   return yield* Effect.gen(function* () {
-    const ready = yield* prepare.pipe(Effect.timeoutOption(HANDOFF_SAVE_READY_MILLISECONDS));
+    const ready = yield* prepare.pipe(Effect.timeoutOption(waits.readyMilliseconds));
     if (Option.isNone(ready)) return yield* notStarted;
     if (ready.value.refused) return resultForReceipt(ready.value.refused);
     const {owner, frames} = ready.value;
@@ -761,8 +786,12 @@ export const launchOwnedHandoffSave = Effect.fn('handoffSave.launch')(function* 
       await owner.child.stdin.flush();
       await owner.child.stdin.end();
       return await frames.result;
-    }).pipe(Effect.timeoutOption(HANDOFF_SAVE_RESULT_MILLISECONDS));
-    return Option.isSome(completed) ? resultForReceipt(completed.value) : pendingResult(operationId, true, preparedUri);
+    }).pipe(Effect.timeoutOption(waits.resultMilliseconds));
+    if (Option.isSome(completed)) return resultForReceipt(completed.value);
+    const observed = yield* readReceipt(config, operationId);
+    return observed !== undefined && isSaved(observed)
+      ? resultForReceipt(observed)
+      : pendingResult(operationId, true, preparedUri);
   }).pipe(
     Effect.catchCauseIf(
       cause => !Cause.hasInterrupts(cause),
@@ -812,226 +841,241 @@ const goSchema = Schema.Struct({
   source: Schema.Unknown,
 });
 
-export const runHandoffSaveWorker = Effect.fn('handoffSave.worker')(function* () {
-  const identity = compiledHandoffSaveIdentity();
-  if (!identity) return;
-  const next = frameReader(Bun.stdin.stream());
-  const request = yield* fromPromise('handoffSave.readRequest', next).pipe(
-    Effect.flatMap(Schema.decodeUnknownEffect(workerRequestSchema)),
-  );
-  if (JSON.stringify(request.source) !== JSON.stringify(identity)) return;
-  const {operationId, args} = request;
-  if (!eligibleOwnedHandoff(args, request.config.user)) return;
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const system = yield* SystemInfo;
-  const home = yield* fs.realPath(request.config.agentContextHome);
-  const config = {...request.config, agentContextHome: home};
-  if ((yield* fs.realPath(system.environment().THREADNOTE_HANDOFF_SAVE_HOME ?? '')) !== home) return;
-  const start = yield* observeCanonicalProcessInstanceIdentity(system, system.processId);
-  if (!start) return;
-  const scope = yield* privateScope(config, true);
-  if (!scope) return;
-  const location = paths(path, scope.config, operationId);
-  let value: HandoffSaveReceipt = {
-    format: 'threadnote-handoff-save',
-    version: 1,
-    operationId,
-    account: config.account,
-    user: config.user,
-    source: identity,
-    intentDigest: sha256HexSync(JSON.stringify(args)),
-    processId: system.processId,
-    processStartIdentity: start,
-    sequence: 0,
-    updatedAt: yield* Clock.currentTimeMillis,
-    stage: 'preparing',
-    goPossible: false,
-    authorized: false,
-    possiblyApplied: false,
-    canonicalObserved: false,
-    lexicalVerified: false,
-  };
-  const persist = (patch: Partial<HandoffSaveReceipt>) =>
-    Effect.gen(function* () {
-      if (terminal(value)) return;
-      const updated = {
-        ...value,
-        ...patch,
-        sequence: value.sequence + 1,
-        updatedAt: Math.max(yield* Clock.currentTimeMillis, value.updatedAt),
-      };
-      yield* writeReceipt(config, updated, scope, value);
-      value = updated;
-    });
-  const admitted = yield* withExclusiveFileLock(
-    fs,
-    location.intake,
-    lockOptions,
-    Effect.gen(function* () {
-      const intake = yield* reviewIntake(config, scope, location);
-      if (!intake.room) return false;
-      if (intake.liveOwner) {
-        // One owned save runs per account. Record the refusal so status reports it instead of unknown.
-        value = {...value, stage: 'not-started', response: anotherSaveInProgress};
-        yield* writeReceipt(config, value, scope);
-        return false;
-      }
-      yield* writeReceipt(config, value, scope);
-      const temporary =
-        location.owner + '.' + operationId + '.' + (yield* (yield* SecureRandom.SecureRandom).uuidV4()) + '.tmp';
-      yield* scope.assert;
-      yield* fs.writeFileString(
-        temporary,
-        JSON.stringify({operationId, user: config.user, processId: system.processId, processStartIdentity: start}),
-        {flag: 'wx', mode: 0o600},
-      );
-      yield* syncWritableFile(fs, temporary);
-      yield* scope.assert;
-      yield* fs.rename(temporary, location.owner);
-      yield* syncDirectoryBestEffort(fs, location.directory);
-      return true;
-    }),
-  );
-  const send = (frame: object) =>
-    fromPromise('handoffSave.send', async () => {
-      await Bun.write(Bun.stdout, JSON.stringify({...frame, operationId, source: identity}) + '\n');
-    });
-  if (!admitted) {
-    if (value.stage === 'not-started') yield* send({type: 'result', receipt: value});
-    return;
-  }
-  const observerContext = yield* Effect.context<import('../effect/runtime.js').ApplicationServices>();
-  const gate = (prepared: import('../mcp/server/memory.js').PreparedPersonalMemoryWrite) =>
-    Effect.gen(function* () {
-      if (value.goPossible) return yield* Effect.die(new Error('Repeated handoff mutation gate.'));
-      const {canonicalMemoryDocumentContent} = yield* fromPromiseInterruptible(
-        () => import('@threadnote/memory/document'),
-        cause => cause,
-      ).pipe(Effect.orDie);
-      yield* persist({
-        stage: 'prepared',
-        goPossible: true,
-        ...(prepared.sourceWitnesses ? {sourceWitnesses: prepared.sourceWitnesses} : {}),
-        prepared: {
-          uri: prepared.memoryUri,
-          memoryId: prepared.finalMetadata.memoryId!,
-          desiredRevision: sha256HexSync(canonicalMemoryDocumentContent(prepared.memory)),
-          ...(prepared.expectedReplaceContent === undefined
-            ? {}
-            : {previousRevision: sha256HexSync(canonicalMemoryDocumentContent(prepared.expectedReplaceContent))}),
-        },
-      });
-      yield* send({
-        type: 'ready',
-        processId: system.processId,
-        processStartIdentity: start,
-        memoryUri: prepared.memoryUri,
-      });
-      const decision = yield* fromPromise('handoffSave.readDecision', next);
-      const go =
-        Schema.is(goSchema)(decision) &&
-        decision.operationId === operationId &&
-        JSON.stringify(decision.source) === JSON.stringify(identity);
-      yield* scope.assert;
-      const authorized = yield* withExclusiveFileLock(
-        fs,
-        location.decision,
-        lockOptions,
-        Effect.gen(function* () {
-          if (!go || (yield* fs.exists(location.cancel))) {
-            yield* persist({stage: 'not-started'});
-            return false;
-          }
-          yield* persist({stage: 'authorized', authorized: true});
-          return true;
-        }),
-      );
-      if (!authorized) return yield* Effect.die(new Error('Handoff save was not authorized.'));
-    }).pipe(Effect.provideContext(observerContext), Effect.orDie);
-  const observer = {
-    prepared: gate,
-    stage: (stage: HandoffSaveStage) =>
+/** Standard output carries only protocol frames: one log line there would make the caller lose the result. */
+export const runHandoffSaveWorker = Effect.fn('handoffSave.worker')(
+  function* () {
+    const identity = compiledHandoffSaveIdentity();
+    if (!identity) return;
+    const next = frameReader(Bun.stdin.stream());
+    const request = yield* fromPromise('handoffSave.readRequest', next).pipe(
+      Effect.flatMap(Schema.decodeUnknownEffect(workerRequestSchema)),
+    );
+    if (JSON.stringify(request.source) !== JSON.stringify(identity)) return;
+    const {operationId, args} = request;
+    if (!eligibleOwnedHandoff(args, request.config.user)) return;
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const system = yield* SystemInfo;
+    const home = yield* fs.realPath(request.config.agentContextHome);
+    const config = {...request.config, agentContextHome: home};
+    if ((yield* fs.realPath(system.environment().THREADNOTE_HANDOFF_SAVE_HOME ?? '')) !== home) return;
+    const start = yield* observeCanonicalProcessInstanceIdentity(system, system.processId);
+    if (!start) return;
+    const scope = yield* privateScope(config, true);
+    if (!scope) return;
+    const location = paths(path, scope.config, operationId);
+    let value: HandoffSaveReceipt = {
+      format: 'threadnote-handoff-save',
+      version: 1,
+      operationId,
+      account: config.account,
+      user: config.user,
+      source: identity,
+      intentDigest: sha256HexSync(JSON.stringify(args)),
+      processId: system.processId,
+      processStartIdentity: start,
+      sequence: 0,
+      updatedAt: yield* Clock.currentTimeMillis,
+      stage: 'preparing',
+      goPossible: false,
+      authorized: false,
+      possiblyApplied: false,
+      canonicalObserved: false,
+      lexicalVerified: false,
+    };
+    const persist = (patch: Partial<HandoffSaveReceipt>) =>
       Effect.gen(function* () {
-        if (stage === 'canonical-observed' && value.prepared) {
-          const [{readMemoryRecordsByUri}, {canonicalMemoryDocumentContent}] = yield* fromPromiseInterruptible(
-            () => Promise.all([import('../mcp/server/memory.js'), import('@threadnote/memory/document')]),
-            cause => cause,
-          ).pipe(Effect.orDie);
-          const [record] = yield* readMemoryRecordsByUri(config, [value.prepared.uri]);
-          const observed =
-            record?.metadata.memoryId === value.prepared.memoryId &&
-            sha256HexSync(canonicalMemoryDocumentContent(record.content)) === value.prepared.desiredRevision;
-          yield* persist({stage, canonicalObserved: observed});
-        } else yield* persist({stage, ...(stage === 'canonical-possibly-applied' ? {possiblyApplied: true} : {})});
-      }).pipe(Effect.provideContext(observerContext), Effect.orDie),
-  };
-  const outcome = yield* Effect.gen(function* () {
-    const [{EffectMcpServerRegistry}, {registerStoreTool}] = yield* fromPromiseInterruptible(
-      () => Promise.all([import('../effect/ai/mcp.js'), import('../mcp/server/store.js')]),
-      cause => cause,
-    ).pipe(Effect.orDie);
-    const registry = new EffectMcpServerRegistry();
-    registerStoreTool(registry, config, 'remember_context', 'Store memory.');
-    const result = yield* registry
-      .invokeTool('remember_context', args)
-      .pipe(Effect.provideService(CurrentHandoffSaveObserver, observer));
-    if (!value.authorized || !value.prepared)
-      return yield* Effect.die(new Error('Handoff completed without its required gate.'));
-    const reason = Option.match(
-      EffectArray.findFirst(result.content, part => part.type === 'text'),
-      {
-        onNone: () => 'The write was rejected.',
-        onSome: part => (part.type === 'text' ? part.text : ''),
-      },
+        if (terminal(value)) return;
+        const updated = {
+          ...value,
+          ...patch,
+          sequence: value.sequence + 1,
+          updatedAt: Math.max(yield* Clock.currentTimeMillis, value.updatedAt),
+        };
+        yield* writeReceipt(config, updated, scope, value);
+        value = updated;
+      });
+    const {admissionMilliseconds} = yield* CurrentHandoffSaveWaits;
+    const admissionDeadline = (yield* Clock.currentTimeMillis) + admissionMilliseconds;
+    const admit = withExclusiveFileLock(
+      fs,
+      location.intake,
+      {...lockOptions, waitTimeoutMilliseconds: admissionMilliseconds},
+      Effect.gen(function* () {
+        const intake = yield* reviewIntake(config, scope, location);
+        if (!intake.room) return 'refused' as const;
+        if (intake.liveOwner) {
+          // One owned save runs per account, so this one waits for its turn.
+          if ((yield* Clock.currentTimeMillis) < admissionDeadline) return 'busy' as const;
+          // Record the refusal so status reports it instead of unknown.
+          value = {...value, stage: 'not-started', response: anotherSaveInProgress};
+          yield* writeReceipt(config, value, scope);
+          return 'refused' as const;
+        }
+        yield* writeReceipt(config, value, scope);
+        const temporary =
+          location.owner + '.' + operationId + '.' + (yield* (yield* SecureRandom.SecureRandom).uuidV4()) + '.tmp';
+        yield* scope.assert;
+        yield* fs.writeFileString(
+          temporary,
+          JSON.stringify({operationId, user: config.user, processId: system.processId, processStartIdentity: start}),
+          {flag: 'wx', mode: 0o600},
+        );
+        yield* syncWritableFile(fs, temporary);
+        yield* scope.assert;
+        yield* fs.rename(temporary, location.owner);
+        yield* syncDirectoryBestEffort(fs, location.directory);
+        return 'admitted' as const;
+      }),
     );
-    // A rejection before the canonical write began leaves nothing to verify and stays safe to resubmit.
-    if (result.isError === true && !value.possiblyApplied) return yield* rejected('write-rejected', reason);
-    const [{readMemoryRecordsByUri}, {canonicalMemoryDocumentContent}, {recallIndexStatus}] =
-      yield* fromPromiseInterruptible(
-        () =>
-          Promise.all([
-            import('../mcp/server/memory.js'),
-            import('@threadnote/memory/document'),
-            import('@threadnote/recall/index'),
-          ]),
+    let admission = yield* admit;
+    while (admission === 'busy') {
+      yield* Effect.sleep('100 millis');
+      admission = yield* admit;
+    }
+    const send = (frame: object) =>
+      fromPromise('handoffSave.send', async () => {
+        await Bun.write(Bun.stdout, JSON.stringify({...frame, operationId, source: identity}) + '\n');
+      });
+    if (admission !== 'admitted') {
+      if (value.stage === 'not-started') yield* send({type: 'result', receipt: value});
+      return;
+    }
+    const observerContext = yield* Effect.context<import('../effect/runtime.js').ApplicationServices>();
+    const gate = (prepared: import('../mcp/server/memory.js').PreparedPersonalMemoryWrite) =>
+      Effect.gen(function* () {
+        if (value.goPossible) return yield* Effect.die(new Error('Repeated handoff mutation gate.'));
+        const {canonicalMemoryDocumentContent} = yield* fromPromiseInterruptible(
+          () => import('@threadnote/memory/document'),
+          cause => cause,
+        ).pipe(Effect.orDie);
+        yield* persist({
+          stage: 'prepared',
+          goPossible: true,
+          ...(prepared.sourceWitnesses ? {sourceWitnesses: prepared.sourceWitnesses} : {}),
+          prepared: {
+            uri: prepared.memoryUri,
+            memoryId: prepared.finalMetadata.memoryId!,
+            desiredRevision: sha256HexSync(canonicalMemoryDocumentContent(prepared.memory)),
+            ...(prepared.expectedReplaceContent === undefined
+              ? {}
+              : {previousRevision: sha256HexSync(canonicalMemoryDocumentContent(prepared.expectedReplaceContent))}),
+          },
+        });
+        yield* send({
+          type: 'ready',
+          processId: system.processId,
+          processStartIdentity: start,
+          memoryUri: prepared.memoryUri,
+        });
+        const decision = yield* fromPromise('handoffSave.readDecision', next);
+        const go =
+          Schema.is(goSchema)(decision) &&
+          decision.operationId === operationId &&
+          JSON.stringify(decision.source) === JSON.stringify(identity);
+        yield* scope.assert;
+        const authorized = yield* withExclusiveFileLock(
+          fs,
+          location.decision,
+          lockOptions,
+          Effect.gen(function* () {
+            if (!go || (yield* fs.exists(location.cancel))) {
+              yield* persist({stage: 'not-started'});
+              return false;
+            }
+            yield* persist({stage: 'authorized', authorized: true});
+            return true;
+          }),
+        );
+        if (!authorized) return yield* Effect.die(new Error('Handoff save was not authorized.'));
+      }).pipe(Effect.provideContext(observerContext), Effect.orDie);
+    const observer = {
+      prepared: gate,
+      stage: (stage: HandoffSaveStage) =>
+        Effect.gen(function* () {
+          if (stage === 'canonical-observed' && value.prepared) {
+            const [{readMemoryRecordsByUri}, {canonicalMemoryDocumentContent}] = yield* fromPromiseInterruptible(
+              () => Promise.all([import('../mcp/server/memory.js'), import('@threadnote/memory/document')]),
+              cause => cause,
+            ).pipe(Effect.orDie);
+            const [record] = yield* readMemoryRecordsByUri(config, [value.prepared.uri]);
+            const observed =
+              record?.metadata.memoryId === value.prepared.memoryId &&
+              sha256HexSync(canonicalMemoryDocumentContent(record.content)) === value.prepared.desiredRevision;
+            yield* persist({stage, canonicalObserved: observed});
+          } else yield* persist({stage, ...(stage === 'canonical-possibly-applied' ? {possiblyApplied: true} : {})});
+        }).pipe(Effect.provideContext(observerContext), Effect.orDie),
+    };
+    const outcome = yield* Effect.gen(function* () {
+      const [{EffectMcpServerRegistry}, {registerStoreTool}] = yield* fromPromiseInterruptible(
+        () => Promise.all([import('../effect/ai/mcp.js'), import('../mcp/server/store.js')]),
         cause => cause,
       ).pipe(Effect.orDie);
-    const [record] = yield* readMemoryRecordsByUri(config, [value.prepared.uri]);
-    const canonicalObserved =
-      record?.metadata.memoryId === value.prepared.memoryId &&
-      sha256HexSync(canonicalMemoryDocumentContent(record.content)) === value.prepared.desiredRevision;
-    yield* persist({canonicalObserved});
-    const lexical = yield* recallIndexStatus(config, false);
-    const lexicalVerified = lexical.ready && lexical.generation !== undefined;
-    yield* persist({lexicalVerified, ...(lexical.generation ? {lexicalGeneration: lexical.generation} : {})});
-    if (result.isError === true) return yield* rejected('write-rejected', reason);
-    if (!canonicalObserved)
-      return yield* rejected(
-        'canonical-unverified',
-        'The saved file did not match the write. Read it before resubmitting.',
+      const registry = new EffectMcpServerRegistry();
+      registerStoreTool(registry, config, 'remember_context', 'Store memory.');
+      const result = yield* registry
+        .invokeTool('remember_context', args)
+        .pipe(Effect.provideService(CurrentHandoffSaveObserver, observer));
+      if (!value.authorized || !value.prepared)
+        return yield* Effect.die(new Error('Handoff completed without its required gate.'));
+      const reason = Option.match(
+        EffectArray.findFirst(result.content, part => part.type === 'text'),
+        {
+          onNone: () => 'The write was rejected.',
+          onSome: part => (part.type === 'text' ? part.text : ''),
+        },
       );
-    if (!lexicalVerified)
-      return yield* rejected(
-        'lexical-unverified',
-        'The memory was saved but lexical recall is not ready. Run threadnote repair; do not resubmit.',
+      // A rejection before the canonical write began leaves nothing to verify and stays safe to resubmit.
+      if (result.isError === true && !value.possiblyApplied) return yield* rejected('write-rejected', reason);
+      const [{readMemoryRecordsByUri}, {canonicalMemoryDocumentContent}, {recallIndexStatus}] =
+        yield* fromPromiseInterruptible(
+          () =>
+            Promise.all([
+              import('../mcp/server/memory.js'),
+              import('@threadnote/memory/document'),
+              import('@threadnote/recall/index'),
+            ]),
+          cause => cause,
+        ).pipe(Effect.orDie);
+      const [record] = yield* readMemoryRecordsByUri(config, [value.prepared.uri]);
+      const canonicalObserved =
+        record?.metadata.memoryId === value.prepared.memoryId &&
+        sha256HexSync(canonicalMemoryDocumentContent(record.content)) === value.prepared.desiredRevision;
+      yield* persist({canonicalObserved});
+      const lexical = yield* recallIndexStatus(config, false);
+      const lexicalVerified = lexical.ready && lexical.generation !== undefined;
+      yield* persist({lexicalVerified, ...(lexical.generation ? {lexicalGeneration: lexical.generation} : {})});
+      if (result.isError === true) return yield* rejected('write-rejected', reason);
+      if (!canonicalObserved)
+        return yield* rejected(
+          'canonical-unverified',
+          'The saved file did not match the write. Read it before resubmitting.',
+        );
+      const cleanup =
+        result.structuredContent !== undefined &&
+        result.structuredContent !== null &&
+        typeof result.structuredContent === 'object' &&
+        'replacementCleanupPending' in result.structuredContent &&
+        result.structuredContent.replacementCleanupPending === true;
+      const response = yield* Schema.decodeUnknownEffect(handoffSaveResponseSchema)(result);
+      yield* persist({
+        stage: 'complete',
+        response,
+        result: {memoryUri: value.prepared.uri, replacementCleanupPending: cleanup},
+      });
+    }).pipe(Effect.exit);
+    if (outcome._tag === 'Failure' && !terminal(value))
+      yield* persist(
+        value.authorized ? {stage: 'failed', failure: failureFromCause(outcome.cause)} : {stage: 'not-started'},
       );
-    const cleanup =
-      result.structuredContent !== undefined &&
-      result.structuredContent !== null &&
-      typeof result.structuredContent === 'object' &&
-      'replacementCleanupPending' in result.structuredContent &&
-      result.structuredContent.replacementCleanupPending === true;
-    const response = yield* Schema.decodeUnknownEffect(handoffSaveResponseSchema)(result);
-    yield* persist({
-      stage: 'complete',
-      response,
-      result: {memoryUri: value.prepared.uri, replacementCleanupPending: cleanup},
-    });
-  }).pipe(Effect.exit);
-  if (outcome._tag === 'Failure' && !terminal(value))
-    yield* persist(
-      value.authorized ? {stage: 'failed', failure: failureFromCause(outcome.cause)} : {stage: 'not-started'},
-    );
-  yield* send({type: 'result', receipt: value});
-});
+    yield* send({type: 'result', receipt: value});
+  },
+  Effect.updateService(Console.Console, ({error, ...parent}) => ({
+    ...parent,
+    debug: error,
+    error,
+    info: error,
+    log: error,
+    warn: error,
+  })),
+);
