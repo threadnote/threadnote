@@ -3999,6 +3999,30 @@ describe('share sync after the remote history was rewritten', () => {
       }),
     );
 
+  rewriteTest('share set-url works again after it failed between its steps', fixture =>
+    Effect.gen(function* () {
+      const {config, purge, remote, root, stored, sync} = fixture;
+      const fs = yield* FileSystem.FileSystem;
+      yield* sync();
+      yield* purge();
+      const moved = yield* mirror(root, remote, 'mirror.git');
+      const directory = join(root, 'failing-git');
+      const real = EffectString.trim((yield* runCommand('which', ['git'])).stdout);
+      yield* writeIn(
+        directory,
+        'git',
+        `#!/bin/sh\ncase "$*" in *'config threadnote.shareremotehash'*) exit 41;; esac\nexec '${real}' "$@"\n`,
+      );
+      yield* fs.chmod(join(directory, 'git'), 0o755);
+      const move = runShareSetUrlEffect(config, moved, {});
+      expect(yield* withEnvironment('PATH', `${directory}:${SYSTEM_PATH}`, failureOf(move))).not.toBe('no failure');
+      yield* move;
+      yield* sync();
+      expect(yield* stored(LEAKED)).toBeUndefined();
+      expect(yield* gitLeaks(moved, 'reachable')).toEqual([]);
+    }),
+  );
+
   for (const record of ['older', 'missing', 'damaged', 'complete'] as const)
     for (const address of ['moved', 'same'] as const)
       rewriteTest(

@@ -287,7 +287,8 @@ export const moveShareRemote = Effect.fn('share.moveRemote')(function* <E, R>(
       outside: urlHash(url) !== known,
     });
   yield* runCommand('git', ['-C', worktree, 'remote', 'set-url', DEFAULT_GIT_REMOTE_NAME, '--', newUrl]);
-  yield* save;
+  // Before the settings: as long as the record names the old URL, they must have it too, so a new try can ask there.
   yield* recordUrl(worktree, newUrl);
+  yield* save;
   yield* runCommand('git', ['-C', worktree, 'fetch', FETCH_NO_SUBMODULES, DEFAULT_GIT_REMOTE_NAME]);
 });
