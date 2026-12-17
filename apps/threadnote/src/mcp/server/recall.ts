@@ -1555,6 +1555,7 @@ function runRecallTool(
                 queryExpansions: expansionQueries,
                 rankerVersion: recallOrderingVersion(recallSections.ranked[0]),
                 results: recallSections.ranked.slice(0, shownLimit),
+                moreResults: Math.max(0, recallSections.ranked.length - shownLimit),
               },
               params,
             ),

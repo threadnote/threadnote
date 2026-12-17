@@ -191,7 +191,6 @@ import {
   exactRecallScopeIntents,
   exactRecallTerms,
   type RecallHit,
-  RECALL_DEFAULT_RESULT_LIMIT,
 } from '@threadnote/recall/results';
 import {expandPath, getInvocationCwd} from '@threadnote/platform/paths';
 import {
@@ -550,9 +549,7 @@ const runRecallProgram = Effect.fn('runRecall')(function* (config: RuntimeConfig
   let operationalWarnings: readonly RecallOperationalWarning[] = [];
   let hybridMinimumScore = recallHybridMinimumScore(Number(recallThreshold));
   const expansionQueries: string[] = [];
-  // Rank as many as before, so a short default list keeps the same order.
   const recallLimit = nodeLimit ?? 12;
-  const shownLimit = nodeLimit ?? RECALL_DEFAULT_RESULT_LIMIT;
   let semanticResult = Option.some(emptyRecallSemanticScoresResult());
   const surfacedSemanticWarnings = new Set<string>();
   const surfacedOperationalWarningCodes = new Set<RecallOperationalWarning['code']>();
@@ -753,7 +750,7 @@ const runRecallProgram = Effect.fn('runRecall')(function* (config: RuntimeConfig
         const selectionCandidates = buildRecallSelectionCandidates(
           recallSections.ranked,
           recallSections.expansionCandidates,
-          Math.max(recallLimit, 12) * 2,
+          Math.max(nodeLimit ?? 12, 12) * 2,
         );
         const selectedIds = yield* withAnonymousTelemetryPhase(
           'model.inference',
@@ -823,7 +820,7 @@ const runRecallProgram = Effect.fn('runRecall')(function* (config: RuntimeConfig
     ...(recallSections.memoryConnections ? {memoryConnections: recallSections.memoryConnections} : {}),
     ...(recallProjectName === undefined ? {} : {project: recallProjectName}),
     queryExpansions: expansionQueries,
-    ranked: recallSections.ranked.slice(0, shownLimit),
+    ranked: recallSections.ranked.slice(0, recallLimit),
     rankerVersion: recallOrderingVersion(recallSections.ranked[0]),
     totalRanked: recallSections.ranked.length,
     warnings: operationalWarnings,

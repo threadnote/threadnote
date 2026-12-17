@@ -55,6 +55,8 @@ export interface RecallMcpLogicalResponse {
   readonly queryExpansions: readonly string[];
   readonly rankerVersion: string;
   readonly results: readonly RecallHit[];
+  /** Ranked results that the default result limit left out. */
+  readonly moreResults?: number;
   readonly warnings?: readonly RecallOperationalWarning[];
 }
 
@@ -98,6 +100,8 @@ export interface RecallMcpStructuredContent {
     /** The nodeLimit at which ranking details fit the same budget, when they were omitted. */
     readonly explainRetryNodeLimit?: number;
     readonly omittedResults: number;
+    /** Ranked results that the default result limit left out. */
+    readonly moreResults?: number;
     readonly returnedResults: number;
     readonly retryBudgetTokens?: number;
     readonly totalResults: number;
@@ -381,6 +385,11 @@ export function renderRecallMcpAgentText(
       response.output.omittedResults > 0 ? `; ${response.output.omittedResults} omitted by budget` : ''
     }.`,
   );
+  const {moreResults} = response.output;
+  if (moreResults !== undefined)
+    lines.push(
+      `${moreResults} more ranked lower. To see them, call again with nodeLimit=${response.output.totalResults + moreResults}.`,
+    );
   if (response.output.explainDetails === 'omitted-response-budget') {
     lines.push(
       response.output.explainRetryNodeLimit === undefined
@@ -553,6 +562,7 @@ function renderStructuredContent(
         ? {explainRetryNodeLimit}
         : {}),
       omittedResults,
+      ...(logical.moreResults ? {moreResults: logical.moreResults} : {}),
       returnedResults: results.length,
       totalResults: logical.results.length,
       truncated: omittedResults > 0,
