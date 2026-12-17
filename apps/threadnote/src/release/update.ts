@@ -38,7 +38,7 @@ import {
 import {hasLegacyLifecycleHandoffCandidates, hasProjectNameMigrationCandidates} from '../memory/index.js';
 import {isLegacyHomeMigrationPending, isThreadnoteHomeMigrationPending} from '../migration/home.js';
 import {hasHandoffBacklog} from '../memory/handoff_retirement.js';
-import {hasUnmigratedWorkflowRecords} from '../migration/workflow_records.js';
+import {hasUnmigratedWorkflowRecords, returnWorkflowRecords} from '../migration/workflow_records.js';
 import {whatsNewLinesForVersionRange} from './notes.js';
 import {
   GITHUB_RELEASES_URL,
@@ -51,7 +51,9 @@ import {sendSystemNotification} from '../system_notification.js';
 import {readTelemetryConsentRenewal} from '../telemetry/config.js';
 import type {JsonObject} from '@threadnote/platform/json';
 import type {PostUpdateOptions, UpdateOptions} from '../types.js';
-import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
+import {codeGraphRepositoriesRoot} from '@threadnote/graph/layout';
+import {isAutomaticUpdateRunning} from './auto_update.js';
 import {selectUpdateChannel, type UpdateChannel} from './channel.js';
 import {isDevelopmentBuildVersion} from './version/compare.js';
 import {isStandaloneThreadnoteBuild} from '@threadnote/workspace/runtime-version';
@@ -94,6 +96,8 @@ const POST_UPDATE_LOCK_OPTIONS = {
   staleAfterMilliseconds: 60_000,
   waitTimeoutMilliseconds: 10 * 60_000,
 } as const;
+const WORKFLOW_RECORDS_MOVED_IN = '6.0.0';
+const CODE_GRAPH_OFF_NOTICE_ID = 'code-graph-off-notice-v1';
 export const STREAMING_SUBCOMMAND_FAILURE_DETAIL_LIMIT = 2_000;
 
 interface UpdateInfo {
@@ -343,6 +347,9 @@ export const runUpdate = Effect.fn('runUpdate')(function* (config: RuntimeConfig
         source,
         version: latestVersion,
       });
+      // The current version reads the records from both folders, so a later failure leaves a working installation.
+      if (compareVersions(stableVersionCore(latestVersion), WORKFLOW_RECORDS_MOVED_IN) < 0)
+        yield* returnWorkflowRecords(config, {dryRun, version: latestVersion});
       yield* installCommandShim(dryRun, installed.releaseRoot, config.agentContextHome);
       yield* activateStandaloneRelease(installed.releaseRoot, dryRun);
       const committedVersion =
@@ -833,6 +840,53 @@ export const runPostUpdate = Effect.fn('runPostUpdate')(function* (config: Runti
     toVersion,
     yes: options.yes === true,
   });
+  if (options.dryRun !== true) yield* showCodeGraphOffNotice(config);
+});
+
+/**
+ * Tells a person one time that the graph from an earlier version is off. An automatic update has no terminal, so it
+ * sends a notification. A failure never fails the command, and the next update or installation tries again.
+ */
+export const showCodeGraphOffNotice = Effect.fn('update.codeGraphOffNotice')(
+  function* (config: RuntimeConfig) {
+    if (codeGraphEnabled(config) || !(yield* hasCodeGraphIndex(config))) return;
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    yield* withExclusiveFileLock(
+      fs,
+      path.join(config.agentContextHome, 'locks', 'post-update-migrations.lock'),
+      POST_UPDATE_LOCK_OPTIONS,
+      Effect.gen(function* () {
+        const {handledMigrationIds} = yield* readPostUpdateState(config);
+        if (handledMigrationIds.includes(CODE_GRAPH_OFF_NOTICE_ID)) return;
+        const notice =
+          'The code graph is off in Threadnote 6. Your index is kept. To turn the graph on: threadnote graph enable';
+        if (yield* isAutomaticUpdateRunning()) {
+          const sent = yield* sendSystemNotification({body: notice, title: 'Threadnote code graph is off'});
+          if (sent !== 'sent') return;
+        } else {
+          yield* Console.log('');
+          yield* Console.log(notice);
+        }
+        yield* writePostUpdateState(config, {
+          handledMigrationIds: [...handledMigrationIds, CODE_GRAPH_OFF_NOTICE_ID].sort(),
+        });
+      }),
+    );
+  },
+  effect => Effect.ignore(effect),
+);
+
+const hasCodeGraphIndex = Effect.fn('update.hasCodeGraphIndex')(function* (config: RuntimeConfig) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const root = codeGraphRepositoriesRoot(path, config.agentContextHome);
+  if (!(yield* fs.exists(root))) return false;
+  for (const repository of yield* fs.readDirectory(root)) {
+    const files = yield* fs.readDirectory(path.join(root, repository)).pipe(Effect.orElseSucceed(() => []));
+    if (EffectArray.some(files, file => /^graph-v\d+\.sqlite$/.test(file))) return true;
+  }
+  return false;
 });
 
 export function maybeRunPostUpdateAfterRepair(config: RuntimeConfig, options: {readonly dryRun: boolean}) {

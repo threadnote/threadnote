@@ -81,6 +81,7 @@ import {migrateThreadnoteStorageLayout} from './migration/layout.js';
 import {applyLegacyInstallationCleanup, planLegacyInstallationCleanup} from './migration/legacy-installations.js';
 import {stopVerifiedLegacyLocalAi} from './migration/legacy-runtime.js';
 import {migrateLegacyLocalModels} from './migration/models.js';
+import {hasUnmigratedWorkflowRecords} from './migration/workflow_records.js';
 import {provisionCoreEmbedding} from './models/core-embedding.js';
 import {LocalModelCatalog, type LocalModelManifest} from '@threadnote/inference/models/catalog';
 import {readModelSelection, selectedEmbeddingModelId} from '@threadnote/inference/models/selection';
@@ -584,6 +585,7 @@ export const collectDoctorChecks = Effect.fn('lifecycle.collectDoctorChecks')(fu
       : []),
     yield* safeDoctorCheck('memory project consistency', memoryProjectConsistencyCheck(config)),
     yield* safeDoctorCheck('deferred code anchors', deferredCodeAnchorDoctorCheck(config)),
+    ...(yield* safeDoctorChecks('workflow records', workflowRecordsDoctorChecks(config))),
   );
   checks.push(...(yield* safeDoctorChecks('agent integrations', agentAdapterDoctorChecks(config, inferredMcpClients))));
   checks.push(yield* hooksDoctorCheck(config));
@@ -647,6 +649,21 @@ export const telemetryDoctorCheck = Effect.fn('lifecycle.telemetryDoctorCheck')(
     status: 'ok' as const,
   };
 });
+
+/** Reports only a pending move, for example after an update that asked no person or that stopped. */
+const workflowRecordsDoctorChecks = (config: RuntimeConfig) =>
+  Effect.map(hasUnmigratedWorkflowRecords(config), pending =>
+    pending
+      ? [
+          {
+            detail:
+              'records of workflow runs are still in memory and slow recall; run `threadnote migrate-workflow-records --apply`',
+            name: 'workflow records',
+            status: 'warn' as const,
+          },
+        ]
+      : [],
+  );
 
 function safeDoctorCheck<R>(
   name: string,
@@ -743,7 +760,7 @@ export const runInstall = Effect.fn('lifecycle.install')(function* (config: Runt
   }
   if (options.start !== false) {
     yield* Console.log(
-      'Threadnote 4 uses local storage and a supervised on-demand inference worker; no background server is required.',
+      'Threadnote uses local storage and a supervised on-demand inference worker; no background server is required.',
     );
   }
   if (options.printNextSteps !== false) {
@@ -882,6 +899,22 @@ export const runRepair = Effect.fn('lifecycle.repair')(function* (config: Runtim
   }
   return {recall};
 });
+
+/**
+ * An installation over an earlier version also updates the instructions and skills of connected agents, as an update
+ * does. A failure gives a warning, because the installation itself is complete.
+ */
+export const refreshAgentsAfterInstall = Effect.fn('lifecycle.refreshAgentsAfterInstall')(
+  function* (config: RuntimeConfig, dryRun: boolean) {
+    if ((yield* readAgentIntegrationRegistry(config)) === undefined) return;
+    yield* repairAgentIntegrations(config, dryRun);
+    yield* repairRegisteredAgentAdapters(config, dryRun, {skipCodexMcp: true});
+  },
+  effect =>
+    Effect.catch(effect, cause =>
+      Console.warn(`WARN Agent instructions were not updated: ${errorMessage(cause)}. Run: threadnote repair`),
+    ),
+);
 
 export const repairRegisteredMcpClients = Effect.fn('lifecycle.repairRegisteredMcpClients')(function* (
   config: RuntimeConfig,
