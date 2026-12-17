@@ -12,7 +12,7 @@ files), then read every relevant `threadnote://` pointer with `read_context`; po
 
 Close out in order:
 
-1. Always write the required private handoff directly with `remember_context(kind=handoff)`, project, absolute `callerCwd`.
+1. Always write the required private handoff directly with `remember_context({"kind":"handoff","callerCwd":"/abs/checkout","text":"<state>"})`, `project` and a short `topic`.
    Prefer labeled `task`, `decisions`/`invariants`, `verification`, `blockers`/`risks`, and `next_step`; add
    `observed`/`anchors`/`attempted`/`unresolved`/`avoid_repeat` only with direct evidence.
    Use stable project/topic + `replaceUri`. Handoffs accept explicit `keywords` and preserve them on replacement;

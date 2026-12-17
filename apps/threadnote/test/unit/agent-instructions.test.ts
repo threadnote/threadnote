@@ -77,7 +77,7 @@ describe('agent instructions', () => {
       '`context_brief({"callerCwd":"/abs/checkout","task":"<request>"})`',
       'Repository files',
       'authoritative',
-      '`remember_context(kind=handoff)`',
+      '`remember_context({"kind":"handoff","callerCwd":"/abs","text":"<state>"})`',
       'secrets, credentials, customer data, or raw production logs',
     ]) {
       expect(normalized).toContain(requiredText);
@@ -140,7 +140,7 @@ describe('agent instructions', () => {
       '`review_session_context`',
       '`apply_memory_candidates`',
       '`approve` (optionally with `editedText`), `defer`, or `reject`',
-      '`remember_context(kind=handoff)`',
+      '`remember_context({"kind":"handoff","callerCwd":"/abs/checkout","text":"<state>"})`',
       'Always write the required private handoff directly',
       'Handoffs accept explicit `keywords` and preserve them on replacement',
       'Omit `regenerateKeywords`: handoffs never generate keywords',
