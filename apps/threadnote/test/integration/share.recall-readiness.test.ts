@@ -397,6 +397,7 @@ describe('shared sync recall readiness', () => {
         }
         expect(yield* fs.exists(path.join(home, 'models'))).toBe(false);
       }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
-    {fastCheck: {numRuns: 6}},
+    // Six runs of three real syncs each take 10-19 s on a busy machine.
+    {fastCheck: {numRuns: 6}, timeout: 60_000},
   );
 });
