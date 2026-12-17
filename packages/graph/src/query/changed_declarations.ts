@@ -11,6 +11,7 @@ import {createSourceLineIndex} from '../languages/source_line_index.js';
 import {isTestSourcePath} from '../test_source_path.js';
 import {isTypeScriptSource} from '../typescript_runtime.js';
 import type {CodeGraphFileFacts, CodeGraphInventoryFile, CodeGraphSymbol} from '../types.js';
+import {formattingComparison, type SourceRegion} from './formatting_equality.js';
 
 /** Changed files compared in one request, and the bytes of one file and of all files on one side. */
 const FILE_LIMIT = 64;
@@ -99,12 +100,16 @@ const normalizeText = (content: string) =>
 const lastLine = ({endColumn, endLine, line}: CodeGraphSymbol['span']) =>
   endColumn === 1 && endLine > line ? endLine - 1 : endLine;
 
-/** A reader of the full source lines of a span, with the line numbers that the extractors use. */
-function spanLines(text: string) {
+/** The region of the full source lines of a span, with the line numbers that the extractors use. */
+function spanRegion(text: string) {
   const {lineStarts} = createSourceLineIndex(text);
-  return ({span}: CodeGraphSymbol) => {
-    const lines = EffectString.slice(lineStarts[span.line - 1] ?? text.length, lineStarts[lastLine(span)])(text);
-    return EffectString.replace(/[\n\u2028\u2029]$/u, '')(lines);
+  return ({span}: CodeGraphSymbol): SourceRegion => {
+    const start = lineStarts[span.line - 1] ?? text.length;
+    const end = lineStarts[lastLine(span)] ?? text.length;
+    return {
+      start,
+      end: /[\n\u2028\u2029]/u.test(EffectString.slice(Math.max(start, end - 1), end)(text)) ? end - 1 : end,
+    };
   };
 }
 
@@ -179,7 +184,11 @@ const NO_FILE: FileSide = {complete: true, imports: [], symbols: [], text: ''};
 
 function fileDeclarations({symbols, text}: FileSide) {
   const all = EffectArray.sort(contractDeclarations(symbols), byLine);
-  const linesOf = spanLines(text);
+  const regionOf = spanRegion(text);
+  const linesOf = (symbol: CodeGraphSymbol) => {
+    const {end, start} = regionOf(symbol);
+    return EffectString.slice(start, end)(text);
+  };
   const groups = new Map<string, CodeGraphSymbol[]>();
   for (const symbol of all) {
     const known = groups.get(declarationKey(symbol));
@@ -193,6 +202,7 @@ function fileDeclarations({symbols, text}: FileSide) {
     checked: [...new Set(EffectArray.map(EffectArray.take(all, CHANGED_FILE_DECLARATION_LIMIT), declarationKey))],
     groups,
     linesOf,
+    regionOf,
     /** Whether the same full lines are anywhere in the file. */
     holds: (lines: string) => {
       const known = held.get(lines) ?? EffectString.includes(`\n${lines}\n`)(padded);
@@ -207,14 +217,19 @@ const longest = (...sides: readonly (readonly CodeGraphSymbol[])[]) =>
 
 /**
  * The declarations whose source lines differ between the two sides, and those that only one side has. A declaration
- * that only moved is the same. `current` is undefined for a deleted file. When the current content does not parse, its
- * declarations prove nothing: a base declaration is then changed when its lines are nowhere in the current text, and
- * none is called removed. When a side is incomplete, a declaration that it misses must also have no equal lines there.
+ * that only moved is the same, and so is one of a TypeScript or JavaScript file that differs only in its formatting; in
+ * other languages white space can have a meaning. `current` is undefined for a deleted file. When the current content
+ * does not parse, its declarations prove nothing: a base declaration is then changed when its lines are nowhere in the
+ * current text, and none is called removed. When a side is incomplete, a declaration that it misses must also have no equal lines there.
  */
-function selectChangedDeclarations(base: FileSide, current: FileSide | undefined, parses: boolean) {
+function selectChangedDeclarations(path: string, base: FileSide, current: FileSide | undefined, parses: boolean) {
   const before = fileDeclarations(base);
   const after = fileDeclarations(current ?? NO_FILE);
   const complete = base.complete && current?.complete !== false;
+  const onlyFormatted =
+    parses && complete && current !== undefined && isTypeScriptSource(path)
+      ? formattingComparison(path, base.text, current.text)
+      : () => false;
   const changed: ChangedDeclaration[] = [];
   const replacedKinds = new Map<string, string[]>();
   for (const key of before.checked) {
@@ -244,7 +259,12 @@ function selectChangedDeclarations(base: FileSide, current: FileSide | undefined
         replacedKinds.set(replaced, [...(replacedKinds.get(replaced) ?? []), symbol.kind]);
       }
     } else {
-      const different = EffectArray.findFirst(now, (entry, index) => after.linesOf(entry) !== oldLines[index]);
+      const different = EffectArray.findFirst(
+        now,
+        (entry, index) =>
+          after.linesOf(entry) !== oldLines[index] &&
+          (now.length !== old.length || !onlyFormatted(before.regionOf(old[index]), after.regionOf(entry))),
+      );
       if (Option.isSome(different) || now.length !== old.length)
         changed.push({
           symbol: Option.getOrElse(different, () => now[0] ?? old[0]),
@@ -272,7 +292,10 @@ function selectChangedDeclarations(base: FileSide, current: FileSide | undefined
       Order.mapInput(Order.Number, (entry: ChangedDeclaration) => entry.symbol.span.line),
     ),
     declarations: EffectArray.take(after.all, CHANGED_FILE_DECLARATION_LIMIT),
-    outsideChanged: parses && outsideCode(base, before.all) !== outsideCode(current ?? NO_FILE, after.all),
+    outsideChanged:
+      parses &&
+      outsideCode(base, before.all) !== outsideCode(current ?? NO_FILE, after.all) &&
+      !onlyFormatted({start: 0, end: base.text.length}, {start: 0, end: current?.text.length ?? 0}),
     truncated: Math.max(before.all.length, after.all.length) > CHANGED_FILE_DECLARATION_LIMIT,
   };
 }
@@ -484,6 +507,7 @@ export const readChangedDeclarations = Effect.fn('codeGraph.changedDeclarations.
       SYNTAX_ERROR.test(EffectString.startsWith(file)(message) ? EffectString.slice(file.length)(message) : message),
     );
     const {changed, declarations, outsideChanged, truncated} = selectChangedDeclarations(
+      file,
       {
         complete: baseFacts.value.diagnostics.length === 0,
         imports: importSpans(file, baseFacts.value),

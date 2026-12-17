@@ -1,9 +1,11 @@
 import {Array as EffectArray} from 'effect';
+import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import {describe, expect, it} from '@effect/vitest';
 import {ConfigProvider, Effect, FileSystem, Path} from 'effect';
 import {TestClock} from 'effect/testing';
 import {CodeGraphIndexer} from '@threadnote/graph/indexer';
+import {readChangedDeclarations} from '@threadnote/graph/query/changed_declarations';
 import {CodeGraphStore} from '@threadnote/graph/store';
 import {runCommandEffect} from '@threadnote/platform/command';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
@@ -65,7 +67,73 @@ const fixtureRepository = Effect.gen(function* () {
   return {commit, config, git, home, repo, write};
 });
 
+/** Files with their base and current content; a name has the extension when it is not `.ts`. */
+const FORMATTED: Readonly<Record<string, readonly [string, string]>> = {
+  quotes: [`export const a = ['it\\'s', "b", 'say "x"'];\n`, `export const a = ["it's", 'b', "say \\"x\\""];\n`],
+  semicolons: ['export const a = () => {\n  b();\n  c();\n};\n', 'export const a = () => {\n\tb()\n\tc()\n}\n'],
+  arguments: ['export const a = b(1, [2, 3]);\n', 'export const a = b(\n  1,\n  [\n    2,\n    3,\n  ],\n);\n'],
+  union: ["export type A = 'a' | 'b' | (C & D);\n", 'export type A =\n  | "a"\n  | "b"\n  | (C & D)\n'],
+  arrow: ['export const a = b.map(x => async y => x);\n', 'export const a = b.map((x) => async (y) => x)\n'],
+  member: [
+    'export class A {\n  /**\n   * Text.\n   */\n  b(c: {d: 1; e: 2}) {\n    return c; // end\n  }\n}\n',
+    'export class A {\n    /**\n     * Text.\n     */\n    b(\n        c: { d: 1, e: 2 },\n    ) {\n        return c // end\n    }\n}\n',
+  ],
+  'markup.tsx': [
+    "export const A = () => <a b='c'><i /> {d}</a>;\n",
+    'export const A = () => <a b="c">\n  <i /> {d}\n</a>\n',
+  ],
+  listed: ["const a = 'x';\nexport {a, b};\n", 'const a = "x"\nexport {\n  a,\n  b,\n}\n'],
+};
+const EDITED: Readonly<Record<string, readonly [string, string]>> = {
+  string: ["export const a = 'b';\n", "export const a = 'b;';\n"],
+  stringSpace: ["export const a = 'b c';\n", "export const a = 'b  c';\n"],
+  escape: ["export const a = '\\n';\n", "export const a = 'n';\n"],
+  template: ['export const a = `b\n  ${c}`;\n', 'export const a = `b\n    ${c}`;\n'],
+  regex: ['export const a = /b c/;\n', 'export const a = /b  c/;\n'],
+  returned: ['export function a() {\n  return b;\n}\n', 'export function a() {\n  return\n  b;\n}\n'],
+  called: ['export function a() {\n  b;\n  (c);\n}\n', 'export function a() {\n  b\n  (c);\n}\n'],
+  header: ['export function a() {\n  for (b; ; ) c();\n}\n', 'export function a() {\n  for (; b; ) c();\n}\n'],
+  hole: ['export const a = [b, ,];\n', 'export const a = [b];\n'],
+  grouping: ['export const a = (b + c) * d;\n', 'export const a = b + c * d;\n'],
+  operator: ['export const a = b | c;\n', 'export const a = b || c;\n'],
+  comment: ['export const a = [\n  b, // c d\n];\n', 'export const a = [\n  b, // c  d\n];\n'],
+  identifier: ['export const a = b;\n', 'export const a = c;\n'],
+  neighbour: ['export const a = 1;\nexport const b = [c];\n', 'export const a = 2\nexport const b = [\n  c,\n]\n'],
+  'text.tsx': ['export const A = () => <a>b {c}</a>;\n', 'export const A = () => <a>b{c}</a>;\n'],
+  'indent.py': ['def a():\n    if b:\n        c()\n    d()\n', 'def a():\n    if b:\n        c()\n        d()\n'],
+};
+
 describe('context prefinish over a real Git worktree and graph', () => {
+  it.effect(
+    'does not call a formatted declaration changed, but every other difference',
+    () =>
+      Effect.gen(function* () {
+        const {commit, repo, write} = yield* fixtureRepository;
+        const files = EffectArray.map(
+          [...EffectRecord.toEntries(FORMATTED), ...EffectRecord.toEntries(EDITED)],
+          ([name, texts]) => ({name, path: EffectString.includes('.')(name) ? name : `${name}.ts`, texts}),
+        );
+        for (const {path, texts} of files) yield* write(path, texts[0]);
+        yield* commit('base');
+        for (const {path, texts} of files) yield* write(path, texts[1]);
+        const result = yield* readChangedDeclarations({
+          baseCommit: 'HEAD',
+          paths: EffectArray.map(files, file => file.path),
+          repoRoot: repo,
+        });
+        const changed = EffectArray.filter(files, ({path}) => {
+          const file = result.get(path);
+          expect(file, path).toMatchObject({parses: true, state: 'compared', truncated: false});
+          return file?.state === 'compared' && file.changed.length > 0;
+        });
+        expect(EffectArray.map(changed, file => file.name)).toEqual(EffectRecord.keys(EDITED));
+        // A formatted export list is no change outside the declarations, and one real edit does not affect its neighbour.
+        expect(result.get('listed.ts')).toMatchObject({outsideChanged: false});
+        expect(result.get('neighbour.ts')).toMatchObject({changed: [{symbol: {qualifiedName: 'a'}}]});
+      }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
+    30_000,
+  );
+
   it.effect(
     'states the merge base or an explicit base, includes untracked files, and reports run status per covering test',
     () =>
