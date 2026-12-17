@@ -141,8 +141,11 @@ configuration of that repository. Each hook turns off these programs for its Git
 - the file system monitor command (`core.fsmonitor`)
 - the Git hooks of the repository, also those that Git 2.54 and later read from the configuration (`hook.<name>.command`)
 
-The baseline, the stop check and the compaction snapshot also do not run Git inside submodules. They allow Git no
-transport protocol, so a partial clone fetches no missing object.
+Each hook also allows Git no transport protocol, so a partial clone fetches no missing object and Git starts no transport
+program. Only the background sync of your shared memory repositories, which a hook can start, uses the network with your
+own Git environment.
+
+The baseline, the stop check and the compaction snapshot also do not run Git inside submodules.
 
 Two effects remain:
 
