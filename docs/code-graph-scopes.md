@@ -79,6 +79,27 @@ Commands and agent tools select a scope from the working directory:
 - A brief in `resume` mode does not use text matches. If the text search does not finish and selects nothing, the error
   says so.
 
+### Select for a memory citation
+
+The project of a memory can be a graph project or only a name for memories. For each code reference of a memory:
+
+1. If the memory project is a graph project, Threadnote uses that graph.
+2. If not, the working directory (`callerCwd`) selects the project.
+3. If the working directory selects none of several projects, the project that contains the cited file is used, with the
+   same nearest-root rule as above. A `cgs_` reference uses the file of that symbol in the ready graphs.
+
+- A full-repository project beside one scope is also a choice: outside the root of the scope, a file that the root does
+  not contain uses the full-repository project.
+- Cited files can be in several projects. Each citation then comes from the project of its file. All of those graphs
+  must be ready: a save for later can have the files of only one project.
+- A file that no root contains is an error that lists the projects. Set the project, or run the command in a folder of
+  the project that covers the file. No reference is dropped.
+- The output names the graph project: `Code citations: graph project <name>.` If the memory project is no graph project,
+  the same line says so, for example `Code citations: graph project alpha ("mono" is only a memory label).` Use this to
+  find a misspelled name. A failed save gives the same note. There is no note in a repository without a configured
+  project.
+- Later reads validate a citation with the project that captured it, from each folder of the repository.
+
 ## Change or remove a scope
 
 - To widen a scope, run `graph scope set` again with all of its roots, then `graph index --project <name>`. Files that

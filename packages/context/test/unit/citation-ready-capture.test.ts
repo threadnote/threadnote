@@ -270,7 +270,7 @@ describe('ready citation capture without writer leases', () => {
       }).pipe(TestClock.withLive),
     );
 
-    test.effect('routes a memory project name by callerCwd in a repository with no configured project', () =>
+    test.effect('routes a memory project name that is no graph project by callerCwd', () =>
       Effect.gen(function* () {
         const f = yield* fixture;
         const config = {...f.config, manifestSource: 'user' as const};
@@ -285,7 +285,7 @@ describe('ready citation capture without writer leases', () => {
           f.config.manifestPath,
           JSON.stringify({version: 1, projects: [{name: 'other', path: f.repo, seed: [], uri: 'threadnote://x'}]}),
         );
-        expect((yield* capture('sample'))._tag).toBe('Failure');
+        expect(yield* capture('sample')).toMatchObject({_tag: 'Success', success: [{path: 'source.ts'}]});
       }).pipe(TestClock.withLive),
     );
 
