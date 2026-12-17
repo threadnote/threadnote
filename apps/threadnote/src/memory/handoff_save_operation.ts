@@ -302,11 +302,7 @@ function resultForReceipt(value: HandoffSaveReceipt): CallToolResult {
       content: [
         {
           type: 'text',
-          text: `Stored memory: ${memoryUri}\n${
-            replacementCleanupPending
-              ? 'It is saved, but the handoff that it replaces is still active. Remove that one with `forget`.'
-              : 'It is saved. Search finds it in a moment; no further step is needed.'
-          }`,
+          text: `Stored memory: ${memoryUri}\nIt is saved. Search finds it in a moment; no further step is needed.`,
         },
       ],
       structuredContent: {memoryUri, replacementCleanupPending, operationId: value.operationId, state},
@@ -985,7 +981,7 @@ export const runHandoffSaveWorker = Effect.fn('handoffSave.worker')(function* ()
     }).pipe(Effect.provideContext(observerContext), Effect.orDie);
   const observer = {
     prepared: gate,
-    stage: (stage: HandoffSaveStage, saved?: {readonly cleanupPending: boolean}) =>
+    stage: (stage: HandoffSaveStage) =>
       Effect.gen(function* () {
         if (stage === 'canonical-observed' && value.prepared) {
           const [{readMemoryRecordsByUri}, {canonicalMemoryDocumentContent}] = yield* fromPromiseInterruptible(
@@ -999,7 +995,7 @@ export const runHandoffSaveWorker = Effect.fn('handoffSave.worker')(function* ()
           yield* persist({
             stage,
             canonicalObserved: observed,
-            result: {memoryUri: value.prepared.uri, replacementCleanupPending: saved?.cleanupPending === true},
+            result: {memoryUri: value.prepared.uri, replacementCleanupPending: false},
           });
         } else yield* persist({stage, ...(stage === 'canonical-possibly-applied' ? {possiblyApplied: true} : {})});
       }).pipe(Effect.provideContext(observerContext), Effect.orDie),

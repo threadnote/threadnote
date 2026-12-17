@@ -664,10 +664,7 @@ export function writeDurableMemory(config: RuntimeConfig, inputParams: WriteDura
         (uri): uri is string => uri !== undefined,
       );
       if (invalidatedUris.length > 0) {
-        if (observer)
-          yield* observer.stage('canonical-observed', {
-            cleanupPending: result.structuredContent?.replacementCleanupPending === true,
-          });
+        if (observer) yield* observer.stage('canonical-observed');
         const refresh = yield* refreshRecallDerivedIndexesAfterCanonicalMutation(
           config,
           invalidatedUris,
@@ -888,15 +885,10 @@ function writeDurableMemoryResolved(config: RuntimeConfig, params: WriteDurableM
       }
       const callerHash = documentCallerContentHash(memoryUri, memory);
       const messages = [`Stored memory: ${memoryUri}`];
-      let replacementCleanupPending = false;
       if (params.replaceUri && !isInPlaceUpdate) {
-        const removedReplacedMemory = yield* removeResourceWithRetry(ov, config, params.replaceUri);
-        replacementCleanupPending = !removedReplacedMemory;
-        messages.push(
-          removedReplacedMemory
-            ? `Forgot replaced memory: ${params.replaceUri}`
-            : `Replacement stored, but superseded memory is still processing. Retry later with forget: ${params.replaceUri}`,
-        );
+        // `false` only means that the replaced memory was already gone.
+        yield* removeResourceWithRetry(ov, config, params.replaceUri);
+        messages.push(`Forgot replaced memory: ${params.replaceUri}`);
       } else if (isInPlaceUpdate) {
         messages.push(`Updated existing memory in place: ${memoryUri}`);
       }
@@ -904,7 +896,7 @@ function writeDurableMemoryResolved(config: RuntimeConfig, params: WriteDurableM
         content: [{type: 'text', text: EffectArray.join(messages, '\n')}],
         structuredContent: {
           memoryUri,
-          replacementCleanupPending,
+          replacementCleanupPending: false,
           ...(callerHash === undefined ? {} : {contentHash: callerHash}),
         },
       };

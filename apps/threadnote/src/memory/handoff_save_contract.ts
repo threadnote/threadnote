@@ -135,7 +135,7 @@ export const handoffSaveRetrySafe = (
 export const CurrentHandoffSaveObserver = Context.Reference<
   | {
       readonly prepared: (value: PreparedPersonalMemoryWrite) => Effect.Effect<void>;
-      readonly stage: (value: HandoffSaveStage, saved?: {readonly cleanupPending: boolean}) => Effect.Effect<void>;
+      readonly stage: (value: HandoffSaveStage) => Effect.Effect<void>;
     }
   | undefined
 >('threadnote/HandoffSaveObserver', {defaultValue: () => undefined});
