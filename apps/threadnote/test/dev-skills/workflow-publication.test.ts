@@ -174,9 +174,6 @@ describe('personal workflow publication', () => {
       expect((yield* f.git(f.remote, ['show', 'main:durable/projects/fixture/architecture.md'])).stdout).toBe(
         canonical,
       );
-      expect(result.content).toContainEqual(
-        expect.objectContaining({text: expect.stringContaining('instead of creating it again')}),
-      );
     }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
   );
 

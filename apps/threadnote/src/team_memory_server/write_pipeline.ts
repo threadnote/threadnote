@@ -295,7 +295,7 @@ export const makeTeamMemoryWriter = Effect.fnUntraced(function* (options: TeamMe
             ...result.content,
             {
               type: 'text' as const,
-              text: `Memory committed at ${uri}; lexical recall is pending. ${TEAM_MEMORY_INDEX_PENDING_GUIDANCE} Read the existing record instead of creating it again.`,
+              text: `Stored memory: ${uri}\nIt is saved; do not save it again. Search cannot find it yet. ${TEAM_MEMORY_INDEX_PENDING_GUIDANCE}`,
             },
           ],
           structuredContent: {...structuredOf(result), recallReadiness: 'lexical-pending'},

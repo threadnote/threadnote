@@ -17,8 +17,8 @@ Close out in order:
    `observed`/`anchors`/`attempted`/`unresolved`/`avoid_repeat` only with direct evidence.
    Use stable project/topic + `replaceUri`. Handoffs accept explicit `keywords` and preserve them on replacement;
    `clearKeywords` removes them. Omit `regenerateKeywords`: handoffs never generate keywords.
-   No `pending`/`unknown`/dead/missing MCP receipt proves no write: poll its `operationId` with
-   `memory_write_status` until `complete` + canonical/lexical proof. Resubmit only `failed` + `retrySafe: true` after
+   `complete` or `saved` means done: never check or save again. Poll `pending`/`unknown` with
+   `memory_write_status`; with no reply, `read_context` the target. Resubmit only `failed` + `retrySafe: true` after
    fixing `failureCode` (`write-rejected`: existing URI as `replaceUri`). Other failures are `unknown`: `read_context`
    first, `threadnote repair` only if the write did not land; never resubmit blind.
 2. Only when the session produced reusable durable knowledge, preview a five-field Knowledge Delta (`decisions` +
