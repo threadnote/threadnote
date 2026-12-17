@@ -6,12 +6,17 @@ import {runCommandEffect} from '@threadnote/platform/command';
 import {getInvocationCwd} from '@threadnote/platform/paths';
 import {gitValue} from './utils.js';
 
+/** With this count each Git command fails, so it starts no program of the repository. It stays for the whole process. */
+const NO_GIT = 'invalid';
+
 /** Settings for each Git command of this process and of its children. They win over the repository configuration. */
 const addGitConfiguration = Effect.fn('hookGit.addConfiguration')(function* (
   settings: readonly (readonly [key: string, value: string])[],
 ) {
   const system = yield* SystemInfo;
-  const first = Number(system.environment().GIT_CONFIG_COUNT ?? 0) || 0;
+  const count = system.environment().GIT_CONFIG_COUNT;
+  if (count === NO_GIT) return;
+  const first = Number(count ?? 0) || 0;
   for (const [offset, [key, value]] of settings.entries()) {
     system.setEnvironmentVariable(`GIT_CONFIG_KEY_${first + offset}`, key);
     system.setEnvironmentVariable(`GIT_CONFIG_VALUE_${first + offset}`, value);
@@ -31,7 +36,8 @@ export const turnOffConfiguredGitHooks = Effect.fn('hookGit.turnOffConfiguredHoo
     maxOutputBytes: 1024 * 1024,
     timeoutMs: 2_000,
   }).pipe(Effect.orElseSucceed(() => undefined));
-  if (listed === undefined) return system.setEnvironmentVariable('GIT_CONFIG_COUNT', 'invalid');
+  // Exit code 1 means that no name matches.
+  if (listed === undefined || listed.exitCode > 1) return system.setEnvironmentVariable('GIT_CONFIG_COUNT', NO_GIT);
   // A name can contain dots, so only the last part of the key is the variable.
   const names = EffectArray.flatMap(
     EffectString.split(listed.stdout, '\0'),
