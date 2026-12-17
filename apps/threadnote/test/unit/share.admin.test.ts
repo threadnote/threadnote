@@ -1,4 +1,4 @@
-import {Array as EffectArray, Schema} from 'effect';
+import {Array as EffectArray, Schema, String as EffectString} from 'effect';
 import {access, mkdir, mkdtemp, readFile, rm, symlink, writeFile} from '@threadnote/testing/node-fs-promises';
 import {tmpdir} from '@threadnote/testing/node-os';
 import {join} from '@threadnote/testing/node-path';
@@ -36,6 +36,21 @@ vi.mock('@threadnote/threadnote/utils', async importOriginal => {
 });
 
 const ok = (stdout = ''): CommandResult => ({exitCode: 0, stderr: '', stdout});
+/** Git in the share of `makeRuntime`; a command without an answer here prints nothing. */
+const gitAnswer = (args: readonly string[]) =>
+  ok(
+    args.includes('--absolute-git-dir')
+      ? join(args[1], '..', '..', 'teams', 'default.gitdir')
+      : args[2] === 'config'
+        ? 'remote.origin.url git@example.com:old/memories.git\n'
+        : args.includes('ls-remote')
+          ? `${EffectString.repeat(40)('b')}\trefs/heads/main\n`
+          : args.includes('merge-base')
+            ? `${EffectString.repeat(40)('b')}\n`
+            : args[2] === 'for-each-ref'
+              ? `*${EffectString.repeat(40)('a')} refs/heads/main refs/remotes/origin/main\n ${EffectString.repeat(40)('a')} refs/remotes/origin/main \n`
+              : '',
+  );
 const sharedMemory = 'MEMORY\nkind: durable\nstatus: active\nvisibility: shared\n\nBody\n';
 
 async function makeRuntime(): Promise<ShareRuntime> {
@@ -123,7 +138,7 @@ describe('share administration', () => {
     vi.clearAllMocks();
     clearAutoShareStateForTest();
     vi.mocked(utils.requiredExecutable).mockReturnValue(Effect.succeed('git'));
-    vi.mocked(utils.runCommand).mockImplementation(() => Effect.succeed(ok()));
+    vi.mocked(utils.runCommand).mockImplementation((_executable, args) => Effect.succeed(gitAnswer(args)));
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
   });
 
@@ -304,7 +319,15 @@ describe('share administration', () => {
 
     expect(vi.mocked(utils.runCommand)).toHaveBeenCalledWith(
       'git',
-      ['-C', join(config.agentContextHome, 'share', 'worktrees', 'default'), 'fetch', 'origin'],
+      [
+        '-C',
+        join(config.agentContextHome, 'share', 'worktrees', 'default'),
+        'fetch',
+        '--quiet',
+        '--no-prune',
+        '--no-recurse-submodules',
+        'origin',
+      ],
       {allowFailure: true, timeoutMs: 5_000},
     );
     expect(vi.mocked(utils.runCommand)).toHaveBeenCalledWith(
@@ -318,17 +341,26 @@ describe('share administration', () => {
     const config = await makeRuntime();
     homes.push(config.agentContextHome);
 
+    const commands = vi.mocked(utils.runCommand).mock.calls;
+    let firstReader = 0;
     for (let reader = 0; reader < 12; reader += 1) {
       clearAutoShareStateForTest();
       await runEffect(syncSharedReposBeforeAgentRead(config));
+      firstReader ||= commands.length;
     }
 
-    const commands = vi.mocked(utils.runCommand).mock.calls;
     const fetches = EffectArray.filter(commands, ([, args]) => args[2] === 'fetch');
     const inspections = EffectArray.filter(commands, ([, args]) => args[2] === 'rev-list');
     expect(fetches).toHaveLength(1);
     expect(inspections).toHaveLength(1);
-    expect(commands).toHaveLength(2);
+    // The URL, its record, the fetch, and what the remote has new.
+    expect(firstReader).toBeLessThanOrEqual(4);
+    // The other readers run no Git command at all.
+    expect(commands).toHaveLength(firstReader);
+    // No output of Git can fill the memory of this process.
+    const limits = EffectArray.map(commands, ([, , options]) => options?.maxOutputBytes ?? 1);
+    expect(Math.min(...limits)).toBeGreaterThan(0);
+    expect(Math.max(...limits)).toBeLessThanOrEqual(32 * 1024 * 1024);
     await expect(
       readFile(join(config.agentContextHome, 'share', 'fetch-receipts', 'default.json'), 'utf8'),
     ).resolves.toContain('"succeeded":true');
@@ -346,7 +378,7 @@ describe('share administration', () => {
               Effect.andThen(Deferred.await(fetchBlocked)),
               Effect.as(ok()),
             )
-          : Effect.succeed(ok()),
+          : Effect.succeed(gitAnswer(args)),
       );
       const first = yield* Effect.forkScoped(syncSharedReposBeforeAgentRead(config));
       yield* Deferred.await(fetchStarted);

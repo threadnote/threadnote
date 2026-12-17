@@ -11,7 +11,7 @@ import {uriSegment} from '@threadnote/workspace/manifest';
 import {withUserGitEnvironment} from '../hook_git.js';
 import {notifySharePublished} from './publish_notification.js';
 
-import type {ShareRuntime, ShareSyncOptions, ShareTeamConfig} from '../types.js';
+import type {ShareInitOptions, ShareRuntime, ShareSyncOptions, ShareTeamConfig} from '../types.js';
 
 import {
   formatShellCommand,
@@ -48,7 +48,10 @@ import {
   countManagedMemoryFieldsTrailers,
   ensureSharedDirectoryChain,
   ensureSharedGitignore,
-  isRegularFileNoSymlink,
+  NEW_SHARED_GITIGNORE,
+  isShareFile,
+  shownPath,
+  shownText,
   isSharedArtifactUri,
   loadPendingReindexes,
   mkdir,
@@ -80,16 +83,42 @@ import {
 import {
   gitFileContent,
   gitOutput,
+  gitRequired,
   hasUncommittedChanges,
   isShareGitOperationInProgress,
-  listChangedFiles,
   mergeChanges,
   restoreTrackedSharedChanges,
   stageShareableChanges,
 } from './git.js';
+import type {SharePurgeTombstone} from './purge_tombstone.js';
+import {removePurgedLeftovers} from './purged_leftovers.js';
+import {
+  assertRemoteBranch,
+  assertShareRemote,
+  assertShareRemoteUnchanged,
+  keptWork,
+  leasedPush,
+  openShareClone,
+  SHARE_FETCH,
+  type ShareClone,
+  shareBranches,
+  sharePushArguments,
+} from './remote_positions.js';
+import {
+  changesAtHead,
+  inspectShareHistory,
+  isPurgeRewrite,
+  markPurgedShareChanges,
+  prepareShareReplay,
+  purgedVersionsOf,
+  removeOldShareHistory,
+  restoreSharePurgeTombstones,
+  type ShareHistory,
+} from './rewritten_history.js';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
+import {parseResourceId} from '@threadnote/store/resource-id';
 import {ResourceStore} from '@threadnote/store/resource-store';
 
 export const refreshSharedReposInBackground = Effect.fn('share.refreshSharedReposInBackground')(function* (
@@ -249,10 +278,17 @@ const fetchShareUpdateStatuses = Effect.fn('share.fetchShareUpdateStatuses')(fun
       continue;
     }
     git ??= yield* requiredExecutable('git');
-    const fetchResult = yield* runCommand(git, ['-C', team.worktree, 'fetch', DEFAULT_GIT_REMOTE_NAME], {
-      allowFailure: true,
-      timeoutMs: AUTO_SHARE_GIT_TIMEOUT_MILLISECONDS,
-    });
+    const fetchArguments = ['-C', team.worktree, ...SHARE_FETCH];
+    const gitPath = git;
+    const fetchResult = yield* assertShareRemoteUnchanged({name, worktree: team.worktree}, team.remote).pipe(
+      Effect.andThen(
+        runCommand(gitPath, fetchArguments, {allowFailure: true, timeoutMs: AUTO_SHARE_GIT_TIMEOUT_MILLISECONDS}),
+      ),
+      // A read must not fail because of it.
+      Effect.catch(error =>
+        Effect.succeed({exitCode: 1, stderr: error instanceof Error ? error.message : String(error), stdout: ''}),
+      ),
+    );
     if (fetchResult.exitCode !== 0) {
       const warning = boundedShareFetchWarning(
         `Auto-sync check for shared team "${name}" failed: ${
@@ -445,6 +481,19 @@ export const runShareSync = Effect.fn('share.runShareSync')(function* (
   }
 });
 
+/** Checks out the share branch in a clone without a commit, when the remote has that branch now. */
+const takeFirstShareCommits = Effect.fn('share.takeFirstCommits')(function* (git: string, worktree: string) {
+  yield* runCommand(git, ['-C', worktree, ...SHARE_FETCH]);
+  const upstream = yield* gitRequired(worktree, ['rev-parse', '--verify', '--quiet', '@{u}'], {accepted: [1, 128]});
+  if (upstream === '') return;
+  const gitignore = yield* pathJoin(worktree, '.gitignore');
+  if ((yield* readFileIfExists(gitignore)) === NEW_SHARED_GITIGNORE) {
+    yield* gitRequired(worktree, ['rm', '--cached', '--force', '--quiet', '--ignore-unmatch', '--', '.gitignore']);
+    yield* rm(gitignore);
+  }
+  yield* gitRequired(worktree, ['merge', '--ff-only', '--quiet', '@{u}']);
+});
+
 const runShareSyncForTeam = Effect.fn('share.runShareSyncForTeam')(function* (
   config: ShareRuntime,
   team: ResolvedTeam,
@@ -456,12 +505,30 @@ const runShareSyncForTeam = Effect.fn('share.runShareSyncForTeam')(function* (
   const readOnly = shareTeamAccess(team.config) === 'read-only';
   // Include this sync's auto-commit in the ingest diff, even when fetch/rebase
   // brings no upstream changes. Pending failures still use the same replay path.
-  const beforeRev = yield* gitOutput(worktree, ['rev-parse', 'HEAD'], dryRun);
+  const headCommit = Effect.map(
+    gitRequired(worktree, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], {accepted: [1]}),
+    EffectString.trim,
+  );
+  let beforeRev = dryRun ? '' : yield* headCommit;
+  // A clone of a remote that was empty has no commit yet, when Git could not make the first one.
+  const isNew = !dryRun && beforeRev === '';
 
+  if (!dryRun) {
+    yield* assertShareRemote({name: team.name, worktree}, team.config.remote);
+    if (isNew) {
+      yield* takeFirstShareCommits(git, worktree);
+      beforeRev = yield* headCommit;
+      if (beforeRev === '' && readOnly) {
+        yield* Console.log(`The branch of shared team "${team.name}" has no commit yet, so there is nothing to sync.`);
+        return;
+      }
+    }
+    yield* restoreSharePurgeTombstones(worktree);
+  }
   if (!dryRun && !readOnly) {
     // Don't push here — sync's final push step (below) will deliver any
     // .gitignore housekeeping commit, avoiding a double-push round trip.
-    yield* ensureSharedGitignore(worktree, git, false);
+    yield* ensureSharedGitignore(worktree, git);
   }
 
   if (yield* hasUncommittedChanges(worktree)) {
@@ -473,6 +540,12 @@ const runShareSyncForTeam = Effect.fn('share.runShareSyncForTeam')(function* (
     if (options.autoCommit === false) {
       throw ShareOperationError.make({
         message: `Worktree ${worktree} has uncommitted changes. Commit them yourself or rerun without --no-auto-commit.`,
+      });
+    }
+    if (!dryRun && (yield* isShareGitOperationInProgress(git, worktree))) {
+      // A commit here would take the conflict markers of the files as their content.
+      throw ShareOperationError.make({
+        message: `Worktree ${worktree} has an unfinished Git operation. Resolve the conflicts in-place, run \`git -C ${worktree} rebase --continue\` (or --abort), then re-run \`threadnote share sync\`.`,
       });
     }
     const message = options.message ?? `share: sync ${DateTime.formatIso(yield* DateTime.now)}`;
@@ -503,22 +576,44 @@ const runShareSyncForTeam = Effect.fn('share.runShareSyncForTeam')(function* (
     }
   }
 
-  if (readOnly) {
-    const ahead = yield* gitOutput(worktree, ['rev-list', '--count', '@{u}..HEAD'], dryRun);
-    if ((Number.parseInt(ahead ?? '0', 10) || 0) > 0) {
-      throw ShareOperationError.make({
-        message: `Shared team "${team.name}" is read-only but has local commits ahead of upstream. Move those commits to a writable clone before syncing.`,
+  if (isNew && beforeRev === '') beforeRev = yield* headCommit;
+
+  const fetch = maybeRun(dryRun, git, ['-C', worktree, ...SHARE_FETCH]);
+  const state = autoShareState(config);
+  const prepare = Effect.gen(function* () {
+    const clone = yield* openShareClone(worktree);
+    const before = yield* shareBranches(clone);
+    yield* fetch;
+    if (isNew && options.push !== false && (yield* shareBranches(clone)).tracking.length === 0)
+      yield* runCommand(git, ['-C', worktree, ...(yield* sharePushArguments(worktree))]);
+    else yield* assertRemoteBranch(clone, team.name, before);
+    const history = yield* inspectShareHistory(clone, before.tip);
+    if (history === undefined) {
+      return yield* ShareOperationError.make({
+        message: `Shared team "${team.name}" has no upstream branch in ${worktree}, so it cannot sync. Finish any Git operation there, or set the upstream branch, then re-run \`threadnote share sync\`.`,
       });
     }
-  }
-
-  yield* maybeRun(dryRun, git, ['-C', worktree, 'fetch', DEFAULT_GIT_REMOTE_NAME]);
-  const pullResult = dryRun
-    ? undefined
-    : yield* runCommand(git, ['-C', worktree, 'rebase', '@{u}'], {allowFailure: true});
+    if (readOnly && history.unpushed > 0) {
+      return yield* ShareOperationError.make({
+        message: `Shared team "${team.name}" is read-only but has local commits ahead of upstream. Copy the changes that you made to a writable clone before syncing. Do not push the commits of this clone: they can hold a memory that was purged.`,
+      });
+    }
+    const replay = yield* prepareShareSync(config, team, clone, state, history, {
+      beforeRev,
+      report: line => Console.warn(`share sync: ${line}`),
+      ...(options.message === undefined ? {} : {message: options.message}),
+    });
+    return {...replay, history};
+  });
+  const prepared = dryRun ? yield* Effect.as(fetch, undefined) : yield* prepare;
+  const pullResult =
+    prepared === undefined || prepared.history.head === prepared.history.upstream
+      ? undefined
+      : yield* runCommand(git, ['-C', worktree, 'rebase', ...prepared.rebase], {allowFailure: true});
   if (dryRun) {
     yield* Console.log(`Would run: ${formatShellCommand(git, ['-C', worktree, 'rebase', '@{u}'])}`);
-  } else if (pullResult && pullResult.exitCode !== 0) {
+  } else if (prepared !== undefined && pullResult && pullResult.exitCode !== 0) {
+    yield* keepPendingChanges(config, team.name, state, prepared.changes);
     // Detect mid-rebase state via Git-resolved filesystem markers rather than
     // parsing localized human-readable output.
     if (yield* isShareGitOperationInProgress(git, worktree)) {
@@ -530,20 +625,18 @@ const runShareSyncForTeam = Effect.fn('share.runShareSyncForTeam')(function* (
       message: `git rebase @{u} failed in ${worktree}: ${Effect2.pipe(pullResult.stderr, EffectString.trim) || Effect2.pipe(pullResult.stdout, EffectString.trim) || 'unknown error'}`,
     });
   }
-  const afterRev = yield* gitOutput(worktree, ['rev-parse', 'HEAD'], dryRun);
 
-  if (!dryRun) {
-    const state = autoShareState(config);
-    yield* loadPendingReindexes(config, state);
-    const previouslyPending = state.pendingReindexes.get(team.name) ?? [];
-    const newChanges =
-      beforeRev && afterRev && beforeRev !== afterRev ? yield* listChangedFiles(worktree, beforeRev, afterRev) : [];
+  if (prepared !== undefined) {
     const missing = yield* sharedWorktreeChanges(config, team.config, true);
-    const combined = mergeChanges(missing, previouslyPending, newChanges);
+    const combined = mergeChanges(missing, prepared.changes);
+    const result = yield* applyAndPersistChanges(config, team.config, state, combined, {
+      atHead: new Set(EffectArray.map(missing, change => change.relativePath)),
+    });
+    for (const line of yield* removeShareLeftovers(config, team, prepared.clone, prepared.tombstones, result.failed))
+      yield* Console.warn(`share sync: ${line}`);
     if (combined.length === 0) {
       yield* Console.log('No upstream changes to reindex.');
     } else {
-      const result = yield* applyAndPersistChanges(config, team.config, state, combined);
       const succeeded = combined.length - result.failed.length;
       yield* Console.log(`Reindexed ${succeeded} file change(s) into native canonical store.`);
       for (const warning of result.warnings) yield* Console.warn(warning);
@@ -560,17 +653,86 @@ const runShareSyncForTeam = Effect.fn('share.runShareSyncForTeam')(function* (
   if (readOnly) {
     yield* Console.log(`Read-only shared team "${team.name}": push disabled.`);
   } else if (options.push !== false) {
-    const pushResult = dryRun
-      ? undefined
-      : yield* runCommand(git, ['-C', worktree, 'push', DEFAULT_GIT_REMOTE_NAME], {allowFailure: true});
+    // After the rebase, HEAD contains the remote position, and without unpushed commits it is that position.
+    const pushResult =
+      prepared === undefined || prepared.history.unpushed === 0
+        ? undefined
+        : yield* runCommand(
+            git,
+            ['-C', worktree, ...leasedPush(prepared.history.remoteBranch, prepared.history.upstream)],
+            {allowFailure: true},
+          );
     if (dryRun) {
       yield* Console.log(`Would run: ${formatShellCommand(git, ['-C', worktree, 'push', DEFAULT_GIT_REMOTE_NAME])}`);
     } else if (pushResult && pushResult.exitCode !== 0) {
       throw ShareOperationError.make({
-        message: `git push failed in ${worktree}: ${Effect2.pipe(pushResult.stderr, EffectString.trim) || Effect2.pipe(pushResult.stdout, EffectString.trim) || 'unknown error'}`,
+        message: `git push failed in ${worktree}: ${Effect2.pipe(pushResult.stderr, EffectString.trim) || Effect2.pipe(pushResult.stdout, EffectString.trim) || 'unknown error'}\n${keptWork(worktree)}`,
       });
     } else yield* notifySharePublished(team.name);
   }
+});
+
+/**
+ * Keeps the changes of a rebase that stopped. When the user ends it, the branch has them already, so the next sync does
+ * not list them again, and the store would keep the old versions.
+ */
+const keepPendingChanges = (
+  config: ShareRuntime,
+  team: string,
+  state: AutoShareState,
+  changes: readonly ChangedFile[],
+) =>
+  Effect.suspend(() => {
+    if (changes.length === 0) return Effect.void;
+    state.pendingReindexes.set(team, changes);
+    return writePendingReindexes(config, state);
+  });
+
+/**
+ * After a fetch: prepares the branch for the rebase and lists what the store must apply after it, with the changes that
+ * were already pending. The list is persisted before the branch moves when a purge or an old history is involved.
+ */
+const prepareShareSync = Effect.fn('share.prepareSync')(function* (
+  config: ShareRuntime,
+  team: ResolvedTeam,
+  clone: ShareClone,
+  state: AutoShareState,
+  history: ShareHistory,
+  options: {
+    readonly beforeRev: string;
+    readonly message?: string;
+    readonly report: (line: string) => Effect.Effect<void>;
+  },
+) {
+  yield* loadPendingReindexes(config, state);
+  const pending = state.pendingReindexes.get(team.name) ?? [];
+  const prepared = yield* prepareShareReplay({clone, name: team.name}, history, {
+    beforeRev: options.beforeRev,
+    message: options.message ?? `share: sync ${DateTime.formatIso(yield* DateTime.now)}`,
+    persist: changes => keepPendingChanges(config, team.name, state, mergeChanges(pending, changes)),
+    report: options.report,
+  });
+  // A pending change can start from a purged version too.
+  const changes = yield* markPurgedShareChanges(
+    clone.worktree,
+    purgedVersionsOf(prepared.tombstones),
+    mergeChanges(pending, prepared.changes),
+  );
+  return {...prepared, changes, clone};
+});
+
+/** After the ingest: removes what is left of an old history and of the purged memories. Returns the lines to report. */
+const removeShareLeftovers = Effect.fn('share.removeLeftovers')(function* (
+  config: ShareRuntime,
+  team: ResolvedTeam,
+  clone: ShareClone,
+  tombstones: readonly SharePurgeTombstone[],
+  failed: readonly ChangedFile[],
+) {
+  return [
+    ...(yield* removeOldShareHistory({clone, name: team.name})),
+    ...(yield* removePurgedLeftovers(config, team, clone, tombstones, failed)),
+  ];
 });
 
 const runShareSyncQuiet = Effect.fn('share.runShareSyncQuiet')(function* (
@@ -582,20 +744,20 @@ const runShareSyncQuiet = Effect.fn('share.runShareSyncQuiet')(function* (
   const git = yield* requiredExecutable('git');
   const worktree = team.config.worktree;
 
-  const pendingChanges = state.pendingReindexes.get(team.name) ?? [];
-
   if (yield* isShareGitOperationInProgress(git, worktree)) {
     return {
       synced: false,
+      // Not the pending changes: they can be those of the stopped rebase, which are no conflicts to resolve in the store.
       warnings: [
-        ...pendingMemoryIngestWarnings(state, team.name),
         `Shared team "${team.name}" has a Git operation already in progress; automatic sync left its index and worktree untouched. Finish or abort the operation, then rerun recall/read.`,
       ],
     };
   }
 
-  const ahead = yield* gitOutput(worktree, ['rev-list', '--count', '@{u}..HEAD'], false);
-  if (ahead === undefined) {
+  yield* assertShareRemoteUnchanged({name: team.name, worktree}, team.config.remote);
+  const clone = yield* openShareClone(worktree);
+  const history = yield* inspectShareHistory(clone);
+  if (history === undefined) {
     return {
       synced: false,
       warnings: [
@@ -604,18 +766,38 @@ const runShareSyncQuiet = Effect.fn('share.runShareSyncQuiet')(function* (
       ],
     };
   }
-  if ((Number.parseInt(ahead, 10) || 0) > 0) {
+  if (history.unpushed > 0) {
     return {
       synced: false,
       warnings: [
         ...pendingMemoryIngestWarnings(state, team.name),
         shareTeamAccess(team.config) === 'read-only'
-          ? `Shared team "${team.name}" is read-only and has local commits ahead of upstream; skipped automatic sync. Move those commits to a writable clone before syncing.`
+          ? `Shared team "${team.name}" is read-only and has local commits ahead of upstream; skipped automatic sync. Run \`threadnote share sync --team ${team.name}\` to see what to do.`
           : `Shared team "${team.name}" has local commits ahead of upstream; skipped automatic sync. Run \`threadnote share sync --team ${team.name}\` to publish or reconcile them.`,
       ],
     };
   }
 
+  if (history.rewritten && !(yield* isPurgeRewrite(worktree, history))) {
+    return {
+      synced: false,
+      warnings: [
+        ...pendingMemoryIngestWarnings(state, team.name),
+        `The remote history of shared team "${team.name}" was rewritten, but it has no new purge record, so the rewrite can be a mistake; skipped automatic sync and changed nothing. Run \`threadnote share sync --team ${team.name}\` to follow it. That sync names the memories that it removes here.`,
+      ],
+    };
+  }
+  yield* restoreSharePurgeTombstones(worktree);
+  // The next step takes tracked files back from HEAD, and after a rewrite nothing else keeps their content.
+  if (history.rewritten && (yield* hasUncommittedChanges(worktree))) {
+    return {
+      synced: false,
+      warnings: [
+        ...pendingMemoryIngestWarnings(state, team.name),
+        `The remote history of shared team "${team.name}" was rewritten, for example to purge a memory, and the worktree has uncommitted changes; skipped automatic sync. Run \`threadnote share sync --team ${team.name}\` to keep them.`,
+      ],
+    };
+  }
   const restoredPaths = yield* restoreTrackedSharedChanges(git, worktree);
   const restoreWarnings =
     restoredPaths.length > 0
@@ -634,8 +816,12 @@ const runShareSyncQuiet = Effect.fn('share.runShareSyncQuiet')(function* (
     };
   }
 
-  const beforeRev = yield* gitOutput(worktree, ['rev-parse', 'HEAD'], false);
-  const pullResult = yield* runCommand(git, ['-C', worktree, 'rebase', '@{u}'], {allowFailure: true});
+  const rewriteWarnings: string[] = [];
+  const prepared = yield* prepareShareSync(config, team, clone, state, history, {
+    beforeRev: history.head,
+    report: line => Effect.sync(() => rewriteWarnings.push(line)),
+  });
+  const pullResult = yield* runCommand(git, ['-C', worktree, 'rebase', ...prepared.rebase], {allowFailure: true});
   if (pullResult.exitCode !== 0) {
     if (yield* isShareGitOperationInProgress(git, worktree)) {
       throw ShareOperationError.make({
@@ -646,16 +832,20 @@ const runShareSyncQuiet = Effect.fn('share.runShareSyncQuiet')(function* (
       message: `Automatic share sync failed in ${worktree}: ${Effect2.pipe(pullResult.stderr, EffectString.trim) || Effect2.pipe(pullResult.stdout, EffectString.trim) || 'unknown error'}`,
     });
   }
-  const afterRev = yield* gitOutput(worktree, ['rev-parse', 'HEAD'], false);
-  let pulledChanges: readonly ChangedFile[] = [];
-  if (beforeRev && afterRev && beforeRev !== afterRev) {
-    pulledChanges = yield* listChangedFiles(worktree, beforeRev, afterRev);
-  }
-  const combined = mergeChanges(pendingChanges, pulledChanges);
-  const result = yield* applyAndPersistChanges(config, team.config, state, combined, {quiet: true});
+  const result = yield* applyAndPersistChanges(config, team.config, state, prepared.changes, {
+    atHead: new Set(),
+    quiet: true,
+  });
+  const cleanupWarnings = yield* removeShareLeftovers(config, team, clone, prepared.tombstones, result.failed);
   return {
     synced: true,
-    warnings: [...restoreWarnings, ...result.warnings, ...pendingMemoryIngestWarnings(state, team.name, true)],
+    warnings: [
+      ...restoreWarnings,
+      ...rewriteWarnings,
+      ...result.warnings,
+      ...cleanupWarnings,
+      ...pendingMemoryIngestWarnings(state, team.name, true),
+    ],
   };
 });
 
@@ -690,7 +880,12 @@ const applyChangesToCanonicalStore = Effect.fn('share.applyChangesToCanonicalSto
   config: ShareRuntime,
   team: ShareTeamConfig,
   changes: readonly ChangedFile[],
-  options: {readonly quiet?: boolean; readonly verifyPresence?: boolean} = {},
+  options: {
+    readonly quiet?: boolean;
+    /** Deleted paths of which HEAD has another spelling that differs only in the case. */
+    readonly recased?: ReadonlySet<string>;
+    readonly verifyPresence?: boolean;
+  } = {},
 ) {
   const ov = NATIVE_RESOURCE_BACKEND;
   const failed: ChangedFile[] = [];
@@ -702,6 +897,8 @@ const applyChangesToCanonicalStore = Effect.fn('share.applyChangesToCanonicalSto
     if (!artifact && !isShareableMemoryChange(change)) {
       continue;
     }
+    // Such a path was never in the store, and it can stay in the list after its file is gone.
+    if (change.status === 'removed' && !(yield* isStorablePath(change.relativePath))) continue;
     let normalizedChange = change;
     let changeLabel = conflictId(team.name, change.relativePath);
     const applyResult = yield* Effect.result(
@@ -710,7 +907,7 @@ const applyChangesToCanonicalStore = Effect.fn('share.applyChangesToCanonicalSto
         const uri = yield* workfileToResourceUri(config, team, normalizedChange.path);
         changeLabel = uri;
         const fs = yield* FileSystem.FileSystem;
-        const identityLockPlan = yield* sharedIdentityLockPlan(config, ov, uri, normalizedChange);
+        const identityLockPlan = yield* sharedIdentityLockPlan(config, ov, team.worktree, uri, normalizedChange);
         return yield* withMemoryUriLocks(
           fs,
           config.agentContextHome,
@@ -720,19 +917,29 @@ const applyChangesToCanonicalStore = Effect.fn('share.applyChangesToCanonicalSto
             // change, and the caller lists it again.
             if (
               options.verifyPresence === true &&
-              (yield* fs.exists(normalizedChange.path)) !== (normalizedChange.status !== 'removed')
+              (yield* isShareFile(team.worktree, normalizedChange.path)) !== (normalizedChange.status !== 'removed')
             )
               return yield* ShareOperationError.make({message: `${uri} changed in the worktree during the apply.`});
             if (normalizedChange.status === 'removed') {
-              const currentContent = yield* readExistingMemoryContent(config, ov, uri);
-              if (currentContent === undefined) {
-                return;
+              const recased = options.recased?.has(normalizedChange.relativePath) === true;
+              const currentContent = yield* readExistingMemoryContent(config, ov, uri).pipe(
+                // A crash after the ingest of the other spelling: the store has no resource with this one.
+                Effect.catchTag('ResourcePathUnsafe', error => (recased ? Effect.void : Effect.fail(error))),
+              );
+              if (currentContent !== undefined) {
+                invalidatedUris.add(uri);
+                yield* removeMemoryUri(config, ov, uri, false, options);
               }
-              invalidatedUris.add(uri);
-              yield* removeMemoryUri(config, ov, uri, false, options);
+              if (recased)
+                // Without it, the add of the other name fails with a message and stays in the list.
+                yield* removeEmptyDirectories(
+                  config,
+                  EffectString.slice(0, uri.length - normalizedChange.relativePath.length)(uri),
+                  normalizedChange.relativePath,
+                ).pipe(Effect.ignore);
               return;
             }
-            if (!(yield* isRegularFileNoSymlink(normalizedChange.path))) {
+            if (!(yield* isShareFile(team.worktree, normalizedChange.path))) {
               return;
             }
             // Either 'modified' or 'added' from git's perspective; the file on disk
@@ -743,9 +950,19 @@ const applyChangesToCanonicalStore = Effect.fn('share.applyChangesToCanonicalSto
             // ALREADY_EXISTS error). 'added' lands here when OV has the URI from an
             // earlier path — a prior share init/sync, or a local publish that wrote
             // the URI before the corresponding upstream commit landed in this clone.
-            const content = yield* readSharedInboundFileContent(uri, normalizedChange.path);
-            const currentContent = yield* readExistingMemoryContent(config, ov, uri);
+            const content = yield* readSharedInboundFileContent(uri, team.worktree, normalizedChange.path);
+            let currentContent = yield* readExistingMemoryContent(config, ov, uri);
             let restoredIdentity = false;
+            if (
+              currentContent !== undefined &&
+              normalizedChange.previousPurged === true &&
+              !sharedMemoryContentsEquivalent(currentContent, content)
+            ) {
+              // The file is a new memory at the path of a purged one, so the identity of the old one does not count.
+              invalidatedUris.add(uri);
+              yield* removeMemoryUri(config, ov, uri, false, options);
+              currentContent = undefined;
+            }
             if (currentContent !== undefined) {
               const identityIssue = artifact
                 ? undefined
@@ -806,7 +1023,9 @@ const applyChangesToCanonicalStore = Effect.fn('share.applyChangesToCanonicalSto
       const err = applyResult.failure;
       const message = err instanceof Error ? err.message : String(err);
       if (options.quiet !== true) {
-        yield* Console.warn(`share sync: ${changeLabel}: ingest failed — will retry on the next sync. ${message}`);
+        yield* Console.warn(
+          `share sync: ${shownPath(changeLabel)}: ingest failed — will retry on the next sync. ${shownText(message)}`,
+        );
       }
       failed.push(normalizedChange);
     }
@@ -814,16 +1033,42 @@ const applyChangesToCanonicalStore = Effect.fn('share.applyChangesToCanonicalSto
   return {failed, invalidatedUris: [...invalidatedUris]};
 });
 
+/** True for a path that can be in the store. Anyone who pushes can give a file another name, such as with a line break. */
+const isStorablePath = (relativePath: string) =>
+  Effect.try({
+    catch: () => ShareOperationError.make({message: 'No resource name.'}),
+    try: () => parseResourceId(`threadnote://user/share/${assertSafeShareRelativePath(relativePath)}`),
+  }).pipe(Effect.match({onFailure: () => false, onSuccess: () => true}));
+
+/** Removes the directories above a removed memory that are empty now, so the same name with another case fits there. */
+const removeEmptyDirectories = Effect.fn('share.removeEmptyDirectories')(function* (
+  config: ShareRuntime,
+  root: string,
+  relativePath: string,
+) {
+  const store = yield* ResourceStore;
+  const location = resourceStoreLocation(config);
+  const names = EffectString.split('/')(relativePath);
+  // The first name is the kind of the memory, and the store keeps its directory.
+  for (let length = names.length - 1; length > 1; length--) {
+    const uri = `${root}${EffectArray.join(names.slice(0, length), '/')}`;
+    const entries = yield* store.list(location, uri, {recursive: true});
+    if (EffectArray.some(entries, entry => entry.type === 'file')) return;
+    yield* store.remove(location, uri, {recursive: true});
+  }
+});
+
 const sharedIdentityLockPlan = Effect.fn('share.identityLockPlan')(function* (
   config: ShareRuntime,
   ov: string,
+  worktree: string,
   uri: string,
   change: ChangedFile,
 ) {
-  if (isSharedArtifactUri(uri) || change.status === 'removed' || !(yield* isRegularFileNoSymlink(change.path))) {
+  if (isSharedArtifactUri(uri) || change.status === 'removed' || !(yield* isShareFile(worktree, change.path))) {
     return {currentContent: undefined, incomingContent: undefined, lockKeys: [] as string[]};
   }
-  const incomingContent = yield* readSharedInboundFileContent(uri, change.path);
+  const incomingContent = yield* readSharedInboundFileContent(uri, worktree, change.path);
   const currentContent = yield* readExistingMemoryContent(config, ov, uri);
   const currentMemoryId =
     currentContent === undefined ? undefined : parseMemoryDocument(uri, currentContent)?.metadata.memoryId;
@@ -936,7 +1181,7 @@ const assertRestoredSharedMemoryIdentityAvailable = Effect.fn('share.assertResto
     const rawContent = yield* gitFileContent(team.worktree, head, relativePath);
     if (rawContent === undefined) {
       return yield* ShareOperationError.make({
-        message: `Cannot verify stable memory_id ownership for shared file ${relativePath}. Inspect the shared worktree and retry.`,
+        message: `Cannot verify stable memory_id ownership for shared file ${shownPath(relativePath)}. Inspect the shared worktree and retry.`,
       });
     }
     const candidatePath = yield* pathJoin(team.worktree, ...Effect2.pipe(relativePath, EffectString.split('/')));
@@ -1002,7 +1247,11 @@ const applyAndPersistChanges = Effect.fn('share.applyAndPersistChanges')(functio
   team: ShareTeamConfig,
   state: AutoShareState,
   changes: readonly ChangedFile[],
-  options: {readonly quiet?: boolean} = {},
+  options: {
+    /** Takes the status of each change from HEAD. The set names worktree files that HEAD need not have. */
+    readonly atHead?: ReadonlySet<string>;
+    readonly quiet?: boolean;
+  } = {},
 ) {
   if (changes.length === 0) {
     return {failed: [], warnings: []};
@@ -1010,7 +1259,9 @@ const applyAndPersistChanges = Effect.fn('share.applyAndPersistChanges')(functio
   // Persist intent BEFORE applying so a crash mid-apply doesn't lose state.
   state.pendingReindexes.set(team.name, changes);
   yield* writePendingReindexes(config, state);
-  const result = yield* applyChangesToCanonicalStore(config, team, changes, options);
+  const listed =
+    options.atHead === undefined ? {changes} : yield* changesAtHead(team.worktree, changes, options.atHead);
+  const result = yield* applyChangesToCanonicalStore(config, team, listed.changes, {...options, ...listed});
   if (result.failed.length > 0) {
     const failed = yield* Effect.forEach(result.failed, change =>
       materializePreviousContentForPendingConflict(team.worktree, change),
@@ -1057,13 +1308,22 @@ const sharedWorktreeChanges = Effect.fn('share.worktreeChanges')(function* (
 export const ingestSharedWorktree = Effect.fn('share.ingestSharedWorktree')(function* (
   config: ShareRuntime,
   team: ShareTeamConfig,
+  refused?: ShareInitOptions['refuseIngest'],
 ) {
   const state = autoShareState(config);
   yield* loadPendingReindexes(config, state);
-  const changes = mergeChanges(
+  const listed = mergeChanges(
     state.pendingReindexes.get(team.name) ?? [],
     yield* sharedWorktreeChanges(config, team, false),
   );
+  const changes =
+    refused === undefined
+      ? listed
+      : yield* Effect.filter(listed, change =>
+          change.status === 'removed'
+            ? Effect.succeed(true)
+            : Effect.map(refused(team.worktree, change.relativePath), refusal => !refusal),
+        );
   const result = yield* applyAndPersistChanges(config, team, state, changes);
   for (const warning of result.warnings) yield* Console.warn(warning);
   if (result.failed.length > 0) {

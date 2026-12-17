@@ -39,6 +39,7 @@ import {makeTeamMemoryWriter} from '@threadnote/threadnote/team_memory_server/wr
 import {runCommand} from '@threadnote/threadnote/utils';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 import {
+  gatewayRequestContext,
   gitIdentity as identity,
   gitIn as git,
   makeBareShareRemote as makeBareRemote,
@@ -125,10 +126,15 @@ describe('team memory config onboarding', () => {
         });
 
         // The operator adds one share entry to the config file.
-        yield* writeTeamMemoryFixtureConfig(configPath, [
-          {id: 'docs', remote: docs},
-          {id: 'mobile', remote: mobile},
-        ]);
+        yield* writeTeamMemoryFixtureConfig(
+          configPath,
+          [
+            {id: 'docs', remote: docs},
+            {id: 'mobile', remote: mobile},
+          ],
+          {},
+          {reloadMarker: 'onboard-mobile-share'},
+        );
         yield* Effect.sleep(Duration.millis(1100));
         yield* onboard;
         expect(writer.hasShare('mobile')).toBe(true);
@@ -141,13 +147,17 @@ describe('team memory config onboarding', () => {
           'memories/shared/mobile/durable/projects/mobile-app/release-train.md',
         );
 
-        const written = yield* registry.invokeTool('remember_context', {
-          kind: 'durable',
-          project: 'mobile-app',
-          share: 'mobile',
-          text: 'The mobile release train freezes on Wednesday evening.',
-          topic: 'release-freeze',
-        });
+        const written = yield* registry.invokeTool(
+          'remember_context',
+          {
+            kind: 'durable',
+            project: 'mobile-app',
+            share: 'mobile',
+            text: 'The mobile release train freezes on Wednesday evening.',
+            topic: 'release-freeze',
+          },
+          gatewayRequestContext(yield* configSource.current),
+        );
         expect(structured(written)).toMatchObject({share: 'mobile', persistence: 'shared-git-committed'});
         // The onboarding setup commit may push first, so wait for the memory file itself.
         for (let attempt = 0; attempt < 300; attempt += 1) {

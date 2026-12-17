@@ -1,4 +1,15 @@
-import {ByteSize, Cause, Clock, Console, Effect, FileSystem, Option, type Scope, String as EffectString} from 'effect';
+import {
+  Array as EffectArray,
+  ByteSize,
+  Cause,
+  Clock,
+  Console,
+  Effect,
+  FileSystem,
+  Option,
+  type Scope,
+  String as EffectString,
+} from 'effect';
 import * as HttpIncomingMessage from 'effect/http/HttpIncomingMessage';
 import * as HttpRouter from 'effect/http/HttpRouter';
 import * as HttpServerError from 'effect/http/HttpServerError';
@@ -14,6 +25,7 @@ import {
   type TeamMemoryLimits,
   type TeamMemoryNotReady,
   type TeamMemoryReadyWarning,
+  type TeamMemoryResolvedBearerToken,
 } from './config.js';
 import {
   gitTokenFileAgeSeconds,
@@ -121,6 +133,24 @@ export function bearerTokenMatches(authorization: string | undefined, expectedDi
 }
 
 /**
+ * The token entry whose digest matches the presented bearer token. Every configured digest is compared, so the time
+ * does not depend on which entry matches. Two entries that share a secret use the least privilege: the returned
+ * entry is a read-only match when any match is read-only. No match, including a missing token file, refuses the request.
+ */
+export function selectBearerToken(
+  authorization: string | undefined,
+  tokens: readonly TeamMemoryResolvedBearerToken[],
+): {readonly label: string; readonly writes: boolean} | undefined {
+  let selected: {readonly label: string; readonly writes: boolean} | undefined;
+  for (const token of tokens) {
+    if (!bearerTokenMatches(authorization, token.digest)) continue;
+    if (selected === undefined || (!token.writes && selected.writes))
+      selected = {label: token.label, writes: token.writes};
+  }
+  return selected;
+}
+
+/**
  * The team memory HTTP surface: health routes without a token; `/metrics` and the MCP endpoint behind the bearer
  * token. A request without the token gets `401` before session admission and MCP dispatch.
  */
@@ -156,10 +186,10 @@ export const makeTeamMemoryHttpApp = Effect.fnUntraced(function* (options: TeamM
         Effect.gen(function* () {
           const config = yield* options.configSource.current;
           const now = yield* Clock.currentTimeMillis;
-          const identity = teamMemoryRequestIdentity(config, request.headers);
           // The handler derives the request ID once, in the request log entry. Only the internal session termination
-          // dispatches without an entry.
+          // dispatches without an entry. The HTTP layer already resolved the token onto that entry.
           const entry = yield* CurrentTeamMemoryRequestLogEntry;
+          const identity = teamMemoryRequestIdentity(config, request.headers, entry?.matchedToken);
           if (entry !== undefined) entry.identity = identity;
           return {
             correlationId: entry?.requestId ?? 'internal',
@@ -207,10 +237,18 @@ export const makeTeamMemoryHttpApp = Effect.fnUntraced(function* (options: TeamM
     metrics,
   );
 
-  const authorized = (request: HttpServerRequest.HttpServerRequest) =>
-    Effect.map(options.configSource.bearerTokenDigest, expected =>
-      bearerTokenMatches(request.headers.authorization, expected),
-    );
+  /**
+   * Resolves the matching token once and keeps it on the request log entry. Later identity resolution reads that
+   * entry instead of comparing the token again.
+   */
+  const authorize = (request: HttpServerRequest.HttpServerRequest) =>
+    Effect.gen(function* () {
+      const matched = selectBearerToken(request.headers.authorization, yield* options.configSource.bearerTokens);
+      if (matched === undefined) return undefined;
+      const entry = yield* CurrentTeamMemoryRequestLogEntry;
+      if (entry !== undefined) entry.matchedToken = matched;
+      return matched;
+    });
   const unauthorized = json({error: 'unauthorized'}, 401, {'www-authenticate': 'Bearer realm="threadnote"'});
 
   // `/readyz` has no token, so its body carries only a bounded reason code; the detail, with paths and share names,
@@ -226,9 +264,12 @@ export const makeTeamMemoryHttpApp = Effect.fnUntraced(function* (options: TeamM
       return json({reason: failure.reason, status: 'not-ready'}, 503);
     });
   const ready = Effect.gen(function* () {
-    if ((yield* options.configSource.bearerTokenDigest) === undefined)
+    const missing = Option.getOrUndefined(
+      EffectArray.findFirst(yield* options.configSource.bearerTokens, token => token.digest === undefined),
+    );
+    if (missing !== undefined)
       return yield* notReady({
-        detail: 'the bearer token file is missing, empty or unreadable',
+        detail: `bearer token ${missing.label} is missing, empty or unreadable`,
         reason: 'token-unavailable',
       });
     const failure = options.readiness ? yield* options.readiness : undefined;
@@ -366,7 +407,7 @@ export const makeTeamMemoryHttpApp = Effect.fnUntraced(function* (options: TeamM
       const entry = yield* CurrentTeamMemoryRequestLogEntry;
       const config = Option.getOrUndefined(yield* Effect.option(options.configSource.current));
       if (entry !== undefined && config !== undefined)
-        entry.identity = teamMemoryRequestIdentity(config, request.headers);
+        entry.identity = teamMemoryRequestIdentity(config, request.headers, entry.matchedToken);
       return yield* route({body: read.success, headers: request.headers}, dispatch(request));
     });
 
@@ -380,7 +421,7 @@ export const makeTeamMemoryHttpApp = Effect.fnUntraced(function* (options: TeamM
         return yield* githubWebhook(request, options.requestRefresh);
       if (pathname !== '/metrics' && pathname !== TEAM_MEMORY_MCP_PATH && pathname !== TEAM_MEMORY_SHARE_HEALTH_PATH)
         return json({error: 'not-found'}, 404);
-      if (!(yield* authorized(request))) return unauthorized;
+      if ((yield* authorize(request)) === undefined) return unauthorized;
       if (pathname === TEAM_MEMORY_SHARE_HEALTH_PATH)
         return json(
           {

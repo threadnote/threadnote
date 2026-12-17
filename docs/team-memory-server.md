@@ -13,7 +13,8 @@ repository. This guide gives the values that they must have.
 ## Current limits
 
 - Run one pod. It runs every role (`--role all`): the HTTP tools, the writer, the change feed, and the snapshots.
-- Every request resolves to the shared `gateway` principal, and every configured share is allowed.
+- Every request resolves to the shared `gateway` principal, and every token can read every configured share.
+  [Bearer tokens](#bearer-tokens) and the [write policy](#share-write-policy) control only writes.
 - Server commits use the GitHub App bot as author. Laptop publishes keep the real author of the person.
 - Memory metadata records the client name from `X-Forwarded-User-Agent` in `source_agent_client` with the prefix
   `unverified:`. The gateway does not prove the name.
@@ -97,16 +98,23 @@ config resolve from the directory of the config file.
 ```json
 {
   "version": 1,
-  "bearerTokenFile": "/var/run/secrets/threadnote/bearer/token",
+  "bearerTokens": [
+    {"label": "agents", "tokenFile": "/var/run/secrets/threadnote/bearer/agents"},
+    {"label": "portal", "tokenFile": "/var/run/secrets/threadnote/bearer/portal", "writes": false}
+  ],
   "objectStore": {"bucket": "<bucket>", "prefix": "<deployment>", "region": "<region>"},
   "shares": [
-    {"id": "threadnote", "remote": "https://github.com/<org>/threadnote-memory.git"},
+    {"id": "threadnote", "remote": "https://github.com/<org>/threadnote-memory.git", "remoteWrites": true},
     {"id": "<team>", "remote": "https://github.com/<org>/<team>-memory.git"}
-  ]
+  ],
+  "limits": {"durableWritesPerMinute": 60, "durableWriteBurst": 120}
 }
 ```
 
-- `bearerTokenFile`: the token that your MCP gateway sends. The server reads the file again when it changes.
+- `bearerTokens` or `bearerTokenFile`: the tokens that your MCP gateway sends. Set exactly one of them. See
+  [Bearer tokens](#bearer-tokens).
+- `shares[].remoteWrites`: set it to `true` to let remote agents write durable memories to the share. The default is
+  `false`. See [Share write policy](#share-write-policy).
 - The GitHub App installation token file is named by the environment variable `THREADNOTE_GIT_TOKEN_FILE`. The image
   sets it to `/var/run/secrets/threadnote/git-token/token`, which is also the default. The credential helper reads the
   token from it, and the writer exports its age.
@@ -114,8 +122,52 @@ config resolve from the directory of the config file.
 - `writerUrl`: only for the scaled deployment reader role, the internal URL of the writer Service, for example
   `http://threadnote-writer:8080`. Give only the origin: a user name, a password, a path, a query, or a fragment is
   refused. Plain `http` is allowed for a Service in the cluster.
-- `limits` is optional. A change of `limits` applies only after a restart. Other config changes apply without a
-  restart.
+- `limits` is optional. The example shows the defaults of the [write rate limit](#write-rate-limit). A change of
+  `limits` applies only after a restart. Other config changes apply without a restart.
+- A change of `shares[].remote` does not move a share that the server already cloned, also after a restart. The writer
+  logs a warning, keeps the old repository, and refuses a purge of the share. See
+  [Move a share to another repository](#move-a-share-to-another-repository).
+- The server only logs a warning for an unknown key at the root or in a share. Read the server log after a change: a
+  misspelled `remoteWrites` leaves the share without remote writes.
+- When a changed config is invalid, the server keeps the last valid config and logs the error.
+
+### Share write policy
+
+A share accepts durable writes from remote agents only with `"remoteWrites": true`.
+
+- Without it, a durable write fails with `share-read-only`. The server writes nothing, and it does not select another
+  share.
+- Reads and handoffs work for each share. Laptops write through Git, so the policy does not apply to them.
+- At the start and after a change, the writer logs the shares without remote writes.
+
+### Bearer tokens
+
+`bearerTokens` is a list with one entry for each caller group:
+
+| Key         | Value                                                                                            |
+| ----------- | ------------------------------------------------------------------------------------------------ |
+| `label`     | A unique name: 1 to 32 lowercase letters, digits, and hyphens. The request log has it as `token` |
+| `tokenFile` | The file with the token. Each entry needs its own file                                           |
+| `writes`    | `false` makes the token read-only. Without the key, the token can write                          |
+
+- An unknown key in an entry is an error. Thus a misspelled `writes` cannot give write access.
+- A read-only token can read every share. Each durable or handoff write fails with `token-read-only`. Give such a token
+  to a portal that many people use, because the server cannot know which person sends a request.
+- `bearerTokenFile` is the short form for one token. This token can write, and its label is `gateway`.
+- The server reads the token files again without a restart. While a token file is missing or empty, `/readyz` answers
+  503 with `token-unavailable`, and requests with that token get 401. With a readiness probe on `/readyz`, the pod then
+  gets no traffic at all. Mount the token file before you add its entry.
+- When two files hold the same token, the server uses the read-only entry and logs a warning.
+
+### Write rate limit
+
+Each share has its own limit for remote durable writes. Reads and handoffs have no such limit.
+
+- `limits.durableWritesPerMinute` (default 60) is the steady rate.
+- `limits.durableWriteBurst` (default 120) is the number of writes that a share accepts at once after a quiet time.
+
+Above the limit, a write fails with `busy` and `retryAfterMs`. The server writes nothing. The agent waits that time and
+sends the same write again. The metric `threadnote_write_rate_limited_total` counts these answers for each share.
 
 ### Object store credentials
 
@@ -123,7 +175,8 @@ The server uses the Bun S3 client. It reads credentials only from the environmen
 `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, and `AWS_REGION` (the `S3_` names also work). It does not read AWS profile
 files, instance metadata, or web identity tokens. Thus IRSA and EKS Pod Identity do not work. Put an access
 key of a user that can only read and write the bucket prefix in a Kubernetes secret, give it to the pod as environment
-variables, and rotate it on your normal schedule.
+variables, and rotate it on your normal schedule. The key must also be able to list and delete objects of the prefix:
+a [purge](#purge-a-memory) deletes the objects that hold the old text.
 
 ### Local object store
 
@@ -133,7 +186,10 @@ tests, never in the pilot.
 
 ## Git credentials and token rotation
 
-1. Create one GitHub App with `contents: write` and install it only on the share repositories.
+1. Create one GitHub App with `contents: write` and install it only on the share repositories. If a ruleset or branch
+   protection applies to the share branch, let the App bypass it, also for forced pushes. A
+   [purge](#purge-a-memory) must rewrite the branch. If the repository has files in `.github/workflows`, also give the
+   App `workflows: write`.
 2. Let External Secrets make a new installation token every 30 minutes. An installation token expires after one
    hour.
 3. Mount the secret as a volume, not as an environment variable and not with `subPath`. The kubelet then replaces the
@@ -155,16 +211,37 @@ next token, and then delete the old key. To stop all access at once, suspend the
 ## Server entry
 
 Add one server entry to your MCP gateway or remote MCP client with the name `threadnote`. It points to
-`http://<service>:8080/mcp` and sends the bearer token from `bearerTokenFile`. The entry does not change when you add a
+`http://<service>:8080/mcp` and sends one of the configured bearer tokens. The entry does not change when you add a
 share.
 
 ## Add a team share
 
 1. Install the GitHub App on the share repository.
 2. Add one entry to `shares` in the config, with the `id` and the HTTPS `remote`.
-3. Roll out the config change like any config change. The server clones the share within about 15 seconds. You do not
+3. Ask the owner of the share if remote agents can write durable memories to it. If yes, set `"remoteWrites": true`.
+4. Roll out the config change like any config change. The server clones the share within about 15 seconds. You do not
    create a new deployment, and the server entry does not change.
-4. Read `/readyz`. It names a share that is not served yet.
+5. Read `/readyz`. While it answers 503 with `share-not-served`, read the server log for the share and the cause.
+
+## Move a share to another repository
+
+The server does not follow a changed `remote`: it reads this value only when it clones the share for the first time. To
+move a share, let the writer clone it again on a new empty volume. The writer restores the rest from the object store,
+with the purge records (see [Volume recovery](#volume-recovery)).
+
+1. Recover or resolve the open conflicts of each share, because the conflict records are only on the volume. Make sure
+   that no purge is open.
+2. Stop the traffic of the agents to the server, and stop shared writes on the laptops.
+3. Read `/healthz/shares` until `unpushedCommits` is zero for each share. Make sure that the server log has no failed
+   upload to the object store.
+4. Stop the writer. Copy the share branch to the new repository with the commands in
+   [Team sharing](share.md#change-the-remote-address).
+5. Change `remote` in the config, and start the writer on a new empty volume with the same object store.
+6. Read `/healthz/shares` until each share is served and `pendingRestores` is zero. Make sure that
+   `git -C <worktree> config --get remote.origin.url` in the writer pod gives the new address. The worktree of a share is in
+   `/var/lib/threadnote/share/teams.json`.
+7. Start the traffic again. Each laptop user runs `threadnote share set-url`. Delete the old volume when you do not need
+   it any more.
 
 ## Health and alerts
 
@@ -173,6 +250,15 @@ share.
 - `/healthz/shares` (bearer token) gives the health of each share: `healthy`, `degraded`, or `stuck`, and the
   `pendingRestores` count of a volume recovery.
 - `/metrics` (bearer token) gives the Prometheus metrics.
+
+These metrics count refused writes and purges:
+
+| Metric                                  | Labels            | Counts                                                                                                                                                          |
+| --------------------------------------- | ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `threadnote_write_refusals_total`       | `reason`, `share` | Writes refused with `share-read-only`, `token-read-only`, `share-purging`, or `content-purged`. The share is `_none` when the refusal names no configured share |
+| `threadnote_write_rate_limited_total`   | `share`           | Durable writes refused by the write rate limit                                                                                                                  |
+| `threadnote_purges_total`               | `result`          | Finished purges: `success`, `partial`, or `failed`                                                                                                              |
+| `threadnote_purge_tombstone_hits_total` | `share`           | Purged versions that came back through Git, or that only the tombstone file names                                                                               |
 
 ### Request log
 
@@ -191,22 +277,39 @@ with your log pipeline. A line has these fields only:
 | `durationMs` | The time from the request to the response                                                            |
 | `sequence`   | The change-feed sequence of a write that succeeded                                                   |
 | `caller`     | The gateway principal and the client name, as in `source_agent_client` (`unverified:<name>`)         |
+| `token`      | The label of the bearer token; absent when no configured token matches                               |
 
 A line never has the tool arguments, memory content, the bearer token, or other headers. On a reader, a call that
 it forwards to the writer has the outcome `forwarded`; the line of the writer has the same `requestId` and the outcome.
 A `tools/call` that the server refused before its tool ran (for example invalid arguments) has the outcome `rejected`.
 
+The writer also writes one line with `"event": "purge"` for each finished purge. It has the purge ID, the reason, the
+outcome, the steps, the trigger, the share, and a hash of the URI. It has no URI, no path, and no memory text. The
+reason is `not recorded` after a restart during the purge, and `tombstone` for a purge that the server started itself.
+
 Load `deploy/team-memory/alerts.yaml` into Prometheus. Name the scrape job of the writer pod
 `threadnote-team-memory-writer`, or change the job label in the writer-down rule.
 
-| Alert          | Condition                                                  | Severity |
-| -------------- | ---------------------------------------------------------- | -------- |
-| Share stuck    | A share is `stuck` for 1 minute                            | page     |
-| Writer down    | No writer scrape for 2 minutes                             | page     |
-| Token failure  | A push fails with 401 after a retry in the last 15 minutes | ticket   |
-| Token file old | The token file is older than 45 minutes, or unreadable     | ticket   |
-| Share degraded | A share is `degraded` for 15 minutes                       | ticket   |
-| Share conflict | A new share conflict in the last 5 minutes                 | notice   |
+| Alert                  | Condition                                                  | Severity |
+| ---------------------- | ---------------------------------------------------------- | -------- |
+| Share stuck            | A share is `stuck` for 1 minute                            | page     |
+| Writer down            | No writer scrape for 2 minutes                             | page     |
+| Token failure          | A push fails with 401 after a retry in the last 15 minutes | ticket   |
+| Token file old         | The token file is older than 45 minutes, or unreadable     | ticket   |
+| Share degraded         | A share is `degraded` for 15 minutes                       | ticket   |
+| Share conflict         | A new share conflict in the last 5 minutes                 | notice   |
+| Reader behind          | A reader cannot follow the change feed                     | ticket   |
+| Purged memory returned | Git holds a purged memory version again, in the last hour  | ticket   |
+
+The alert for a purged memory has two causes. The writer log names the cause:
+
+- "Git brought back a purged memory": the writer does not serve the memory. It purges the memory again, at most once an
+  hour. Find the client that pushes it. Upgrade its Threadnote, or remove its old clone.
+- "The tombstone file names a memory version that no purge of this server removed": the writer still serves the memory.
+  Find who changed the tombstone file. If the memory must go, purge it.
+
+No alert watches refused writes or the purge results. A partial purge with a rejected or failed rewrite makes the share
+`degraded`, so the alert for a degraded share fires after 15 minutes.
 
 ## Retry a stuck share
 
@@ -221,6 +324,153 @@ or when unpushed commits are too old or too many. A stuck share refuses writes. 
 To see a rebase conflict, run `threadnote serve admin conflicts <share>`, and `--id <conflict>` for both versions.
 After you recover or drop the local version, run `threadnote serve admin resolve-conflict <share> --id <conflict>`.
 
+A file name in Git that is too long for the file system of the writer (more than 255 bytes on most file systems) also
+makes a share `stuck`, with the reason `rebase-stuck`. No rebase is open in this case. Remove or rename the file in Git
+with a normal commit, and then run `retry-share`.
+
+## Purge a memory
+
+A purge removes every version of one memory from the server, the share branch, and the object store. Use it for a secret
+or for customer data that came into a memory. A normal delete keeps the old text in the Git history. If the text
+contains a credential, revoke the credential first.
+
+### Before a purge
+
+A purge cannot be undone, and it deletes the good text of the memory too. Copy the parts that you want to keep. After the
+purge, write them as a new memory without the secret.
+
+A purge finds one memory, not the secret. Search for the text with `recall_context` and in the share repositories, and
+purge each memory and each handoff that has it, in each share.
+
+1. Upgrade Threadnote on the laptops that use the share. They need the first release after v6.0.0-beta.4. An older
+   laptop can push the old history back. [Team sharing](share.md#after-a-purge-on-the-team-memory-server) tells the
+   users what their laptop does after a purge.
+2. Let the GitHub App force-push the share branch. Check the rulesets and the branch protection.
+3. Make sure that the server and the team use the same repository. A purge rewrites only the `origin` of the server
+   clone. It is refused with `share-not-ready` when `remote` in the config names another repository. HTTPS and SSH
+   addresses of one repository are the same. If an unusual address form is refused, set `remote` to the exact `origin`
+   address of the clone.
+4. Read `/healthz/shares`. The share must be served, and `pendingRestores` must be zero.
+
+### Run a purge
+
+Run the commands in the writer pod:
+
+```sh
+threadnote serve admin purge <target> --reason <text>
+threadnote serve admin purge-status <id>
+```
+
+The purge asks for a confirmation; `--yes` skips the question. The reason has 1 to 200 characters in one line. It goes
+to the server log, so do not put the secret in it. The answer has the purge ID, and the purge continues in the
+background. If the answer has `otherPaths`, the history holds the same memory at other paths, for example from a
+rename. Purge each of them too; this also deletes the memory that is there now.
+
+The target is one of these:
+
+- a memory URI in a form that `read_context` accepts. A memory ID works only for a memory that still exists.
+- a share path, for example `durable/projects/<project>/<file>.md`, or `<share>/<path>` when more than one share has
+  the path.
+- the URI of a handoff.
+- the ID of a partial purge, to retry it.
+
+Name a deleted memory by its URI or share path. These answers mean that nothing was changed:
+
+| Code                | Next step                                                                                                                                                                                                                                                                                                 |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `not-found`         | No store holds a version of the memory. Check the spelling of the target                                                                                                                                                                                                                                  |
+| `invalid-target`    | Use one of the targets above                                                                                                                                                                                                                                                                              |
+| `invalid-reason`    | Give a reason of 1 to 200 characters in one line                                                                                                                                                                                                                                                          |
+| `ambiguous-path`    | Use `<share>/<path>`                                                                                                                                                                                                                                                                                      |
+| `pending-restores`  | Wait until `pendingRestores` is zero                                                                                                                                                                                                                                                                      |
+| `purge-running`     | Wait for the end of the other purge of the share                                                                                                                                                                                                                                                          |
+| `share-not-ready`   | Correct the share first. The hint names the cause: the share is not served or is [stuck](#retry-a-stuck-share), or `remote` in the config names another repository than the `origin` of the server clone. For the second cause, correct `remote` or [move the share](#move-a-share-to-another-repository) |
+| `store-unavailable` | Read the message, then try again. The message can say that the next start of the writer runs this purge                                                                                                                                                                                                   |
+
+### What a purge does
+
+The writer does these steps. A restart continues an open purge.
+
+1. `drain`: it pushes the waiting commits of the share.
+2. `delete`: it removes the memory from the store, the conflict records, the restore files, and the search indexes.
+3. `push`: it rewrites the history of the share branch without the memory, and force-pushes it. The commit IDs change
+   from the first changed commit. Authors, dates, and other files stay. A path of the memory in a commit message
+   becomes `[purged]`. Other text in a message stays, so check the messages of the share branch for the secret.
+4. `clean`: it removes the old Git objects from its own clone.
+5. `objects`: it publishes a new snapshot, and deletes the older snapshots and change-feed records.
+
+From `drain` to `clean`, a durable write to the share fails with `share-purging` and `retryAfterMs`. The agent sends it
+again later. Reads, and writes to other shares, continue. After the purge, a write with the content of a purged version
+fails with `content-purged`, also at another path. The agent must not send it again.
+
+A purge of a handoff has no Git steps, and it refuses no durable write. It also removes the archived copies.
+
+### Read the result
+
+`purge-status` shows the `state`, the `steps`, and a `hint` with the next step. While the state is `waiting`,
+`waitingFor` names the cause, for example `git-remote` or `object-store`. The purge tries again by itself.
+Until the Git steps end, the share refuses durable writes. If it waits for `git-remote`, read `lastFailure` and correct
+the access to the repository. If it waits for `share` with the `lastFailure` `share-remote-changed`, somebody changed
+`remote` in the config during the purge. Set it to the `origin` address of the server clone again, and the purge continues.
+
+`success` means that the share branch, the object store, and the other refs that the remote shows do not hold the
+memory. `failed` means that nothing was changed: the share did not push its backlog in time, or the server could not
+record the purge. Check `/healthz/shares`, and start the purge again.
+
+`partial` means that some text stays. Find the cause in the status, and do the next step. To retry, run
+`threadnote serve admin purge <id> --reason <text>` with the purge ID.
+
+| Cause                                                                                                                                   | Next step                                                                                                                                                                                                                                                                                     |
+| --------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The step `push` is `rejected`: a rule of the Git host refuses the forced push                                                           | Let the GitHub App force-push the share branch. Retry with the purge ID                                                                                                                                                                                                                       |
+| The step `push` is `failed`: the server could not read or rewrite the history five times                                                | Correct the cause in `lastFailure`. Retry with the purge ID                                                                                                                                                                                                                                   |
+| The `hint` names other refs: a branch, a tag, or a pull request holds the memory or another version of it, or the server cannot read it | Delete the branch or the tag. For a pull request, ask the support of the Git host. Retry with the purge ID                                                                                                                                                                                    |
+| The `hint` names old history that a clone pushed back during the purge                                                                  | Stop the use of that clone, and upgrade its Threadnote. The server purges the memory again when it finds it, at most once an hour. To do it now, retry with the purge ID                                                                                                                      |
+| The `hint` names another memory with the same content                                                                                   | Purge that memory by its path. A retry with the purge ID is refused                                                                                                                                                                                                                           |
+| The `hint` names a version over 128 MiB                                                                                                 | Do the step that the hint names first, for example allow the forced push. Copy a new memory at the same path, because a purge by path deletes it. Then start a new purge: `threadnote serve admin purge <share>/<path> --reason <text>`. A retry with the purge ID cannot remove this version |
+
+In the first two cases, the server deletes the memory with a normal commit. It does not serve the memory any more, but
+the Git history still holds the old versions. The share is `degraded` with the reason `purge-rewrite-pending` until the
+history is rewritten.
+
+### Replace the readers
+
+In a scaled deployment, the search index file of a reader can still hold the purged text in deleted pages. No read or
+recall returns it. After the purge has its result, delete the reader pods, for example with
+`kubectl rollout restart deployment/<readers>`. A new pod has a new `emptyDir`, and it starts from the snapshot that the
+purge published. A restart of only the container keeps the `emptyDir` and the old file.
+
+### Remove the text outside the server
+
+A purge cannot reach these places:
+
+- **Git host.** The host can keep old commits in caches, in pull requests, and in refs that it does not show. Ask its
+  support to remove them. On GitHub, ask GitHub Support to remove the cached views and the pull request refs.
+- **Forks and clones.** Ask the owners to delete them, or to sync with a current Threadnote.
+- **Branches, tags, and stashes of users.** Each user deletes their own.
+- **Object versions.** A bucket with versioning keeps the deleted objects as old versions. The text stays there until a
+  lifecycle rule or a person deletes these versions.
+- **Backups.** Volume snapshots, log archives, and other copies that you made keep the text. Delete them separately.
+  Take a new volume snapshot after the purge. A restored old one [brings the text back](#rollback).
+
+Set up the bucket before you need a purge. Turn versioning off, or add a lifecycle rule that expires noncurrent versions
+after a short time. Do not use Object Lock or a replica for the prefix, because they keep the text after a delete.
+
+### Limits of a purge
+
+- **Pause.** The writer answers no request while it rewrites the search indexes. Measured times are 0.5 seconds for an
+  index of 23 MB and 5.7 seconds for 229 MB. Each try to write the index log back can add up to 5 seconds.
+- **Memory.** The peak can be about 1 GB when pull requests or other branches hold large versions. Give the writer pod
+  enough memory.
+- **Protection.** The journal on the volume and the purge records in the bucket keep a purged version away. If you lose
+  the volume and the bucket together, this protection ends. A new volume needs the records: the writer does not start
+  when it cannot read them.
+- **Tombstone file.** A purge writes `.threadnote-purge-tombstones.json` to the share repository. The file tells laptops
+  which versions were purged; it has only hashes. On the server it protects nothing, because each person who can push to
+  the share can change it.
+- **Remote.** When the team uses a repository with the old history after a purge,
+  [move the share](#move-a-share-to-another-repository) on the server to it, and purge the memory again.
+
 ## Upgrade
 
 In a single server, an upgrade restarts the one pod with the `Recreate` strategy. All tools are unavailable during the
@@ -231,6 +481,12 @@ not have.
 1. Build and push the image of the new release.
 2. Change the image tag in the Deployment and roll it out.
 3. Read `/readyz` and `/healthz/shares`.
+
+The default of `remoteWrites` is `false`. If you upgrade from a release without this key, remote durable writes to each
+share fail with `share-read-only` until you set `"remoteWrites": true` for the share. Reads and handoffs continue. Ask the
+owner of each share before you set it. You can add the key before the upgrade, because an older server ignores it.
+
+Keep `bearerTokenFile` until you do not plan a rollback to v6.0.0-beta.4 or older (see [Rollback](#rollback)).
 
 Before a release that changes the handoff format, take an EBS snapshot of the writer volume. Handoffs are only on the
 volume and in the object store, never in Git.
@@ -298,6 +554,13 @@ next one, so new readers can serve the data of an old writer and of a new writer
 Roll back by a revert of the image tag in the deployment repository. If the older version cannot read the indexes, the
 writer builds them again. A rollback across a handoff format change needs the EBS snapshot from before the upgrade.
 
+Do not restore a volume snapshot from before a purge. The writer then serves the purged text and pushes the old history
+back to Git. If there is no other way, run the purge again before the share takes traffic. After a purge, never roll back
+to v6.0.0-beta.4 or older with such a snapshot, because these releases have no purge.
+
+v6.0.0-beta.4 does not start with `bearerTokens`: set `bearerTokenFile` in the config before you revert the image tag. It
+also ignores `remoteWrites`, so each share accepts remote writes again.
+
 ## Volume recovery
 
 When the writer starts on an empty volume, it restores the volume from the object store: the latest snapshot that
@@ -308,6 +571,9 @@ restores whole, and the change feed after it. Only a batch that was acknowledged
   served. `pendingRestores` in `/healthz/shares` counts them. New snapshots pause until the count is zero.
 - When a share leaves the config before its restore finishes, the writer drops its restored memories and adds them to
   `threadnote/team-memory/recovery-dropped.json` on the volume. Read that file to recover them by hand.
+- The purge records come first, so a recovery on an empty volume does not bring a purged memory back. If the writer
+  cannot read them, it does not start. A restored volume snapshot does not have this protection (see
+  [Rollback](#rollback)).
 
 ## Writer lease
 
@@ -363,7 +629,8 @@ bun deploy/team-memory/local/smoke.ts           # image, single, scaled, then re
 What it proves: the image build path, the stateless protocol through a gateway, the tool contract, routing, content
 hash conflicts, retries without duplicates, the bot author, the change feed and snapshots in an S3 API, push retry,
 rebase, conflicts, a stuck share and `retry-share`, crash and volume recovery, scaled-deployment read-your-writes, write
-forwarding, a writer that is down or hung, a new reader from a snapshot, the metrics, and the alert rules.
+forwarding, a writer that is down or hung, a new reader from a snapshot, the write policy, the read-only token, the write
+rate limit, a purge, the refusal of purged content, the metrics, and the alert rules.
 
 What it cannot prove:
 

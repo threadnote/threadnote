@@ -11,6 +11,7 @@ import {
   String as EffectString,
 } from 'effect';
 import {syncDirectoryBestEffort} from '@threadnote/platform/file/durability';
+import {SharePurgedVersionSchema} from '../share/purge_tombstone.js';
 import {randomHex} from './object_store.js';
 
 /** The journal file in the writer data home. It is on the writer volume and is never committed to Git. */
@@ -91,6 +92,63 @@ const RestoredConflictRecord = Schema.Struct({
   sequences: Schema.Array(Schema.Int),
   at: Schema.Finite,
 });
+const PurgeFields = {
+  /** The purge ID, `tp-` and 24 hex digits. */
+  id: Schema.String,
+  kind: Schema.Literals(['durable', 'handoff']),
+  share: Schema.optionalKey(Schema.String),
+  /** The hash of the memory URI that the purge removes; logs and the status name it. */
+  uriHash: Schema.String,
+  /** The purged paths and the versions known so far, by hash. A handoff purge also names its archived copies. */
+  entries: Schema.Array(Schema.Struct({pathHash: Schema.String, versions: Schema.Array(SharePurgedVersionSchema)})),
+  /** `path` purges every version of the path; `versions` only the versions in `entries`. */
+  mode: Schema.Literals(['path', 'versions']),
+  /** An operator command, the operator retry of a pending rewrite, or a purged version that came back through Git. */
+  trigger: Schema.Literals(['operator', 'retry', 'tombstone']),
+  /**
+   * The Git blob IDs of the purged versions, also of those that only another ref had, known before the first push. The
+   * purge is a success only when nothing in the share remote still has one of them.
+   */
+  blobs: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** When the purge started, in epoch milliseconds. */
+  startedAt: Schema.Finite,
+  /** The finished steps, in order. */
+  done: Schema.Array(Schema.Literals(['drained', 'deleted', 'pushed', 'cleaned', 'objects'])),
+  /** The change-feed sequence of the delete, once it is journaled. */
+  sequence: Schema.optionalKey(Schema.Int),
+  /**
+   * Where the purged text stays: in the remote history, because a rule rejected the forced push or the history could not
+   * be rewritten; in another ref of the remote; in the share branch, because a clone pushed the old history during the
+   * purge; or in another file of the share with the same bytes.
+   */
+  remains: Schema.optionalKey(Schema.Literals(['pending-rewrite', 'other-refs', 'returned', 'copies'])),
+  /**
+   * The share branch had a purged version that is too large for the server to read. Only its Git blob is known, so only a
+   * purge of the path removes it, and a retry by ID does not.
+   */
+  tooLarge: Schema.optionalKey(Schema.Boolean),
+  /** With `pending-rewrite`, the code of the failure when the history could not be rewritten. */
+  rewriteFailure: Schema.optionalKey(Schema.String),
+  /**
+   * With `pending-rewrite`, the remote head that the fallback deletion was committed on: the versions in it and in the
+   * commits before it are known and are no new return of the memory.
+   */
+  onto: Schema.optionalKey(Schema.String),
+  /** Set when the purge ended. */
+  outcome: Schema.optionalKey(Schema.Literals(['failed', 'partial', 'success'])),
+} as const;
+
+/**
+ * One purge, by hash only: no memory text, no URI and no path. The journal holds it as a `purge-intent` line before
+ * the first destructive step and again after each step, and as a `purge-complete` line at the end. The object store
+ * holds the same data.
+ */
+export const TeamMemoryPurgeRecordSchema = Schema.Struct(PurgeFields);
+export type TeamMemoryPurgeRecord = typeof TeamMemoryPurgeRecordSchema.Type;
+
+const PurgeIntentRecord = Schema.Struct({type: Schema.Literal('purge-intent'), ...PurgeFields, at: Schema.Finite});
+const PurgeCompleteRecord = Schema.Struct({type: Schema.Literal('purge-complete'), ...PurgeFields, at: Schema.Finite});
+
 const JournalLine = Schema.Union([
   WriteRecord,
   PushedRecord,
@@ -99,6 +157,8 @@ const JournalLine = Schema.Union([
   FloorRecord,
   EpochRecord,
   RestoredConflictRecord,
+  PurgeIntentRecord,
+  PurgeCompleteRecord,
 ]);
 
 const decodeLine = Schema.decodeUnknownOption(Schema.fromJsonString(JournalLine));
@@ -188,6 +248,8 @@ export const makeTeamMemoryWriteJournal = Effect.fn('teamMemory.writeJournal')(f
   let recovered: {readonly floor: number; readonly previousEpoch: string | undefined} | undefined;
   /** Writes of the lost volume that volume recovery kept as share conflicts. */
   const restoredConflicts = new Set<number>();
+  /** The last record of each purge. */
+  const purges = new Map<string, TeamMemoryPurgeRecord>();
 
   const release = (record: TeamMemoryWriteRecord) => {
     if (
@@ -199,7 +261,10 @@ export const makeTeamMemoryWriteJournal = Effect.fn('teamMemory.writeJournal')(f
   };
   const apply = (line: JournalLineType) => {
     if (line.type === 'epoch') epoch ??= line.epoch;
-    else if (line.type === 'floor') {
+    else if (line.type === 'purge-intent' || line.type === 'purge-complete') {
+      const {at: _at, type: _type, ...purge} = line;
+      purges.set(purge.id, purge);
+    } else if (line.type === 'floor') {
       sequence = Math.max(sequence, line.sequence);
       if (recovered === undefined) {
         epoch = line.epoch;
@@ -383,6 +448,21 @@ export const makeTeamMemoryWriteJournal = Effect.fn('teamMemory.writeJournal')(f
           }),
         ).pipe(Effect.provideContext(services));
 
+  /** Journals the state of a purge: `purge-complete` once it has an outcome, `purge-intent` before. */
+  const recordPurge = (purge: TeamMemoryPurgeRecord) =>
+    Semaphore.withPermits(
+      lock,
+      1,
+    )(
+      Effect.gen(function* () {
+        yield* writeLine({
+          type: purge.outcome === undefined ? 'purge-intent' : 'purge-complete',
+          ...purge,
+          at: yield* Clock.currentTimeMillis,
+        });
+      }),
+    ).pipe(Effect.provideContext(services));
+
   const markPushed = (share: string, through: number) =>
     Semaphore.withPermits(
       lock,
@@ -476,6 +556,9 @@ export const makeTeamMemoryWriteJournal = Effect.fn('teamMemory.writeJournal')(f
     isRestoredConflict: (operationSequence: number) => restoredConflicts.has(operationSequence),
     markPushed,
     markResolved,
+    recordPurge,
+    /** The last record of each purge, oldest first. */
+    purges: (): readonly TeamMemoryPurgeRecord[] => [...purges.values()],
     file,
     isPushed,
     /**

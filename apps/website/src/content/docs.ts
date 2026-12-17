@@ -1,6 +1,6 @@
 import {Array as EffectArray} from 'effect';
 import {cursorCloudPersonalDocsSection} from './docsCursorCloudPersonal.js';
-import {teamMemoryServerDocsSection} from './docsTeamMemoryServer.js';
+import {shareHistoryDocsArticle, teamMemoryServerDocsSection} from './docsTeamMemoryServer.js';
 import {agentIntegrationDocsSection} from './docsAgentIntegrations.js';
 import {graphCheckpointsDocsArticle, graphCliCommand} from './docsGraphCheckpoints.js';
 import {codeGraphReadinessDocsArticle} from './docsCodeGraphReadiness.js';
@@ -913,6 +913,7 @@ threadnote share conflict resolve <id> --take shared`,
           },
         ],
       },
+      shareHistoryDocsArticle,
       {
         id: 'shared-artifacts',
         title: 'Share agent artifacts',

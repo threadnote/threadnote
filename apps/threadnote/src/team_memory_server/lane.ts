@@ -4,7 +4,8 @@ import {
   type Context,
   Effect,
   FileSystem,
-  type Path,
+  Option,
+  Path,
   type Queue,
   type Semaphore,
   String as EffectString,
@@ -16,12 +17,20 @@ import {sha256HexSync} from '@threadnote/platform/sha256';
 import {SystemInfo} from '@threadnote/platform/system';
 import type {ResourceStore} from '@threadnote/store/resource-store';
 import type {ShareWriteLock} from '../effect/share/lock.js';
-import {publishShareGitChange, SHARE_GIT_FSYNC_CONFIG, type writeSharedWorktreeFile} from '../share/git.js';
+import {
+  parseCatFileBatch,
+  publishShareGitChange,
+  SHARE_GIT_FSYNC_CONFIG,
+  SHARE_GIT_NO_ATTRIBUTES,
+  type writeSharedWorktreeFile,
+} from '../share/git.js';
 import type {applySharedWorktreeFilesToCanonicalStore} from '../share/sync.js';
 import type {ShareRuntime} from '../types.js';
 import {runCommand} from '../utils.js';
 import type {TeamMemoryConflictStore} from './conflicts.js';
+import * as EffectRecord from 'effect/Record';
 import type {TeamMemoryMetrics, TeamMemoryPushResult} from './metrics.js';
+import type {TeamMemoryPurgeRegistry} from './purge_registry.js';
 import type {SharePermanentFailure} from './share_health.js';
 import type {TeamMemoryWriteJournal} from './write_journal.js';
 
@@ -34,12 +43,14 @@ export interface ShareGitRunner {
   readonly run: (worktree: string, args: readonly string[], input?: string) => Effect.Effect<CommandResult, unknown>;
   /**
    * Like `run`, with the standard output as bytes, for output that carries byte lengths such as `cat-file --batch`.
-   * A runner without it makes those reads fall back to one `run` per object.
+   * A runner without it makes those reads fall back to one `run` per object. `maxOutputBytes` raises the output limit
+   * of the platform for one call; a history rewrite reads a stream over every rewritten commit.
    */
   readonly runBytes?: (
     worktree: string,
     args: readonly string[],
-    input?: string,
+    input?: string | Uint8Array,
+    options?: {readonly maxOutputBytes?: number},
   ) => Effect.Effect<BinaryCommandResult, unknown>;
   /** Stages and commits one path without a push. */
   readonly commit: (
@@ -51,11 +62,166 @@ export interface ShareGitRunner {
 
 /**
  * The environment of server Git: the process environment with the C locale, so the Git messages that the writer
- * parses, such as a missing path in `git show`, are English on every pod.
+ * parses, such as a missing path in `git show`, are English on every pod, and with literal pathspecs: a memory path can
+ * hold `[` or `*`, and no server Git call names more than the path that it gets. Git never goes into a submodule, so no
+ * fetch, checkout, reset or rebase reads the `.gitmodules` file of the share, which anyone who pushes to it can damage.
  */
 export const shareGitEnvironment = Effect.gen(function* () {
   const system = yield* SystemInfo;
-  return {...system.environment(), LANG: 'C', LC_ALL: 'C'} satisfies NodeJS.ProcessEnv;
+  const environment = system.environment();
+  const first = Number(environment.GIT_CONFIG_COUNT ?? 0) || 0;
+  return {
+    ...environment,
+    GIT_CONFIG_COUNT: String(first + 2),
+    [`GIT_CONFIG_KEY_${first}`]: 'fetch.recurseSubmodules',
+    [`GIT_CONFIG_VALUE_${first}`]: 'false',
+    [`GIT_CONFIG_KEY_${first + 1}`]: 'submodule.recurse',
+    [`GIT_CONFIG_VALUE_${first + 1}`]: 'false',
+    GIT_LITERAL_PATHSPECS: '1',
+    LANG: 'C',
+    LC_ALL: 'C',
+  } satisfies NodeJS.ProcessEnv;
+});
+
+/** The Git commands that compare trees. For a submodule entry they read `.gitmodules`, unless an option decides. */
+const COMPARING_COMMANDS = new Set(['diff', 'diff-tree', 'fast-export', 'log', 'status']);
+
+/** The arguments of a server Git call: a comparing command shows a submodule entry as it is, without `.gitmodules`. */
+const serverGitArguments = (worktree: string, args: readonly string[]) => {
+  let command = 0;
+  while (args[command] === '-c') command += 2;
+  return [
+    ...SHARE_GIT_FSYNC_CONFIG,
+    '-C',
+    worktree,
+    ...args.slice(0, command + 1),
+    ...(COMPARING_COMMANDS.has(args[command] ?? '') ? ['--ignore-submodules=none'] : []),
+    ...args.slice(command + 1),
+  ];
+};
+
+/** The contents that one Git process reads together. */
+export const BLOB_GROUP_BYTES = 8 * 1024 * 1024;
+/** The largest blob that the server reads. A common Git host refuses a file over 100 MB. */
+export const MAX_BLOB_BYTES = 128 * 1024 * 1024;
+/** Why a purge by ID cannot remove a version, for the operator hints. */
+export const PURGE_TOO_LARGE_REASON = `a version over ${MAX_BLOB_BYTES / 1024 / 1024} MiB, the size limit of the server, which a retry by purge ID cannot remove`;
+/** More than the header line of one object in `cat-file` output. */
+const BLOB_HEADER_BYTES = 128;
+/** The output limit of a list of every file of a share. */
+const MAX_FILE_LIST_BYTES = 1024 * 1024 * 1024;
+
+/**
+ * Reads blobs one after the other and gives each content to `use`. Git tells the sizes first, so one process reads
+ * `group` bytes at most, or one larger blob alone, and only that output is in memory. `use` must not keep a content. A
+ * blob over `blob` bytes is not read, and `use` gets `undefined`. It fails when Git cannot read a blob.
+ */
+export const readGitBlobs = <E, R>(
+  git: Pick<ShareGitRunner, 'runBytes'>,
+  worktree: string,
+  blobs: readonly string[],
+  use: (blob: string, content: Uint8Array | undefined) => Effect.Effect<void, E, R>,
+  limits: {readonly blob: number; readonly group: number} = {blob: MAX_BLOB_BYTES, group: BLOB_GROUP_BYTES},
+) =>
+  Effect.gen(function* () {
+    const ids = EffectArray.dedupe(blobs);
+    const unreadable = Effect.fail('git-blob-unreadable' as const);
+    if (git.runBytes === undefined) return yield* unreadable;
+    if (ids.length === 0) return;
+    const catFile = (option: string, names: readonly string[], maxOutputBytes: number) =>
+      git.runBytes?.(worktree, ['cat-file', option], `${EffectArray.join(names, '\n')}\n`, {maxOutputBytes}) ??
+      unreadable;
+    const checked = yield* catFile('--batch-check', ids, ids.length * BLOB_HEADER_BYTES);
+    const sizes = lines(new TextDecoder().decode(checked.stdout));
+    let group: string[] = [];
+    let bytes = 0;
+    const readGroup = Effect.suspend(() => {
+      const names = group;
+      const maxOutputBytes = bytes + names.length * BLOB_HEADER_BYTES;
+      group = [];
+      bytes = 0;
+      if (names.length === 0) return Effect.void;
+      return Effect.gen(function* () {
+        const parsed = parseCatFileBatch((yield* catFile('--batch', names, maxOutputBytes)).stdout, names);
+        for (const name of names) {
+          const content = parsed?.get(name);
+          if (content === undefined) return yield* unreadable;
+          yield* use(name, content);
+        }
+      });
+    });
+    for (const [index, id] of ids.entries()) {
+      const match = /^[0-9a-f]{40,64} blob (\d+)$/u.exec(sizes[index] ?? '');
+      if (match === null) return yield* unreadable;
+      const size = Number(match[1]);
+      if (size > limits.blob) {
+        yield* use(id, undefined);
+        continue;
+      }
+      if (bytes + size > limits.group) yield* readGroup;
+      group.push(id);
+      bytes += size;
+    }
+    yield* readGroup;
+  });
+
+/**
+ * Makes Git ignore every `.gitattributes` file in a share clone of the writer, because anyone who pushes to the share
+ * can write one: a filter, an encoding or a line ending rule would change the files that Git reads and writes. The
+ * attributes file of the clone has precedence over the ones in the repository. A clone that the server makes has the
+ * file before its first checkout. In an older clone whose repository has attributes, each file without a local change
+ * first gets the exact bytes of Git, so no file looks changed.
+ */
+export const ignoreShareAttributes = Effect.fnUntraced(function* (
+  git: Pick<ShareGitRunner, 'run' | 'runBytes'>,
+  worktree: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  if (!(yield* fs.exists(path.join(worktree, '.git')))) return;
+  const found = yield* git.run(worktree, ['rev-parse', '--git-path', 'info/attributes']);
+  if (found.exitCode !== 0) return yield* Effect.fail('git-directory-unknown' as const);
+  const file = path.resolve(worktree, EffectString.trim(found.stdout));
+  const current = yield* fs.readFileString(file).pipe(Effect.option);
+  if (Option.isSome(current) && current.value === SHARE_GIT_NO_ATTRIBUTES) return;
+  yield* fs.makeDirectory(path.dirname(file), {recursive: true});
+  const list = (args: readonly string[]) =>
+    git.runBytes === undefined
+      ? Effect.fail('git-index-unreadable' as const)
+      : Effect.map(git.runBytes(worktree, args, undefined, {maxOutputBytes: MAX_FILE_LIST_BYTES}), result =>
+          new TextDecoder().decode(result.stdout),
+        );
+  const listed = yield* list(['ls-files', '--stage', '-z']);
+  const tracked = [...EffectString.matchAll(/(100\d+) ([0-9a-f]+) 0\t([^\0]+)\0/gu)(listed)];
+  const hasAttributes = EffectArray.some(tracked, entry => /(?:^|\/)\.gitattributes$/u.test(entry[3] ?? ''));
+  if (hasAttributes) {
+    const local = new Set(EffectString.split('\0')(yield* list(['diff', '--no-renames', '--name-only', '-z', 'HEAD'])));
+    // Git compares the size that the index has before it reads a file, so each entry is written again without it. This
+    // comes first, so a failure or a crash in a later step leaves no file that looks changed.
+    const entries = EffectArray.map(tracked, ([, mode, blob, name]) => `${mode} ${blob}\t${name}\0`);
+    const reset = yield* git.run(worktree, ['update-index', '-z', '--index-info'], EffectArray.join(entries, ''));
+    if (reset.exitCode !== 0) return yield* Effect.fail('git-index-unwritable' as const);
+    const clean = EffectArray.groupBy(
+      EffectArray.filter(tracked, entry => !local.has(entry[3] ?? '')),
+      entry => entry[2] ?? '',
+    );
+    yield* readGitBlobs(git, worktree, EffectRecord.keys(clean), (blob, content) =>
+      Effect.gen(function* () {
+        if (content === undefined) return yield* Effect.fail('git-blob-too-large' as const);
+        for (const [, mode, , name = ''] of clean[blob] ?? []) {
+          const target = path.join(worktree, name);
+          const present = yield* fs.readFile(target).pipe(Effect.option);
+          if (Option.isNone(present) || Buffer.from(present.value).equals(content)) continue;
+          // Through a rename, so a crash leaves the old or the new content.
+          yield* fs.writeFile(`${file}.tmp`, content);
+          if (mode === '100755') yield* fs.chmod(`${file}.tmp`, 0o755);
+          yield* fs.rename(`${file}.tmp`, target);
+        }
+      }),
+    );
+  }
+  yield* fs.writeFileString(file, SHARE_GIT_NO_ATTRIBUTES);
+  if (hasAttributes) yield* git.run(worktree, ['update-index', '-q', '--refresh']);
 });
 
 export const makeDefaultShareGitRunner = Effect.fnUntraced(function* () {
@@ -72,18 +238,19 @@ export const makeDefaultShareGitRunner = Effect.fnUntraced(function* () {
       withEnvironment(env => publishShareGitChange(worktree, relativePath, message, {env, fsync: true, push: false})),
     run: (worktree, args, input) =>
       withEnvironment(env =>
-        runCommand('git', [...SHARE_GIT_FSYNC_CONFIG, '-C', worktree, ...args], {
+        runCommand('git', serverGitArguments(worktree, args), {
           allowFailure: true,
           env,
           ...(input === undefined ? {} : {input: new TextEncoder().encode(input)}),
         }),
       ),
     // A non-zero exit fails here; the callers fall back to `run`.
-    runBytes: (worktree, args, input) =>
+    runBytes: (worktree, args, input, options) =>
       withEnvironment(env =>
-        runBinaryCommandEffect('git', [...SHARE_GIT_FSYNC_CONFIG, '-C', worktree, ...args], {
+        runBinaryCommandEffect('git', serverGitArguments(worktree, args), {
           env,
-          ...(input === undefined ? {} : {input: new TextEncoder().encode(input)}),
+          ...(input === undefined ? {} : {input: typeof input === 'string' ? new TextEncoder().encode(input) : input}),
+          ...(options?.maxOutputBytes === undefined ? {} : {maxOutputBytes: options.maxOutputBytes}),
         }),
       ),
   } satisfies ShareGitRunner;
@@ -164,9 +331,9 @@ export interface Lane {
   readonly lock: ShareWriteLock;
   /**
    * Serializes the network Git commands of the share, `git fetch` and `git push`, which both update
-   * `refs/remotes/origin/<branch>`. It is apart from `lock`, so writes never wait for the network. Lock order: it is a
-   * leaf lock. It is held only around one network Git command, never while `lock` is held, and nothing takes `lock`
-   * while holding it, so the two locks cannot deadlock.
+   * `refs/remotes/origin/<branch>`. It is apart from `lock`, so writes never wait for the network. Lock order: it
+   * comes before `lock`, so it is never taken while `lock` is held. It is held around one network Git command, or
+   * around the local cleanup of a purge, which takes `lock` after it.
    */
   readonly network: Semaphore.Semaphore;
   readonly wake: Queue.Queue<void>;
@@ -196,7 +363,21 @@ export interface Lane {
    * serve it, and writes to such a memory fail; the share follows Git for every other file.
    */
   unresolvedRemote: Map<string, UnresolvedRemoteReason>;
+  /**
+   * Set while a purge rewrites the share history: the share refuses durable writes and its refreshes pause. While it
+   * is `draining`, the push lane still pushes the backlog. While it is `holding`, nothing but the purge changes HEAD
+   * or the remote branch, and HEAD may be a rewrite that the remote does not have, so no rebase and no normal push may
+   * run on it.
+   */
+  purge: {readonly id: string; readonly phase: 'draining' | 'holding'} | undefined;
+  /** Signals that the backlog or the store sync marker may have cleared, for a purge that waits for it. */
+  readonly idle: Queue.Queue<void>;
+  /** HEAD up to which the history was checked for purged versions; `undefined` before the first check. */
+  purgeCheckedThrough: string | undefined;
 }
+
+/** True while only the purge may move HEAD of the share or push it. */
+export const isHeldByPurge = (lane: Lane) => lane.purge?.phase === 'holding';
 
 /** The services that the lane modules provide to their store and worktree steps. */
 export type LaneServices =
@@ -211,8 +392,13 @@ export interface LaneDependencies {
   readonly git: ShareGitRunner;
   readonly journal: TeamMemoryWriteJournal;
   readonly conflicts: TeamMemoryConflictStore;
-  readonly metrics: Pick<TeamMemoryMetrics, 'sharePush' | 'shareRebaseConflict' | 'shareTokenFailure'>;
+  readonly metrics: Pick<
+    TeamMemoryMetrics,
+    'purgeTombstoneHit' | 'sharePush' | 'shareRebaseConflict' | 'shareTokenFailure'
+  >;
   readonly runtime: ShareRuntime;
+  /** What the purges and the share tombstones keep out of the store. */
+  readonly purges: TeamMemoryPurgeRegistry;
   readonly services: Context.Context<LaneServices>;
   /**
    * True while volume recovery still brings this memory file of a lost volume into Git (see

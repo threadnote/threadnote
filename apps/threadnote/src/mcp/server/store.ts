@@ -4,7 +4,7 @@ import {launchOwnedHandoffSave, inspectHandoffSaveOperation} from '../../memory/
 import type {McpToolCallContext} from '../../effect/ai/mcp.js';
 import {Array as EffectArray} from 'effect';
 import type {CallToolResult} from '@modelcontextprotocol/sdk/types.js';
-import {Cause, DateTime, Effect, Predicate, Schema} from 'effect';
+import {Cause, Console, DateTime, Effect, Predicate, Schema} from 'effect';
 import {EffectMcpServerRegistry, EffectMcpServerAdapter, McpInput} from '../../effect/ai/mcp.js';
 import {enrichMemoryMetadataWithConfiguredLocalAi} from '../../effect/ai/enrichment.js';
 import {isInSharedNamespace, sharedTeamNameForUri} from '../../share/index.js';
@@ -75,8 +75,13 @@ import {
 } from '../../test_runs/outcome_match.js';
 import {SystemInfo} from '@threadnote/platform/system';
 import {teamMemoryWriterUnavailableResult} from '../../team_memory_server/forward.js';
-import type {TeamMemoryWriter} from '../../team_memory_server/write_pipeline.js';
-import {teamMemorySourceAgentClient} from '../../team_memory_server/config.js';
+import {teamMemoryWriteFailure, type TeamMemoryWriter} from '../../team_memory_server/write_pipeline.js';
+import {
+  teamMemoryRemoteWrites,
+  teamMemorySourceAgentClient,
+  teamMemoryTokenWrites,
+} from '../../team_memory_server/config.js';
+import {TEAM_MEMORY_REFUSAL_SHARE_NONE} from '../../team_memory_server/metrics.js';
 import {readScopedServerHandoff} from '../../team_memory_server/handoffs.js';
 import type {SharedMemoryServerMode} from '../../effect/share/lock.js';
 import * as EffectString from 'effect/String';
@@ -257,56 +262,100 @@ export function registerStoreTool(
         return checkedReferences.error;
       }
       const memoryKind = kind ?? 'durable';
+      const tokenWrites = teamMemoryTokenWrites(context.requestContext.identity);
+      const remoteWrites = teamMemoryRemoteWrites(context.requestContext.identity);
       let selectedShare: CursorCloudShareScope | undefined;
       const requestedTeam = typeof team === 'string' ? team : undefined;
-      if (memoryScope && writer && memoryKind === 'durable') {
-        const routed = yield* writer.route({
-          allowedShares: cursorCloudScopeTeams(memoryScope),
-          project: normalizeOptionalMetadata(project),
-          replaceShare: checkedReplaceUri.value
-            ? (cursorCloudShareForUri(memoryScope, checkedReplaceUri.value)?.team ?? null)
-            : undefined,
-          requestedShare: typeof share === 'string' ? share : undefined,
+      // One live policy: the request identity. A team writer with no token flag or no share map refuses the write.
+      const closedWriteRefusal = (activeWriter: TeamMemoryWriter) => {
+        let missing: string | undefined;
+        if (tokenWrites === undefined && remoteWrites === undefined) missing = 'no request identity';
+        else if (tokenWrites === undefined) missing = 'no write flag';
+        else if (remoteWrites === undefined) missing = 'no share map';
+        return Effect.gen(function* () {
+          if (missing !== undefined)
+            yield* Console.error(`Team memory writer refused a ${memoryKind} write: ${missing}.`);
+          const requestedShare = typeof share === 'string' ? EffectString.trim(share) : '';
+          const allowedShares = memoryScope === undefined ? [] : cursorCloudScopeTeams(memoryScope);
+          const knownShare = EffectArray.contains(allowedShares, requestedShare);
+          const refusalShare = knownShare ? requestedShare : TEAM_MEMORY_REFUSAL_SHARE_NONE;
+          yield* activeWriter.recordWriteRefusal(refusalShare, 'token-read-only');
+          const hint =
+            memoryKind === 'handoff'
+              ? 'Put the handoff in your final message.'
+              : 'Put the content in your final message.';
+          return teamMemoryWriteFailure(
+            'token-read-only',
+            `This token allows no writes. ${hint} Do not retry this write.`,
+            {retrySafe: false, ...(knownShare ? {share: requestedShare} : {})},
+          );
         });
-        if (routed._tag === 'rejected') return routed.result;
-        selectedShare = cursorCloudShareForTeam(memoryScope, routed.share);
-      } else if (memoryScope) {
-        const selection = yield* Effect.try({
-          try: () => ({
-            teamShare: Effect2.pipe(requestedTeam, effectOptionalString =>
-              effectOptionalString == null ? undefined : Effect2.pipe(effectOptionalString, EffectString.trim),
-            )
-              ? cursorCloudShareForTeam(memoryScope, requestedTeam)
-              : undefined,
+      };
+      if (writer !== undefined && memoryKind === 'durable') {
+        if (tokenWrites !== true || remoteWrites === undefined) return yield* closedWriteRefusal(writer);
+        if (memoryScope !== undefined) {
+          const routed = yield* writer.route({
+            allowedShares: cursorCloudScopeTeams(memoryScope),
+            project: normalizeOptionalMetadata(project),
+            remoteWrites,
             replaceShare: checkedReplaceUri.value
-              ? cursorCloudShareForUri(memoryScope, checkedReplaceUri.value)
+              ? (cursorCloudShareForUri(memoryScope, checkedReplaceUri.value)?.team ?? null)
               : undefined,
-          }),
-          catch: error => (error instanceof Error ? error.message : String(error)),
-        }).pipe(Effect.result);
-        if (selection._tag === 'Failure') return argumentError(selection.failure);
-        const {teamShare, replaceShare} = selection.success;
-        if (
-          Effect2.pipe(requestedTeam, effectOptionalString =>
-            effectOptionalString == null ? undefined : Effect2.pipe(effectOptionalString, EffectString.trim),
-          ) &&
-          !teamShare
-        ) {
-          return argumentError(
-            `${name} team must be one of: ${EffectArray.join(cursorCloudScopeTeams(memoryScope), ', ')}.`,
-          );
+            requestedShare: typeof share === 'string' ? share : undefined,
+          });
+          if (routed._tag === 'rejected') return routed.result;
+          // The routed share is the only candidate. A share without remote writes is not replaced by another share.
+          if (remoteWrites[routed.share] !== true) {
+            yield* writer.recordWriteRefusal(routed.share, 'share-read-only');
+            return teamMemoryWriteFailure(
+              'share-read-only',
+              `Share ${routed.share} does not accept durable writes from remote agents. Put the content in your final message or a handoff. Do not retry this write.`,
+              {retrySafe: false, share: routed.share},
+            );
+          }
+          selectedShare = cursorCloudShareForTeam(memoryScope, routed.share);
         }
-        if (memoryKind === 'durable' && checkedReplaceUri.value && !replaceShare) {
-          return argumentError(`${name} replaceUri must stay within a configured ${profileLabel} share.`);
-        }
-        if (teamShare && replaceShare && teamShare.team !== replaceShare.team) {
-          return argumentError(`${name} team must match the share containing replaceUri.`);
-        }
-        selectedShare = teamShare ?? replaceShare ?? cursorCloudShareForTeam(memoryScope, undefined);
-        if (memoryKind === 'durable' && !selectedShare) {
-          return argumentError(
-            `${name} requires team when several ${profileLabel} shares are configured: ${EffectArray.join(cursorCloudScopeTeams(memoryScope), ', ')}.`,
-          );
+      } else {
+        if (writer !== undefined && memoryKind === 'handoff' && (tokenWrites !== true || remoteWrites === undefined))
+          return yield* closedWriteRefusal(writer);
+        if (memoryScope) {
+          const selection = yield* Effect.try({
+            try: () => ({
+              teamShare: Effect2.pipe(requestedTeam, effectOptionalString =>
+                effectOptionalString == null ? undefined : Effect2.pipe(effectOptionalString, EffectString.trim),
+              )
+                ? cursorCloudShareForTeam(memoryScope, requestedTeam)
+                : undefined,
+              replaceShare: checkedReplaceUri.value
+                ? cursorCloudShareForUri(memoryScope, checkedReplaceUri.value)
+                : undefined,
+            }),
+            catch: error => (error instanceof Error ? error.message : String(error)),
+          }).pipe(Effect.result);
+          if (selection._tag === 'Failure') return argumentError(selection.failure);
+          const {teamShare, replaceShare} = selection.success;
+          if (
+            Effect2.pipe(requestedTeam, effectOptionalString =>
+              effectOptionalString == null ? undefined : Effect2.pipe(effectOptionalString, EffectString.trim),
+            ) &&
+            !teamShare
+          ) {
+            return argumentError(
+              `${name} team must be one of: ${EffectArray.join(cursorCloudScopeTeams(memoryScope), ', ')}.`,
+            );
+          }
+          if (memoryKind === 'durable' && checkedReplaceUri.value && !replaceShare) {
+            return argumentError(`${name} replaceUri must stay within a configured ${profileLabel} share.`);
+          }
+          if (teamShare && replaceShare && teamShare.team !== replaceShare.team) {
+            return argumentError(`${name} team must match the share containing replaceUri.`);
+          }
+          selectedShare = teamShare ?? replaceShare ?? cursorCloudShareForTeam(memoryScope, undefined);
+          if (memoryKind === 'durable' && !selectedShare) {
+            return argumentError(
+              `${name} requires team when several ${profileLabel} shares are configured: ${EffectArray.join(cursorCloudScopeTeams(memoryScope), ', ')}.`,
+            );
+          }
         }
       }
       if (memoryScope && memoryKind !== 'durable' && memoryKind !== 'handoff') {

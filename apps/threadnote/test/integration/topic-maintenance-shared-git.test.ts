@@ -494,7 +494,8 @@ describe('reviewed existing shared topic Git proposal', () => {
         expect(yield* fs.readFileString(target)).toBe(accepted);
         expect(Effect2.pipe((yield* git(shared, ['rev-parse', 'HEAD'])).stdout, EffectString.trim)).toBe(baseCommit);
       }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
-    {timeout: 120_000},
+    // The whole workflow with real graph and Git processes takes 75-100 s on a busy machine.
+    {timeout: 240_000},
   );
 });
 

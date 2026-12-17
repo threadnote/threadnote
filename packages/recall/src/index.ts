@@ -241,6 +241,8 @@ interface RecallTermStatisticRow {
 const RECALL_INDEX_POINTER_VERSION = 1;
 const ACTIVE_DATABASE_FILENAME = `active-v${RECALL_INDEX_DATABASE_VERSION}.sqlite`;
 const INACTIVE_DATABASE_FILENAME = `with-inactive-v${RECALL_INDEX_DATABASE_VERSION}.sqlite`;
+/** The database of each scope that is in use when no pointer names another one. */
+export const RECALL_INDEX_DATABASE_FILENAMES = [ACTIVE_DATABASE_FILENAME, INACTIVE_DATABASE_FILENAME] as const;
 const QUERY_POSTING_POOL_MULTIPLIER = 5;
 const MINIMUM_QUERY_POSTING_POOL = 500;
 let staleGenerationCounter = 0;

@@ -157,6 +157,106 @@ describe('share health', () => {
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
+  effectIt.effect('a purge and a pending rewrite degrade the share and never make it stuck', () =>
+    Effect.sync(() => {
+      const input = {
+        oldestPendingAt: undefined,
+        pendingCommits: 0,
+        permanentFailure: undefined,
+        recovering: false,
+        retrying: false,
+      };
+      expect(evaluateShareHealth({...input, purging: true}, 0)).toEqual({reason: 'purging', state: 'degraded'});
+      expect(evaluateShareHealth({...input, purgeRewritePending: true}, 0)).toEqual({
+        reason: 'purge-rewrite-pending',
+        state: 'degraded',
+      });
+      // A failure that needs the operator still shows.
+      expect(evaluateShareHealth({...input, permanentFailure: 'permanent-error', purging: true}, 0)).toMatchObject({
+        state: 'stuck',
+      });
+    }),
+  );
+
+  effectIt.effect('the purge routes need a signature that covers the body', () =>
+    Effect.gen(function* () {
+      const {home, writer} = yield* startWriter({current: 'ok'});
+      const digest = yield* issueTeamMemoryAdminToken(home);
+      const requests: unknown[] = [];
+      const id = `tp-${EffectString.repeat(24)('a')}`;
+      const admin = makeTeamMemoryAdminHandler(
+        {
+          ...writer,
+          purge: {
+            start: request =>
+              Effect.sync(() => {
+                requests.push(request);
+                return {id};
+              }),
+            status: known =>
+              known === id
+                ? {
+                    id,
+                    kind: 'handoff',
+                    startedAt: 0,
+                    state: 'running',
+                    steps: {
+                      clean: 'not-needed',
+                      delete: 'done',
+                      drain: 'not-needed',
+                      objects: 'pending',
+                      push: 'not-needed',
+                    },
+                    trigger: 'operator',
+                    uriHash: 'hash',
+                  }
+                : undefined,
+          },
+        },
+        digest,
+        8081,
+      );
+      let nonces = 0;
+      const call = (method: string, route: string, body?: string, signedBody = body) =>
+        Effect.gen(function* () {
+          nonces += 1;
+          const nonce = EffectString.padStart(32, '0')(String(nonces));
+          const timestamp = yield* Clock.currentTimeMillis;
+          const headers = {
+            [TEAM_MEMORY_ADMIN_NONCE_HEADER]: nonce,
+            [TEAM_MEMORY_ADMIN_SIGNATURE_HEADER]: teamMemoryAdminSignature(digest, {
+              method,
+              nonce,
+              path: route,
+              port: 8081,
+              timestamp,
+              ...(signedBody === undefined ? {} : {body: signedBody}),
+            }),
+            [TEAM_MEMORY_ADMIN_TIMESTAMP_HEADER]: String(timestamp),
+          };
+          const response = yield* admin.pipe(
+            Effect.provideService(
+              HttpServerRequest.HttpServerRequest,
+              HttpServerRequest.fromWeb(
+                new Request(`http://127.0.0.1${route}`, {headers, method, ...(body === undefined ? {} : {body})}),
+              ),
+            ),
+          );
+          return response.status;
+        });
+      const body = JSON.stringify({reason: 'TICKET-1', target: 'durable/projects/demo/note.md'});
+      expect(yield* call('POST', '/admin/purge', EffectString.replace('note', 'other')(body), body)).toBe(401);
+      expect(yield* call('POST', '/admin/purge', body, '')).toBe(401);
+      expect(requests).toEqual([]);
+      expect(yield* call('POST', '/admin/purge', '{"target":"x"}')).toBe(400);
+      expect(yield* call('POST', '/admin/purge', body)).toBe(200);
+      expect(requests).toEqual([{reason: 'TICKET-1', target: 'durable/projects/demo/note.md'}]);
+      expect(yield* call('GET', `/admin/purge/${id}`)).toBe(200);
+      expect(yield* call('GET', `/admin/purge/tp-${EffectString.repeat(24)('b')}`)).toBe(404);
+      expect(yield* call('GET', '/admin/purge')).toBe(405);
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
   effectIt.effect('a permanent error stays stuck until the operator retry through the signed admin route', () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

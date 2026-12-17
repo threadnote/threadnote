@@ -8,7 +8,7 @@ export type {
   ResolvedWorkset,
   SeedManifest,
 } from '@threadnote/workspace/config';
-import type {Semaphore} from 'effect';
+import type {Effect, Semaphore} from 'effect';
 import type {MemoryKind, MemoryStatus} from '@threadnote/memory/types';
 export type {MemoryKind, MemoryStatus} from '@threadnote/memory/types';
 import type {McpToolset} from './mcp/toolset.js';
@@ -353,6 +353,8 @@ export interface ShareInitOptions {
   /** Server mode: Git config of the clone, such as transfer speed limits; each entry is `key=value`. */
   readonly cloneConfig?: readonly string[];
   readonly dryRun?: boolean;
+  /** Server mode: the clone ignores the Git attributes of the repository from its first checkout on. */
+  readonly ignoreAttributes?: boolean;
   readonly push?: boolean;
   readonly readOnly?: boolean;
   /**
@@ -360,6 +362,8 @@ export interface ShareInitOptions {
    * registry update and the ingest, which share files of the data home). It is never held for the clone.
    */
   readonly registryLock?: Semaphore.Semaphore;
+  /** Server mode: true for a worktree file that the first ingest must leave out, because a purge removed it. */
+  readonly refuseIngest?: (worktree: string, relativePath: string) => Effect.Effect<boolean>;
   readonly setDefault?: boolean;
   readonly team?: string;
 }

@@ -1,6 +1,7 @@
 import {it as effectIt} from '@effect/vitest';
 import {
   Array as EffectArray,
+  Console,
   Deferred,
   Duration,
   Effect,
@@ -19,11 +20,7 @@ import {EffectMcpServerRegistry, type McpRequestContext} from '@threadnote/threa
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import {registerTeamMemoryTools} from '@threadnote/threadnote/mcp/server/index';
 import {listShareConflicts} from '@threadnote/threadnote/share/conflicts';
-import {
-  DEFAULT_TEAM_MEMORY_LIMITS,
-  teamMemoryRequestIdentity,
-  teamMemoryScope,
-} from '@threadnote/threadnote/team_memory_server/config';
+import {DEFAULT_TEAM_MEMORY_LIMITS, teamMemoryScope} from '@threadnote/threadnote/team_memory_server/config';
 import {makeTeamMemoryMetrics, type TeamMemoryMetrics} from '@threadnote/threadnote/team_memory_server/metrics';
 import {
   makeTeamMemoryRecallGate,
@@ -38,7 +35,7 @@ import {
 } from '@threadnote/threadnote/team_memory_server/write_pipeline';
 import {runCommand} from '@threadnote/threadnote/utils';
 import {provideTestLayer} from '../helpers/effect-layer.js';
-import {makeTeamMemoryFixture, renderImageGitConfig} from '../helpers/team-memory-server.js';
+import {gatewayRequestContext, makeTeamMemoryFixture, renderImageGitConfig} from '../helpers/team-memory-server.js';
 
 const USER = 'writer-git-user';
 const SHARE = 'docs';
@@ -156,14 +153,19 @@ const makeTools = Effect.fnUntraced(function* (
       stuckShares: writer.stuckShareNotices,
     }),
   );
-  const config = {bearerTokenFile: 'token', limits: DEFAULT_TEAM_MEMORY_LIMITS, shares: [{id: SHARE}]};
+  const config = {
+    bearerTokenFile: 'token',
+    limits: DEFAULT_TEAM_MEMORY_LIMITS,
+    shares: [{id: SHARE, remoteWrites: true}],
+  };
   registerTeamMemoryTools(registry, fixture.runtime, {
     label: 'Team memory',
     resolve: () => Effect.succeed(teamMemoryScope(config, USER)),
     writer,
   });
+  const gateway = gatewayRequestContext(config);
   return (name: string, args: Record<string, unknown>, requestContext?: McpRequestContext) =>
-    registry.invokeTool(name, args, requestContext);
+    registry.invokeTool(name, args, requestContext ?? gateway);
 });
 
 const startWriter = Effect.fnUntraced(function* (
@@ -255,6 +257,39 @@ const storeFileOf = (fixture: WriterHome) =>
   `${fixture.home}/data/local/user/${USER}/memories/shared/${SHARE}/durable/projects/demo/cache.md`;
 
 describe('team memory writer over a local bare Git remote', () => {
+  effectIt.live(
+    'a remote file name that is too long makes the share stuck without an open rebase, and the hint leads out',
+    () =>
+      Effect.gen(function* () {
+        const fixture = yield* makeWriterHome();
+        const {tool, writer} = yield* startWriter(fixture);
+        // The name does not fit in a file system, so the commit is made without a worktree.
+        const longName = `durable/projects/demo/${EffectString.repeat(300)('a')}.md`;
+        const blob = yield* git(fixture.bare, 'rev-parse', 'main:README.md');
+        const seed = `${fixture.root}/seed`;
+        yield* git(seed, 'update-index', '--add', '--cacheinfo', `100644,${blob},${longName}`);
+        yield* git(seed, 'commit', '-m', 'a long name');
+        yield* git(seed, 'push', 'origin', 'HEAD:main');
+        yield* tool('remember_context', remember('cache', 'Written before the fetch.'));
+        const status = Effect.map(writer.shareStatuses, statuses => statuses[0]);
+        const stuck = yield* eventually(status, value => value?.state === 'stuck', 'a stuck share');
+        expect(stuck?.reason).toBe('rebase-stuck');
+        expect((yield* runCommand('git', ['-C', fixture.worktree, 'status'])).stdout).not.toContain('rebas');
+        expect(stuck?.operatorHint).toMatch(/If none is open.*too long.*normal commit.*retry-share docs/u);
+        yield* git(seed, 'rm', '--cached', '--quiet', longName);
+        yield* git(seed, 'commit', '-m', 'remove the long name');
+        yield* git(seed, 'push', 'origin', 'HEAD:main');
+        yield* writer.retryShare(SHARE);
+        yield* eventually(
+          git(fixture.bare, 'log', '--format=%s', 'main', '--', 'durable/projects/demo/cache.md'),
+          log => log !== '',
+          'the push of the write',
+        );
+        expect((yield* status)?.state).toBe('healthy');
+      }).pipe(provideTestLayer(ApplicationLayer)),
+    60_000,
+  );
+
   effectIt.live(
     'returns receipts before one batched push, retries without new commits, journals handoffs, and reads without Git',
     () =>
@@ -989,6 +1024,29 @@ describe('team memory writer over a local bare Git remote', () => {
           }),
         );
 
+        // A directory that cannot be read does not mean that its memories are gone.
+        const projects = `${fixture.worktree}/durable/projects`;
+        yield* fs.writeFileString(storeSyncMarkerOf(fixture), '{"from":');
+        yield* Effect.acquireUseRelease(
+          fs.chmod(projects, 0o000),
+          () =>
+            Effect.scoped(
+              Effect.gen(function* () {
+                yield* Effect.exit(startWriter(fixture));
+                expect(yield* fs.exists(storeFileOf(fixture))).toBe(true);
+                expect(yield* fs.exists(storeSyncMarkerOf(fixture))).toBe(true);
+              }),
+            ),
+          () => Effect.orDie(fs.chmod(projects, 0o755)),
+        );
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            yield* startWriter(fixture);
+            expect(yield* fs.exists(storeSyncMarkerOf(fixture))).toBe(false);
+            expect(yield* fs.exists(storeFileOf(fixture))).toBe(true);
+          }),
+        );
+
         // A torn unresolved remote file list loses the list, so the store follows all of HEAD again.
         const unresolvedFile = `${fixture.home}/threadnote/team-memory/unresolved-remote/${SHARE}.json`;
         yield* fs.remove(storeFileOf(fixture));
@@ -1022,13 +1080,14 @@ describe('team memory writer over a local bare Git remote', () => {
         expect(bot).toBe('team-memory[bot] <1234+team-memory[bot]@users.noreply.github.com>');
         const {tool} = yield* startWriter(fixture);
         const remoteBefore = yield* remoteCommits(fixture.bare);
-        const gateway = {
-          identity: teamMemoryRequestIdentity(
-            {bearerTokenFile: 'token', limits: DEFAULT_TEAM_MEMORY_LIMITS, shares: [{id: SHARE}]},
-            {'x-forwarded-user-agent': 'cursor-cloud-agent/1.2'},
-          ),
-          transport: 'http' as const,
-        };
+        const gateway = gatewayRequestContext(
+          {
+            bearerTokenFile: 'token',
+            limits: DEFAULT_TEAM_MEMORY_LIMITS,
+            shares: [{id: SHARE, remoteWrites: true}],
+          },
+          {'x-forwarded-user-agent': 'cursor-cloud-agent/1.2'},
+        );
         const authors = Effect.map(git(fixture.bare, 'log', '--format=%an <%ae>', 'main'), EffectString.split('\n'));
 
         yield* tool('remember_context', remember('cache', 'The cache evicts entries after ten minutes.'), gateway);
@@ -1055,6 +1114,33 @@ describe('team memory writer over a local bare Git remote', () => {
         yield* tool('remember_context', remember('runbook', 'Page the on-call engineer first.'), gateway);
         yield* eventually(remoteCommits(fixture.bare), count => count === remoteBefore + 3, 'the second server push');
         expect(EffectArray.take(yield* authors, 3)).toEqual([bot, 'Writer <writer@example.test>', bot]);
+      }).pipe(provideTestLayer(ApplicationLayer)),
+    180_000,
+  );
+
+  effectIt.live(
+    'refuses a writer remember_context without an identity and does not journal it',
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const errors: string[] = [];
+        const console = yield* Console.Console;
+        const fixture = yield* makeWriterHome();
+        const {tool} = yield* startWriter(fixture);
+        const journal = `${fixture.home}/threadnote/team-memory/write-journal.jsonl`;
+        const before = yield* fs.readFileString(journal).pipe(Effect.orElseSucceed(() => ''));
+        const result = yield* tool('remember_context', remember('blocked', 'Do not store this note.'), {
+          transport: 'stdio',
+        }).pipe(
+          Effect.provideService(Console.Console, {
+            ...console,
+            error: (...args) => errors.push(EffectArray.join(args, ' ')),
+          }),
+        );
+        expect(structured(result)).toMatchObject({failureCode: 'token-read-only', retrySafe: false});
+        expect(yield* fs.readFileString(journal).pipe(Effect.orElseSucceed(() => ''))).toBe(before);
+        expect(EffectArray.join(errors, '\n')).toContain('no request identity');
+        expect(EffectArray.join(errors, '\n')).not.toContain('Do not store this note.');
       }).pipe(provideTestLayer(ApplicationLayer)),
     180_000,
   );

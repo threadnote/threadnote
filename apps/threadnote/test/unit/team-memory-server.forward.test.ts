@@ -240,4 +240,55 @@ describe('team memory reader route', () => {
         expect(Exit.isFailure(yield* parse(refused)), refused).toBe(true);
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
+
+  effectIt.effect('forwards the authorization header and returns the writer token-read-only refusal', () =>
+    Effect.gen(function* () {
+      const seen: Array<Readonly<Record<string, string | undefined>>> = [];
+      const refusal: TeamMemoryForwardedResponse = {
+        body: JSON.stringify({
+          id: 2,
+          jsonrpc: '2.0',
+          result: {
+            content: [{text: 'This token allows no writes.', type: 'text'}],
+            isError: true,
+            structuredContent: {failureCode: 'token-read-only', retrySafe: false},
+          },
+        }),
+        contentType: 'application/json',
+        status: 200,
+      };
+      const route = makeTeamMemoryReaderRoute({
+        forwarder: {
+          forward: request =>
+            Effect.sync(() => {
+              seen.push(request.headers);
+              return refusal;
+            }),
+        },
+        reader: {
+          reach: () => Effect.succeed(true),
+          sequences: () => ({overlaySequence: 1, snapshotSequence: 1}),
+          staleUris: () => [],
+        },
+        user: USER,
+      });
+      const response = yield* route(
+        {
+          body: JSON.stringify({
+            id: 2,
+            jsonrpc: '2.0',
+            method: 'tools/call',
+            params: {arguments: {kind: 'durable', project: 'docs', text: 'A write.'}, name: 'remember_context'},
+          }),
+          headers: {authorization: 'Bearer common-portal-secret'},
+        },
+        Effect.succeed(HttpServerResponse.jsonUnsafe({id: 2, jsonrpc: '2.0', result: {content: []}})),
+      );
+      const web = HttpServerResponse.toWeb(response);
+      const result = fields(fields(teamMemoryJsonRpc(yield* Effect.promise(() => web.text()))).result);
+      expect(seen[0]?.authorization).toBe('Bearer common-portal-secret');
+      expect(result.isError).toBe(true);
+      expect(fields(result.structuredContent)).toMatchObject({failureCode: 'token-read-only', retrySafe: false});
+    }),
+  );
 });

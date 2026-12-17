@@ -5,21 +5,34 @@ import {
   FileSystem,
   Option,
   Path,
+  Predicate,
   Queue,
   Schema,
   Semaphore,
   String as EffectString,
 } from 'effect';
 import {parseMemoryDocument} from '@threadnote/memory/document';
+import {withMemoryUriLocks} from '@threadnote/memory/lock';
+import {discardMemoryRelocation} from '@threadnote/memory/relocation';
+import {refreshRecallDerivedIndexesAfterCanonicalMutation} from '@threadnote/recall/mcp/refresh';
 import {syncDirectoryBestEffort} from '@threadnote/platform/file/durability';
 import {ResourceStore} from '@threadnote/store/resource-store';
 import {cursorCloudMemoryRoot} from '../cursor/cloud.js';
-import {prepareSharedInboundContentEffect, sharedMemoryIdentityConflict} from '../share/core.js';
-import {applySharedWorktreeFilesToCanonicalStore} from '../share/sync.js';
 import {
+  readSharePurgeTombstones,
+  sharePurgeFileDigest,
+  sharePurgePathHash,
+  type SharePurgeTombstone,
+} from '../share/purge_tombstone.js';
+import {isShareFile, prepareSharedInboundContentEffect, sharedMemoryIdentityConflict} from '../share/core.js';
+import {applySharedWorktreeFilesToCanonicalStore} from '../share/sync.js';
+import {makePurgeGit} from './purge_git.js';
+import {
+  MAX_BLOB_BYTES,
   catchLogged,
   classifyPushFailure,
   clearStalePushFailure,
+  isHeldByPurge,
   type Lane,
   type LaneDependencies,
   lines,
@@ -35,6 +48,7 @@ import {
   type UnresolvedRemoteReason,
   writeJsonFileDurably,
 } from './lane.js';
+import {parseCatFileBatch} from '../share/git.js';
 
 /** Why an operator retry failed, as a bounded code. */
 export type TeamMemoryRetryFailureCause = 'git-unavailable' | 'journal-unavailable';
@@ -112,6 +126,8 @@ const UnresolvedRemoteFile = Schema.Array(
 );
 const decodeUnresolvedRemoteFile = Schema.decodeUnknownOption(Schema.fromJsonString(UnresolvedRemoteFile));
 
+/** The exit code that `run` gives for a command over its output or time limit. */
+const COMMAND_LIMIT_EXIT_CODE = 124;
 /** The Git messages of `git show <revision>:<path>` for a path that the commit does not have. */
 const MISSING_AT_REVISION = /^fatal: path '.*' (?:does not exist in|exists on disk, but not in) '/mu;
 
@@ -124,36 +140,6 @@ export const pendingCommit = Effect.map(Clock.currentTimeMillis, (at): PendingCo
 
 const MAX_REBASE_STEPS = 1000;
 const decoder = new TextDecoder();
-
-/**
- * Parses `git cat-file --batch` output, as bytes, for the requested objects in order: the content of each blob, or
- * `undefined` for a missing object. Sizes count bytes, so only the blob slices are decoded. Returns `undefined` when
- * the output does not have the expected form.
- */
-function parseCatFileBatch(bytes: Uint8Array, specs: readonly string[]) {
-  const result = new Map<string, string | undefined>();
-  let offset = 0;
-  for (const spec of specs) {
-    const end = bytes.indexOf(0x0a, offset);
-    if (end < 0) return undefined;
-    const header = decoder.decode(bytes.subarray(offset, end));
-    if (EffectString.endsWith(' missing')(header)) {
-      result.set(spec, undefined);
-      offset = end + 1;
-      continue;
-    }
-    const match = /^[0-9a-f]{40,64} (?<type>[a-z]+) (?<size>\d+)$/u.exec(header);
-    if (match?.groups === undefined) return undefined;
-    const size = Number(match.groups.size);
-    if (end + 1 + size >= bytes.length || bytes[end + 1 + size] !== 0x0a) return undefined;
-    result.set(
-      spec,
-      match.groups.type === 'blob' ? decoder.decode(bytes.subarray(end + 1, end + 1 + size)) : undefined,
-    );
-    offset = end + 1 + size + 1;
-  }
-  return result;
-}
 
 /** The paths of `git ls-files -u -z` output and whether each has stage 2, the upstream side during a rebase. */
 function unmergedStages(stdout: string) {
@@ -174,7 +160,8 @@ function unmergedStages(stdout: string) {
  * or a failure leaves it set, and the next drain, the start, or an operator retry completes it.
  */
 export const makeLaneReconciler = Effect.fnUntraced(function* (dependencies: LaneDependencies) {
-  const {conflicts, git, journal, metrics, restoredPendingPath, runtime, services} = dependencies;
+  const {conflicts, git, journal, metrics, purges, restoredPendingPath, runtime, services} = dependencies;
+  const purgeGit = yield* makePurgeGit(git);
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const storeLocation = {account: runtime.account, home: runtime.agentContextHome, user: runtime.user};
@@ -193,15 +180,38 @@ export const makeLaneReconciler = Effect.fnUntraced(function* (dependencies: Lan
       Effect.provideContext(services),
     );
 
+  /** Removes the store copy of a memory and its move receipt, in the memory URI lock. A missing copy is no error. */
+  const removeStored = (uri: string) =>
+    Effect.gen(function* () {
+      const store = yield* ResourceStore;
+      yield* withMemoryUriLocks(
+        fs,
+        runtime.agentContextHome,
+        [uri],
+        Effect.andThen(
+          store.remove(storeLocation, uri).pipe(Effect.catchTag('ResourceNotFound', () => Effect.void)),
+          discardMemoryRelocation(runtime, uri),
+        ),
+      );
+    }).pipe(Effect.provideContext(services));
+
   /**
    * The content of a file at a commit, or `undefined` when the commit has no such file. Any other Git failure
    * fails, so a caller never takes a failed read for a missing file.
    */
   const showAt = (lane: Lane, revision: string, relativePath: string) =>
     Effect.gen(function* () {
-      const shown = yield* git.run(lane.worktree, ['show', `${revision}:${relativePath}`]);
+      const args = ['show', `${revision}:${relativePath}`];
+      const shown = yield* git.run(lane.worktree, args);
       if (shown.exitCode === 0) return shown.stdout;
       if (MISSING_AT_REVISION.test(shown.stderr)) return undefined;
+      // A file over the default output limit of a command is still a memory that the share must follow.
+      if (shown.exitCode === COMMAND_LIMIT_EXIT_CODE && git.runBytes !== undefined) {
+        const large = yield* git
+          .runBytes(lane.worktree, args, undefined, {maxOutputBytes: MAX_BLOB_BYTES})
+          .pipe(Effect.mapError(() => 'git-show-failed' as const));
+        return decoder.decode(large.stdout);
+      }
       return yield* Effect.fail('git-show-failed' as const);
     });
 
@@ -224,7 +234,13 @@ export const makeLaneReconciler = Effect.fnUntraced(function* (dependencies: Lan
               )
               .pipe(Effect.orElseSucceed(() => undefined));
       const parsed = batch?.exitCode === 0 ? parseCatFileBatch(batch.stdout, keys) : undefined;
-      if (parsed !== undefined) return parsed;
+      if (parsed !== undefined)
+        return new Map(
+          EffectArray.map([...parsed], ([key, content]) => [
+            key,
+            content === undefined ? undefined : decoder.decode(content),
+          ]),
+        );
       const each = new Map<string, string | undefined>();
       for (const [revision, relativePath] of specs)
         each.set(`${revision}:${relativePath}`, yield* showAt(lane, revision, relativePath));
@@ -335,7 +351,8 @@ export const makeLaneReconciler = Effect.fnUntraced(function* (dependencies: Lan
    * Commits memory files that a crash left uncommitted in the worktree. Only owned memory paths count, and only a
    * file that parses and matches the native store, which a write fills before the worktree, is committed. Any
    * other change stays for the operator and makes the share `degraded` with `unresolved-files`; a failed Git status
-   * makes it `unchecked-files`. It runs on start and on each operator retry, so a commit that failed is tried again.
+   * makes it `unchecked-files`. It runs on start and on each operator retry, so a commit that failed is tried again;
+   * for a share that a purge held at the start, it runs when the purge releases the share.
    */
   const commitLeftoverFiles = (lane: Lane) =>
     Effect.gen(function* () {
@@ -355,6 +372,8 @@ export const makeLaneReconciler = Effect.fnUntraced(function* (dependencies: Lan
         if (!OWNED_MEMORY_PATH.test(file)) continue;
         const uri = `${lane.root}/${file}`;
         const content = yield* fs.readFileString(path.join(lane.worktree, file)).pipe(Effect.option);
+        // A leftover of a purged memory is never committed and is no work for the operator: the purge removes it.
+        if (Option.isSome(content) && purges.isPurged(lane.share, file, content.value)) continue;
         const stored = yield* readStored(uri);
         const provable =
           (code === '??' || /^(?:[ MA]M|[MA] )$/u.test(code)) &&
@@ -389,11 +408,16 @@ export const makeLaneReconciler = Effect.fnUntraced(function* (dependencies: Lan
   const recordLostVersion = (
     lane: Lane,
     relativePath: string,
-    localContent: string | undefined,
-    sharedContent: string | undefined,
+    localVersion: string | undefined,
+    sharedVersion: string | undefined,
     base: string | undefined,
   ) =>
     Effect.gen(function* () {
+      // A conflict record never keeps a purged version.
+      const kept = (content: string | undefined) =>
+        content !== undefined && purges.isPurged(lane.share, relativePath, content) ? undefined : content;
+      const localContent = kept(localVersion);
+      const sharedContent = kept(sharedVersion);
       const sequences = EffectArray.map(
         EffectArray.filter(journal.unpushedWrites(lane.share), record => record.path === relativePath),
         record => record.sequence,
@@ -530,12 +554,25 @@ export const makeLaneReconciler = Effect.fnUntraced(function* (dependencies: Lan
     relativePaths.length === 0
       ? Effect.succeed(true)
       : Effect.gen(function* () {
-          const changes = yield* Effect.forEach(relativePaths, relativePath =>
-            Effect.map(fs.exists(path.join(lane.worktree, relativePath)), present => ({
-              path: path.join(lane.worktree, relativePath),
-              relativePath,
-              status: present ? ('modified' as const) : ('removed' as const),
-            })),
+          const changes = EffectArray.flatten(
+            yield* Effect.forEach(relativePaths, relativePath =>
+              Effect.gen(function* () {
+                const file = path.join(lane.worktree, relativePath);
+                // A submodule or another non-file at the path is no memory, so the store drops the old one.
+                const present = yield* isShareFile(lane.worktree, file);
+                const change = {path: file, relativePath};
+                if (!present) return [{...change, status: 'removed' as const}];
+                if (!purges.guards(lane.share) || !purges.isPurged(lane.share, relativePath, yield* fs.readFile(file)))
+                  return [{...change, status: 'modified' as const}];
+                // Git holds a purged version. The store keeps a later good copy, and drops anything else.
+                const uri = `${lane.root}/${relativePath}`;
+                const stored = yield* readStored(uri);
+                if (stored === undefined || !purges.isPurged(lane.share, relativePath, stored)) return [];
+                yield* removeStored(uri);
+                yield* refreshRecallDerivedIndexesAfterCanonicalMutation(runtime, [uri]);
+                return [];
+              }),
+            ),
           );
           const failed = new Set(
             EffectArray.map(
@@ -711,6 +748,88 @@ export const makeLaneReconciler = Effect.fnUntraced(function* (dependencies: Lan
     });
 
   /**
+   * After HEAD moved, in the share lock and before the store follows: looks for purged versions in the commits that are
+   * new since the last check. A purged version that an older commit of a pending rewrite holds is known and is no
+   * return. Each path that returned is counted and noted for the re-purge (see `purge.ts`); the log names it by hash.
+   * A version that only the tombstone file of the share names is counted and logged, and nothing else: anyone who pushes
+   * to the share can write that file, so it must not hide or remove the memory of another person. A share without a
+   * tombstone runs no Git command here. A failed check is logged and runs again after the next move; `refreshStore`
+   * does not depend on it.
+   */
+  const checkPurged = (lane: Lane) =>
+    Effect.gen(function* () {
+      const byPath = (entries: readonly SharePurgeTombstone[]) =>
+        new Map(EffectArray.map(entries, entry => [entry.pathHash, entry] as const));
+      const recorded = byPath(purges.tombstones(lane.share));
+      const filed = byPath(yield* readSharePurgeTombstones(lane.worktree));
+      // While a purge has its Git step to do, the history still holds what it removes.
+      if ((recorded.size === 0 && filed.size === 0) || purges.openGit(lane.share) !== undefined) return;
+      const head = yield* purgeGit.resolve(lane.worktree, 'HEAD');
+      const since =
+        lane.purgeCheckedThrough === undefined
+          ? undefined
+          : yield* purgeGit.resolve(lane.worktree, lane.purgeCheckedThrough);
+      if (head === undefined) return yield* Effect.fail('git-head-unknown' as const);
+      const found = yield* purgeGit.changes(
+        lane.worktree,
+        [head, ...(since === undefined ? [] : [`^${since}`])],
+        [OWNED_MEMORY_DIRECTORY],
+      );
+      const named = (change: (typeof found)[number]) => {
+        const pathHash = sharePurgePathHash(change.path);
+        return EffectArray.filter([recorded.get(pathHash), filed.get(pathHash)], Predicate.isNotUndefined);
+      };
+      const digests = yield* purgeGit.mapBlobs(
+        lane.worktree,
+        EffectArray.flatMap(found, change =>
+          change.blob === undefined || named(change).length === 0 ? [] : [change.blob],
+        ),
+        sharePurgeFileDigest,
+      );
+      const known = new Map<string, ReadonlySet<string>>();
+      const reported = new Set<string>();
+      for (const change of found) {
+        const pathHash = sharePurgePathHash(change.path);
+        const entries = named(change);
+        const digest = change.blob === undefined ? undefined : digests.get(change.blob);
+        if (digest === undefined || reported.has(pathHash)) continue;
+        const onto = entries[0]?.pendingRewrite?.onto;
+        if (onto !== undefined) {
+          if (!known.has(onto))
+            known.set(
+              onto,
+              (yield* purgeGit.resolve(lane.worktree, onto)) === undefined
+                ? new Set()
+                : yield* purgeGit.ancestors(lane.worktree, onto),
+            );
+          if (known.get(onto)?.has(change.commit) === true) continue;
+        }
+        const entry = Option.getOrUndefined(
+          EffectArray.findFirst(entries, candidate =>
+            EffectArray.some(candidate.versions, version => version.fileDigest === digest),
+          ),
+        );
+        if (entry === undefined) continue;
+        reported.add(pathHash);
+        yield* metrics.purgeTombstoneHit(lane.share);
+        if (entry !== recorded.get(pathHash)) {
+          yield* Effect.logWarning(
+            `Team memory share ${lane.share}: the tombstone file names a memory version that no purge of this server removed (path hash ${pathHash}); the writer serves it. If it must go, purge it.`,
+          );
+          continue;
+        }
+        yield* Effect.logWarning(
+          `Team memory share ${lane.share}: Git brought back a purged memory (path hash ${pathHash}); the writer does not serve it.`,
+        );
+        yield* purges.noteReturned({path: change.path, share: lane.share, tombstone: entry});
+      }
+      lane.purgeCheckedThrough = head;
+    }).pipe(
+      Effect.provideContext(services),
+      catchLogged(`Team memory share ${lane.share}: the check for purged memories failed.`, undefined),
+    );
+
+  /**
    * Integrates the remote branch: the fetch runs outside the share lock, so writes go on while it waits on the
    * network. In the lock, the store sync marker becomes durable before the rebase moves HEAD; then the rebase, the
    * backlog count and the capture of lost local versions run. A capture failure keeps the capture in the marker, so
@@ -742,6 +861,8 @@ export const makeLaneReconciler = Effect.fnUntraced(function* (dependencies: Lan
           const onto = parseGitSha(yield* git.run(lane.worktree, ['rev-parse', upstream]));
           if (localHead === undefined || onto === undefined) return 'transient' as const;
           if (isRebaseStuck(lane)) return 'permanent' as const;
+          // A rebase now would put the rewritten history of a purge on top of the old one.
+          if (isHeldByPurge(lane)) return 'transient' as const;
           if (options.skipWhenContained === true) {
             const contained = (yield* git.run(lane.worktree, ['merge-base', '--is-ancestor', onto, localHead]))
               .exitCode;
@@ -765,6 +886,7 @@ export const makeLaneReconciler = Effect.fnUntraced(function* (dependencies: Lan
             lane.pending = lane.pending.slice(Math.max(0, lane.pending.length - ahead));
             clearStalePushFailure(lane);
           }
+          yield* checkPurged(lane);
           const marker = lane.storeSync;
           const head = parseGitSha(yield* git.run(lane.worktree, ['rev-parse', 'HEAD']));
           if (marker !== undefined && head !== undefined)
@@ -838,6 +960,10 @@ export const makeLaneReconciler = Effect.fnUntraced(function* (dependencies: Lan
           const reread = start || lane.branch === undefined;
           lane.branch = branch;
           lane.permanentFailure = undefined;
+          if (start) yield* checkPurged(lane);
+          // A purge that stopped in its Git step: HEAD can be a rewrite that the remote does not have, so it is no
+          // backlog, and the purge makes HEAD and the store follow the remote (see `purge.ts`).
+          if (isHeldByPurge(lane)) return false;
           if (reread) {
             const count = yield* unpushedCount(lane, branch);
             const now = yield* Clock.currentTimeMillis;
@@ -850,7 +976,7 @@ export const makeLaneReconciler = Effect.fnUntraced(function* (dependencies: Lan
           return reread;
         }),
       );
-      if (lane.permanentFailure !== undefined) return;
+      if (lane.permanentFailure !== undefined || isHeldByPurge(lane)) return;
       yield* storeFollowsGit(lane);
       // The full follow found the refused files again; the list is written anew, so the next start does not repeat
       // the full follow. An empty list removes the file.
@@ -884,7 +1010,7 @@ export const makeLaneReconciler = Effect.fnUntraced(function* (dependencies: Lan
   const remoteChanged = (lane: Lane) =>
     Effect.gen(function* () {
       const branch = lane.branch;
-      if (branch === undefined || lane.permanentFailure !== undefined) return false;
+      if (branch === undefined || lane.permanentFailure !== undefined || lane.purge !== undefined) return false;
       const listed = yield* git.run(lane.worktree, ['ls-remote', 'origin', `refs/heads/${branch}`]);
       const remote = EffectString.split(/\s/u)(EffectString.trim(listed.stdout))[0] ?? '';
       if (listed.exitCode !== 0 || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(remote)) {
@@ -901,12 +1027,17 @@ export const makeLaneReconciler = Effect.fnUntraced(function* (dependencies: Lan
     }).pipe(Effect.orElseSucceed(() => false));
 
   return {
+    commitLeftoverFiles,
     integrateRemote,
     journalRemoteChanges,
     markStoreLag,
     prepareLane,
+    purgeGit,
+    recordLostVersion,
     remoteChanged,
     readStored,
+    removeStored,
+    setMarker,
     refreshStore,
     showAt,
     showMany,
@@ -928,12 +1059,15 @@ export const makeLane = Effect.fnUntraced(function* (
     authRetried: false,
     backoffMilliseconds: initialBackoffMilliseconds,
     branch: undefined,
+    idle: yield* Queue.sliding<void>(1),
     lastPush: undefined,
     lastPushCleared: undefined,
     lock,
     network: yield* Semaphore.make(1),
     pending: [],
     permanentFailure: undefined,
+    purge: undefined,
+    purgeCheckedThrough: undefined,
     recovering: false,
     retryAt: undefined,
     retryNow: yield* Queue.sliding<void>(1),

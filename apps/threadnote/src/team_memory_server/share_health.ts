@@ -5,6 +5,8 @@ export type ShareHealthState = 'degraded' | 'healthy' | 'stuck';
 export type ShareHealthReason =
   | 'git-unavailable'
   | 'permanent-error'
+  | 'purge-rewrite-pending'
+  | 'purging'
   | 'rebase-stuck'
   | 'recovering'
   | 'retrying'
@@ -49,6 +51,10 @@ export interface ShareHealthInput {
   readonly uncheckedFiles?: boolean;
   /** Remote files that the store cannot load, such as content that does not parse or a changed memory identity. */
   readonly unresolvedRemoteFiles?: boolean;
+  /** A purge of a memory of the share has steps left. */
+  readonly purging?: boolean;
+  /** The Git history of the remote still holds a purged memory; the operator retries the rewrite. */
+  readonly purgeRewritePending?: boolean;
 }
 
 export interface ShareHealth {
@@ -60,7 +66,8 @@ export interface ShareHealth {
  * The health of a share at `now`. A permanent failure, a store sync marker or an unpushed commit older than the age
  * limit, or more unpushed commits than the count limit make the share `stuck`. The age and count conditions clear by
  * themselves when the backlog pushes or the store follows Git; a permanent failure clears only through the operator
- * retry. Remote files that the store cannot load make the share `degraded`.
+ * retry. Remote files that the store cannot load make the share `degraded`, and so does a purge until its last step, or
+ * as long as the Git history of the remote still holds a purged memory.
  */
 export function evaluateShareHealth(
   input: ShareHealthInput,
@@ -77,10 +84,12 @@ export function evaluateShareHealth(
     now - input.oldestPendingAt > limits.stuckAgeMilliseconds
   )
     return {reason: 'unpushed-age', state: 'stuck'};
+  if (input.purging === true) return {reason: 'purging', state: 'degraded'};
   if (input.recovering) return {reason: 'recovering', state: 'degraded'};
   if (input.retrying) return {reason: 'retrying', state: 'degraded'};
   if (input.uncheckedFiles === true) return {reason: 'unchecked-files', state: 'degraded'};
   if (input.unresolvedFiles === true) return {reason: 'unresolved-files', state: 'degraded'};
   if (input.unresolvedRemoteFiles === true) return {reason: 'unresolved-remote-files', state: 'degraded'};
+  if (input.purgeRewritePending === true) return {reason: 'purge-rewrite-pending', state: 'degraded'};
   return {state: 'healthy'};
 }

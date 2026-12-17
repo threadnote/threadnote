@@ -1,9 +1,10 @@
 import {Array as EffectArray} from 'effect';
-import {Console, DateTime, Effect, FileSystem, Option, Path, Predicate, Result, Schema} from 'effect';
+import {Console, DateTime, Effect, FileSystem, Option, Path, PlatformError, Predicate, Result, Schema} from 'effect';
 
 import {SystemInfo} from '@threadnote/platform/system';
 import {assertSafeRelativePath as assertPlatformSafeRelativePath} from '@threadnote/platform/paths';
 
+import {sanitizeCodeGraphPresentationText} from '@threadnote/graph/presentation_text';
 import {uriSegment} from '@threadnote/workspace/manifest';
 
 import {
@@ -78,6 +79,13 @@ const SHAREABLE_MEMORY_KIND_DIRS = ['durable'];
 const SHAREABLE_ARTIFACT_DIR = 'agent-artifacts';
 
 const SHAREABLE_TOP_LEVEL_DIRS = [...SHAREABLE_MEMORY_KIND_DIRS, SHAREABLE_ARTIFACT_DIR];
+
+/**
+ * Share metadata: the purge tombstones of the team memory server, hashes only (see `purge_tombstone.ts`). It is
+ * a file at the share root that only the server writes, so it is not in `SHAREABLE_ROOT_FILES`: a laptop never
+ * stages it, and it is no memory, so ingest, health checks, snapshots and recall leave it out.
+ */
+const SHARE_PURGE_TOMBSTONE_FILE = '.threadnote-purge-tombstones.json';
 
 const SHAREABLE_ROOT_FILES = ['README.md', 'AGENTS.md', 'CLAUDE.md', 'SKILL.md', '.gitignore'];
 
@@ -341,6 +349,8 @@ export interface ResolvedTeam {
 
 export interface ChangedFile {
   readonly path: string;
+  /** The version that this change replaces or deletes was purged: the store must drop it, and nothing keeps its text. */
+  readonly previousPurged?: boolean;
   readonly previousContent?: string;
   readonly previousRevision?: string;
   readonly relativePath: string;
@@ -436,11 +446,10 @@ const SHARED_GITIGNORE_PATTERNS = ['**/.abstract.md', '**/.overview.md'];
 
 const SHARED_GITIGNORE_HEADER = '# Threadnote: ignore native canonical store-generated directory summaries.';
 
-const ensureSharedGitignore = Effect.fn('share.ensureSharedGitignore')(function* (
-  worktree: string,
-  git: string,
-  push: boolean,
-) {
+/** The `.gitignore` that Threadnote makes in a share without one. */
+const NEW_SHARED_GITIGNORE = `${EffectArray.join([SHARED_GITIGNORE_HEADER, ...SHARED_GITIGNORE_PATTERNS], '\n')}\n`;
+
+const ensureSharedGitignore = Effect.fn('share.ensureSharedGitignore')(function* (worktree: string, git: string) {
   // Idempotently ensure the native canonical store-summary patterns are in the worktree's
   // .gitignore. There's no opt-out: these two patterns describe files that OV
   // writes into every shared directory on every mkdir, are not memories, and
@@ -453,7 +462,7 @@ const ensureSharedGitignore = Effect.fn('share.ensureSharedGitignore')(function*
   );
   const missingPatterns = EffectArray.filter(SHARED_GITIGNORE_PATTERNS, pattern => !lines.includes(pattern));
   if (missingPatterns.length === 0) {
-    return;
+    return false;
   }
   // Reuse the existing header if one is already in the file; only add a fresh
   // header on the first run so repeated calls don't accumulate duplicate
@@ -485,12 +494,10 @@ const ensureSharedGitignore = Effect.fn('share.ensureSharedGitignore')(function*
       yield* Console.warn(
         `.gitignore housekeeping commit was rejected (${detail || 'unknown'}); it will be retried on the next share sync.`,
       );
-      return;
+      return false;
     }
   }
-  if (push) {
-    yield* maybeRun(false, git, ['-C', worktree, 'push', DEFAULT_GIT_REMOTE_NAME], {allowFailure: true});
-  }
+  return true;
 });
 
 function autoShareState(config: ShareRuntime): AutoShareState {
@@ -547,6 +554,7 @@ const loadPendingReindexes = Effect.fn('share.loadPendingReindexes')(function* (
           path: entry.path,
           previousContent: typeof entry.previousContent === 'string' ? entry.previousContent : undefined,
           previousRevision: typeof entry.previousRevision === 'string' ? entry.previousRevision : undefined,
+          ...(entry.previousPurged === true ? {previousPurged: true} : {}),
           relativePath: entry.relativePath,
           status: entry.status,
         });
@@ -583,7 +591,7 @@ function assertSafeShareRelativePath(relativePath: string): string {
   try {
     return assertPlatformSafeRelativePath(relativePath);
   } catch {
-    throw ShareOperationError.make({message: `Invalid shared relative path: ${relativePath}`});
+    throw ShareOperationError.make({message: `Invalid shared relative path: ${shownPath(relativePath)}`});
   }
 }
 
@@ -600,19 +608,27 @@ function normalizeTeamName(input: string | undefined): string {
   return candidate;
 }
 
-const teamsFilePath = Effect.fn('share.teamsFilePath')(function* (config: ShareRuntime) {
+const teamsFilePath = Effect.fn('share.teamsFilePath')(function* (config: Pick<ShareRuntime, 'agentContextHome'>) {
   return yield* pathJoin(config.agentContextHome, 'share', 'teams.json');
 });
 
-const teamWorktreePath = Effect.fn('share.teamWorktreePath')(function* (config: ShareRuntime, team: string) {
+const teamWorktreePath = Effect.fn('share.teamWorktreePath')(function* (
+  config: Pick<ShareRuntime, 'agentContextHome'>,
+  team: string,
+) {
   return yield* pathJoin(config.agentContextHome, 'share', 'worktrees', team);
 });
 
-const teamGitdirPath = Effect.fn('share.teamGitdirPath')(function* (config: ShareRuntime, team: string) {
+const teamGitdirPath = Effect.fn('share.teamGitdirPath')(function* (
+  config: Pick<ShareRuntime, 'agentContextHome'>,
+  team: string,
+) {
   return yield* pathJoin(config.agentContextHome, 'share', 'teams', `${team}.gitdir`);
 });
 
-export const readTeamsFile = Effect.fn('share.readTeamsFile')(function* (config: ShareRuntime) {
+export const readTeamsFile = Effect.fn('share.readTeamsFile')(function* (
+  config: Pick<ShareRuntime, 'agentContextHome'>,
+) {
   const path = yield* teamsFilePath(config);
   const raw = yield* readFileIfExists(path);
   if (!raw) {
@@ -736,7 +752,7 @@ const walkMemoryFiles = Effect.fn('share.walkMemoryFiles')(function* (root: stri
       if (Result.isFailure(entriesResult)) {
         const err = entriesResult.failure;
         yield* Console.warn(
-          `Skipping ${path} during shared-tree walk: ${err instanceof Error ? err.message : String(err)}`,
+          `Skipping ${shownText(path)} during shared-tree walk: ${shownText(err instanceof Error ? err.message : String(err))}`,
         );
         return;
       }
@@ -879,8 +895,47 @@ export function resourceUriToWorktreeRelative(config: ShareRuntime, uri: string,
 }
 
 const isRegularFileNoSymlink = Effect.fn('share.isRegularFileNoSymlink')(function* (path: string) {
-  const stat = yield* lstat(path).pipe(Effect.option);
-  return Option.isSome(stat) && stat.value.isFile();
+  const fs = yield* FileSystem.FileSystem;
+  if (Option.isSome(yield* fs.readLink(path).pipe(Effect.option))) return false;
+  return yield* fs.stat(path).pipe(
+    Effect.map(info => info.type === 'File'),
+    // Any other error does not tell that there is no file, and the caller could remove its memory.
+    Effect.catchIf(isAbsent, () => Effect.succeed(false)),
+  );
+});
+
+/** True for an error that says that a path does not exist. */
+const isAbsent = (error: unknown) => {
+  if (!(error instanceof PlatformError.PlatformError)) return false;
+  const {cause} = error.reason;
+  return error.reason._tag === 'NotFound' || (Predicate.hasProperty(cause, 'code') && cause.code === 'ENOTDIR');
+};
+
+const MAX_SHOWN_PATH_LENGTH = 300;
+
+/** A text with names from the remote, for a message: no control character and no change of the text direction. */
+const shownText = (text: string) =>
+  EffectString.replaceAll(/[\u061c\u200e\u200f\u2028\u2029]/gu, ' ')(sanitizeCodeGraphPresentationText(text));
+
+/** One path from the remote, or an ID with one, for a message. */
+const shownPath = (path: string) =>
+  path.length > MAX_SHOWN_PATH_LENGTH
+    ? `${shownText(sanitizeCodeGraphPresentationText(path, MAX_SHOWN_PATH_LENGTH))}…`
+    : shownText(path);
+
+/**
+ * True for a regular file below `root` when no directory between them is a link. Anyone who pushes to a share can put a
+ * link in it, and a read through it would take a private file of the user for a shared one.
+ */
+const isShareFile = Effect.fn('share.isShareFile')(function* (root: string, filePath: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const top = path.resolve(root);
+  for (let parent = path.dirname(path.resolve(filePath)); parent !== top; parent = path.dirname(parent)) {
+    if (parent === path.dirname(parent)) return false;
+    if (Option.isSome(yield* fs.readLink(parent).pipe(Effect.option))) return false;
+  }
+  return yield* isRegularFileNoSymlink(filePath);
 });
 
 /**
@@ -1139,16 +1194,19 @@ const ingestSingleFile = Effect.fn('share.ingestSingleFile')(function* (
   initialMode: 'create' | 'replace',
   options: {readonly quiet?: boolean} = {},
 ) {
-  const content = yield* readSharedInboundFileContent(uri, filePath);
+  const content = yield* readSharedInboundFileContent(uri, yield* pathDirname(filePath), filePath);
   yield* writeMemoryFile(config, ov, uri, content, initialMode, false, options);
 });
 
 const readSharedInboundFileContent = Effect.fn('share.readSharedInboundFileContent')(function* (
   uri: string,
+  root: string,
   filePath: string,
 ) {
-  if (!(yield* isRegularFileNoSymlink(filePath))) {
-    return yield* ShareOperationError.make({message: `Refusing to ingest non-regular shared file: ${filePath}`});
+  if (!(yield* isShareFile(root, filePath))) {
+    return yield* ShareOperationError.make({
+      message: `Refusing to ingest non-regular shared file: ${shownText(filePath)}`,
+    });
   }
   return yield* prepareSharedInboundContentEffect(uri, yield* readFile(filePath, 'utf8'));
 });
@@ -1424,6 +1482,7 @@ export {
   PACK_ROOT_TOKEN,
   SHAREABLE_ARTIFACT_DIR,
   SHAREABLE_MEMORY_KIND_DIRS,
+  SHARE_PURGE_TOMBSTONE_FILE,
   SHAREABLE_ROOT_FILES,
   SHAREABLE_TOP_LEVEL_DIRS,
   SHARED_SEGMENT,
@@ -1439,9 +1498,13 @@ export {
   canonicalResourceInput,
   countManagedMemoryFieldsTrailers,
   ensureSharedGitignore,
+  NEW_SHARED_GITIGNORE,
   ingestSingleFile,
   isInTeamNamespace,
   isRegularFileNoSymlink,
+  isShareFile,
+  shownPath,
+  shownText,
   loadPendingReindexes,
   mkdir,
   normalizeTeamName,

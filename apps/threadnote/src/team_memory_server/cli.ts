@@ -1,4 +1,4 @@
-import {Array as EffectArray, Console, Effect, FileSystem, Path, Schedule, Schema} from 'effect';
+import {Array as EffectArray, Console, Effect, FileSystem, Option, Path, Schedule, Schema} from 'effect';
 import {Command, Flag} from 'effect/cli';
 import {fromPromiseInterruptible} from '@threadnote/platform/errors';
 import {SystemInfo} from '@threadnote/platform/system';
@@ -15,6 +15,7 @@ import {
   optionalString,
   requiredString,
 } from '../effect/cli/flags.js';
+import {teamMemoryContractText} from '../mcp/toolset.js';
 import type {TeamMemoryNotReady} from './config.js';
 import type {TeamMemoryHttpApp} from './http.js';
 
@@ -31,8 +32,7 @@ const DEFAULT_TEAM_MEMORY_ADMIN_PORT = 8081;
 /** The environment opt-in for a local directory object store, which does not survive the loss of the machine. */
 export const TEAM_MEMORY_ALLOW_LOCAL_OBJECT_STORE_ENV = 'THREADNOTE_TEAM_MEMORY_ALLOW_LOCAL_OBJECT_STORE';
 
-export const TEAM_MEMORY_SERVER_INSTRUCTIONS =
-  'Threadnote team memory. Call recall_context at the start of a task and pass project. Results are unread threadnote:// pointers that name their share; read useful ones with read_context. At the end of a task, write a handoff with remember_context. Pass project, and pass share for a new durable project. Never store secrets, credentials, customer data, or raw logs.';
+export const TEAM_MEMORY_SERVER_INSTRUCTIONS = `Threadnote team memory. Results are unread threadnote:// pointers that name their share; read useful ones with read_context. ${teamMemoryContractText('share')} Never store secrets, credentials, customer data, or raw logs.`;
 
 export interface TeamMemoryServeOptions {
   readonly adminPort: number;
@@ -142,9 +142,13 @@ export const runTeamMemoryServer = Effect.fn('teamMemoryServer.run')(function* (
       message:
         'threadnote serve needs objectStore in the team memory config: the change feed and the snapshots go there.',
     });
-  if ((yield* configSource.bearerTokenDigest) === undefined)
+  const missingTokens = EffectArray.filter(yield* configSource.bearerTokens, token => token.digest === undefined);
+  if (missingTokens.length > 0)
     yield* Console.error(
-      'Team memory bearer token file is missing, empty or unreadable; every MCP and metrics request gets 401 until a valid token appears.',
+      `Team memory bearer token ${EffectArray.join(
+        EffectArray.map(missingTokens, token => token.label),
+        ', ',
+      )} is missing, empty or unreadable; requests with that token get 401 until a valid token appears.`,
     );
   const metrics = makeTeamMemoryMetrics();
   const objectStoreConfig = initial.objectStore;
@@ -221,7 +225,16 @@ export const runTeamMemoryServer = Effect.fn('teamMemoryServer.run')(function* (
     return yield* leaseLost;
   }
 
-  const role = yield* startTeamMemoryWriterRole({metrics, objectStore, runtime});
+  const role = yield* startTeamMemoryWriterRole({
+    configuredRemote: id =>
+      Effect.map(configSource.current, config => EffectArray.findFirst(config.shares, share => share.id === id)).pipe(
+        Effect.map(share => Option.getOrUndefined(share)?.remote),
+      ),
+    metrics,
+    objectStore,
+    runtime,
+    writeRate: initial.limits,
+  });
   const writer = role.writer;
   const readiness = Effect.flatMap(configSource.current, config =>
     teamMemoryShareReadiness(runtime, config, writer.hasShare),
@@ -249,13 +262,18 @@ export const runTeamMemoryServer = Effect.fn('teamMemoryServer.run')(function* (
   yield* app.sessions.runSweeper;
   const port = yield* listen(app.handler);
   // The operator retry of a stuck share: loopback only, behind a per-run token in the data home.
-  const adminServer = yield* BunHttpServer.make({hostname: admin.TEAM_MEMORY_ADMIN_HOST, port: options.adminPort});
+  const adminServer = yield* BunHttpServer.make({
+    hostname: admin.TEAM_MEMORY_ADMIN_HOST,
+    // A purge request reads every store before it answers.
+    idleTimeout: 255,
+    port: options.adminPort,
+  });
   const adminAddress = adminServer.address;
   const adminPort = 'port' in adminAddress ? adminAddress.port : options.adminPort;
   // Each admin request is signed for this bound port, so a relay on another port cannot use it.
   yield* adminServer.serve(
     admin.makeTeamMemoryAdminHandler(
-      writer,
+      {...writer, purge: role.purges},
       yield* admin.issueTeamMemoryAdminToken(runtime.agentContextHome),
       adminPort,
     ),
@@ -374,9 +392,66 @@ export function makeServeCommand(withRuntime: CliRuntimeRunner) {
         }),
       ),
   ).pipe(Command.withDescription('Mark one conflict of a share resolved after the operator recovered or dropped it'));
+  const purge = Command.make(
+    'purge',
+    {
+      adminPort: adminCommandPortFlag(),
+      reason: requiredString('reason', 'Why the memory is purged, for example a ticket; it goes to the server log'),
+      target: argument('target', 'Memory URI, share path, or the ID of a partial purge to retry'),
+      yes: boolean('yes', 'Purge without a confirmation prompt'),
+    },
+    options =>
+      withRuntime(config =>
+        Effect.gen(function* () {
+          const [{requestTeamMemoryPurge}, {TEAM_MEMORY_PURGE_LIMITS}, {promptForConfirmation}] =
+            yield* fromPromiseInterruptible(
+              () => Promise.all([import('./admin.js'), import('./purge_registry.js'), import('../cli_ui.js')]),
+              cause => cause,
+            ).pipe(Effect.orDie);
+          if (
+            !options.yes &&
+            !(yield* promptForConfirmation(
+              `This permanently deletes every version of the memory from the server, the object store and the share Git history, and force-pushes the share branch. It cannot be undone.\nIt cannot remove everything. ${TEAM_MEMORY_PURGE_LIMITS.bucket} ${TEAM_MEMORY_PURGE_LIMITS.git}\nContinue? [y/N] `,
+            ))
+          ) {
+            yield* Console.log('Nothing was purged.');
+            return;
+          }
+          yield* Console.log(
+            yield* requestTeamMemoryPurge(
+              config.agentContextHome,
+              {reason: options.reason, target: options.target},
+              options.adminPort,
+              DEFAULT_TEAM_MEMORY_ADMIN_PORT,
+            ),
+          );
+        }),
+      ),
+  ).pipe(Command.withDescription('Permanently delete one memory from the server, the object store and Git history'));
+  const purgeStatus = Command.make(
+    'purge-status',
+    {adminPort: adminCommandPortFlag(), id: argument('id', 'Purge ID')},
+    options =>
+      withRuntime(config =>
+        Effect.gen(function* () {
+          const {requestTeamMemoryPurgeStatus} = yield* fromPromiseInterruptible(
+            () => import('./admin.js'),
+            cause => cause,
+          ).pipe(Effect.orDie);
+          yield* Console.log(
+            yield* requestTeamMemoryPurgeStatus(
+              config.agentContextHome,
+              options.id,
+              options.adminPort,
+              DEFAULT_TEAM_MEMORY_ADMIN_PORT,
+            ),
+          );
+        }),
+      ),
+  ).pipe(Command.withDescription('Show the steps of one purge and their result'));
   const admin = Command.make('admin').pipe(
     Command.withDescription('Operator actions on the running team memory writer (loopback only)'),
-    Command.withSubcommands([retryShare, conflicts, resolveConflict]),
+    Command.withSubcommands([retryShare, conflicts, resolveConflict, purge, purgeStatus]),
   );
   return Command.make(
     'serve',
