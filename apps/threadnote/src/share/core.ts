@@ -446,6 +446,9 @@ const SHARED_GITIGNORE_PATTERNS = ['**/.abstract.md', '**/.overview.md'];
 
 const SHARED_GITIGNORE_HEADER = '# Threadnote: ignore native canonical store-generated directory summaries.';
 
+/** The `.gitignore` that Threadnote makes in a share without one. */
+const NEW_SHARED_GITIGNORE = `${EffectArray.join([SHARED_GITIGNORE_HEADER, ...SHARED_GITIGNORE_PATTERNS], '\n')}\n`;
+
 const ensureSharedGitignore = Effect.fn('share.ensureSharedGitignore')(function* (worktree: string, git: string) {
   // Idempotently ensure the native canonical store-summary patterns are in the worktree's
   // .gitignore. There's no opt-out: these two patterns describe files that OV
@@ -1495,6 +1498,7 @@ export {
   canonicalResourceInput,
   countManagedMemoryFieldsTrailers,
   ensureSharedGitignore,
+  NEW_SHARED_GITIGNORE,
   ingestSingleFile,
   isInTeamNamespace,
   isRegularFileNoSymlink,

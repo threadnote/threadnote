@@ -484,6 +484,7 @@ const prepareTakeSharedPlan = Effect.fn('share.prepareTakeSharedPlan')(function*
     {
       allowCleanTrackedReplacement: true,
       exactRetryContent: acceptedContent,
+      push,
     },
   );
   if (publishIdentityRepair) {

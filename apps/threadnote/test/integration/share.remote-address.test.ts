@@ -431,34 +431,182 @@ describe('share sync after the remote address was changed', () => {
     }),
   );
 
-  rewriteTest('a share that only this laptop pushed to moves to an empty repository after a copy', fixture =>
+  // Without an identity, Git cannot make the first commit of an empty share in `share init`. The remote that the share
+  // moves to has `main` as its default branch, also when the share has another branch.
+  for (const [branch, identity] of [
+    ['main', true],
+    ['main', false],
+    ['team/notes', false],
+  ] as const)
+    rewriteTest(
+      `a share that only this laptop pushed to moves to an empty repository after a copy, branch ${branch}, ${identity ? 'with' : 'without'} a Git identity`,
+      fixture =>
+        Effect.gen(function* () {
+          const {config, home, root} = fixture;
+          for (const [name, first] of [
+            ['solo', branch],
+            ['next', 'main'],
+          ] as const)
+            yield* gitIn(root, 'init', '--quiet', '--bare', `--initial-branch=${first}`, `${name}.git`);
+          const [solo, next] = [join(root, 'solo.git'), join(root, 'next.git')];
+          const identities = join(root, 'identity');
+          yield* writeIn(
+            root,
+            'identity',
+            `[user]\n\tuseConfigOnly = true\n${identity ? '\tname = Test\n\temail = test@example.com\n' : ''}`,
+          );
+          const init = runShareInitEffect(config, solo, {team: 'solo'});
+          yield* withEnvironment('GIT_CONFIG_GLOBAL', identities, init);
+          expect(yield* gitIn(solo, 'for-each-ref', '--format=%(refname)')).toBe(
+            identity ? `refs/heads/${branch}` : '',
+          );
+          const worktree = join(home, 'share', 'worktrees', 'solo');
+          yield* gitIdentity(worktree);
+          yield* writeIn(worktree, noteFile('first-note'), note('first-note', 'First.'));
+          yield* runShareSyncEffect(config, {team: 'solo'});
+          const move = runShareSetUrlEffect(config, next, {team: 'solo'});
+          const refused = yield* failureOf(move);
+          expect(refused).toContain(`has no branch ${branch}`);
+          expect(yield* runPrinted(root, refused, solo, next)).toHaveLength(2);
+          yield* move;
+          yield* writeIn(worktree, noteFile('second-note'), note('second-note', 'Second.'));
+          yield* runShareSyncEffect(config, {team: 'solo'});
+          const tree = yield* gitIn(next, 'ls-tree', '-r', '--name-only', branch);
+          for (const name of ['first-note', 'second-note']) expect(tree).toContain(noteFile(name));
+          expect(yield* gitIn(solo, 'ls-tree', '-r', '--name-only', branch)).not.toContain(noteFile('second-note'));
+
+          // Another laptop gets the share branch, also when it is not the default one.
+          yield* runShareInitEffect(config, next, {team: 'colleague'});
+          const colleague = join(home, 'share', 'worktrees', 'colleague');
+          expect(yield* gitIn(colleague, 'ls-files')).toContain(noteFile('second-note'));
+          expect(yield* gitIn(next, 'for-each-ref', '--format=%(refname)')).toBe(`refs/heads/${branch}`);
+
+          // The other way of the message: a new clone.
+          const other = yield* otherRemote(root, true);
+          expect(yield* failureOf(runShareSetUrlEffect(config, other, {team: 'solo'}))).toContain('share remove');
+          yield* runShareRemoveEffect(config, {team: 'solo'});
+          yield* runShareInitEffect(config, other, {team: 'solo'});
+          expect(yield* gitIn(worktree, 'remote', 'get-url', 'origin')).toBe(other);
+        }),
+    );
+
+  for (const readOnly of [false, true])
+    rewriteTest(
+      `a ${readOnly ? 'read-only' : 'writable'} clone of an empty remote takes the first commits of a colleague`,
+      ({config, home, remote, root}) =>
+        Effect.gen(function* () {
+          const address = join(root, 'empty.git');
+          yield* gitIn(root, 'init', '--quiet', '--bare', '--initial-branch=main', 'empty.git');
+          yield* writeIn(root, 'identity', '[user]\n\tuseConfigOnly = true\n');
+          const sync = runShareSyncEffect(config, {team: 'reader'});
+          yield* withEnvironment(
+            'GIT_CONFIG_GLOBAL',
+            join(root, 'identity'),
+            runShareInitEffect(config, address, {readOnly, team: 'reader'}),
+          );
+          if (readOnly) expect((yield* captureConsole(sync)).output).toContain('has no commit yet');
+          yield* gitIn(root, 'clone', '--quiet', '--bare', remote, 'copy.git');
+          yield* gitIn(join(root, 'copy.git'), 'push', '--quiet', address, 'main');
+          yield* sync;
+          const worktree = join(home, 'share', 'worktrees', 'reader');
+          expect(yield* gitIn(worktree, 'rev-parse', 'HEAD')).toBe(yield* gitIn(address, 'rev-parse', 'main'));
+          expect(yield* gitIn(worktree, 'status', '--porcelain')).toBe('');
+          const uri = `threadnote://user/denys/memories/shared/reader/${noteFile('before-note')}`;
+          const fs = yield* FileSystem.FileSystem;
+          expect(yield* fs.readFileString(canonicalResourceFile(home, uri))).toContain('Before.');
+        }),
+    );
+
+  rewriteTest('a write in a clone of an empty remote joins the first commits of a colleague', fixture =>
     Effect.gen(function* () {
-      const {config, home, root} = fixture;
-      for (const name of ['solo', 'next'])
-        yield* gitIn(root, 'init', '--quiet', '--bare', '--initial-branch=main', `${name}.git`);
-      const [solo, next] = [join(root, 'solo.git'), join(root, 'next.git')];
-      yield* runShareInitEffect(config, solo, {team: 'solo'});
+      const {config, home, remote, root} = fixture;
+      const address = join(root, 'empty.git');
+      yield* gitIn(root, 'init', '--quiet', '--bare', '--initial-branch=main', 'empty.git');
+      yield* writeIn(root, 'identity', '[user]\n\tuseConfigOnly = true\n');
+      const init = runShareInitEffect(config, address, {team: 'solo'});
+      yield* withEnvironment('GIT_CONFIG_GLOBAL', join(root, 'identity'), init);
       const worktree = join(home, 'share', 'worktrees', 'solo');
       yield* gitIdentity(worktree);
-      yield* writeIn(worktree, noteFile('first-note'), note('first-note', 'First.'));
+      yield* gitIn(root, 'clone', '--quiet', '--bare', remote, 'copy.git');
+      yield* gitIn(join(root, 'copy.git'), 'push', '--quiet', address, 'main');
+      const first = yield* gitIn(address, 'rev-parse', 'main');
+      yield* writeIn(worktree, noteFile('mine'), note('mine', 'Mine.'));
+      yield* Effect.exit(publishShareGitChange(worktree, noteFile('mine'), 'share: mine'));
       yield* runShareSyncEffect(config, {team: 'solo'});
-      const move = runShareSetUrlEffect(config, next, {team: 'solo'});
-      const refused = yield* failureOf(move);
-      expect(refused).toContain('has no branch main');
-      expect(yield* runPrinted(root, refused, solo, next)).toHaveLength(2);
-      yield* move;
-      yield* writeIn(worktree, noteFile('second-note'), note('second-note', 'Second.'));
-      yield* runShareSyncEffect(config, {team: 'solo'});
-      const tree = yield* gitIn(next, 'ls-tree', '-r', '--name-only', 'main');
-      for (const name of ['first-note', 'second-note']) expect(tree).toContain(noteFile(name));
-      expect(yield* gitIn(solo, 'ls-tree', '-r', '--name-only', 'main')).not.toContain(noteFile('second-note'));
+      yield* gitIn(address, 'merge-base', '--is-ancestor', first, 'main');
+      const tree = yield* gitIn(address, 'ls-tree', '-r', '--name-only', 'main');
+      for (const name of ['before-note', 'mine']) expect(tree).toContain(noteFile(name));
+    }),
+  );
 
-      // The other way of the message: a new clone.
-      const other = yield* otherRemote(root, true);
-      expect(yield* failureOf(runShareSetUrlEffect(config, other, {team: 'solo'}))).toContain('share remove');
-      yield* runShareRemoveEffect(config, {team: 'solo'});
-      yield* runShareInitEffect(config, other, {team: 'solo'});
-      expect(yield* gitIn(worktree, 'remote', 'get-url', 'origin')).toBe(other);
+  for (const push of [true, false])
+    rewriteTest(`a write ${push ? 'with' : 'without'} a push is kept when the remote does not answer`, fixture =>
+      Effect.gen(function* () {
+        const {remote, sync, worktree} = fixture;
+        const fs = yield* FileSystem.FileSystem;
+        yield* sync();
+        yield* fs.rename(remote, `${remote}.away`);
+        yield* writeIn(worktree, noteFile('mine'), note('mine', 'Mine.'));
+        const write = yield* failureOf(publishShareGitChange(worktree, noteFile('mine'), 'share: mine', {push}));
+        if (push) expect(write).toContain('Your change stays in the local commits');
+        else expect(write).toBe('no failure');
+        expect(write).not.toContain('did not accept');
+        expect(yield* gitIn(worktree, 'show', `HEAD:${noteFile('mine')}`)).toContain('Mine.');
+        yield* fs.rename(`${remote}.away`, remote);
+        yield* sync();
+        expect(yield* gitIn(remote, 'show', `main:${noteFile('mine')}`)).toContain('Mine.');
+      }),
+    );
+
+  rewriteTest(
+    'a write without a push does not ask an address that Git changed alone, and the next sync does',
+    fixture =>
+      Effect.gen(function* () {
+        const {config, home, remote, root, sync, worktree} = fixture;
+        const fs = yield* FileSystem.FileSystem;
+        yield* sync();
+        const other = yield* otherRemote(root, true);
+        const target = yield* gitIn(other, 'rev-parse', 'main');
+        const personal = 'threadnote://user/denys/memories/durable/projects/mobile-app/mine.md';
+        const file = canonicalResourceFile(home, personal);
+        yield* fs.makeDirectory(dirname(file), {recursive: true});
+        yield* fs.writeFileString(file, note('mine', 'Mine.'));
+        yield* gitIn(worktree, 'remote', 'set-url', 'origin', other);
+        yield* fs.rename(remote, `${remote}.away`);
+        yield* runSharePublishEffect(config, personal, {push: false});
+        const head = yield* gitIn(worktree, 'rev-parse', 'HEAD');
+        yield* fs.rename(`${remote}.away`, remote);
+        expect(yield* failureOf(sync())).toMatch(/changed nothing.*changed without/u);
+        expect(yield* gitIn(worktree, 'rev-parse', 'HEAD')).toBe(head);
+        expect(yield* gitIn(other, 'rev-parse', 'main')).toBe(target);
+      }),
+  );
+
+  rewriteTest('the first commits of a share that could not be pushed get a command, and no second branch', fixture =>
+    Effect.gen(function* () {
+      const {config, home, root} = fixture;
+      const address = join(root, 'empty.git');
+      yield* gitIn(root, 'init', '--quiet', '--bare', '--initial-branch=main', 'empty.git');
+      yield* writeIn(root, 'identity', '[user]\n\tname = Test\n\temail = test@example.com\n');
+      const init = runShareInitEffect(config, address, {push: false, team: 'solo'});
+      yield* withEnvironment('GIT_CONFIG_GLOBAL', join(root, 'identity'), init);
+      const worktree = join(home, 'share', 'worktrees', 'solo');
+      yield* gitIdentity(worktree);
+      yield* writeIn(worktree, noteFile('mine'), note('mine', 'Mine.'));
+      const sync = runShareSyncEffect(config, {team: 'solo'});
+      const refused = yield* failureOf(sync);
+      expect(refused).toMatch(/has no branch main\..*send the first commits/u);
+      expect(yield* runPrinted(root, refused, '', '')).toHaveLength(1);
+      yield* sync;
+      expect(yield* gitIn(address, 'show', `main:${noteFile('mine')}`)).toContain('Mine.');
+
+      yield* gitIn(address, 'branch', '-m', 'main', 'renamed');
+      yield* gitIn(worktree, 'fetch', '--quiet', '--prune', 'origin');
+      yield* writeIn(worktree, noteFile('next'), note('next', 'Next.'));
+      const write = yield* failureOf(publishShareGitChange(worktree, noteFile('next'), 'share: next'));
+      expect(write).toContain('the remote has other branches, but no branch main');
+      expect(yield* failureOf(sync)).toMatch(/It has other branches, so initialize the team again/u);
+      expect(yield* gitIn(address, 'for-each-ref', '--format=%(refname)')).toBe('refs/heads/renamed');
     }),
   );
 });

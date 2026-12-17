@@ -321,7 +321,7 @@ export function runSharePublishTool(config: RuntimeConfig, sourceUri: string, op
               existingTarget?.content,
               false,
               sharedPublicationContentEquivalent,
-              {allowCleanTrackedReplacement: existingTarget === undefined},
+              {allowCleanTrackedReplacement: existingTarget === undefined, push: options.push},
             );
             yield* ensureSharedDirectoryChain(config, ov, targetUri, false, {quiet: true});
             yield* writeMemoryFile(

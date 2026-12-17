@@ -74,7 +74,13 @@ import {
 } from './core.js';
 
 import {assertShareRemoteForWrite, gitOutput, publishShareGitChange, SHARE_GIT_NO_ATTRIBUTES} from './git.js';
-import {moveShareRemote, recordShareRemote, SHARE_FETCH, sharePushArguments} from './remote_positions.js';
+import {
+  checkOutOnlyBranch,
+  moveShareRemote,
+  recordShareRemote,
+  SHARE_FETCH,
+  sharePushArguments,
+} from './remote_positions.js';
 import {ingestSharedWorktree} from './sync.js';
 import {redactCredentialText} from '@threadnote/platform/scrubber';
 import * as EffectRecord from 'effect/Record';
@@ -157,6 +163,7 @@ export const runShareInit = Effect.fn('share.runShareInit')(function* (
     yield* withRegistryLock(
       options,
       Effect.gen(function* () {
+        yield* checkOutOnlyBranch(worktree);
         yield* recordShareRemote(worktree);
         yield* registerTeam(config, newConfig, options);
         yield* Console.log(
@@ -346,7 +353,7 @@ export const runShareUnpublish = Effect.fn('share.runShareUnpublish')(function* 
   const targetUri = personalUriFor(config, sourceUri, team.name);
   const worktree = team.config.worktree;
   const relativePath = resourceUriToWorktreeRelative(config, sourceUri, team.name);
-  if (!dryRun) yield* assertShareRemoteForWrite(worktree);
+  if (!dryRun && options.push !== false) yield* assertShareRemoteForWrite(worktree);
   const preflight = yield* preflightShareUnpublish(config, ov, sourceUri, targetUri, worktree, relativePath);
   if (preflight.disposition === 'create') {
     yield* writeMemoryFile(config, ov, targetUri, preflight.personalContent, 'create', dryRun);

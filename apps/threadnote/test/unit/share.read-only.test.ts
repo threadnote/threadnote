@@ -78,8 +78,9 @@ describe('read-only shared teams', () => {
           Schema.Struct({teams: Schema.Struct({reference: Schema.Struct({access: Schema.String})})}),
         )(JSON.parse(yield* fs.readFileString(path.join(home, 'share', 'teams.json'))));
         expect(stored.teams.reference.access).toBe('read-only');
-        // Only the record of the remote address.
+        // Only a read of the branches and the record of the remote address.
         expect(EffectArray.map(vi.mocked(utils.runCommand).mock.calls, ([, args]) => args.slice(2))).toEqual([
+          ['for-each-ref', '--format=%(HEAD)%(objectname) %(refname) %(upstream)', 'refs/heads', 'refs/remotes'],
           ['config', '--get-regexp', '^(remote\\.origin\\.url|threadnote.shareremotehash)$'],
           ['config', 'threadnote.shareremotehash', sha256HexSync(REMOTE)],
         ]);

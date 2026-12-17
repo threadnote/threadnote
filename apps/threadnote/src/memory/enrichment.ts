@@ -189,6 +189,9 @@ export const runEnrichMemories = Effect.fn('runEnrichMemories')(function* (
             team.config.worktree,
             resourceUriToWorktreeRelative(config, candidate.uri, team.name),
             currentContent,
+            false,
+            undefined,
+            {push: false},
           );
         }
         yield* writeMemoryFile(config, ov, candidate.uri, content, 'replace', false, {quiet: true});

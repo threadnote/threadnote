@@ -646,12 +646,14 @@ export function assertSharedWorktreeFileReady(
   options: {
     readonly allowCleanTrackedReplacement?: boolean;
     readonly exactRetryContent?: string;
+    /** False for a write that stays in this clone: it needs no remote, and the next sync checks the address. */
+    readonly push?: boolean | undefined;
   } = {},
 ): Effect.Effect<string | undefined, unknown, CommandExecutor | FileSystem.FileSystem | Path.Path | SystemInfo> {
   return Effect.gen(function* () {
     if (dryRun) return;
     const safeRelativePath = assertSafeShareRelativePath(relativePath);
-    yield* assertShareRemoteForWrite(worktree);
+    if (options.push !== false) yield* assertShareRemoteForWrite(worktree);
     const git = yield* requiredExecutable('git');
     const unmerged = yield* runCommand(git, ['-C', worktree, 'ls-files', '-u', '--', safeRelativePath], {
       allowFailure: true,

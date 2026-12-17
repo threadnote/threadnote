@@ -48,6 +48,7 @@ import {
   countManagedMemoryFieldsTrailers,
   ensureSharedDirectoryChain,
   ensureSharedGitignore,
+  NEW_SHARED_GITIGNORE,
   isShareFile,
   shownPath,
   shownText,
@@ -101,6 +102,7 @@ import {
   SHARE_FETCH,
   type ShareClone,
   shareBranches,
+  sharePushArguments,
 } from './remote_positions.js';
 import {
   changesAtHead,
@@ -479,6 +481,19 @@ export const runShareSync = Effect.fn('share.runShareSync')(function* (
   }
 });
 
+/** Checks out the share branch in a clone without a commit, when the remote has that branch now. */
+const takeFirstShareCommits = Effect.fn('share.takeFirstCommits')(function* (git: string, worktree: string) {
+  yield* runCommand(git, ['-C', worktree, ...SHARE_FETCH]);
+  const upstream = yield* gitRequired(worktree, ['rev-parse', '--verify', '--quiet', '@{u}'], {accepted: [1, 128]});
+  if (upstream === '') return;
+  const gitignore = yield* pathJoin(worktree, '.gitignore');
+  if ((yield* readFileIfExists(gitignore)) === NEW_SHARED_GITIGNORE) {
+    yield* gitRequired(worktree, ['rm', '--cached', '--force', '--quiet', '--ignore-unmatch', '--', '.gitignore']);
+    yield* rm(gitignore);
+  }
+  yield* gitRequired(worktree, ['merge', '--ff-only', '--quiet', '@{u}']);
+});
+
 const runShareSyncForTeam = Effect.fn('share.runShareSyncForTeam')(function* (
   config: ShareRuntime,
   team: ResolvedTeam,
@@ -490,12 +505,24 @@ const runShareSyncForTeam = Effect.fn('share.runShareSyncForTeam')(function* (
   const readOnly = shareTeamAccess(team.config) === 'read-only';
   // Include this sync's auto-commit in the ingest diff, even when fetch/rebase
   // brings no upstream changes. Pending failures still use the same replay path.
-  const beforeRev = dryRun
-    ? ''
-    : Effect2.pipe(yield* gitRequired(worktree, ['rev-parse', '--verify', 'HEAD^{commit}']), EffectString.trim);
+  const headCommit = Effect.map(
+    gitRequired(worktree, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], {accepted: [1]}),
+    EffectString.trim,
+  );
+  let beforeRev = dryRun ? '' : yield* headCommit;
+  // A clone of a remote that was empty has no commit yet, when Git could not make the first one.
+  const isNew = !dryRun && beforeRev === '';
 
   if (!dryRun) {
     yield* assertShareRemote({name: team.name, worktree}, team.config.remote);
+    if (isNew) {
+      yield* takeFirstShareCommits(git, worktree);
+      beforeRev = yield* headCommit;
+      if (beforeRev === '' && readOnly) {
+        yield* Console.log(`The branch of shared team "${team.name}" has no commit yet, so there is nothing to sync.`);
+        return;
+      }
+    }
     yield* restoreSharePurgeTombstones(worktree);
   }
   if (!dryRun && !readOnly) {
@@ -549,13 +576,17 @@ const runShareSyncForTeam = Effect.fn('share.runShareSyncForTeam')(function* (
     }
   }
 
+  if (isNew && beforeRev === '') beforeRev = yield* headCommit;
+
   const fetch = maybeRun(dryRun, git, ['-C', worktree, ...SHARE_FETCH]);
   const state = autoShareState(config);
   const prepare = Effect.gen(function* () {
     const clone = yield* openShareClone(worktree);
     const before = yield* shareBranches(clone);
     yield* fetch;
-    yield* assertRemoteBranch(clone, team.name, before);
+    if (isNew && options.push !== false && (yield* shareBranches(clone)).tracking.length === 0)
+      yield* runCommand(git, ['-C', worktree, ...(yield* sharePushArguments(worktree))]);
+    else yield* assertRemoteBranch(clone, team.name, before);
     const history = yield* inspectShareHistory(clone, before.tip);
     if (history === undefined) {
       return yield* ShareOperationError.make({

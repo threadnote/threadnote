@@ -320,7 +320,11 @@ export const leasedPush = (remoteBranch: string, tip: string, source = 'HEAD') =
 
 /** The push of a shared write. Without a known position it is the first push to an empty remote. */
 export const sharePushArguments = Effect.fn('share.pushArguments')(function* (worktree: string, source?: string) {
-  const {branch, ref, remoteBranch, tip} = yield* shareBranches({worktree});
+  const {branch, ref, remoteBranch, tip, tracking} = yield* shareBranches({worktree});
+  if (ref === undefined && remoteBranch !== undefined && tracking.length > 0)
+    return yield* ShareOperationError.make({
+      message: `git push failed: the remote has other branches, but no branch ${shownPath(remoteBranch)}. ${keptWork(worktree)}`,
+    });
   if (ref === undefined || remoteBranch === undefined || tip === undefined)
     return ['push', DEFAULT_GIT_REMOTE_NAME, ...(source === undefined ? [] : [`${source}:${branch ?? 'HEAD'}`])];
   // The newest position of the remote that HEAD contains, also of those that the remote does not have any more.
@@ -335,25 +339,49 @@ export const sharePushArguments = Effect.fn('share.pushArguments')(function* (wo
 export const keptWork = (worktree: string) =>
   `Your change stays in the local commits of ${worktree}. Run \`threadnote share sync\`: it follows the remote, then pushes your change.`;
 
+/**
+ * A remote can name a default branch that does not exist, such as a bare copy of a share with another branch name. Then
+ * a new clone has nothing checked out, and the only branch of the remote is the one of the share.
+ */
+export const checkOutOnlyBranch = Effect.fn('share.checkOutOnlyBranch')(function* (worktree: string) {
+  const {head, tracking} = yield* shareBranches({worktree});
+  const names = EffectArray.filter(
+    EffectArray.map(tracking, entry => EffectString.slice(TRACKING.length)(entry.ref)),
+    name => name !== 'HEAD',
+  );
+  if (head === undefined && names.length === 1)
+    yield* gitRequired(worktree, ['checkout', '--quiet', '--track', `${DEFAULT_GIT_REMOTE_NAME}/${names[0]}`]);
+});
+
 /** Stops a sync whose fetch found no share branch, because Git keeps the last known position then. */
 export const assertRemoteBranch = Effect.fn('share.assertRemoteBranch')(function* (
   clone: ShareClone,
   name: string,
-  {ref, remoteBranch, tip}: Effect.Success<ReturnType<typeof shareBranches>>,
+  {ref, remoteBranch}: Effect.Success<ReturnType<typeof shareBranches>>,
 ) {
-  if (ref === undefined || remoteBranch === undefined || tip === undefined) return;
+  if (remoteBranch === undefined) return;
   const fetched = yield* readGitFile(clone, 'FETCH_HEAD');
   if (EffectArray.some(fetched, EffectString.includes(`\tbranch '${remoteBranch}' of `))) return;
+  const again = `initialize the team again: \`threadnote share remove --team ${name}\`, then \`threadnote share init <address> --team ${name}\`. First copy the files that only this clone has out of ${clone.worktree}.`;
+  const push = `\`git -C ${shellQuote(clone.worktree)} push ${DEFAULT_GIT_REMOTE_NAME} ${shellQuote(`${ref ?? 'HEAD'}:refs/heads/${remoteBranch}`)}\`.`;
+  if (ref === undefined)
+    return yield* ShareOperationError.make({
+      message: `The remote of shared team "${name}" has no branch ${shownPath(remoteBranch)}. Threadnote pushed nothing and changed no memory. ${
+        fetched.length > 0
+          ? `It has other branches, so ${again}`
+          : isPlainName(remoteBranch)
+            ? `If the repository there is new, send the first commits: ${push}`
+            : 'Create the branch there.'
+      }`,
+    });
   return yield* ShareOperationError.make({
     message: EffectArray.join(
       [
         `The remote of shared team "${name}" has no branch ${shownPath(remoteBranch)} any more: somebody removed or renamed it, or created the repository again. Threadnote pushed nothing and changed no memory.`,
-        `If it was renamed, initialize the team again from the new branch: \`threadnote share remove --team ${name}\`, then \`threadnote share init <address> --team ${name}\`. First copy the files that only this clone has out of ${clone.worktree}.`,
+        `If it was renamed, ${again}`,
         `If it was removed, restore it there.`,
         ...(isPlainName(remoteBranch)
-          ? [
-              `You can also fill it from this clone, but this clone can have text that was purged there: \`git -C ${shellQuote(clone.worktree)} push ${DEFAULT_GIT_REMOTE_NAME} ${shellQuote(`${ref}:refs/heads/${remoteBranch}`)}\`.`,
-            ]
+          ? [`You can also fill it from this clone, but this clone can have text that was purged there: ${push}`]
           : []),
       ],
       ' ',
