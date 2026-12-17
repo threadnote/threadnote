@@ -91,6 +91,23 @@
       ],
       "requiresExplicitTelemetryConsent": true,
       "requiresTelemetryConsentRenewal": true
+    },
+    {
+      "id": "workflow-records-v1",
+      "introducedIn": "6.0.0",
+      "appliesToPrereleases": true,
+      "title": "Move records of workflow runs out of memory",
+      "description": [
+        "Development workflows saved thousands of internal records next to your memories. Recall, lists and health checks had to read all of them.",
+        "This moves the records into their own folder. It deletes nothing, and their threadnote:// addresses do not change.",
+        "First stop running development workflows and close connected agents: an older Threadnote process cannot find a run after the move.",
+        "Preview the counts with `threadnote migrate-workflow-records`. Move the records back with `threadnote migrate-workflow-records --undo --apply`."
+      ],
+      "commandArgs": ["migrate-workflow-records", "--apply"],
+      "requiresUnmigratedWorkflowRecords": true,
+      "instructions": [
+        "Workflow records are out of memory. The recall index drops them on its next refresh. Restart connected MCP clients."
+      ]
     }
   ]
 }

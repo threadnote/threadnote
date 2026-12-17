@@ -24,7 +24,6 @@ import {
   resolveMemoryIdentityAliases,
   verifyResolvedMemoryIdentity,
 } from '@threadnote/recall/memory/identity';
-import {refreshWorkflowRecall, trackPotentialWorkflowMutation} from './recall_refresh.js';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {preparePersonalMemoryWrite} from '../mcp/server/memory.js';
 import {captureMemoryCodeCitationsForMcp} from '../mcp/memory_code_citation.js';
@@ -897,9 +896,6 @@ export const executeWorkflowOperation = Effect.fn('workflowMemory.executeOperati
               'evidence-busy',
               'Deferred citation state changed during preparation; retry the same operation.',
             );
-          if (enriched) {
-            yield* trackPotentialWorkflowMutation(config, [enriched.artifact.canonicalUri]);
-          }
           if (operation.status === 'verified' && current !== operation.desired)
             return yield* workflowError(
               'revision-conflict',
@@ -914,11 +910,6 @@ export const executeWorkflowOperation = Effect.fn('workflowMemory.executeOperati
               'revision-conflict',
               'The destination differs from both the pinned preimage and postimage.',
             );
-          if (!isArchive && operation.status !== 'verified')
-            yield* trackPotentialWorkflowMutation(config, [
-              artifact.canonicalUri,
-              ...(operation.sourceUri ? [operation.sourceUri] : []),
-            ]);
           if (isArchive) {
             const source = yield* readOptionalResource(config, operation.sourceUri!);
             if ((yield* CurrentWorkflowPreserveArchiveSource) && source !== undefined)
@@ -928,15 +919,13 @@ export const executeWorkflowOperation = Effect.fn('workflowMemory.executeOperati
                 'revision-conflict',
                 'Archive source changed or disappeared without its verified archived copy.',
               );
-            if (operation.status !== 'verified' || source !== undefined)
-              yield* trackPotentialWorkflowMutation(config, [artifact.canonicalUri, operation.sourceUri!]);
             const mutations: ResourceStoreMutation[] = [];
             if (current === undefined)
               mutations.push({
                 type: 'write',
                 uri: artifact.canonicalUri,
                 content: operation.desired,
-                options: {mode: 'create'},
+                options: {mode: 'create', workflowRecord: true},
               });
             if (source !== undefined)
               mutations.push({type: 'remove', uri: operation.sourceUri!, options: {expectedFingerprint}});
@@ -981,6 +970,7 @@ export const executeWorkflowOperation = Effect.fn('workflowMemory.executeOperati
               operation.desired,
               {
                 mode: operation.before === undefined ? 'create' : 'replace',
+                workflowRecord: operation.request.role !== 'closeout-architecture',
                 ...(expectedFingerprint === undefined ? {} : {expectedFingerprint}),
               },
               // Git status is retained live validation and can scale with the checkout; it captures no source objects.
@@ -1021,7 +1011,6 @@ export const executeWorkflowOperation = Effect.fn('workflowMemory.executeOperati
   if (deferred) yield* schedulePreparedDeferredCodeAnchorIntent(config, deferred.intent);
   if (!needsReceipt) return {...(yield* readWorkflowArtifact(config, prepared, artifact.canonicalUri)), operationId};
   const updated = yield* persistPreparedWorkflowState(config, receipt!);
-  yield* refreshWorkflowRecall(config, [artifact.canonicalUri, ...(operation.sourceUri ? [operation.sourceUri] : [])]);
   return {...(yield* readWorkflowArtifact(config, updated, artifact.canonicalUri)), operationId};
 });
 

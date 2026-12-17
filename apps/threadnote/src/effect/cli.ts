@@ -116,6 +116,7 @@ import {runManage} from '../manager/index.js';
 import {makeMemoryPreviewCommand} from '../preview/dispatch.js';
 import {applicationError} from '@threadnote/platform/errors';
 import {runHomeMigration} from '../migration/home.js';
+import {runMigrateWorkflowRecords} from '../migration/workflow_records.js';
 import {
   runModelInstall,
   runModelList,
@@ -1348,6 +1349,15 @@ const migrateLifecycle = Command.make(
   options => withMutationRuntimeEffect(config => runMigrateLifecycle(config, options)),
 ).pipe(Command.withDescription('Move clear legacy handoff memories into lifecycle-aware archive paths'));
 
+const migrateWorkflowRecords = Command.make(
+  'migrate-workflow-records',
+  {
+    apply: boolean('apply', 'Perform the migration; without this, prints a dry run'),
+    undo: boolean('undo', 'Move the records back into memories'),
+  },
+  options => withMutationRuntimeEffect(config => runMigrateWorkflowRecords(config, options)),
+).pipe(Command.withDescription('Move records of workflow runs out of memories; their addresses do not change'));
+
 const migrateProjectNamesFlags = {
   apply: boolean('apply', 'Perform the migration; without this, prints a dry run'),
   dryRun: boolean('dry-run', 'Print migration actions without changing memories'),
@@ -1865,6 +1875,8 @@ const registerTopLevelCommand = <const Name extends string, CommandType>(
   productionLog: metadata.productionLog ?? {},
 });
 
+const REQUIRES_APPLY = {productionLog: {mode: 'requires-apply'}} as const;
+
 const topLevelCommandRegistrations = [
   registerTopLevelCommand('setup', makeSetupCommand(withRuntimeEffect), setupCommandMetadata),
   registerTopLevelCommand('activate', makeActivationCommand(withScopedRuntime)),
@@ -1920,8 +1932,8 @@ const topLevelCommandRegistrations = [
   registerTopLevelCommand('seed', seed),
   registerTopLevelCommand('init-manifest', initManifest),
   registerTopLevelCommand('seed-skills', seedSkills),
-  registerTopLevelCommand('mcp-install', mcpInstall, {productionLog: {mode: 'requires-apply'}}),
-  registerTopLevelCommand('install-hooks', installHooks, {productionLog: {mode: 'requires-apply'}}),
+  registerTopLevelCommand('mcp-install', mcpInstall, REQUIRES_APPLY),
+  registerTopLevelCommand('install-hooks', installHooks, REQUIRES_APPLY),
   registerTopLevelCommand('pre-compact-hook', hooksCli.preCompactHookCommand, hooksCli.UNLOGGED),
   registerTopLevelCommand('cursor-hook', cursorHook, {productionLog: {subcommands: {preCompact: 'never'}}}),
   registerTopLevelCommand('session-start-hook', sessionStartHook),
@@ -1931,20 +1943,13 @@ const topLevelCommandRegistrations = [
   registerTopLevelCommand('test-run-hook', hooksCli.makeTestRunHookCommand(withHookRuntime), hooksCli.UNLOGGED),
   registerTopLevelCommand('remember', remember),
   registerTopLevelCommand('finalize-code-refs', finalizeCodeRefs),
-  registerTopLevelCommand('migrate', migrateHome, {productionLog: {mode: 'requires-apply'}}),
+  registerTopLevelCommand('migrate', migrateHome, REQUIRES_APPLY),
   registerTopLevelCommand('migrate-memories', migrateMemories),
-  registerTopLevelCommand('migrate-lifecycle', migrateLifecycle, {
-    productionLog: {mode: 'requires-apply'},
-  }),
-  registerTopLevelCommand('migrate-projects', migrateProjectNames, {
-    productionLog: {mode: 'requires-apply'},
-  }),
-  registerTopLevelCommand('migrate-project-names', migrateProjectNamesCompatibility, {
-    productionLog: {mode: 'requires-apply'},
-  }),
-  registerTopLevelCommand('enrich-memories', enrichMemories, {
-    productionLog: {mode: 'requires-apply'},
-  }),
+  registerTopLevelCommand('migrate-lifecycle', migrateLifecycle, REQUIRES_APPLY),
+  registerTopLevelCommand('migrate-workflow-records', migrateWorkflowRecords, REQUIRES_APPLY),
+  registerTopLevelCommand('migrate-projects', migrateProjectNames, REQUIRES_APPLY),
+  registerTopLevelCommand('migrate-project-names', migrateProjectNamesCompatibility, REQUIRES_APPLY),
+  registerTopLevelCommand('enrich-memories', enrichMemories, REQUIRES_APPLY),
   registerTopLevelCommand('recall', recall),
   registerTopLevelCommand('recall-feedback', recallFeedback),
   registerTopLevelCommand('workset', workset),
@@ -1952,7 +1957,7 @@ const topLevelCommandRegistrations = [
   registerTopLevelCommand('context', context),
   registerTopLevelCommand('value', value, {productionLog: {subcommands: {report: 'requires-apply', pilot: 'never'}}}),
   registerTopLevelCommand('procedure', procedure, {productionLog: {subcommands: {verify: 'requires-apply'}}}),
-  registerTopLevelCommand('compact', compact, {productionLog: {mode: 'requires-apply'}}),
+  registerTopLevelCommand('compact', compact, REQUIRES_APPLY),
   registerTopLevelCommand('closeout', closeout, {productionLog: {subcommands: {apply: 'always'}}}),
   registerTopLevelCommand('read', read),
   registerTopLevelCommand('list', list, {aliases: ['ls']}),

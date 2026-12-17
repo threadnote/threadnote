@@ -1,7 +1,7 @@
 import * as EffectString from 'effect/String';
 import * as BunPath from '@effect/platform-bun/BunPath';
 import {it as effectIt} from '@effect/vitest';
-import {Effect, Path} from 'effect';
+import {Effect, FileSystem, Layer, Path} from 'effect';
 import * as Effect2 from 'effect';
 import {describe, expect} from 'vitest';
 import fc from 'fast-check';
@@ -21,7 +21,7 @@ for (const [platform, layer] of [
   ['Windows', BunPath.layerWin32],
 ] as const) {
   describe(`local memory paths on ${platform}`, () => {
-    effectIt.layer(layer)(it => {
+    effectIt.layer(Layer.merge(layer, FileSystem.layerNoop({exists: () => Effect.succeed(false)})))(it => {
       it.effect('accepts the pilot filename and rejects unsafe or foreign URIs', () =>
         Effect.gen(function* () {
           const path = yield* Path.Path;

@@ -3,7 +3,11 @@ import {isJsonObject} from '@threadnote/platform/json';
 import {Array as EffectArray, Option as EffectOption} from 'effect';
 import {Effect, FileSystem, Path, Schema} from 'effect';
 import {ResourceStore} from '@threadnote/store/resource-store';
-import {loadRecallMemoryIdentities, withRecallIdentityPreparation} from '@threadnote/recall/index';
+import {
+  loadRecallMemoryIdentities,
+  withRecallDatabaseSession,
+  withRecallIdentityPreparation,
+} from '@threadnote/recall/index';
 import {runCommandEffect} from '@threadnote/platform/command';
 import {sha256HexSync} from '../workflow_memory/native_digest.js';
 import {WorkflowAutomationError, type WorkflowArtifact} from '@threadnote/workflow-automations/contracts';
@@ -42,7 +46,6 @@ import {
 import {inspectWorkflowJournal, withWorkflowLock, workflowJournalLogicalBytes} from '../workflow_memory/journal.js';
 import {stableJson} from '../workflow_memory/protocol.js';
 import {withWorkflowReadCache} from '../workflow_memory/read_cache.js';
-import {withWorkflowRecallRefreshBatch} from '../workflow_memory/recall_refresh.js';
 import {readWorkflowSharedRoots} from '../workflow_memory/scopes.js';
 import {assertWorkflowEvidenceSnapshot, verifyWorkflowEvidence} from '../workflow_memory/evidence.js';
 import {
@@ -1084,7 +1087,7 @@ export const runNativeAuthoring = <R>(
     };
   }).pipe(
     program => withWorkflowReadCache(program, {compactJournal: true}),
-    program => withWorkflowRecallRefreshBatch(config, program),
+    withRecallDatabaseSession,
     Effect.mapBoth({
       onSuccess: payload => ({
         protocolVersion: 1 as const,
