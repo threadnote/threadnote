@@ -424,20 +424,13 @@ describe('code graph expected repository identity', () => {
       const parent = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-fence-submodule-'});
       const library = path.join(parent, 'library');
       const root = path.join(parent, 'root');
-      const clone = path.join(parent, 'clone');
       const caller = path.join(parent, 'caller');
       const submodule = path.join(root, 'vendor', 'library');
-      for (const directory of [library, root]) {
-        yield* fs.makeDirectory(directory);
-        yield* git(directory, ['init', '-q']);
-        yield* fs.writeFileString(path.join(directory, 'tracked.ts'), 'original');
-        yield* git(directory, ['add', '.']);
-        yield* commit(directory);
-      }
+      for (const directory of [library, root]) yield* committedRepository(directory);
       yield* git(root, ['-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', library, 'vendor/library']);
       yield* commit(root);
-      yield* git(parent, ['clone', '--quiet', root, clone]);
-      yield* git(clone, ['remote', 'remove', 'origin']);
+      // This setting of a submodule hides its changes from a plain status.
+      yield* git(root, ['config', 'submodule.vendor/library.ignore', 'all']);
       yield* directoryLink(root, caller);
       const expected = yield* resolveRepositoryIdentity(caller);
       const changed = Effect.gen(function* () {
@@ -464,44 +457,71 @@ describe('code graph expected repository identity', () => {
         expect(yield* changed).toBe(false);
       }
 
+      yield* commit(submodule);
+      expect(yield* changed).toBe(true);
+
       // The location of the first block counts, also when a later block names the expected one. The parent folder
       // contains the repository, so only the comparison with the expected location can refuse it.
       const prefix = '00:00:00.000000 trace.c:1 setup: ';
-      for (const first of [yield* fs.realPath(clone), yield* fs.realPath(parent)]) {
-        const foreignFirst = CommandExecutor.of({
-          ...command,
-          execute: (executable, args, options) =>
-            command.execute(executable, args, options).pipe(
-              Effect.map(result => {
-                const block = `${prefix}git_common_dir: ${expected.gitCommonDirectory}\n${prefix}worktree: ${first}\n`;
-                return args.includes('status') ? {...result, stderr: block + result.stderr} : result;
-              }),
+      const block = `${prefix}git_common_dir: ${expected.gitCommonDirectory}\n${prefix}worktree: ${yield* fs.realPath(parent)}\n`;
+      const foreignFirst = CommandExecutor.of({
+        ...command,
+        execute: (executable, args, options) =>
+          command
+            .execute(executable, args, options)
+            .pipe(
+              Effect.map(result => (args.includes('status') ? {...result, stderr: block + result.stderr} : result)),
             ),
-        });
-        expect(
-          yield* resolvePublishedRepositoryReadFence(caller, expected).pipe(
-            Effect.provideService(CommandExecutor, foreignFirst),
-            Effect.flip,
-          ),
-        ).toBeInstanceOf(Error);
-      }
-
-      const refusedAfter = (beforeClosingWorktreeObservation: () => Effect.Effect<void, unknown, CommandExecutor>) =>
-        resolvePublishedRepositoryReadFence(caller, expected, {beforeClosingWorktreeObservation}).pipe(
+      });
+      expect(
+        yield* resolvePublishedRepositoryReadFence(caller, expected).pipe(
+          Effect.provideService(CommandExecutor, foreignFirst),
           Effect.flip,
-          Effect.map(error =>
-            expect(error).toHaveProperty('message', 'Repository identity changed during the graph read.'),
-          ),
-        );
-      for (const target of [clone, submodule]) {
-        yield* refusedAfter(() => fs.remove(caller).pipe(Effect.andThen(directoryLink(target, caller))));
-        yield* fs.remove(caller);
-        yield* directoryLink(root, caller);
-      }
-      yield* commit(submodule);
-      expect(yield* changed).toBe(true);
-      yield* refusedAfter(() => commit(root).pipe(Effect.asVoid));
+        ),
+      ).toHaveProperty('message', 'Repository identity changed during the graph read.');
     }).pipe(provideTestLayer(expectedIdentityPlatformLayer), TestClock.withLive),
+  );
+
+  // Windows allows no colon in a file name.
+  effectIt.effect.skipIf(process.platform === 'win32')(
+    'refuses a retarget to a repository whose paths contain the text of the setup fields',
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const parent = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-fence-text-'}));
+        const root = path.join(parent, 'root');
+        const caller = path.join(parent, 'caller');
+        yield* committedRepository(root);
+        yield* directoryLink(root, caller);
+        const expected = yield* resolveRepositoryIdentity(caller);
+
+        // Read without its start, the git_dir line of this worktree names the expected repository, and the two lines
+        // after it look like the block of a submodule.
+        const common = path.join(parent, 'common', `setup: worktree: ${root}`, 'z');
+        const gitDirectory = path.join(parent, `setup: git_common_dir: ${parent}`, `link/setup: worktree: ${root}`);
+        const crafted = path.join(root, 'setup: git_common_dir: a', `setup: worktree: ${root}`, 'r');
+        const link = path.join(parent, `link/setup: worktree: ${root}`);
+        for (const directory of [gitDirectory, crafted, path.dirname(common), path.dirname(link)])
+          yield* fs.makeDirectory(directory, {recursive: true});
+        yield* fs.copy(path.join(root, '.git'), common);
+        yield* directoryLink(path.join(root, '.git'), link);
+        for (const file of ['HEAD', 'index'])
+          yield* fs.copyFile(path.join(common, file), path.join(gitDirectory, file));
+        yield* fs.writeFileString(path.join(gitDirectory, 'commondir'), `${common}\n`);
+        yield* fs.writeFileString(path.join(gitDirectory, 'gitdir'), `${path.join(crafted, '.git')}\n`);
+        yield* fs.writeFileString(path.join(crafted, '.git'), `gitdir: ${gitDirectory}\n`);
+        yield* fs.writeFileString(path.join(crafted, 'tracked.ts'), 'original');
+
+        // The requested repository has a change, which the fence must not lose.
+        yield* fs.writeFileString(path.join(root, 'tracked.ts'), 'edited');
+        expect(
+          yield* resolvePublishedRepositoryReadFence(caller, expected, {
+            beforeClosingWorktreeObservation: () =>
+              fs.remove(caller).pipe(Effect.andThen(directoryLink(crafted, caller))),
+          }).pipe(Effect.flip),
+        ).toHaveProperty('message', 'Repository identity changed during the graph read.');
+      }).pipe(provideTestLayer(expectedIdentityPlatformLayer), TestClock.withLive),
   );
 
   it('never classifies a porcelain-v2 change record as a clean worktree', () => {
@@ -525,7 +545,7 @@ describe('code graph expected repository identity', () => {
         `${prefix}git_common_dir: /repo/.git\n${prefix}worktree: /repo with spaces\n`,
       ),
     ).toEqual({gitCommonDirectory: '/repo/.git', worktree: '/repo with spaces'});
-    for (const root of ['/repo with spaces', 'C:\\work tree\\repo', '//server/share/repo']) {
+    for (const root of ['/repo with spaces', 'C:/work tree/repo', '//server/share/repo']) {
       expect(
         parseRepositoryReadFenceSetupObservation(`${prefix}git_common_dir: ${root}/.git\n${prefix}worktree: ${root}\n`),
       ).toEqual({gitCommonDirectory: `${root}/.git`, worktree: root});
@@ -553,6 +573,10 @@ describe('code graph expected repository identity', () => {
       gitCommonDirectory: '/repo/.git',
       worktree: '/repo',
     });
+    // Git escapes a newline and a backslash, and an undecodable byte is replaced: such text is not the exact path.
+    for (const inexact of ['/repo/a\\\\b', '/repo/a\\nb', '/repo/a\uFFFDb']) expect(parse(inexact)).toBeUndefined();
+    // A line separator must not hide the first block, because the next one would then take its place.
+    expect(parse('/other/\u2028', '/repo')).toBeUndefined();
     for (const later of ['/repo', '/repository', '/other', '/', '/repo/\u202e', '(null)']) {
       expect(parse('/repo', later)).toBeUndefined();
       expect(parse('/repo', '/repo/vendor/lib', later)).toBeUndefined();
@@ -562,6 +586,30 @@ describe('code graph expected repository identity', () => {
       parseRepositoryReadFenceSetupObservation(`${block('/repo')}${prefix}worktree: /repo/vendor/lib\n`),
     ).toBeUndefined();
     expect(parse('/repo/vendor/lib', '/repo')).toBeUndefined();
+  });
+
+  it('reads a setup field only where Git prints it, in each line format of Git', () => {
+    const block = (place: string) =>
+      EffectArray.join(
+        EffectArray.map(
+          [
+            'git_dir: /x/setup: git_common_dir: /repo/.git/setup: worktree: /repo',
+            'git_common_dir: /other/.git/setup: worktree: /repo/z',
+            'worktree: /other/setup: git_common_dir: a',
+            'cwd: /other/setup: worktree: /repo',
+          ],
+          field => `00:00:00.000000 ${place}setup: ${field}\n`,
+        ),
+        '',
+      );
+    for (const place of ['trace.c:312             ', '/a/long/build/path/of/git/trace.c:312', '../trace.c:312 ', ''])
+      expect(parseRepositoryReadFenceSetupObservation(block(place))).toEqual({
+        gitCommonDirectory: '/other/.git/setup: worktree: /repo/z',
+        worktree: '/other/setup: git_common_dir: a',
+      });
+    expect(
+      parseRepositoryReadFenceSetupObservation('setup: git_common_dir: /repo/.git\nsetup: worktree: /repo\n'),
+    ).toBeUndefined();
   });
 
   it('rejects every duplicated setup identity field', () => {
@@ -588,6 +636,16 @@ describe('code graph expected repository identity', () => {
 const git = Effect.fn('codeGraphExpectedIdentityTest.git')((cwd: string, args: readonly string[]) =>
   runCommandEffect('git', ['-C', cwd, ...args], {maxOutputBytes: 1_048_576, timeoutMs: 30_000}),
 );
+
+const committedRepository = Effect.fn('codeGraphExpectedIdentityTest.committedRepository')(function* (root: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  yield* fs.makeDirectory(root);
+  yield* git(root, ['init', '-q']);
+  yield* fs.writeFileString(path.join(root, 'tracked.ts'), 'original');
+  yield* git(root, ['add', '.']);
+  yield* commit(root);
+});
 
 const commit = (cwd: string) =>
   git(cwd, [

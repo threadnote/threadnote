@@ -64,6 +64,9 @@ const scenario = (mode: Mode, objectFormat: 'sha1' | 'sha256') =>
       execute: (_executable, args) => {
         expect(args).toContain('--no-optional-locks');
         expect(args).toContain('--porcelain=v2');
+        // A started monitor would trace a second setup, and a submodule can configure Git to ignore its changes.
+        expect(args).toContain('core.fsmonitor=false');
+        expect(args).toContain('--ignore-submodules=none');
         const fields = {executable: 'git', args, message: 'Synthetic optional probe failure'};
         if (Effect2.pipe(mode, EffectString.endsWith('limit')))
           return CommandOutputLimitExceeded.make({...fields, maxOutputBytes: 65_536});

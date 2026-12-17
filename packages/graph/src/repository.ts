@@ -24,6 +24,25 @@ const GIT_BRANCH_BYTES_MAXIMUM = 1_024;
 const REPOSITORY_METADATA_BYTES_MAXIMUM =
   GIT_TEXT_OUTPUT_BYTES_MAXIMUM + GIT_DIRECTORY_OUTPUT_BYTES_MAXIMUM + GIT_BRANCH_BYTES_MAXIMUM + 129;
 const REPOSITORY_STATUS_OBSERVATION_BYTES_MAXIMUM = 64 * 1_024;
+/** Each initialized submodule adds about one KiB of setup trace, and the limit applies to each output stream. */
+const REPOSITORY_READ_FENCE_STATUS_BYTES_MAXIMUM = 1_048_576;
+/** A started file system monitor would trace a second setup of the same worktree. */
+const REPOSITORY_READ_FENCE_GIT_ARGUMENTS = ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-C'] as const;
+const REPOSITORY_READ_FENCE_STATUS_ARGUMENTS = [
+  'status',
+  '--porcelain=v2',
+  '-z',
+  '--branch',
+  '--untracked-files=normal',
+  // The configuration of a submodule must not hide its changes.
+  '--ignore-submodules=none',
+] as const;
+/**
+ * The line that Git itself prints for a setup field. Before 2.36 a build can omit `file:line`, and a long build path
+ * leaves no space after it. The expression is anchored because each printed path can contain the text of a field.
+ */
+const REPOSITORY_READ_FENCE_SETUP_FIELD =
+  /^\d{2}:\d{2}:\d{2}\.\d{6} (?:\S+?:\d+)? *setup: (git_common_dir|worktree): (.*)$/su;
 
 export const CODE_GRAPH_WORKTREE_REGISTRY_LIMITS = {
   maxOutputBytes: 8 * 1_048_576,
@@ -509,10 +528,10 @@ const readRepositoryReadFenceWorktree = Effect.fn('codeGraph.readRepositoryReadF
   const system = yield* SystemInfo;
   return yield* runCommandEffect(
     'git',
-    ['--no-optional-locks', '-C', cwd, 'status', '--porcelain=v2', '-z', '--branch', '--untracked-files=normal'],
+    [...REPOSITORY_READ_FENCE_GIT_ARGUMENTS, cwd, ...REPOSITORY_READ_FENCE_STATUS_ARGUMENTS],
     {
       env: repositoryReadFenceTraceEnvironment(system.environment()),
-      maxOutputBytes: REPOSITORY_STATUS_OBSERVATION_BYTES_MAXIMUM,
+      maxOutputBytes: REPOSITORY_READ_FENCE_STATUS_BYTES_MAXIMUM,
       timeoutMs: 10_000,
     },
   ).pipe(
@@ -526,13 +545,17 @@ const readRepositoryWorktreeWithCache = Effect.fn('codeGraph.readRepositoryWorkt
   observedMetadata?: RepositoryWorktreeCacheMetadata,
 ) {
   const system = yield* SystemInfo;
-  const statusArguments = ['status', '--porcelain=v2', '-z', '--branch', '--untracked-files=normal'];
   const commandOptions = {
     env: repositoryReadFenceTraceEnvironment(system.environment()),
-    maxOutputBytes: REPOSITORY_STATUS_OBSERVATION_BYTES_MAXIMUM,
+    maxOutputBytes: REPOSITORY_READ_FENCE_STATUS_BYTES_MAXIMUM,
     timeoutMs: 10_000,
   };
-  const plain = () => runCommandEffect('git', ['--no-optional-locks', '-C', cwd, ...statusArguments], commandOptions);
+  const plain = () =>
+    runCommandEffect(
+      'git',
+      [...REPOSITORY_READ_FENCE_GIT_ARGUMENTS, cwd, ...REPOSITORY_READ_FENCE_STATUS_ARGUMENTS],
+      commandOptions,
+    );
   const cached = Effect.gen(function* () {
     const {repoRoot, gitCommonDirectory, sourceIndex} = observedMetadata!;
     const identity = {
@@ -544,16 +567,15 @@ const readRepositoryWorktreeWithCache = Effect.fn('codeGraph.readRepositoryWorkt
       identity,
       sourceIndex,
       cwd,
-      statusArguments,
+      REPOSITORY_READ_FENCE_STATUS_ARGUMENTS,
       commandOptions,
       cache!,
       runCommandEffect(
         'git',
         [
-          '--no-optional-locks',
-          '-C',
+          ...REPOSITORY_READ_FENCE_GIT_ARGUMENTS,
           cwd,
-          ...EffectArray.map(statusArguments, argument =>
+          ...EffectArray.map(REPOSITORY_READ_FENCE_STATUS_ARGUMENTS, argument =>
             argument === '--untracked-files=normal' ? '--untracked-files=no' : argument,
           ),
         ],
@@ -587,7 +609,7 @@ const readRepositoryWorktreeWithCache = Effect.fn('codeGraph.readRepositoryWorkt
         EffectArray.map(records, record => `${record}\0`),
         '',
       );
-    if (new TextEncoder().encode(stdout).byteLength > REPOSITORY_STATUS_OBSERVATION_BYTES_MAXIMUM)
+    if (new TextEncoder().encode(stdout).byteLength > REPOSITORY_READ_FENCE_STATUS_BYTES_MAXIMUM)
       return yield* CodeGraphRepositoryError.make({message: 'Combined repository status exceeded its read bound.'});
     return {...result.tracked, stdout};
   });
@@ -657,36 +679,24 @@ const parseRepositoryReadFenceWorktree = Effect.fn('codeGraph.parseRepositoryRea
 });
 
 /**
- * Read the location that the requested Git process opened. The process prints its block before it starts a child, so
- * only the first block is the observation. In each initialized submodule Git starts a child that inherits the trace
- * and prints a block of its own. Such a block never supplies the location. Each one must name a worktree inside the
- * requested one; any other block, order or unsafe value makes the observation invalid.
+ * The first block is the requested process, which prints it before it starts a child. Git also starts a child in each
+ * initialized submodule: its block never supplies the location and must name a worktree inside the requested one.
  */
 export function parseRepositoryReadFenceSetupObservation(
   output: string,
 ): {readonly gitCommonDirectory: string; readonly worktree: string} | undefined {
-  const markers = {
-    gitCommonDirectory: 'setup: git_common_dir: ',
-    worktree: 'setup: worktree: ',
-  } as const;
-  const markerKeys = ['gitCommonDirectory', 'worktree'] as const;
-  const fields: {readonly key: keyof typeof markers; readonly value: string}[] = [];
-  for (const line of Effect2.pipe(output, EffectString.split(/\r?\n/u))) {
-    for (const key of markerKeys) {
-      const index = Effect2.pipe(
-        line,
-        EffectString.indexOf(markers[key]),
-        Effect2.Option.getOrElse(() => -1),
-      );
-      if (index >= 0) fields.push({key, value: Effect2.pipe(line, EffectString.slice(index + markers[key].length))});
-    }
-  }
+  const fields = EffectArray.flatMap(Effect2.pipe(output, EffectString.split(/\r?\n/u)), line => {
+    const match = REPOSITORY_READ_FENCE_SETUP_FIELD.exec(line);
+    return match === null ? [] : [{name: match[1], value: match[2]}];
+  });
+  const isWorktree = (index: number) => index % 2 === 1;
   if (
     fields.length === 0 ||
-    fields.length % markerKeys.length !== 0 ||
+    fields.length % 2 !== 0 ||
     EffectArray.some(
       fields,
-      ({key, value}, index) => key !== markerKeys[index % markerKeys.length] || !isSafeSetupValue(value),
+      ({name, value}, index) =>
+        name !== (isWorktree(index) ? 'worktree' : 'git_common_dir') || !isExactSetupPath(value),
     )
   ) {
     return undefined;
@@ -695,14 +705,16 @@ export function parseRepositoryReadFenceSetupObservation(
   const inside = Effect2.pipe(worktree, EffectString.endsWith('/')) ? worktree : `${worktree}/`;
   const childOutside = EffectArray.some(
     children,
-    (value, index) =>
-      index % markerKeys.length === 1 && (value === inside || !Effect2.pipe(value, EffectString.startsWith(inside))),
+    (value, index) => isWorktree(index) && (value === inside || !Effect2.pipe(value, EffectString.startsWith(inside))),
   );
   return childOutside ? undefined : {gitCommonDirectory, worktree};
 }
 
-function isSafeSetupValue(value: string): boolean {
-  return value.length > 0 && value !== '(null)' && !hasControlCharacter(value) && !/\p{Bidi_Control}/u.test(value);
+/** Git escapes with a backslash and prints `/` on Windows, so a backslash or a replaced byte is not the exact path. */
+function isExactSetupPath(value: string): boolean {
+  return (
+    value.length > 0 && value !== '(null)' && !hasControlCharacter(value) && !/[\\\uFFFD\p{Bidi_Control}]/u.test(value)
+  );
 }
 
 function repositoryReadFenceTraceEnvironment(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
