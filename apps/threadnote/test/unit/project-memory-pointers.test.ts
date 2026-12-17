@@ -77,12 +77,23 @@ const setup = Effect.gen(function* () {
 describe('selectProjectMemoryPointers', () => {
   effectIt.effect('lists stored project memories without any query words, and only those of the project', () =>
     Effect.gen(function* () {
-      const {config, repository, write} = yield* setup;
+      const {config, fs, repository, write} = yield* setup;
       yield* write(
         'durable/projects/pointer-repo',
         'earlier-session',
         {timestamp: '2026-01-02T00:00:00.000Z'},
         '# Suspense hydration\n\nKeep the fallback until the dependency resolves.',
+      );
+      yield* fs.writeFileString(
+        config.manifestPath,
+        'version: 1\nprojects:\n  - name: agent-memory\n    path: /nonexistent/elsewhere\n    uri: threadnote://resources/repos/agent-memory\n    seed: []\n',
+      );
+      yield* write(
+        'durable/projects/pointer-repo',
+        // The test clock starts at the epoch, so the end of validity is before it.
+        'expired',
+        {timestamp: '2026-01-03T00:00:00.000Z', validTo: '1969-12-31T00:00:00.000Z'},
+        'Expired note.',
       );
       yield* write(
         'durable/projects/other-repo',
@@ -117,15 +128,17 @@ describe('selectProjectMemoryPointers', () => {
   effectIt.effect('puts handoffs of the current branch first, then the newest durable memories', () =>
     Effect.gen(function* () {
       const {config, repository, write} = yield* setup;
-      const handoff = (name: string, branchLine: string, timestamp: string, topic?: string) =>
+      const handoff = (name: string, bodyLine: string, timestamp: string) =>
         write(
           'handoffs/active/pointer-repo',
           name,
-          {timestamp, ...(topic === undefined ? {} : {topic})},
-          `repo: pointer-repo\n${branchLine}\ntask: work of ${name}\n`,
+          {timestamp},
+          `repo: pointer-repo\n${bodyLine}\ntask: work of ${name}\n`,
         );
       yield* handoff('on-branch', `branch: ${BRANCH}`, '2026-02-01T00:00:00.000Z');
-      yield* handoff('longer-branch', `branch: ${BRANCH}-more`, '2026-02-09T00:00:00.000Z');
+      yield* handoff('bold-branch', `**Branch:** ${BRANCH}`, '2026-02-02T00:00:00.000Z');
+      yield* handoff('plus-branch', `branch: ${BRANCH}+x`, '2026-02-09T00:00:00.000Z');
+      yield* handoff('merged-branch', `Merged into branch ${BRANCH}.`, '2026-02-10T00:00:00.000Z');
       yield* write(
         'durable/projects/pointer-repo',
         'durable-old',
@@ -140,16 +153,18 @@ describe('selectProjectMemoryPointers', () => {
       );
       const selection = yield* selectProjectMemoryPointers(config, {callerCwd: repository});
       expect(EffectArray.map(selection?.pointers ?? [], pointer => `${pointer.kind}:${pointer.title}`)).toEqual([
+        'handoff:work of bold-branch',
         'handoff:work of on-branch',
         'durable:New durable note.',
         'durable:Old durable note.',
-        'handoff:work of longer-branch',
+        'handoff:work of merged-branch',
+        'handoff:work of plus-branch',
       ]);
-      expect(selection?.stored).toBe(4);
+      expect(selection?.available).toBe(6);
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
-  effectIt.effect('skips workflow records and one broken file without hiding the notes of the user', () =>
+  effectIt.effect('skips generated workflow records and one broken file, and lists user notes', () =>
     Effect.gen(function* () {
       const {config, fs, repository, root, write} = yield* setup;
       yield* write(
@@ -158,32 +173,85 @@ describe('selectProjectMemoryPointers', () => {
         {timestamp: '2026-01-01T00:00:00.000Z'},
         'A note that stays listed.',
       );
-      for (let index = 0; index < 60; index++)
-        yield* write(
-          'durable/projects/pointer-repo',
-          `workflow-${index}-source`,
-          {sourceAgentClient: 'threadnote', timestamp: '2026-03-01T00:00:00.000Z'},
-          'Workflow source record.',
-        );
       yield* write(
         'durable/projects/pointer-repo',
-        'workflow-save-lock-admission',
-        {timestamp: '2026-01-02T00:00:00.000Z'},
-        'A user note whose topic starts with workflow.',
+        'workflow-save-state',
+        {timestamp: '2026-01-03T00:00:00.000Z'},
+        'A user note named like a workflow.',
       );
       yield* write(
         'durable/projects/pointer-repo',
-        'workflow-odd-name',
-        {sourceSessionId: 'native-v1-example', timestamp: '2026-03-02T00:00:00.000Z'},
-        'Written by a native workflow run.',
+        'workflow-approval-plan',
+        {sourceAgentClient: 'claude-code', timestamp: '2026-01-02T00:00:00.000Z'},
+        'Another user note named like a workflow.',
+      );
+      for (const name of ['workflow-a-source', 'workflow-a-state'])
+        yield* write(
+          'durable/projects/pointer-repo',
+          name,
+          {sourceAgentClient: 'threadnote', timestamp: '2026-03-01T00:00:00.000Z'},
+          'Generated workflow record.',
+        );
+      yield* write(
+        'durable/projects/pointer-repo',
+        'workflow-a-implemented-architecture',
+        {sourceAgentClient: 'threadnote', timestamp: '2026-03-02T00:00:00.000Z'},
+        'Closeout with real text.',
       );
       yield* fs.writeFileString(`${root}/durable/projects/pointer-repo/broken.md`, 'not a memory document');
       const selection = yield* selectProjectMemoryPointers(config, {callerCwd: repository});
       expect(EffectArray.map(selection?.pointers ?? [], pointer => pointer.title)).toEqual([
-        'A user note whose topic starts with workflow.',
+        'Closeout with real text.',
+        'A user note named like a workflow.',
+        'Another user note named like a workflow.',
         'A note that stays listed.',
       ]);
-      expect(selection?.stored).toBe(4);
+      expect(selection?.available).toBe(4);
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('builds encoded one-line addresses and redacts secrets in titles', () =>
+    Effect.gen(function* () {
+      const {config, fs, repository, root, write} = yield* setup;
+      const directory = `${root}/durable/projects/pointer-repo`;
+      yield* write(
+        'durable/projects/pointer-repo',
+        'with space',
+        {timestamp: '2026-01-01T00:00:00.000Z'},
+        'password: hunter2value',
+      );
+      yield* write(
+        'durable/projects/pointer-repo',
+        'split-token',
+        {timestamp: '2026-01-02T00:00:00.000Z'},
+        'Token ghp_abcde\u200Bfghijklmnopqrstuvwxyz here',
+      );
+      yield* fs.writeFileString(
+        `${directory}/line\n# Heading.md`,
+        formatMemoryDocument(
+          'MEMORY',
+          {
+            kind: 'durable',
+            project: 'pointer-repo',
+            sourceAgentClient: 'test',
+            status: 'active',
+            timestamp: '2026-01-03T00:00:00.000Z',
+          },
+          'Newline name.',
+        ),
+      );
+      const selection = yield* selectProjectMemoryPointers(config, {callerCwd: repository});
+      const pointers = selection?.pointers ?? [];
+      expect(EffectArray.some(pointers, pointer => /\s/u.test(pointer.uri))).toBe(false);
+      expect(EffectArray.map(pointers, pointer => pointer.uri)).toContain(
+        'threadnote://user/tester/memories/durable/projects/pointer-repo/with%20space.md',
+      );
+      const titles = EffectArray.join(
+        EffectArray.map(pointers, pointer => pointer.title),
+        '\n',
+      );
+      expect(titles).not.toContain('hunter2value');
+      expect(titles).not.toContain('fghijklmnop');
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 

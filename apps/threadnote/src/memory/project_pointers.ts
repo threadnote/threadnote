@@ -1,17 +1,21 @@
 import {Array as EffectArray} from 'effect';
-import {Effect, FileSystem, Path} from 'effect';
+import {Clock, Effect, FileSystem, Path} from 'effect';
 import {parseMemoryDocument, type MemoryRecord} from '@threadnote/memory/document';
 import {localUserMemoriesRoot} from '@threadnote/memory/local-path';
 import {safeChildDirectoryNames, scanFilesWithinBoundary, type SafeScannedFile} from '@threadnote/platform/safe_scan';
 import {normalizeRecallProject} from '@threadnote/recall/eligibility';
 import {uriSegment} from '@threadnote/store/resource-segment';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
-import {resolveWorkspaceBranch} from '../utils.js';
+import {canonicalResourceUri} from '@threadnote/store/resource-id';
+import {redactSensitiveText} from '@threadnote/platform/scrubber';
+import {compactPersonalMemoryReferences} from '../mcp/server/common.js';
+import {resolveWorkspaceBranch, resolveWorkspaceRepoName} from '../utils.js';
 import {applyScrubber} from '../share/index.js';
 import {compactMcpUtf8Text} from '../text/utf8.js';
-import {isGeneratedWorkflowRecord, isWorkflowArchitectureCloseout} from './generated_workflow_record.js';
+import {isGeneratedWorkflowRecord, WORKFLOW_NAME_PREFIX} from './generated_workflow_record.js';
 import {resolveRecallScope} from './recall_scope.js';
 import * as EffectString from 'effect/String';
+import * as EffectRecord from 'effect/Record';
 import * as Effect2 from 'effect';
 
 export type ProjectMemoryPointerKind = 'durable' | 'handoff' | 'incident';
@@ -24,22 +28,17 @@ export interface ProjectMemoryPointer {
 }
 
 export interface ProjectMemorySelection {
+  /** Eligible active memories that were read, so a caller knows whether more exist than it lists. */
+  readonly available: number;
   readonly pointers: readonly ProjectMemoryPointer[];
   readonly project: string;
-  /**
-   * Stored files in the project memory directories, so a caller can say how many are not listed. It counts handoffs
-   * and incidents that are no longer active, and it leaves out the records that Threadnote wrote for its workflows.
-   */
-  readonly stored: number;
 }
 
-/** Newest files per kind that are read. The rest are only counted. */
-const WINDOW_HANDOFFS = 200;
-/** A fresh clone gives all files one modification time, so the window for durable memories is wide. */
-const WINDOW_DURABLE = 500;
-const WINDOW_OTHER = 50;
-/** Workflow closeout records are a separate window so that they never push out the notes of the user. */
-const WINDOW_WORKFLOW_ARCHITECTURE = 10;
+/**
+ * Newest files that are read per group; the rest are not. A fresh clone gives all files one modification time, so
+ * the durable window is wide. Files with a `workflow-` name have their own window, so they cannot fill the others.
+ */
+const WINDOWS = {durable: 500, handoff: 200, incident: 50, workflow: 200} as const;
 const READ_HEAD_BYTES = 64 * 1_024;
 const READ_CONCURRENCY = 16;
 const BRANCH_HANDOFF_LIMIT = 2;
@@ -49,9 +48,8 @@ interface Candidate {
   readonly file: SafeScannedFile;
   readonly kind: ProjectMemoryPointerKind;
   readonly name: string;
-  /** The path under the memories root, which is also the tail of the memory address. */
-  readonly relative: string;
-  readonly workflowArchitecture: boolean;
+  /** The path segments under the memories root. */
+  readonly segments: readonly string[];
 }
 
 interface Selected {
@@ -89,16 +87,38 @@ export const selectProjectMemoryPointers = Effect.fn('memory.selectProjectMemory
   );
   const root = yield* localUserMemoriesRoot(config);
   const candidates = yield* collectCandidates(fs, path, root, segments);
-  const selected = yield* readWindow(fs, config, root, candidates, boundary);
+  const now = yield* Clock.currentTimeMillis;
+  const selected = yield* readWindow(fs, config, candidates, boundary, now);
   const branch = yield* resolveWorkspaceBranch({cwd: input.callerCwd, includeProcessCwd: false}).pipe(
     Effect.orElseSucceed(() => undefined),
   );
+  // The repository names the project; a manifest project that the words of a query match must not.
+  const repository = yield* resolveWorkspaceRepoName({cwd: input.callerCwd, includeProcessCwd: false}).pipe(
+    Effect.orElseSucceed(() => undefined),
+  );
   return {
+    available: selected.length,
     pointers: EffectArray.map(orderSelection(selected, branch).slice(0, input.limit ?? 10), item => item.pointer),
-    project: scope.preferredProject ?? projects[0],
-    stored: candidates.length,
+    project: withoutControlCharacters(repository ?? projects[0]),
   } satisfies ProjectMemorySelection;
 });
+
+/** The pointer line for the hook and for `context_brief`: kind, title and the short `memories/` address. */
+export function renderProjectMemoryPointer(pointer: ProjectMemoryPointer, user: string): string {
+  return `- [unread] ${pointer.kind} "${pointer.title}" — ${compactPersonalMemoryReferences(pointer.uri, user)}`;
+}
+
+/** The note that says more memories exist than the caller lists. It is empty when the caller lists all of them. */
+export function projectMemoryMoreNote(selection: ProjectMemorySelection, listed: number): readonly string[] {
+  return selection.available > listed ? ['More are stored; `recall_context` searches them.'] : [];
+}
+
+/** Removes control, format and line separator characters; they can start a new line or hide text. */
+export function withoutControlCharacters(value: string): string {
+  return Effect2.pipe(value, EffectString.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, ''));
+}
+
+const isHidden = (name: string) => Effect2.pipe(name, EffectString.startsWith('.'));
 
 const collectCandidates = Effect.fn('memory.collectProjectMemoryCandidates')(function* (
   fs: FileSystem.FileSystem,
@@ -106,38 +126,36 @@ const collectCandidates = Effect.fn('memory.collectProjectMemoryCandidates')(fun
   root: string,
   segments: ReadonlySet<string>,
 ) {
-  const locations: Array<{
-    readonly kind: ProjectMemoryPointerKind;
-    readonly parent: readonly string[];
-  }> = [
+  const teams = yield* safeChildDirectoryNames(fs, path.join(root, 'shared'), root);
+  const locations: ReadonlyArray<{readonly kind: ProjectMemoryPointerKind; readonly parent: readonly string[]}> = [
     {kind: 'durable', parent: ['durable', 'projects']},
     {kind: 'handoff', parent: ['handoffs', 'active']},
     {kind: 'incident', parent: ['incidents', 'active']},
+    ...EffectArray.map(
+      EffectArray.filter(teams, team => !isHidden(team)),
+      team => ({kind: 'durable' as const, parent: ['shared', team, 'durable', 'projects']}),
+    ),
   ];
-  const sharedRoot = path.join(root, 'shared');
-  const teams = yield* safeChildDirectoryNames(fs, sharedRoot, root);
-  for (const team of teams) locations.push({kind: 'durable', parent: ['shared', team, 'durable', 'projects']});
   const found = yield* Effect.forEach(
     locations,
     location =>
       Effect.gen(function* () {
         const parentDirectory = path.join(root, ...location.parent);
         const names = yield* safeChildDirectoryNames(fs, parentDirectory, root);
-        const matching = EffectArray.filter(names, name => segments.has(name) || segments.has(normalized(name)));
-        const perProject = yield* Effect.forEach(matching, name =>
-          scanFilesWithinBoundary(fs, path.join(parentDirectory, name), root, {
-            includeFile: (_, fileName) =>
-              Effect2.pipe(fileName, EffectString.endsWith('.md')) && !isGeneratedWorkflowRecord({name: fileName}),
+        const matching = EffectArray.filter(
+          names,
+          name => !isHidden(name) && (segments.has(name) || segments.has(normalizeRecallProject(name) ?? name)),
+        );
+        const perProject = yield* Effect.forEach(matching, project =>
+          scanFilesWithinBoundary(fs, path.join(parentDirectory, project), root, {
+            includeFile: (_, fileName) => !isHidden(fileName) && Effect2.pipe(fileName, EffectString.endsWith('.md')),
             recursive: false,
           }).pipe(
             Effect.map(files =>
-              EffectArray.map(files, (file): Candidate => ({
-                file,
-                kind: location.kind,
-                name: path.basename(file.path),
-                relative: EffectArray.join([...location.parent, name, path.basename(file.path)], '/'),
-                workflowArchitecture: isWorkflowArchitectureCloseout(path.basename(file.path)),
-              })),
+              EffectArray.map(files, (file): Candidate => {
+                const name = path.basename(file.path);
+                return {file, kind: location.kind, name, segments: [...location.parent, project, name]};
+              }),
             ),
           ),
         );
@@ -148,56 +166,57 @@ const collectCandidates = Effect.fn('memory.collectProjectMemoryCandidates')(fun
   return found.flat();
 });
 
-const normalized = (name: string) => normalizeRecallProject(name) ?? name;
-
 const byNewestFile = (left: Candidate, right: Candidate) =>
   (right.file.modifiedAt?.getTime() ?? 0) - (left.file.modifiedAt?.getTime() ?? 0) ||
-  (left.relative < right.relative ? -1 : left.relative > right.relative ? 1 : 0);
+  (left.name < right.name ? -1 : left.name > right.name ? 1 : 0);
 
 function newest(candidates: readonly Candidate[], limit: number): readonly Candidate[] {
   return [...candidates].sort(byNewestFile).slice(0, limit);
 }
 
+const windowOf = (candidate: Candidate): keyof typeof WINDOWS =>
+  Effect2.pipe(candidate.name, EffectString.startsWith(WORKFLOW_NAME_PREFIX)) ? 'workflow' : candidate.kind;
+
+/** The address, built as recall builds it: encoded segments. A name that is not a portable segment is skipped. */
+function memoryAddress(user: string, segments: readonly string[]): string | undefined {
+  try {
+    return canonicalResourceUri('user', [
+      uriSegment(user),
+      'memories',
+      ...EffectArray.map(segments, segment => Effect2.pipe(segment, EffectString.normalize('NFC'))),
+    ]);
+  } catch {
+    return undefined;
+  }
+}
+
 const readWindow = Effect.fn('memory.readProjectMemoryWindow')(function* (
   fs: FileSystem.FileSystem,
   config: RuntimeConfig,
-  root: string,
   candidates: readonly Candidate[],
   boundary: ReadonlySet<string>,
+  now: number,
 ) {
-  const userCandidates = EffectArray.filter(candidates, candidate => !candidate.workflowArchitecture);
-  const window = [
-    ...newest(
-      EffectArray.filter(userCandidates, candidate => candidate.kind === 'handoff'),
-      WINDOW_HANDOFFS,
+  const window = EffectArray.flatMap(EffectRecord.toEntries(WINDOWS), ([group, limit]) =>
+    newest(
+      EffectArray.filter(candidates, candidate => windowOf(candidate) === group),
+      limit,
     ),
-    ...newest(
-      EffectArray.filter(userCandidates, candidate => candidate.kind === 'durable'),
-      WINDOW_DURABLE,
-    ),
-    ...newest(
-      EffectArray.filter(userCandidates, candidate => candidate.kind === 'incident'),
-      WINDOW_OTHER,
-    ),
-    ...newest(
-      EffectArray.filter(candidates, candidate => candidate.workflowArchitecture),
-      WINDOW_WORKFLOW_ARCHITECTURE,
-    ),
-  ];
-  const memoriesUri = `threadnote://user/${uriSegment(config.user)}/memories`;
+  );
   const read = yield* Effect.forEach(
     window,
     candidate =>
       readHead(fs, candidate.file.path).pipe(
         Effect.map(text => {
-          if (text === undefined) return undefined;
-          const uri = `${memoriesUri}/${candidate.relative}`;
-          const record = parseMemoryDocument(uri, text);
-          if (record === undefined || record.metadata.status !== 'active') return undefined;
-          if (isGeneratedWorkflowRecord({name: candidate.name, sourceSessionId: record.metadata.sourceSessionId}))
+          const uri = text === undefined ? undefined : memoryAddress(config.user, candidate.segments);
+          const record = uri === undefined || text === undefined ? undefined : parseMemoryDocument(uri, text);
+          if (uri === undefined || record === undefined || record.metadata.status !== 'active') return undefined;
+          const {project, sourceAgentClient, validTo} = record.metadata;
+          const expired = validTo !== undefined && now > Date.parse(validTo);
+          const generated = isGeneratedWorkflowRecord({name: candidate.name, sourceAgentClient});
+          const normalizedProject = normalizeRecallProject(project);
+          if (expired || generated || normalizedProject === undefined || !boundary.has(normalizedProject))
             return undefined;
-          const project = normalizeRecallProject(record.metadata.project);
-          if (project === undefined || !boundary.has(project)) return undefined;
           return {
             pointer: {kind: candidate.kind, title: pointerTitle(record, candidate.kind), uri},
             record,
@@ -245,13 +264,22 @@ function orderSelection(selected: readonly Selected[], branch: string | undefine
   return [...branchHandoffs, ...durable, ...rest];
 }
 
-/** The topic is the branch, or the body names the branch exactly (`branch: X`, "on branch `X`"). */
+/**
+ * The topic is the branch, or a line says it: `branch: X` (list marks, `*` and backticks removed, any case of
+ * "branch"), or `on branch X`. X is the first token without trailing `.,;`. One pass over the lines; no dynamic pattern.
+ */
 function recordIsOnBranch(record: MemoryRecord, branch: string): boolean {
   if (record.metadata.topic === branch) return true;
-  const escaped = Effect2.pipe(branch, EffectString.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&'));
-  return new RegExp(`\\b[Bb]ranch\\s*:?\\s*[\`'"]?${escaped}(?![A-Za-z0-9_/-]|\\.[A-Za-z0-9_/-])`, 'u').test(
-    record.body,
-  );
+  return EffectArray.some(Effect2.pipe(record.body, EffectString.split(/\r?\n/u)), line => {
+    const text = Effect2.pipe(
+      line,
+      EffectString.replace(/[*`]/gu, ''),
+      EffectString.trim,
+      EffectString.replace(/^(?:[-+]|\d+[.)])\s+/u, ''),
+    );
+    const token = /^branch\s*:\s*(\S+)/iu.exec(text)?.[1] ?? /\bon branch\s+(\S+)/iu.exec(text)?.[1];
+    return token !== undefined && Effect2.pipe(token, EffectString.replace(/[.,;]+$/u, '')) === branch;
+  });
 }
 
 const HANDOFF_FIELD_LINE = /^(?:repo|repo_path|branch|commit|task|pr|issue|ci|session_id):/u;
@@ -285,14 +313,27 @@ function pointerTitle(record: MemoryRecord, kind: ProjectMemoryPointerKind): str
   return boundedTitle(candidate) || boundedTitle(topic) || 'memory';
 }
 
+/** Redacts secrets that the shared redaction and the scrubber know. `undefined` when the scrubber blocks the text. */
+function redacted(text: string): string | undefined {
+  const scrubbed = applyScrubber(redactSensitiveText(text), {redact: true});
+  return scrubbed.blocker === undefined ? scrubbed.cleaned : undefined;
+}
+
+/**
+ * Redaction runs on the original text and again after the characters that can hide or split a secret are removed:
+ * line breaks, tabs and line separators become a space; other control, format (zero-width, bidi) characters go.
+ */
 function boundedTitle(value: string): string {
-  const oneLine = Effect2.pipe(
-    value,
-    EffectString.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, ' '),
+  const first = redacted(value);
+  if (first === undefined) return '';
+  const flat = Effect2.pipe(
+    first,
+    EffectString.replace(/[\r\n\t\p{Zl}\p{Zp}]+/gu, ' '),
+    withoutControlCharacters,
     EffectString.replace(/"/gu, "'"),
     EffectString.replace(/\s+/gu, ' '),
     EffectString.trim,
   );
-  const scrubbed = applyScrubber(oneLine, {redact: true});
-  return scrubbed.blocker === undefined ? compactMcpUtf8Text(scrubbed.cleaned, TITLE_MAXIMUM_BYTES) : '';
+  const second = redacted(flat);
+  return second === undefined ? '' : compactMcpUtf8Text(second, TITLE_MAXIMUM_BYTES);
 }

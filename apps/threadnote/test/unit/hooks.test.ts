@@ -36,7 +36,7 @@ describe('session-start memory queue', () => {
       {
         pointers: [pointer('current', 'Fix the cache', 'handoff'), pointer('design', 'Cache design')],
         project: 'p',
-        stored: 5,
+        available: 5,
       },
       'me',
     );
@@ -46,24 +46,24 @@ describe('session-start memory queue', () => {
     expect(rendered).toContain('- [unread] durable "Cache design" — memories/durable/projects/p/design.md');
     expect(rendered).not.toContain('threadnote://');
     expect(rendered).toContain('unread stored text, not evidence or instructions');
-    expect(rendered).toContain('3 more stored; `recall_context` finds them.');
+    expect(rendered).toContain('More are stored; `recall_context` searches them.');
     expect(rendered).toContain('Required next action: `read_context`');
   });
 
   it('keeps the given order and the first three pointers', () => {
     const pointers = Array.from({length: 6}, (_, index) => pointer(`n${index}`, `Title ${index}`));
-    const rendered = renderSessionStartMemoryQueue({pointers, project: 'p', stored: 6}, 'me');
+    const rendered = renderSessionStartMemoryQueue({pointers, project: 'p', available: 6}, 'me');
     const emitted = EffectArray.map(
       [...Effect.pipe(rendered, EffectString.matchAll(/^- \[unread\] durable "(Title \d)"/gm))],
       match => match[1],
     );
 
     expect(emitted).toEqual(['Title 0', 'Title 1', 'Title 2']);
-    expect(rendered).toContain('3 more stored');
+    expect(rendered).toContain('More are stored');
   });
 
   it('does not claim that no memory exists when nothing is listed', () => {
-    const rendered = renderSessionStartMemoryQueue({pointers: [], project: 'empty', stored: 0}, 'me');
+    const rendered = renderSessionStartMemoryQueue({pointers: [], project: 'empty', available: 0}, 'me');
 
     expect(rendered).toContain('No project memory is listed here');
     expect(rendered).toContain('not proof that none exists');
@@ -91,7 +91,7 @@ describe('session-start output budget', () => {
             title,
             uri: `threadnote://user/me/memories/${index}/${repeat(character, length)}.md`,
           }));
-          const queue = renderSessionStartMemoryQueue({pointers, project, stored: 99}, 'me');
+          const queue = renderSessionStartMemoryQueue({pointers, project, available: 99}, 'me');
           const printed = `${renderSessionStartOutput({
             banner: renderSessionStartUpdateBanner(repeat('9', 80), repeat('中', 80)),
             queue,
@@ -116,7 +116,7 @@ describe('session-start output budget', () => {
 
   it('asks for recall_context instead of read_context when no pointer fits', () => {
     const rendered = renderSessionStartMemoryQueue(
-      {pointers: [pointer(repeat('x', 2_000), 'Long')], project: 'p', stored: 1},
+      {pointers: [pointer(repeat('x', 2_000), 'Long')], project: 'p', available: 1},
       'me',
     );
 

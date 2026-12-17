@@ -229,7 +229,7 @@ export function worstCaseSessionStartOutputs(): {readonly claude: string; readon
     }));
     return composeSessionStartOutput({
       banner,
-      queue: renderSessionStartMemoryQueue({pointers, project: repeat('p', 200), stored: 9_999}, 'me'),
+      queue: renderSessionStartMemoryQueue({pointers, project: repeat('p', 200), available: 9_999}, 'me'),
     });
   });
   const largest = EffectArray.reduce(outputs, '', (current, output) =>
