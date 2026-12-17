@@ -39,8 +39,8 @@ import {
   type CursorCloudShareScope,
 } from '../../cursor/cloud.js';
 import {resourceIdIsWithin} from '@threadnote/store/resource-id';
-import {startHandoffRetirement} from '../../memory/handoff_retirement.js';
-import {gitValue, resolveWorkspaceComponentContext} from '../../utils.js';
+import {handoffBranchMetadata, startHandoffRetirement} from '../../memory/handoff_retirement.js';
+import {resolveWorkspaceComponentContext} from '../../utils.js';
 import {resolveMemoryProject} from '../../memory/project_default.js';
 import {withCodeAnchorFinalizationAnonymousTelemetry} from '../../telemetry/code_anchor_finalization.js';
 import {captureMemoryCodeCitationsForMcp} from '../memory_code_citation.js';
@@ -353,7 +353,7 @@ export function registerStoreTool(
               localCallerCwd,
               outcomeHostSessionId(context.requestContext, (yield* SystemInfo).environment()),
             );
-      let metadata: MemoryMetadata = {
+      const metadata: MemoryMetadata = {
         kind: memoryKind,
         ...(resolvedOutcome === undefined ? {} : {outcome: resolvedOutcome.outcome}),
         project: yield* resolveMemoryProject({callerCwd: localCallerCwd, kind: memoryKind, project}),
@@ -366,12 +366,10 @@ export function registerStoreTool(
         status: status ?? 'active',
         timestamp: DateTime.formatIso(yield* DateTime.now),
         topic: normalizeOptionalMetadata(topic),
+        ...(memoryKind === 'handoff' && localCallerCwd !== undefined
+          ? yield* handoffBranchMetadata(localCallerCwd)
+          : {}),
       };
-      const sourceBranch =
-        memoryKind === 'handoff' && localCallerCwd !== undefined
-          ? yield* gitValue(['branch', '--show-current'], localCallerCwd).pipe(Effect.orElseSucceed(() => undefined))
-          : undefined;
-      if (sourceBranch) metadata = {...metadata, sourceBranch};
       return yield* Effect.gen(function* () {
         const requestedCodeRefs = stringList(codeRefs);
         if (citationPolicy === 'defer' && requestedCodeRefs.length === 0) {

@@ -116,8 +116,8 @@
       "title": "Archive old handoffs",
       "description": [
         "Many old handoffs are still active, so recall offers work that is finished.",
-        "This archives handoffs that nobody changed for 30 days. It deletes nothing, and a handoff with a memory ID stays readable at its old address.",
-        "Preview the counts with `threadnote retire-handoffs`. After this first run, each handoff save archives the old handoffs of its project."
+        "This archives handoffs that nobody changed for 30 days. In a Git repository, it also archives handoffs of merged or deleted branches. It deletes nothing.",
+        "Preview the counts with `threadnote retire-handoffs`. After that, each handoff save archives the old handoffs of its project."
       ],
       "commandArgs": ["retire-handoffs", "--apply"],
       "requiresHandoffBacklog": true,

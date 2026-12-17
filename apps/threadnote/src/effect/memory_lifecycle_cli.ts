@@ -24,4 +24,4 @@ export const makeRetireHandoffsCommand = (withRuntime: CliMutationRuntimeRunner)
       withRuntime(config =>
         Effect.flatMap(getInvocationCwd(), cwd => runRetireHandoffs(config, {apply: options.apply, cwd})),
       ),
-  ).pipe(Command.withDescription('Archive old handoffs; run it in a repository to also use its branches'));
+  ).pipe(Command.withDescription('Archive old handoffs; in a Git repository, also check its branches'));

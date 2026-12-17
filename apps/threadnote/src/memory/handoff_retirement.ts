@@ -1,89 +1,101 @@
 import type {CallToolResult} from '@modelcontextprotocol/sdk/types.js';
-import {Array as EffectArray, Clock, Console, Effect, FileSystem, Path, Record as EffectRecord, Result} from 'effect';
+import {Array as EffectArray, Clock, Console, Effect, Path, Predicate, Record as EffectRecord, Result} from 'effect';
 import * as EffectString from 'effect/String';
-import {parseMemoryDocument, type MemoryRecord} from '@threadnote/memory/document';
-import {localUserMemoriesRoot} from '@threadnote/memory/local-path';
+import type {MemoryMetadata, MemoryRecord} from '@threadnote/memory/document';
+import {memoryIdFromIdentityAlias} from '@threadnote/memory/identity-alias';
+import {isWorkflowRunArtifact} from '@threadnote/memory/workflow-record';
+import {sha256HexSync} from '@threadnote/platform/sha256';
 import {refreshRecallDerivedIndexesAfterCanonicalMutation} from '@threadnote/recall/mcp/refresh';
-import {canonicalResourceUri} from '@threadnote/store/resource-id';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {uriSegment} from '@threadnote/workspace/manifest';
 import {captureConsole} from '../effect/console.js';
 import {gitValue, resolveRepoName} from '../utils.js';
 import {runArchive} from './archive.js';
+import {readMaintenanceMemoryRecords} from './maintenance/records.js';
 
 const DAY_MILLISECONDS = 86_400_000;
+/** Two sessions can work on one branch, so a newer handoff replaces an older one only after a day. */
+const REPLACED_IDLE_DAYS = 1;
 /** Finished work keeps its handoff for a week, because the next session often starts from it. */
 const FINISHED_IDLE_DAYS = 7;
 const IDLE_DAYS = 30;
-/** A save archives a few old handoffs. A larger backlog first needs the command, which shows a dry run. */
-export const AUTOMATIC_RETIREMENT_LIMIT = 25;
+/** A save archives a few old handoffs. A larger backlog needs the command, which shows a dry run. */
+const AUTOMATIC_LIMIT = 25;
 
-export type HandoffRetirementReason = 'branch-gone' | 'delivered' | 'idle' | 'newer-for-branch';
+type RetirementReason = 'branch-gone' | 'branch-merged' | 'idle' | 'newer-for-branch';
 
-export const HANDOFF_RETIREMENT_REASONS: Readonly<Record<HandoffRetirementReason, string>> = {
+const REASON_TEXT: Readonly<Record<RetirementReason, string>> = {
   'newer-for-branch': 'a newer handoff has the same branch',
+  'branch-merged': `the branch is merged, and the handoff is unchanged for ${FINISHED_IDLE_DAYS} days`,
   'branch-gone': `the branch is deleted, and the handoff is unchanged for ${FINISHED_IDLE_DAYS} days`,
-  delivered: `the work is in the default branch, and the handoff is unchanged for ${FINISHED_IDLE_DAYS} days`,
   idle: `the handoff is unchanged for ${IDLE_DAYS} days`,
 };
 
 interface RetirementRepository {
-  readonly project: string;
+  readonly id: string;
   readonly defaultBranch: string;
   /** Short names of local and remote branches. */
   readonly branches: ReadonlySet<string>;
-  /** Branches whose last commit is in the default branch. */
-  readonly mergedBranches: ReadonlySet<string>;
-  readonly deliveredCommits: ReadonlySet<string>;
+  /** Merged branches without a checkout. A branch that is checked out can have work that is not committed. */
+  readonly finishedBranches: ReadonlySet<string>;
 }
 
-export interface HandoffRetirement {
-  readonly reason: HandoffRetirementReason;
+interface HandoffRetirement {
+  readonly reason: RetirementReason;
   readonly record: MemoryRecord;
 }
 
-const changedAt = (record: MemoryRecord) => {
-  const value = Date.parse(record.metadata.updatedAt ?? record.metadata.timestamp);
-  return Number.isFinite(value) ? value : undefined;
-};
+/** One value for all worktrees of a clone. It is a hash, so a handoff does not contain the path. */
+const repositoryId = Effect.fn('handoffRetirement.repositoryId')(function* (cwd: string) {
+  const directory = yield* gitValue(['rev-parse', '--path-format=absolute', '--git-common-dir'], cwd);
+  return directory ? EffectString.slice(0, 16)(sha256HexSync(directory)) : undefined;
+});
 
-const idleDays = (record: MemoryRecord, now: number) => {
-  const changed = changedAt(record);
-  return changed === undefined ? 0 : (now - changed) / DAY_MILLISECONDS;
-};
-
-const branchKey = (record: MemoryRecord) =>
-  record.metadata.sourceBranch === undefined
-    ? undefined
-    : `${record.metadata.project ?? ''}\0${record.metadata.sourceBranch}`;
+/** The branch facts that a new handoff keeps, or nothing outside a branch. */
+export const handoffBranchMetadata = Effect.fn('handoffRetirement.branchMetadata')(
+  function* (cwd: string) {
+    const sourceBranch = yield* gitValue(['branch', '--show-current'], cwd);
+    const sourceRepository = yield* repositoryId(cwd);
+    return sourceBranch && sourceRepository ? {sourceBranch, sourceRepository} : {};
+  },
+  Effect.orElseSucceed((): Pick<MemoryMetadata, 'sourceBranch' | 'sourceRepository'> => ({})),
+);
 
 /** Choose the handoffs that are no longer active work, from Git facts and dates only. */
-export function selectHandoffRetirements(
+const selectRetirements = (
   records: readonly MemoryRecord[],
   repository: RetirementRepository | undefined,
   now: number,
-): readonly HandoffRetirement[] {
-  const newest = new Map<string, MemoryRecord>();
+): readonly HandoffRetirement[] => {
+  const changedAt = (record: MemoryRecord) => {
+    const value = Date.parse(record.metadata.updatedAt ?? record.metadata.timestamp);
+    // A date that is missing or in the future gives no proof of age.
+    return Number.isFinite(value) && value <= now ? value : undefined;
+  };
+  const taskBranch = (record: MemoryRecord) =>
+    repository !== undefined &&
+    record.metadata.sourceRepository === repository.id &&
+    record.metadata.sourceBranch !== repository.defaultBranch
+      ? record.metadata.sourceBranch
+      : undefined;
+  const newest = new Map<string, number>();
   for (const record of records) {
-    const key = branchKey(record);
-    if (key === undefined) continue;
-    const known = newest.get(key);
-    if (known === undefined || (changedAt(record) ?? 0) > (changedAt(known) ?? 0)) newest.set(key, record);
+    const branch = taskBranch(record);
+    const changed = changedAt(record);
+    if (branch !== undefined && changed !== undefined) newest.set(branch, Math.max(newest.get(branch) ?? 0, changed));
   }
-  const reasonFor = (record: MemoryRecord): HandoffRetirementReason | undefined => {
-    const {project, reviewAfter, sourceBranch, sourceCommit} = record.metadata;
+  const reasonFor = (record: MemoryRecord): RetirementReason | undefined => {
+    const changed = changedAt(record);
+    if (changed === undefined) return undefined;
     // The author asked to look at this handoff later.
+    const {reviewAfter} = record.metadata;
     if (reviewAfter !== undefined && Date.parse(reviewAfter) > now) return undefined;
-    const idle = idleDays(record, now);
-    if (repository !== undefined && project === repository.project) {
-      const branch = sourceBranch === repository.defaultBranch ? undefined : sourceBranch;
-      const key = branchKey(record);
-      if (branch !== undefined && key !== undefined && newest.get(key) !== record) return 'newer-for-branch';
-      if (idle >= FINISHED_IDLE_DAYS) {
-        if (branch !== undefined && !repository.branches.has(branch)) return 'branch-gone';
-        if (branch !== undefined && repository.mergedBranches.has(branch)) return 'delivered';
-        if (sourceCommit !== undefined && repository.deliveredCommits.has(sourceCommit)) return 'delivered';
-      }
+    const idle = (now - changed) / DAY_MILLISECONDS;
+    const branch = taskBranch(record);
+    if (repository !== undefined && branch !== undefined) {
+      if (idle >= REPLACED_IDLE_DAYS && changed < (newest.get(branch) ?? 0)) return 'newer-for-branch';
+      if (idle >= FINISHED_IDLE_DAYS && !repository.branches.has(branch)) return 'branch-gone';
+      if (idle >= FINISHED_IDLE_DAYS && repository.finishedBranches.has(branch)) return 'branch-merged';
     }
     return idle >= IDLE_DAYS ? 'idle' : undefined;
   };
@@ -91,107 +103,82 @@ export function selectHandoffRetirements(
     const reason = reasonFor(record);
     return reason === undefined ? [] : [{reason, record}];
   });
-}
+};
 
-const readActiveHandoffs = Effect.fn('handoffRetirement.read')(function* (config: RuntimeConfig, project?: string) {
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const root = path.join(yield* localUserMemoriesRoot(config), 'handoffs', 'active');
-  const list = (directory: string) =>
-    fs.readDirectory(directory).pipe(Effect.orElseSucceed((): readonly string[] => []));
-  const records: MemoryRecord[] = [];
-  for (const segment of project === undefined ? yield* list(root) : [uriSegment(project)]) {
-    const names = EffectArray.filter(yield* list(path.join(root, segment)), EffectString.endsWith('.md'));
-    const read = yield* Effect.forEach(
-      names,
-      name =>
-        fs.readFileString(path.join(root, segment, name)).pipe(
-          Effect.map(content =>
-            parseMemoryDocument(
-              canonicalResourceUri('user', [uriSegment(config.user), 'memories', 'handoffs', 'active', segment, name]),
-              content,
-            ),
-          ),
-          Effect.orElseSucceed(() => undefined),
-        ),
-      {concurrency: 16},
-    );
-    for (const record of read)
-      if (record?.metadata.kind === 'handoff' && record.metadata.status === 'active') records.push(record);
-  }
-  return records;
-});
-
-const readBranches = Effect.fn('handoffRetirement.branches')(function* (cwd: string, mergedInto?: string) {
+const listRefs = Effect.fn('handoffRetirement.refs')(function* (cwd: string, ...options: readonly string[]) {
   const output = yield* gitValue(
-    [
-      'for-each-ref',
-      '--format=%(refname)',
-      ...(mergedInto === undefined ? [] : [`--merged=${mergedInto}`]),
-      'refs/heads',
-      'refs/remotes',
-    ],
+    // The fixed end keeps an empty last field, because `gitValue` trims its output.
+    ['for-each-ref', '--format=%(refname)%09%(worktreepath)%09.', ...options, 'refs/heads', 'refs/remotes'],
     cwd,
   );
-  if (output === undefined || output === '') return undefined;
-  return new Set(
-    EffectArray.map(EffectString.split('\n')(output), EffectString.replace(/^refs\/(?:heads|remotes\/[^/]+)\//u, '')),
-  );
+  return output ? EffectString.split('\n')(output) : undefined;
 });
 
 /** Without a complete answer from Git there are no Git facts, so a failed command never retires a handoff. */
-const readRepository = Effect.fn('handoffRetirement.repository')(function* (
-  cwd: string,
-  records: readonly MemoryRecord[],
-  now: number,
-) {
-  const project = yield* resolveRepoName(cwd);
-  if (project === undefined) return undefined;
+const readRepository = Effect.fn('handoffRetirement.repository')(function* (cwd: string) {
+  const id = yield* repositoryId(cwd);
+  if (id === undefined) return undefined;
   const remoteHead = yield* gitValue(['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'], cwd);
   for (const ref of [...(remoteHead ? [remoteHead] : []), 'origin/main', 'main', 'origin/master', 'master']) {
     const tip = yield* gitValue(['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`], cwd);
     if (!tip) continue;
-    const branches = yield* readBranches(cwd);
-    const mergedBranches = yield* readBranches(cwd, tip);
-    if (branches === undefined || mergedBranches === undefined) return undefined;
-    const commits = new Set(
-      EffectArray.flatMap(records, record => {
-        const {project: owner, sourceCommit} = record.metadata;
-        const idle = idleDays(record, now);
-        return owner === project && sourceCommit !== undefined && idle >= FINISHED_IDLE_DAYS && idle < IDLE_DAYS
-          ? [sourceCommit]
-          : [];
-      }),
-    );
-    const delivered = yield* Effect.filter(
-      [...commits],
-      commit =>
-        gitValue(['merge-base', '--is-ancestor', commit, tip], cwd).pipe(Effect.map(output => output !== undefined)),
-      {concurrency: 8},
-    );
+    const refs = yield* listRefs(cwd);
+    const merged = new Set(yield* listRefs(cwd, `--merged=${tip}`));
+    if (refs === undefined || merged.size === 0) return undefined;
+    const branches = new Set<string>();
+    const open = new Set<string>();
+    for (const line of refs) {
+      const [name = '', worktree = ''] = EffectString.split('\t')(line);
+      const branch = EffectString.replace(/^refs\/(?:heads|remotes\/[^/]+)\//u, '')(name);
+      branches.add(branch);
+      if (worktree !== '' || !merged.has(line)) open.add(branch);
+    }
     return {
       branches,
       defaultBranch: EffectString.replace(/^origin\//u, '')(ref),
-      deliveredCommits: new Set(delivered),
-      mergedBranches,
-      project,
+      finishedBranches: new Set(EffectArray.filter([...branches], branch => !open.has(branch))),
+      id,
     } satisfies RetirementRepository;
   }
   return undefined;
+});
+
+/** A relation needs an active target, so a handoff that an active memory has a relation to stays. */
+const withoutLinkedHandoffs = Effect.fn('handoffRetirement.withoutLinked')(function* (
+  config: RuntimeConfig,
+  plan: readonly HandoffRetirement[],
+) {
+  if (plan.length === 0) return plan;
+  const linked = new Set<string>();
+  const retired = new Set(EffectArray.map(plan, item => item.record.uri));
+  for (const record of yield* readMaintenanceMemoryRecords(config)) {
+    if (record.metadata.status !== 'active' || retired.has(record.uri)) continue;
+    for (const {uri} of record.metadata.relations ?? []) linked.add(memoryIdFromIdentityAlias(uri) ?? uri);
+  }
+  return EffectArray.filter(
+    plan,
+    ({record}) =>
+      !linked.has(record.uri) && (record.metadata.memoryId === undefined || !linked.has(record.metadata.memoryId)),
+  );
 });
 
 export const planHandoffRetirement = Effect.fn('handoffRetirement.plan')(function* (
   config: RuntimeConfig,
   options: {readonly cwd?: string; readonly project?: string},
 ) {
-  const now = yield* Clock.currentTimeMillis;
-  const records = yield* readActiveHandoffs(config, options.project);
-  const repository = options.cwd === undefined ? undefined : yield* readRepository(options.cwd, records, now);
-  return selectHandoffRetirements(records, repository, now);
+  const path = yield* Path.Path;
+  const records = EffectArray.filter(
+    yield* readMaintenanceMemoryRecords(config, {
+      directory: path.join('handoffs', 'active', ...(options.project ? [uriSegment(options.project)] : [])),
+    }),
+    ({metadata}) => metadata.kind === 'handoff' && metadata.status === 'active' && !isWorkflowRunArtifact(metadata),
+  );
+  const repository = options.cwd === undefined ? undefined : yield* readRepository(options.cwd);
+  return yield* withoutLinkedHandoffs(config, selectRetirements(records, repository, yield* Clock.currentTimeMillis));
 });
 
-/** Archive each handoff. Its old address stays readable, and a handoff that changed after the plan stays active. */
-export const applyHandoffRetirement = Effect.fn('handoffRetirement.apply')(function* (
+/** Archive each handoff. A handoff that changed after the plan stays active. */
+const applyRetirement = Effect.fn('handoffRetirement.apply')(function* (
   config: RuntimeConfig,
   plan: readonly HandoffRetirement[],
 ) {
@@ -212,48 +199,35 @@ export const applyHandoffRetirement = Effect.fn('handoffRetirement.apply')(funct
   return {archived, failed: plan.length - archived};
 });
 
-const backlogMarker = Effect.fn('handoffRetirement.marker')(function* (config: RuntimeConfig) {
-  const path = yield* Path.Path;
-  return path.join(config.agentContextHome, 'migration', `handoff-retirement-${uriSegment(config.user)}.done`);
-});
-
-const markBacklogDone = Effect.fn('handoffRetirement.markDone')(function* (config: RuntimeConfig) {
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const marker = yield* backlogMarker(config);
-  yield* fs.makeDirectory(path.dirname(marker), {recursive: true, mode: 0o700});
-  yield* fs.writeFileString(marker, 'done\n', {mode: 0o600});
-});
-
-/** Tell if old handoffs wait for the first run of the command. */
+/** Tell if more old handoffs wait than a save archives itself. */
 export const hasHandoffBacklog = Effect.fn('handoffRetirement.hasBacklog')(function* (config: RuntimeConfig) {
-  const fs = yield* FileSystem.FileSystem;
-  if (yield* fs.exists(yield* backlogMarker(config))) return false;
-  return (yield* planHandoffRetirement(config, {})).length > AUTOMATIC_RETIREMENT_LIMIT;
+  return (yield* planHandoffRetirement(config, {})).length > AUTOMATIC_LIMIT;
 });
 
-/** After a save, archive the old handoffs of the same project. A large first backlog waits for the command. */
-export const retireHandoffsAfterSave = Effect.fn('handoffRetirement.afterSave')(function* (
+/** Archive the old handoffs of one project, unless there are so many that the user must see them first. */
+export const retireProjectHandoffs = Effect.fn('handoffRetirement.project')(function* (
   config: RuntimeConfig,
   options: {readonly cwd: string; readonly project: string},
 ) {
-  if (yield* hasHandoffBacklog(config)) return;
-  yield* markBacklogDone(config);
   const plan = yield* planHandoffRetirement(config, options);
-  yield* applyHandoffRetirement(config, EffectArray.take(plan, AUTOMATIC_RETIREMENT_LIMIT));
+  if (plan.length <= AUTOMATIC_LIMIT) yield* applyRetirement(config, plan);
 });
 
-/** Start the pass after a successful save and do not wait for it: the save result must not depend on old handoffs. */
+/**
+ * Start the pass after a complete save and do not wait for it. While the save worker still runs, the pass could archive
+ * the handoff that the worker replaces, so a pending save starts nothing.
+ */
 export const startHandoffRetirement = Effect.fn('handoffRetirement.start')(function* (
   config: RuntimeConfig,
   saved: CallToolResult,
   options: {readonly callerCwd: string | undefined; readonly project: string | undefined},
 ) {
   const {callerCwd: cwd} = options;
-  if (saved.isError === true || cwd === undefined) return;
+  const state = Predicate.hasProperty(saved.structuredContent, 'state') ? saved.structuredContent.state : 'complete';
+  if (saved.isError === true || state !== 'complete' || cwd === undefined) return;
   yield* Effect.gen(function* () {
     const project = options.project ?? (yield* resolveRepoName(cwd));
-    if (project !== undefined) yield* retireHandoffsAfterSave(config, {cwd, project});
+    if (project !== undefined) yield* retireProjectHandoffs(config, {cwd, project});
   }).pipe(
     Effect.catchCause(() =>
       Effect.logWarning('Old handoffs could not be archived; the next handoff save tries again.'),
@@ -267,19 +241,17 @@ export const runRetireHandoffs = Effect.fn('handoffRetirement.run')(function* (
   options: {readonly apply: boolean; readonly cwd: string},
 ) {
   const plan = yield* planHandoffRetirement(config, {cwd: options.cwd});
+  if (plan.length === 0) return yield* Console.log('No old handoffs to archive.');
   yield* Console.log(`${options.apply ? 'Archiving' : 'Would archive'} ${plan.length} old handoff(s):`);
-  for (const [reason, text] of EffectRecord.toEntries(HANDOFF_RETIREMENT_REASONS)) {
+  for (const [reason, text] of EffectRecord.toEntries(REASON_TEXT)) {
     const count = EffectArray.filter(plan, item => item.reason === reason).length;
     if (count > 0) yield* Console.log(`- ${count}: ${text}`);
   }
-  if (!options.apply) {
-    yield* Console.log(
-      'This deletes nothing. A handoff with a memory ID stays readable at its old address. Run again with --apply to archive.',
+  if (!options.apply)
+    return yield* Console.log(
+      'This deletes nothing, and links to most archived handoffs still work. Run again with --apply to archive.',
     );
-    return;
-  }
-  const {archived, failed} = yield* applyHandoffRetirement(config, plan);
-  yield* markBacklogDone(config);
+  const {archived, failed} = yield* applyRetirement(config, plan);
   yield* Console.log(
     `Archived ${archived} handoff(s).${failed > 0 ? ` ${failed} could not be archived and stay active.` : ''}`,
   );

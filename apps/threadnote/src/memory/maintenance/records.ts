@@ -183,12 +183,19 @@ export const readPersonalProjectMemoryRecords = Effect.fn('memory.readPersonalPr
 /** Read every canonical memory document for maintenance evidence, including inactive relation targets. */
 export const readMaintenanceMemoryRecords = Effect.fn('memory.readMaintenanceRecords')(function* (
   config: RuntimeConfig,
-  options: {readonly personalOnly?: boolean; readonly requireReadable?: boolean} = {},
+  options: {
+    /** Read only this folder below the memories root. A folder that does not exist has no records. */
+    readonly directory?: string;
+    readonly personalOnly?: boolean;
+    readonly requireReadable?: boolean;
+  } = {},
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const root = yield* localUserMemoriesRoot(config);
-  const files = yield* scanFilesWithinBoundary(fs, root, root, {
+  const start = path.join(root, options.directory ?? '');
+  if (options.directory !== undefined && !(yield* fs.exists(start))) return [];
+  const files = yield* scanFilesWithinBoundary(fs, start, root, {
     includeDirectory: directory => {
       const relative = path.relative(root, directory);
       if (

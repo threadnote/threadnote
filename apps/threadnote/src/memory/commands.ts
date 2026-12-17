@@ -1,3 +1,4 @@
+import {handoffBranchMetadata} from './handoff_retirement.js';
 import {
   readReadyRecallSections,
   requireRecallRefinementRead,
@@ -1925,7 +1926,7 @@ const buildHandoff = Effect.fn('memory.buildHandoff')(function* (options: Handof
     sourceAgentClient: options.sourceAgentClient ?? 'cli',
     schemaVersion: MEMORY_SCHEMA_VERSION,
     ...(commit === 'unknown' ? {} : {sourceCommit: commit}),
-    ...(branch === 'unknown' || branch === '' ? {} : {sourceBranch: branch}),
+    ...(yield* handoffBranchMetadata(repoRoot)),
     sourceObservedAt: DateTime.formatIso(yield* DateTime.now),
     status: 'active',
     timestamp: DateTime.formatIso(yield* DateTime.now),

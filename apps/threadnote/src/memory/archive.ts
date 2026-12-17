@@ -1,4 +1,4 @@
-import {recordMemoryRelocation} from '@threadnote/memory/relocation';
+import {discardMemoryRelocation, recordMemoryRelocation} from '@threadnote/memory/relocation';
 import {Array as EffectArray} from 'effect';
 import {Console, DateTime, Effect, FileSystem, Option, Result} from 'effect';
 import {ResourceStore} from '@threadnote/store/resource-store';
@@ -127,6 +127,15 @@ export const runArchive = Effect.fn('runArchive')(function* (
             : `Memory ${uri} changed while its archive was being stored. The source was preserved, but cleanup of ${archiveUri} needs review.`,
         });
       }
+      // Record the new address before the removal, so no stop in between can lose it. A consolidation gives the old
+      // address to the combined memory, not to the archived source.
+      if (options.consolidationCleanup === undefined)
+        yield* recordMemoryRelocation(config, {
+          fromContent: originalMemory,
+          fromUri: uri,
+          toContent: yield* store.read(resourceStoreLocation(config), archiveUri),
+          toUri: archiveUri,
+        }).pipe(Effect.catch(() => Console.error(`The old address will not open the archived memory: ${uri}`)));
       const removal = yield* removeResourceWithRetry(ov, config, uri, {
         alreadyLocked: true,
         ...(options.expectedRevision === undefined
@@ -135,19 +144,12 @@ export const runArchive = Effect.fn('runArchive')(function* (
       }).pipe(Effect.result);
       if (Result.isFailure(removal)) {
         yield* removeResourceWithRetry(ov, config, archiveUri, {expectedFingerprint: archiveFingerprint});
+        if (options.consolidationCleanup === undefined) yield* discardMemoryRelocation(config, uri);
         return yield* Effect.fail(removal.failure);
       }
       const removedOriginal = removal.success;
       if (removedOriginal) {
         yield* discardDeferredCodeAnchorIntent(config, uri);
-        // A consolidation gives the old address to the combined memory, not to the archived source.
-        if (options.consolidationCleanup === undefined)
-          yield* store.read(resourceStoreLocation(config), archiveUri).pipe(
-            Effect.flatMap(toContent =>
-              recordMemoryRelocation(config, {fromContent: originalMemory, fromUri: uri, toContent, toUri: archiveUri}),
-            ),
-            Effect.catch(() => Console.error(`The old address will not open the archived memory: ${uri}`)),
-          );
         yield* Console.log(`Archived original memory: ${uri}`);
       } else {
         yield* Console.error(`Archive stored and the original is no longer present: ${uri}`);
