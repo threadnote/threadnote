@@ -300,12 +300,19 @@ it(
       await git('config', 'protocol.ext.allow', 'always');
       await writeFile(log, '');
       await runDefaultHooks(workspace, async name => expect([name, await readFile(log, 'utf8')]).toEqual([name, '']));
-      // A handoff has no protected environment, so its Git commands have their own protection.
+      // A handoff has no protected environment, so its Git commands have their own protection, also from a submodule.
+      await git('init', '-q', 'lib');
+      await git('-C', 'lib', 'commit', '-q', '--allow-empty', '-m', 'lib');
+      await git('add', 'lib');
+      await git('-C', 'lib', 'config', 'core.fsmonitor', await logProgram(join(base, 'lib-monitor'), log));
+      await writeFile(log, '');
       expect(await threadnote(['handoff', '--topic', 'partial-clone'])).toMatchObject({code: 0});
       expect(await readFile(log, 'utf8')).toBe('');
 
       await exec('git', ['diff', '--stat', 'HEAD']);
       expect(await readFile(log, 'utf8')).toContain('transport');
+      await exec('git', ['status', '--short']);
+      expect(await readFile(log, 'utf8')).toContain('lib-monitor');
     }),
   240_000,
 );

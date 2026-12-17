@@ -19,8 +19,6 @@ export const CODEX_HOOKS_PATH = '~/.codex/hooks.json';
 export const CURSOR_HOOKS_PATH = '~/.cursor/hooks.json';
 export const THREADNOTE_HOOK_MARKER = '_threadnote';
 export const THREADNOTE_HOOK_MARKER_VALUE = 'managed';
-/** Earlier versions installed this command. It does nothing now, and an installation removes its entry. */
-export const HOOK_PRE_COMPACT_COMMAND = 'threadnote pre-compact-hook';
 export const HOOK_SESSION_START_COMMAND = 'threadnote session-start-hook';
 /** Claude passes its SessionStart payload on stdin; the flag limits the bounded stdin read to that host. */
 export const HOOK_CLAUDE_SESSION_START_FLAG = 'claude-payload';

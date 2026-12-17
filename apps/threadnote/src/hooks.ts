@@ -3,7 +3,6 @@ import {Console, Effect, FileSystem, Option, Path, Result, Schema, Stdio, Stream
 import {
   CLAUDE_SETTINGS_PATH,
   HOOK_CODE_BRIEF_COMMAND,
-  HOOK_PRE_COMPACT_COMMAND,
   HOOK_PREFINISH_COMMAND,
   HOOK_PREFINISH_HOST_TIMEOUT_SECONDS,
   HOOK_CLAUDE_SESSION_START_COMMAND,
@@ -81,7 +80,7 @@ const MANAGED_HOOKS: readonly ManagedHookEntry[] = [
 ];
 
 /** Earlier versions installed this entry. An installation removes it. */
-const RETIRED_HOOK = {event: 'PreCompact', command: HOOK_PRE_COMPACT_COMMAND} as const;
+const RETIRED_HOOK = {event: 'PreCompact', command: 'threadnote pre-compact-hook'} as const;
 
 export {parseAgentClient as parseHookClient};
 

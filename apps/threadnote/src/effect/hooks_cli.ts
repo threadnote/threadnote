@@ -35,7 +35,7 @@ export function makeCursorHookCommand<E, R>(handler: (options: HookRunnerOptions
     'cursor-hook',
     {
       event: Argument.Literals('event', ['sessionStart', 'preCompact']),
-      dryRun: boolean('dry-run', 'Preview the hook action without storing memory'),
+      dryRun: boolean('dry-run', 'Preview the session recall without running it'),
     },
     // Committed project files can still call preCompact. Cursor expects a JSON response.
     ({event, ...options}) => (event === 'preCompact' ? Console.log('{}') : handler(options)),

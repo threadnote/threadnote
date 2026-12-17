@@ -30,13 +30,20 @@ describe('CLI production log policy', () => {
     });
   });
 
-  it('does not log the hooks that do nothing', () => {
+  it('does not log or report the hooks that do nothing', () => {
     expect(inspectCliInvocation(['pre-compact-hook'])).toMatchObject({
       operation: 'pre-compact-hook',
+      writeAnonymousTelemetry: false,
       writeProductionLog: false,
     });
-    expect(inspectCliInvocation(['cursor-hook', 'preCompact'])).toMatchObject({writeProductionLog: false});
-    expect(inspectCliInvocation(['cursor-hook', 'sessionStart'])).toMatchObject({writeProductionLog: true});
+    expect(inspectCliInvocation(['cursor-hook', 'preCompact'])).toMatchObject({
+      writeAnonymousTelemetry: false,
+      writeProductionLog: false,
+    });
+    expect(inspectCliInvocation(['cursor-hook', 'sessionStart'])).toMatchObject({
+      writeAnonymousTelemetry: true,
+      writeProductionLog: true,
+    });
   });
 
   it('does not log explicit or implicit preview operations', () => {
