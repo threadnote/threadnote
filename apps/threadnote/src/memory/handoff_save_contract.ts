@@ -64,7 +64,8 @@ export const handoffSaveStageSchema = Schema.Literals([
 export const HANDOFF_SAVE_FAILURE_CODES = [
   'write-rejected',
   'canonical-unverified',
-  // Only in receipts of older versions: a save whose file is verified no longer fails because the index is busy.
+  // The file is verified and only the search index is behind, so `memory_write_status` reports the save as complete.
+  // The receipt keeps this form because a running session of an older version refuses another form of completion.
   'lexical-unverified',
   'worker-error',
 ] as const;
@@ -117,7 +118,8 @@ export const handoffSaveReceiptSchema = Schema.Struct({
   result: Schema.optionalKey(Schema.Struct({memoryUri: Schema.String, replacementCleanupPending: Schema.Boolean})),
 }).check(
   Schema.makeFilter(value =>
-    value.stage === 'complete' && (!value.authorized || !value.canonicalObserved || !value.result)
+    value.stage === 'complete' &&
+    (!value.authorized || !value.canonicalObserved || !value.lexicalVerified || !value.result)
       ? 'Completion lacks verified required outcomes.'
       : value.stage === 'not-started' && (value.authorized || value.possiblyApplied)
         ? 'An authorized save cannot be called not-started.'
@@ -133,7 +135,7 @@ export const handoffSaveRetrySafe = (
 export const CurrentHandoffSaveObserver = Context.Reference<
   | {
       readonly prepared: (value: PreparedPersonalMemoryWrite) => Effect.Effect<void>;
-      readonly stage: (value: HandoffSaveStage) => Effect.Effect<void>;
+      readonly stage: (value: HandoffSaveStage, saved?: {readonly cleanupPending: boolean}) => Effect.Effect<void>;
     }
   | undefined
 >('threadnote/HandoffSaveObserver', {defaultValue: () => undefined});

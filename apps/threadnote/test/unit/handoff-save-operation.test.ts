@@ -555,8 +555,11 @@ describe('owned handoff parent protocol', () => {
               } else if (command === 'cancel') {
                 model.interrupted = true;
                 yield* Fiber.interrupt(parent);
-              } else if (command === 'deadline') yield* TestClock.adjust(1000);
-              else if (command === 'check') {
+              } else if (command === 'deadline') {
+                yield* TestClock.adjust(1000);
+                // The parent reads the receipt file after the deadline, which takes real time.
+                yield* Fiber.join(parent);
+              } else if (command === 'check') {
                 yield* flush;
                 expect(yield* Effect.sync(() => parent.pollUnsafe())).toBeUndefined();
                 expect(model.exited).toBe(false);
@@ -642,12 +645,17 @@ for (const hold of ['journal', 'metadata', 'prepared', 'authorized', 'uri-lock',
               );
               expect((yield* Clock.currentTimeMillis) - started).toBeLessThan(preGo ? 3_750 : 4_750);
               expect(yield* fs.readFileString(home + '/fixture-held-stage')).toBe(hold);
+              const {operationId} = yield* Schema.decodeUnknownEffect(Schema.Struct({operationId: Schema.String}))(
+                result.structuredContent,
+              );
               if (!preGo) expect(child?.exitCode).toBeNull();
-              else {
+              if (saved)
+                expect((yield* inspectHandoffSaveOperation(config, operationId)).structuredContent).toMatchObject({
+                  state: 'saved',
+                  memoryUri: 'threadnote://user/tester/memories/handoffs/active/threadnote/bounded-save.md',
+                });
+              if (preGo) {
                 // The parent never sent go, so the stopped worker's operation is closed, never left unknown.
-                const {operationId} = yield* Schema.decodeUnknownEffect(Schema.Struct({operationId: Schema.String}))(
-                  result.structuredContent,
-                );
                 expect(result.structuredContent).toMatchObject({reason: 'worker-not-ready'});
                 expect((yield* inspectHandoffSaveOperation(config, operationId)).structuredContent).toMatchObject({
                   state: 'not-started',
@@ -1119,10 +1127,10 @@ effectIt.effect(
               }
               const second = yield* save('next');
               expect(
-                (yield* Schema.decodeUnknownEffect(Schema.Struct({state: Schema.Literals(['complete', 'pending'])}))(
-                  second.structuredContent,
-                )).state,
-              ).toMatch(/complete|pending/u);
+                (yield* Schema.decodeUnknownEffect(
+                  Schema.Struct({state: Schema.Literals(['complete', 'pending', 'saved'])}),
+                )(second.structuredContent)).state,
+              ).toMatch(/complete|pending|saved/u);
               expect(yield* Effect.promise(() => children[1].exited).pipe(Effect.timeout('5 seconds'))).toBe(0);
               expect(yield* fs.exists(directory + '/' + oldest + '.json')).toBe(false);
               expect(yield* fs.exists(directory + '/' + oldest + '.cancel')).toBe(false);
@@ -1286,6 +1294,16 @@ const actualHandoff = Effect.gen(function* () {
   return {fs, system, home, config, children, start};
 });
 
+effectIt.effect('a worker that stops after the file is verified still gives a saved result from the first call', () =>
+  withSource(
+    Effect.gen(function* () {
+      const f = yield* actualHandoff;
+      const result = yield* f.start({THREADNOTE_TEST_HANDOFF_CRASH_STAGE: 'lexical'});
+      expect(result.structuredContent).toMatchObject({state: 'saved', memoryUri: expect.any(String)});
+    }),
+  ),
+);
+
 for (const stage of ['prepared', 'canonical-observed'] as const)
   effectIt.effect(`real child crash at ${stage} retains truthful outcome without replay`, () =>
     withSource(
@@ -1402,31 +1420,6 @@ effectIt.effect(
         ).pipe(Effect.provideService(CurrentHandoffSaveWaits, LONG_WAITS));
         for (const result of results) expect(result.structuredContent).toMatchObject({state: 'complete'});
         expect(f.children).toHaveLength(2);
-      }),
-    ),
-  {timeout: 60_000},
-);
-
-effectIt.effect(
-  'a verified file is a saved handoff while the search index still works',
-  () =>
-    withSource(
-      Effect.gen(function* () {
-        const f = yield* actualHandoff;
-        const result = yield* f
-          .start({THREADNOTE_TEST_HANDOFF_HOLD_STAGE: 'lexical'})
-          .pipe(Effect.provideService(CurrentHandoffSaveWaits, {...LONG_WAITS, resultMilliseconds: 5_000}));
-        expect(result).not.toHaveProperty('isError', true);
-        expect(result.structuredContent).toMatchObject({
-          state: 'saved',
-          memoryUri: 'threadnote://user/tester/memories/handoffs/active/threadnote/protocol-history.md',
-        });
-        const {operationId} = yield* Schema.decodeUnknownEffect(Schema.Struct({operationId: Schema.String}))(
-          result.structuredContent,
-        );
-        expect((yield* inspectHandoffSaveOperation(f.config, operationId)).structuredContent).toMatchObject({
-          state: 'saved',
-        });
       }),
     ),
   {timeout: 60_000},

@@ -374,7 +374,10 @@ function formatSharedCompactAudit(audit: CompactSharedAudit): string {
   );
 }
 
-/** Say first that the memory is saved. Advice to repair made agents check or repeat a save that was complete. */
+/**
+ * The file is saved, so this is a note on a success and never a tool error. Say first that the memory is saved: advice
+ * to repair made agents check or repeat a complete save.
+ */
 const savedBeforeSearch = (result: CallToolResult): CallToolResult => ({
   ...result,
   content: [
@@ -661,14 +664,16 @@ export function writeDurableMemory(config: RuntimeConfig, inputParams: WriteDura
         (uri): uri is string => uri !== undefined,
       );
       if (invalidatedUris.length > 0) {
-        if (observer) yield* observer.stage('canonical-observed');
+        if (observer)
+          yield* observer.stage('canonical-observed', {
+            cleanupPending: result.structuredContent?.replacementCleanupPending === true,
+          });
         const refresh = yield* refreshRecallDerivedIndexesAfterCanonicalMutation(
           config,
           invalidatedUris,
           undefined,
           observer?.stage,
         );
-        // The canonical commit succeeded, so this is a warning on a success, never a tool error.
         if (refresh.state === 'blocked') return savedBeforeSearch(result);
       }
     }
@@ -1130,7 +1135,6 @@ export function writeCursorCloudSharedMemory(
           EffectArray.filter([memoryUri, params.replaceUri], (uri): uri is string => uri !== undefined),
         );
         if (refresh.state !== 'blocked') return result;
-        // The canonical commit succeeded, so this is a warning on a success, never a tool error.
         return savedBeforeSearch(result);
       }),
     ),

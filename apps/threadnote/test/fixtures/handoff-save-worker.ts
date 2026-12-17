@@ -1,5 +1,6 @@
 import * as BunRuntime from '@effect/platform-bun/BunRuntime';
 import {Effect, FileSystem, String as EffectString} from 'effect';
+import {withCliDiagnostics} from '../../src/effect/cli/output.js';
 import {ApplicationLayer} from '../../src/effect/runtime.js';
 import {BackgroundInferenceAdmission} from '@threadnote/inference/background/admission';
 import {SystemInfo} from '@threadnote/platform/system';
@@ -66,6 +67,6 @@ const program = Effect.gen(function* () {
     ),
     {existingHomeOnly: true, nativeFree: true},
   );
-});
+}).pipe(withCliDiagnostics);
 // oxlint-disable-next-line effecttsgo/strict-effect-provide -- This private test executable is the application entry point.
 BunRuntime.runMain(program.pipe(Effect.provide(ApplicationLayer)), {disableErrorReporting: false});
