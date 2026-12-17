@@ -1120,6 +1120,7 @@ export const readRecallPublishedGenerationHint = Effect.fn('recall.publishedGene
 
 /** A database whose schema exists before its first build marks it initialized, which another process may still finish. */
 export const RECALL_NOT_INITIALIZED_REASON = 'not initialized; run `threadnote repair`';
+export const RECALL_NOT_BUILT_REASON = 'not built; run `threadnote repair`';
 const directRecallIndexStatus = Effect.fn('recall.indexStatus')(function* (
   config: RecallIndexConfig,
   includeInactive = false,
@@ -1133,7 +1134,7 @@ const directRecallIndexStatus = Effect.fn('recall.indexStatus')(function* (
       databasePath,
       documentCount: 0,
       ready: false,
-      reason: 'not built; run `threadnote repair`',
+      reason: RECALL_NOT_BUILT_REASON,
     } satisfies RecallIndexStatus;
   }
   return yield* useRecallDatabaseReadOnly(
