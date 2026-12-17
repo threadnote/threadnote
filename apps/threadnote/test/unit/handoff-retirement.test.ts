@@ -114,7 +114,10 @@ it.effect('keeps open work and retires replaced, finished and idle handoffs', ()
       sourceSessionId: 'native-v1-run',
       topic: 'workflow-demo-architecture',
     });
-    yield* f.save('linked', 90);
+    yield* f.save('linked-by-linked', 90);
+    yield* f.save('linked', 90, {
+      relations: [{type: 'depends_on', uri: `${ACTIVE}/linked-by-linked.md`}],
+    });
     yield* f.save('linking', 0, {
       relations: [{type: 'depends_on', uri: `${ACTIVE}/linked.md`}],
     });

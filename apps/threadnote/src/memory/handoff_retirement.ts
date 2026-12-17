@@ -47,8 +47,12 @@ interface HandoffRetirement {
 
 /** One value for all worktrees of a clone. It is a hash, so a handoff does not contain the path. */
 const repositoryId = Effect.fn('handoffRetirement.repositoryId')(function* (cwd: string) {
+  const path = yield* Path.Path;
   const directory = yield* gitValue(['rev-parse', '--path-format=absolute', '--git-common-dir'], cwd);
-  return directory ? EffectString.slice(0, 16)(sha256HexSync(directory)) : undefined;
+  // Git before 2.31 does not know the option: it prints the option and a relative path, the same for each clone.
+  return directory !== undefined && path.isAbsolute(directory)
+    ? EffectString.slice(0, 16)(sha256HexSync(directory))
+    : undefined;
 });
 
 /** The branch facts that a new handoff keeps, or nothing outside a branch. */
@@ -149,17 +153,31 @@ const withoutLinkedHandoffs = Effect.fn('handoffRetirement.withoutLinked')(funct
   plan: readonly HandoffRetirement[],
 ) {
   if (plan.length === 0) return plan;
-  const linked = new Set<string>();
-  const retired = new Set(EffectArray.map(plan, item => item.record.uri));
-  for (const record of yield* readMaintenanceMemoryRecords(config)) {
-    if (record.metadata.status !== 'active' || retired.has(record.uri)) continue;
-    for (const {uri} of record.metadata.relations ?? []) linked.add(memoryIdFromIdentityAlias(uri) ?? uri);
-  }
-  return EffectArray.filter(
-    plan,
-    ({record}) =>
-      !linked.has(record.uri) && (record.metadata.memoryId === undefined || !linked.has(record.metadata.memoryId)),
+  const active = EffectArray.filter(
+    yield* readMaintenanceMemoryRecords(config),
+    ({metadata}) => metadata.status === 'active' && (metadata.relations ?? []).length > 0,
   );
+  let kept = plan;
+  for (;;) {
+    const retired = new Set(EffectArray.map(kept, item => item.record.uri));
+    const linked = new Set(
+      EffectArray.flatMap(active, ({metadata, uri}) =>
+        retired.has(uri)
+          ? []
+          : EffectArray.map(
+              metadata.relations ?? [],
+              relation => memoryIdFromIdentityAlias(relation.uri) ?? relation.uri,
+            ),
+      ),
+    );
+    const next = EffectArray.filter(
+      kept,
+      ({record}) => !linked.has(record.uri) && !linked.has(record.metadata.memoryId ?? record.uri),
+    );
+    // A handoff that stays can have a relation to the next one, so look again until nothing changes.
+    if (next.length === kept.length) return kept;
+    kept = next;
+  }
 });
 
 export const planHandoffRetirement = Effect.fn('handoffRetirement.plan')(function* (
