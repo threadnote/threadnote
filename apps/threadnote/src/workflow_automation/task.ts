@@ -777,7 +777,12 @@ export const readNativeTaskView = (config: RuntimeConfig, input: unknown) =>
     const continueAuthoring = (view: ReturnType<typeof projectNativeTaskView>) => {
       const closeout =
         'taskCloseout' in inspected && Predicate.isObject(inspected.taskCloseout) ? inspected.taskCloseout : undefined;
-      if (closeout?.status === 'complete') return {...view, closeout};
+      if (closeout?.status === 'complete')
+        return {
+          ...view,
+          next: {action: 'complete' as const, reason: 'The task is complete. Nothing is left to do.'},
+          closeout,
+        };
       // A run with only a specification still returns its ref; the next step stays the same.
       if (!authoring) return specReceipt ? {...view, authoring: specReceipt} : view;
       const currentRoot = Predicate.isObject(authoring.root) ? authoring.root : undefined;

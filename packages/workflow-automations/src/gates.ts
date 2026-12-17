@@ -427,6 +427,7 @@ export const withNativeNext = (error: WorkflowAutomationError, next: WorkflowNex
       ...(error.retryAfterMilliseconds === undefined ? {} : {retryAfterMilliseconds: error.retryAfterMilliseconds}),
       ...(error.gate === undefined ? {} : {gate: error.gate}),
       ...(error.detail === undefined ? {} : {detail: error.detail}),
+      ...(error.example === undefined ? {} : {example: error.example}),
       next,
     }),
     next,

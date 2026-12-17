@@ -37,6 +37,7 @@ import {
 } from '../installations.js';
 import {hasLegacyLifecycleHandoffCandidates, hasProjectNameMigrationCandidates} from '../memory/index.js';
 import {isLegacyHomeMigrationPending, isThreadnoteHomeMigrationPending} from '../migration/home.js';
+import {hasHandoffBacklog} from '../memory/handoff_retirement.js';
 import {hasUnmigratedWorkflowRecords} from '../migration/workflow_records.js';
 import {whatsNewLinesForVersionRange} from './notes.js';
 import {
@@ -142,6 +143,7 @@ interface PostUpdateMigration {
   readonly requiresProjectNameConsolidation?: boolean;
   readonly requiresTelemetryConsentRenewal?: boolean;
   readonly requiresUnmigratedWorkflowRecords?: boolean;
+  readonly requiresHandoffBacklog?: boolean;
   readonly title: string;
 }
 
@@ -1314,6 +1316,9 @@ const migrationRequirementsSatisfied = Effect.fn('update.migrationRequirementsSa
   if (migration.requiresUnmigratedWorkflowRecords === true && !(yield* hasUnmigratedWorkflowRecords(config))) {
     return false;
   }
+  if (migration.requiresHandoffBacklog === true && !(yield* hasHandoffBacklog(config))) {
+    return false;
+  }
   if (
     migration.requiresTelemetryConsentRenewal === true &&
     (yield* readTelemetryConsentRenewal(config).pipe(Effect.orElseSucceed(() => undefined))) === undefined
@@ -1327,7 +1332,8 @@ function hasAuthoritativeRequirements(migration: PostUpdateMigration): boolean {
   return (
     hasAuthoritativeHomeRequirements(migration) ||
     migration.requiresTelemetryConsentRenewal === true ||
-    migration.requiresUnmigratedWorkflowRecords === true
+    migration.requiresUnmigratedWorkflowRecords === true ||
+    migration.requiresHandoffBacklog === true
   );
 }
 
@@ -1388,6 +1394,7 @@ function parsePostUpdateMigration(value: unknown): PostUpdateMigration {
     requiresLegacyHomeMigration: value.requiresLegacyHomeMigration === true,
     requiresPendingHomeMigration: value.requiresPendingHomeMigration === true,
     requiresUnmigratedWorkflowRecords: value.requiresUnmigratedWorkflowRecords === true,
+    requiresHandoffBacklog: value.requiresHandoffBacklog === true,
     requiresProjectNameConsolidation: value.requiresProjectNameConsolidation === true,
     requiresTelemetryConsentRenewal,
     title: value.title,
