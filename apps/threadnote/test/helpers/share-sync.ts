@@ -3,7 +3,7 @@ import {mkdir, mkdtemp, rm, writeFile} from '@threadnote/testing/node-fs-promise
 import {tmpdir} from '@threadnote/testing/node-os';
 import {dirname, join} from '@threadnote/testing/node-path';
 import {it as effectIt} from '@effect/vitest';
-import {Cause, Effect, Exit, FileSystem} from 'effect';
+import {Cause, Effect, Exit, FileSystem, Layer} from 'effect';
 import {TestClock} from 'effect/testing';
 import {expect, vi} from 'vitest';
 import {clearAutoShareStateForTest} from '@threadnote/threadnote/share/index';
@@ -250,7 +250,9 @@ export const rewriteFixture = Effect.gen(function* () {
 
 export const rewriteTest = <A, E>(
   name: string,
-  test: (fixture: Effect.Success<typeof rewriteFixture>) => Effect.Effect<A, E, Effect.Services<typeof rewriteFixture>>,
+  test: (
+    fixture: Effect.Success<typeof rewriteFixture>,
+  ) => Effect.Effect<A, E, Effect.Services<typeof rewriteFixture> | Layer.Success<typeof ApplicationLayer>>,
 ) =>
   effectIt.effect(name, () =>
     Effect.flatMap(rewriteFixture, test).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),

@@ -364,13 +364,14 @@ export const assertRemoteBranch = Effect.fn('share.assertRemoteBranch')(function
   if (EffectArray.some(fetched, EffectString.includes(`\tbranch '${remoteBranch}' of `))) return;
   const again = `initialize the team again: \`threadnote share remove --team ${name}\`, then \`threadnote share init <address> --team ${name}\`. First copy the files that only this clone has out of ${clone.worktree}.`;
   const push = `\`git -C ${shellQuote(clone.worktree)} push ${DEFAULT_GIT_REMOTE_NAME} ${shellQuote(`${ref ?? 'HEAD'}:refs/heads/${remoteBranch}`)}\`.`;
+  const warning = 'This clone can have text that was purged there';
   if (ref === undefined)
     return yield* ShareOperationError.make({
       message: `The remote of shared team "${name}" has no branch ${shownPath(remoteBranch)}. Threadnote pushed nothing and changed no memory. ${
         fetched.length > 0
           ? `It has other branches, so ${again}`
           : isPlainName(remoteBranch)
-            ? `If the repository there is new, send the first commits: ${push}`
+            ? `If the repository there is new, send the first commits. ${warning}: ${push}`
             : 'Create the branch there.'
       }`,
     });
@@ -380,9 +381,7 @@ export const assertRemoteBranch = Effect.fn('share.assertRemoteBranch')(function
         `The remote of shared team "${name}" has no branch ${shownPath(remoteBranch)} any more: somebody removed or renamed it, or created the repository again. Threadnote pushed nothing and changed no memory.`,
         `If it was renamed, ${again}`,
         `If it was removed, restore it there.`,
-        ...(isPlainName(remoteBranch)
-          ? [`You can also fill it from this clone, but this clone can have text that was purged there: ${push}`]
-          : []),
+        ...(isPlainName(remoteBranch) ? [`You can also fill it from this clone. ${warning}: ${push}`] : []),
       ],
       ' ',
     ),

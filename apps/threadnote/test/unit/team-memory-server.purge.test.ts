@@ -12,6 +12,7 @@ import {
   Schema,
   String as EffectString,
 } from 'effect';
+import {loadRecallIndexData, RECALL_INDEX_DATABASE_FILENAMES} from '@threadnote/recall/index';
 import {ResourceStore} from '@threadnote/store/resource-store';
 import {CommandOutputLimitExceeded} from '@threadnote/platform/command';
 import {sharePurgedVersion, sharePurgePathHash} from '@threadnote/threadnote/share/purge_tombstone';
@@ -46,6 +47,7 @@ import {
   LEAKED,
   LEAKED_URI,
   leaksIn,
+  prepareVectors,
   purge,
   REASON,
   SECRET,
@@ -325,6 +327,50 @@ describe('team memory purge steps', () => {
           }).pipe(provideTestLayer(ApplicationLayer)),
         240_000,
       );
+});
+
+describe('a memory that exists again before its purge cleans the indexes', () => {
+  effectIt.live(
+    'keeps no purged text in an unfinished vector build or an index, and the memory stays served',
+    () =>
+      Effect.gen(function* () {
+        const {start} = yield* setup();
+        const writer = yield* start();
+        yield* writeLeakedNote(writer);
+        const runtime = {account: 'local', agentContextHome: writer.home, agentId: 'threadnote', user: USER};
+        yield* loadRecallIndexData(runtime, {includeInactive: true, validateNow: true});
+        expect(yield* prepareVectors(runtime)).toBe('embed');
+        const vectors = `${writer.home}/indexes/vectors`;
+        expect(yield* leaksIn(vectors)).not.toEqual([]);
+        // The object store step, which cleans the indexes, waits for the snapshots.
+        const id = yield* writer.role.snapshots.exclusive(
+          Effect.gen(function* () {
+            const started = yield* writer.role.purges.start({reason: REASON, target: LEAKED_URI});
+            yield* eventually(
+              'the Git step',
+              Effect.sync(() => writer.role.purges.status(started.id)?.steps.clean === 'done'),
+            );
+            yield* eventually(
+              'the new memory',
+              Effect.map(writer.remember('durable', 'leaked-note', 'A clean wombat.'), result =>
+                Predicate.hasProperty(result, 'operationId'),
+              ),
+            );
+            return started.id;
+          }),
+        );
+        yield* eventually('the purge', finished(writer.role, id));
+        expect(writer.role.purges.status(id)).toMatchObject({state: 'success'});
+        expect(yield* leaksIn(writer.home)).toEqual([]);
+        expect(yield* writer.read(LEAKED_URI)).toContain('A clean wombat.');
+        expect(yield* writer.recall('wombat')).toContain('leaked-note');
+        // The build starts again, from the store.
+        expect(yield* prepareVectors(runtime)).toBe('embed');
+        expect(yield* leaksIn(vectors, ['wombat'])).not.toEqual([]);
+        expect(yield* leaksIn(writer.home)).toEqual([]);
+      }).pipe(provideTestLayer(ApplicationLayer)),
+    240_000,
+  );
 });
 
 describe('a failure in the drain of a purge', () => {
@@ -876,6 +922,44 @@ describe('purge index compaction', () => {
       );
       expect(yield* fs.exists(`${root}/active.sqlite`)).toBe(true);
       expect(yield* fs.exists(`${root}/old.sqlite`)).toBe(false);
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('the first database of a scope without a pointer is in use', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const home = yield* fs.makeTempDirectoryScoped({prefix: 'purge-compaction-'});
+      const root = `${home}/indexes/lexical`;
+      yield* fs.makeDirectory(`${root}/generations`, {recursive: true});
+      const [active, inactive] = RECALL_INDEX_DATABASE_FILENAMES;
+      const files = [active, inactive, 'generations/new.sqlite', 'generations/old.sqlite'];
+      for (const name of files)
+        yield* Effect.acquireUseRelease(
+          Effect.sync(() => new Database(`${root}/${name}`)),
+          database =>
+            Effect.sync(() => {
+              database.run('CREATE TABLE documents (id INTEGER PRIMARY KEY, uri TEXT)');
+              if (name === active) database.run("INSERT INTO documents VALUES (1, 'reborn')");
+            }),
+          database => Effect.sync(() => database.close()),
+        );
+      const pointer = `${root}/${EffectString.replace('.sqlite', '.pointer.json')(inactive)}`;
+      yield* fs.writeFileString(pointer, JSON.stringify({database: 'generations/new.sqlite'}));
+      const left = (afterRewrite: boolean) =>
+        Effect.andThen(
+          compactTeamMemoryIndexes(
+            home,
+            () => false,
+            () => Effect.void,
+            new Set(),
+            uri => uri === 'reborn',
+            afterRewrite,
+          ),
+          Effect.filter(files, name => fs.exists(`${root}/${name}`)),
+        );
+      expect(yield* left(false)).toEqual(files);
+      // A rewrite of the history removes every old generation.
+      expect(yield* left(true)).toEqual([active, 'generations/new.sqlite']);
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 

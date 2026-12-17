@@ -493,7 +493,7 @@ describe('share sync after the remote address was changed', () => {
   for (const readOnly of [false, true])
     rewriteTest(
       `a ${readOnly ? 'read-only' : 'writable'} clone of an empty remote takes the first commits of a colleague`,
-      ({config, home, remote, root}) =>
+      ({config, home, remote, root, seed, worktree: other}) =>
         Effect.gen(function* () {
           const address = join(root, 'empty.git');
           yield* gitIn(root, 'init', '--quiet', '--bare', '--initial-branch=main', 'empty.git');
@@ -505,6 +505,10 @@ describe('share sync after the remote address was changed', () => {
             runShareInitEffect(config, address, {readOnly, team: 'reader'}),
           );
           if (readOnly) expect((yield* captureConsole(sync)).output).toContain('has no commit yet');
+          // The colleague ignores more files.
+          const ignored = yield* (yield* FileSystem.FileSystem).readFileString(join(other, '.gitignore'));
+          yield* commitIn(seed, 'ignore more', {'.gitignore': `${ignored}*.draft\n`});
+          yield* gitIn(seed, 'push', '--quiet', 'origin', 'main');
           yield* gitIn(root, 'clone', '--quiet', '--bare', remote, 'copy.git');
           yield* gitIn(join(root, 'copy.git'), 'push', '--quiet', address, 'main');
           yield* sync;
@@ -595,7 +599,9 @@ describe('share sync after the remote address was changed', () => {
       yield* writeIn(worktree, noteFile('mine'), note('mine', 'Mine.'));
       const sync = runShareSyncEffect(config, {team: 'solo'});
       const refused = yield* failureOf(sync);
-      expect(refused).toMatch(/has no branch main\..*send the first commits/u);
+      expect(refused).toMatch(
+        /has no branch main\..*send the first commits.*can have text that was purged there: `git -C/u,
+      );
       expect(yield* runPrinted(root, refused, '', '')).toHaveLength(1);
       yield* sync;
       expect(yield* gitIn(address, 'show', `main:${noteFile('mine')}`)).toContain('Mine.');

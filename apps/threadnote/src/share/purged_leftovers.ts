@@ -149,6 +149,7 @@ const compactIndexes = Effect.fn('share.compactIndexesAfterPurge')(function* (
   config: ShareRuntime,
   root: string,
   purged: {readonly has: (pathHash: string) => boolean},
+  afterRewrite: boolean,
 ) {
   const services = yield* Effect.context<Effect.Services<ReturnType<typeof loadRecallIndexData>>>();
   const store = yield* ResourceStore;
@@ -169,26 +170,30 @@ const compactIndexes = Effect.fn('share.compactIndexesAfterPurge')(function* (
     ),
   );
   const refresh = (uris: readonly string[]) =>
-    Effect.andThen(
-      expireRecallIndexValidation(config.agentContextHome, true, uris),
-      loadRecallIndexData(config, {allowedUriScopes: [], includeInactive: true, memoryIds: [], validateNow: true}),
+    Effect.forEach([false, true], includeInactive =>
+      Effect.andThen(
+        uris.length === 0 ? Effect.void : expireRecallIndexValidation(config.agentContextHome, includeInactive, uris),
+        loadRecallIndexData(config, {allowedUriScopes: [], includeInactive, memoryIds: [], validateNow: true}),
+      ),
     ).pipe(Effect.provideContext(services));
-  // Its rows can still have the text of the version before.
-  if (stored.size > 0) yield* refresh([...stored]);
+  // Its rows can still have the text of the version before, and an index that waits for its next use can have it of any
+  // memory whose old versions a rewrite removed.
+  if (stored.size > 0 || afterRewrite) yield* refresh([...stored]);
   yield* compactTeamMemoryIndexes(
     config.agentContextHome,
     uri => hasPurge(uri) && !stored.has(uri),
     refresh,
     new Set(),
     hasPurge,
+    afterRewrite,
   );
 });
 
 /**
  * Removes the text of purged memories from the files of Threadnote outside Git: the pages of the search indexes, and the
  * conflict backups. Runs once for each new state of the tombstones, whatever this clone had of the memory, and for each
- * rewrite of the history, and again until it worked. `failed` names the changes that the store did not take: it can still hold a purged text, so the
- * indexes are done only when no such change is left. Returns the lines to report.
+ * rewrite of the history, and again until it worked. `failed` names the changes that the store did not take: it can
+ * still hold a purged text, so the indexes are done only when no such change is left. Returns the lines to report.
  */
 export const removePurgedLeftovers = Effect.fn('share.removePurgedLeftovers')(function* (
   config: ShareRuntime,
@@ -232,12 +237,12 @@ export const removePurgedLeftovers = Effect.fn('share.removePurgedLeftovers')(fu
           Effect.catch(error =>
             Effect.sync(() => {
               report.push(
-                `Could not remove the text of a purged memory of shared team "${team.name}" from the ${what}; ${retry}. ${error instanceof Error ? error.message : String(error)}`,
+                `Could not remove the text of a removed memory of shared team "${team.name}" from the ${what}; ${retry}. ${error instanceof Error ? error.message : String(error)}`,
               );
             }),
           ),
         );
-  yield* step(index, 'search indexes', Effect.as(compactIndexes(config, root, cleaned), true));
+  yield* step(index, 'search indexes', Effect.as(compactIndexes(config, root, cleaned, rewrite.length > 0), true));
   // A change that the store did not take still needs the record.
   const ended = rewrite.length > 0 && waiting.length === 0 && done.has(index);
   if (ended) done.add(indexLine([]));

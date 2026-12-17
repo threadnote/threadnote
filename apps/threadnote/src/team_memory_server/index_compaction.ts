@@ -9,6 +9,7 @@ import {
   Schema,
   String as EffectString,
 } from 'effect';
+import {RECALL_INDEX_DATABASE_FILENAMES} from '@threadnote/recall/index';
 
 /** The index compaction of a purge failed. The message is a fixed code: a database error can name a memory. */
 export class IndexCompactionError extends Schema.TaggedError<IndexCompactionError, {readonly brand: unique symbol}>()(
@@ -139,7 +140,9 @@ const checkpointLog = (database: Database) => {
  * tries again. `rewritten` keeps the databases that are done up to their checkpoint between the tries of one purge: the
  * rewrite blocks the process for the time that it takes, so a busy checkpoint does not repeat it. `hadPurged` selects
  * the same memories and also one that exists again: an old generation that lists it can have its purged text, so it is
- * removed too.
+ * removed too, and the rows that prepare its vectors can have it, so their generation starts again. `refresh` must have
+ * updated such a memory before. `afterRewrite` removes every old generation and starts every vector build again, because
+ * a rewrite of the history does not tell which memories had a purged text.
  */
 export const compactTeamMemoryIndexes = Effect.fnUntraced(function* (
   home: string,
@@ -147,6 +150,7 @@ export const compactTeamMemoryIndexes = Effect.fnUntraced(function* (
   refresh: (uris: readonly string[]) => Effect.Effect<unknown, unknown>,
   rewritten: Set<string> = new Set(),
   hadPurged: (uri: string) => boolean = isPurged,
+  afterRewrite = false,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -186,16 +190,24 @@ export const compactTeamMemoryIndexes = Effect.fnUntraced(function* (
         ),
     );
   const lexicalRoot = path.join(home, 'indexes', 'lexical');
-  /** The databases that a pointer names; undefined without any pointer, when every database can be in use. */
+  /**
+   * The databases in use: those that a pointer names, and the first one of a scope without a pointer. Undefined without
+   * any pointer, when every database can be in use.
+   */
   const current = Effect.gen(function* () {
     const named = new Set<string>();
-    for (const entry of yield* fs.readDirectory(lexicalRoot).pipe(Effect.orElseSucceed(() => [] as string[]))) {
+    const entries = yield* fs.readDirectory(lexicalRoot).pipe(Effect.orElseSucceed(() => [] as string[]));
+    for (const entry of entries) {
       if (!EffectString.endsWith('.pointer.json')(entry)) continue;
       const pointer = decodePointer(yield* fs.readFileString(path.join(lexicalRoot, entry)));
       if (Option.isNone(pointer)) return undefined;
       named.add(path.join(lexicalRoot, ...EffectString.split(/[\\/]/u)(pointer.value.database)));
     }
-    return named.size === 0 ? undefined : named;
+    if (named.size === 0) return undefined;
+    for (const name of RECALL_INDEX_DATABASE_FILENAMES)
+      if (!entries.includes(EffectString.replace(/\.sqlite$/u, '.pointer.json')(name)))
+        named.add(path.join(lexicalRoot, name));
+    return named;
   });
 
   const listed = new Set<string>();
@@ -208,7 +220,7 @@ export const compactTeamMemoryIndexes = Effect.fnUntraced(function* (
 
   for (const file of yield* databases('lexical')) {
     const suspects = yield* open(file, database => purgedDocuments(database, hadPurged));
-    const named = suspects.length > 0 ? yield* current : undefined;
+    const named = afterRewrite || suspects.length > 0 ? yield* current : undefined;
     if (EffectArray.some(suspects, isPurged) && (named === undefined || named.has(file)))
       return yield* IndexCompactionError.make({message: 'index-lists-purged-memory'});
     if (named !== undefined && !named.has(file)) {
@@ -218,5 +230,5 @@ export const compactTeamMemoryIndexes = Effect.fnUntraced(function* (
     yield* compact(file, () => false);
   }
   for (const file of yield* databases('vectors'))
-    yield* compact(file, database => dropPreparedText(database, isPurged));
+    yield* compact(file, database => dropPreparedText(database, afterRewrite ? () => true : hadPurged));
 });

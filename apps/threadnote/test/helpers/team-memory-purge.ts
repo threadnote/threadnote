@@ -1,4 +1,9 @@
-import {Array as EffectArray, Effect, FileSystem, Path, String as EffectString} from 'effect';
+import {Array as EffectArray, Effect, FileSystem, Option, Path, Predicate, String as EffectString} from 'effect';
+import {BUILTIN_MODEL_MANIFESTS} from '@threadnote/inference/models/builtin';
+import {LocalModelCatalog} from '@threadnote/inference/models/catalog';
+import {selectLocalModel} from '@threadnote/inference/models/selection';
+import {loadRecallIndexData} from '@threadnote/recall/index';
+import {stepRecallVectorPreparation} from '@threadnote/recall/background/vector-step';
 import {makeLocalDirectoryObjectStore} from '@threadnote/threadnote/team_memory_server/object_store';
 import type {TeamMemoryWriterRole} from '@threadnote/threadnote/team_memory_server/recovery';
 import {runCommand} from '@threadnote/threadnote/utils';
@@ -34,6 +39,34 @@ export const leaksIn = (directory: string, words: readonly string[] = SECRETS) =
     }
     return found;
   });
+
+/**
+ * Prepares the vectors of a data home up to the embedding, which needs the model. Until then, the rows of the build hold
+ * the text of each memory. Returns the phase where it stopped.
+ */
+export const prepareVectors = Effect.fnUntraced(function* (
+  config: Parameters<typeof stepRecallVectorPreparation>[0] & {readonly agentContextHome: string},
+) {
+  const manifest = EffectArray.findFirst(BUILTIN_MODEL_MANIFESTS, ({role}) => role === 'embedding').pipe(
+    Option.getOrThrow,
+  );
+  yield* selectLocalModel(config.agentContextHome, yield* LocalModelCatalog, 'embedding', manifest.id);
+  let phase = '';
+  for (let step = 0; step < 300 && phase !== 'embed'; step += 1)
+    phase = yield* stepRecallVectorPreparation(config, manifest, Effect.succeed(true)).pipe(
+      Effect.map(result => result.phase),
+      Effect.catch(error =>
+        Predicate.isTagged(error, 'ModelNotInstalled')
+          ? // The embedding itself: no model is installed.
+            Effect.succeed('embed')
+          : Predicate.isTagged(error, 'RecallVectorSourceChanged')
+            ? // The index is behind the store.
+              Effect.as(loadRecallIndexData(config, {includeInactive: false, validateNow: true}), 'retry')
+            : Effect.fail(error),
+      ),
+    );
+  return phase;
+});
 
 /**
  * Each purged word or path that the objects of a repository hold. `all` reads every object, also an unreachable one;

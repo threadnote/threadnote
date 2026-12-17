@@ -6,7 +6,7 @@ import {it as effectIt} from '@effect/vitest';
 import {Effect, Exit, FileSystem} from 'effect';
 import {TestClock} from 'effect/testing';
 import {describe, expect} from 'vitest';
-import {loadRecallIndexData} from '@threadnote/recall/index';
+import {loadRecallIndexData, RECALL_INDEX_DATABASE_FILENAMES} from '@threadnote/recall/index';
 import {clearAutoShareStateForTest, refreshSharedReposInBackground} from '@threadnote/threadnote/share/index';
 import {runShareConflictResolveTool} from '@threadnote/threadnote/mcp/server/share';
 import {
@@ -23,6 +23,7 @@ import {runShareSetUrl as runShareSetUrlEffect} from '@threadnote/threadnote/sha
 import {
   MAX_SHARE_PURGE_TOMBSTONE_BYTES,
   SHARE_PURGE_TOMBSTONE_FILE,
+  sharePurgePathHash,
 } from '@threadnote/threadnote/share/purge_tombstone';
 import {runCommand} from '@threadnote/threadnote/utils';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
@@ -33,6 +34,7 @@ import {
   LEAKED_URI,
   leaksIn,
   NEWER_SECRET,
+  prepareVectors,
   purge as serverPurge,
   SECRET,
   setup as setupServer,
@@ -66,6 +68,14 @@ const databasesIn = (directory: string) =>
       EffectArray.map(EffectArray.filter(files, EffectString.endsWith('.sqlite')), file => join(directory, file)),
     ),
   );
+
+/** Moves the log of a database into its file, so the file alone can be copied. */
+const checkpointed = (file: string) =>
+  Effect.sync(() => {
+    const database = new Database(file);
+    database.query('PRAGMA wal_checkpoint(TRUNCATE)').all();
+    database.close();
+  });
 
 describe('share sync after the remote history was rewritten', () => {
   effectIt.effect('a laptop recovers from a purge by the team memory server', () =>
@@ -878,22 +888,114 @@ describe('share sync after the remote history was rewritten', () => {
         }),
     );
 
-  rewriteTest('the indexes are cleaned again after the store took the place of a purged memory', fixture =>
+  for (const rewritten of [true, false])
+    rewriteTest(
+      `an unfinished vector build keeps no purged text of a memory that exists again, ${rewritten ? 'new' : 'same'} history`,
+      fixture =>
+        Effect.gen(function* () {
+          const {config, home, purge, seed, stored, sync} = fixture;
+          const {path, text} = yield* indexedNote(fixture);
+          const vectors = join(home, 'indexes', 'vectors');
+          expect(yield* prepareVectors(config)).toBe('embed');
+          expect(yield* leaksIn(vectors, ['qwyjibo'])).not.toEqual([]);
+          if (rewritten) yield* purge(tombstonesOf([text], path), path);
+          else {
+            // The server could not rewrite the history.
+            yield* gitIn(seed, 'rm', '--quiet', path);
+            yield* commitIn(seed, 'cloud: purge a memory', {[SHARE_PURGE_TOMBSTONE_FILE]: tombstonesOf([text], path)});
+          }
+          yield* commitIn(seed, 'the clean memory', {[path]: note('big-note', 'A clean wombat.')});
+          yield* gitIn(seed, 'push', 'origin', 'main');
+          expect(yield* sync()).not.toContain('search indexes');
+          expect(yield* leaksIn(home, ['qwyjibo'])).toEqual([]);
+          expect(yield* stored(path)).toContain('A clean wombat.');
+          const {candidates} = yield* loadRecallIndexData(config, {includeInactive: false});
+          expect(EffectArray.some(candidates, ({uri}) => EffectString.endsWith(path)(uri))).toBe(true);
+          // The build starts again, from the store.
+          expect(yield* leaksIn(vectors, ['wombat'])).toEqual([]);
+          expect(yield* prepareVectors(config)).toBe('embed');
+          expect(yield* leaksIn(vectors, ['wombat'])).not.toEqual([]);
+          expect(yield* leaksIn(home, ['qwyjibo'])).toEqual([]);
+        }),
+    );
+
+  rewriteTest('a sync finishes the cleanup when the index of active memories missed the removal', fixture =>
     Effect.gen(function* () {
-      const {home, purge, seed, sync} = fixture;
-      const {path, text} = yield* indexedNote(fixture);
-      yield* purge(tombstonesOf([text], path), path);
-      // The store refuses this text, so it still has the purged one.
-      const refused = EffectArray.join(['AKIA', 'ABCDEFGHIJKLMNOP'], '');
-      yield* commitIn(seed, 'refused', {[path]: note('big-note', refused, 'another-memory')});
-      yield* gitIn(seed, 'push', 'origin', 'main');
-      expect(yield* sync()).toContain('could not be ingested');
-      yield* commitIn(seed, 'accepted', {[path]: note('big-note', 'A clean text.', 'another-memory')});
-      yield* gitIn(seed, 'push', 'origin', 'main');
+      const {gitdir, home, rewrite, seed, stored, sync} = fixture;
+      const fs = yield* FileSystem.FileSystem;
+      const {path} = yield* indexedNote(fixture);
+      const active = join(home, 'indexes', 'lexical', RECALL_INDEX_DATABASE_FILENAMES[0]);
+      yield* checkpointed(active);
+      yield* fs.copyFile(active, join(home, 'before.sqlite'));
+      yield* rewrite(path);
+      yield* gitIn(seed, 'push', '--force', 'origin', 'main');
       yield* sync();
+      expect(yield* stored(path)).toBeUndefined();
+      // A process that was killed after the removal from the store leaves the index and the record of before.
+      for (const suffix of ['-wal', '-shm']) yield* fs.remove(`${active}${suffix}`, {force: true});
+      yield* fs.rename(join(home, 'before.sqlite'), active);
+      yield* writeIn(gitdir, 'threadnote-share-index-cleanup', `killed\n${sharePurgePathHash(path)}\n`);
+      expect(yield* leaksIn(home, ['qwyjibo'])).not.toEqual([]);
+      expect(yield* sync()).not.toContain('search indexes');
       expect(yield* leaksIn(home, ['qwyjibo'])).toEqual([]);
     }),
   );
+
+  rewriteTest('a rewrite of old versions only leaves no text in an old index generation or a vector build', fixture =>
+    Effect.gen(function* () {
+      const {config, home, seed, stored, sync} = fixture;
+      const fs = yield* FileSystem.FileSystem;
+      const {path} = yield* indexedNote(fixture);
+      const lexical = join(home, 'indexes', 'lexical');
+      const name = RECALL_INDEX_DATABASE_FILENAMES[0];
+      expect(yield* prepareVectors(config)).toBe('embed');
+      yield* checkpointed(join(lexical, name));
+      // What a recovery of the index leaves: the pointer names the new generation, and the old one stays.
+      yield* fs.makeDirectory(join(lexical, 'generations'), {recursive: true});
+      yield* fs.copyFile(join(lexical, name), join(lexical, 'generations', 'active-new.sqlite'));
+      yield* writeIn(
+        lexical,
+        EffectString.replace('.sqlite', '.pointer.json')(name),
+        JSON.stringify({database: 'generations/active-new.sqlite', version: 1}),
+      );
+      yield* commitIn(seed, 'clean', {[path]: note('big-note', 'A clean text.')});
+      yield* gitIn(seed, 'push', 'origin', 'main');
+      yield* sync();
+      yield* gitIn(seed, 'reset', '--quiet', '--soft', 'HEAD~2');
+      yield* gitIn(seed, 'commit', '--quiet', '-m', 'one commit');
+      yield* gitIn(seed, 'push', '--force', 'origin', 'main');
+      expect(yield* leaksIn(lexical, ['qwyjibo'])).not.toEqual([]);
+      expect(yield* sync()).not.toContain('search indexes');
+      expect(yield* leaksIn(home, ['qwyjibo'])).toEqual([]);
+      expect(yield* stored(path)).toContain('A clean text.');
+      const {candidates} = yield* loadRecallIndexData(config, {includeInactive: false});
+      expect(EffectArray.some(candidates, ({uri}) => EffectString.endsWith(path)(uri))).toBe(true);
+      expect(yield* fs.exists(join(lexical, 'generations', 'active-new.sqlite'))).toBe(true);
+    }),
+  );
+
+  for (const tombstone of [true, false])
+    rewriteTest(
+      `the indexes are cleaned again after the store took the place of a purged memory, ${tombstone ? 'with' : 'without'} a tombstone`,
+      fixture =>
+        Effect.gen(function* () {
+          const {home, purge, rewrite, seed, stored, sync} = fixture;
+          const {path, text} = yield* indexedNote(fixture);
+          yield* tombstone ? purge(tombstonesOf([text], path), path) : rewrite(path);
+          // Without a tombstone, another memory at the path is a conflict that the user resolves.
+          const identity = tombstone ? 'another-memory' : undefined;
+          // The store refuses this text, so it still has the purged one.
+          const refused = EffectArray.join(['AKIA', 'ABCDEFGHIJKLMNOP'], '');
+          yield* commitIn(seed, 'refused', {[path]: note('big-note', refused, identity)});
+          yield* gitIn(seed, 'push', '--force', 'origin', 'main');
+          expect(yield* sync()).toContain('could not be ingested');
+          expect(yield* stored(path)).toContain('qwyjibo');
+          yield* commitIn(seed, 'accepted', {[path]: note('big-note', 'A clean text.', identity)});
+          yield* gitIn(seed, 'push', 'origin', 'main');
+          yield* sync();
+          expect(yield* leaksIn(home, ['qwyjibo'])).toEqual([]);
+        }),
+    );
 
   rewriteTest(
     'entries that are no backup, or cannot be read, do not stop the cleanup of the conflict backups',

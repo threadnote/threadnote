@@ -1124,22 +1124,27 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
           root === undefined ? teamMemoryHandoffsRoot(runtime.user) : `${root}${OWNED_MEMORY_DIRECTORY}`,
         ),
       );
+      const refresh = (uris: readonly string[]) =>
+        Effect.gen(function* () {
+          yield* writer.purgeAccess.indexUpdate(uris);
+          // A write keeps only the index of active memories current.
+          yield* expireRecallIndexValidation(runtime.agentContextHome, true, uris);
+          yield* loadRecallIndexData(runtime, {
+            allowedUriScopes: [],
+            includeInactive: true,
+            memoryIds: [],
+            validateNow: true,
+          });
+        }).pipe(Effect.provideContext(services));
+      // The index rows of a memory that exists again can still have the purged text.
+      const again = EffectArray.filter([...stored], named);
+      if (again.length > 0) yield* refresh(again);
       yield* compactTeamMemoryIndexes(
         runtime.agentContextHome,
         uri => named(uri) && !stored.has(uri),
-        uris =>
-          Effect.gen(function* () {
-            yield* writer.purgeAccess.indexUpdate(uris);
-            // A write keeps only the index of active memories current.
-            yield* expireRecallIndexValidation(runtime.agentContextHome, true, uris);
-            yield* loadRecallIndexData(runtime, {
-              allowedUriScopes: [],
-              includeInactive: true,
-              memoryIds: [],
-              validateNow: true,
-            });
-          }).pipe(Effect.provideContext(services)),
+        refresh,
         rewritten,
+        named,
       );
     }).pipe(Effect.provideContext(services));
 
