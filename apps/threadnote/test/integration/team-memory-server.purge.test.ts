@@ -181,7 +181,12 @@ describe('a purge of a share whose config names another remote', () => {
         expect(registry.unfinished(SHARE)).toBeUndefined();
         expect(registry.returned()).toMatchObject([{path: LEAKED, share: SHARE}]);
         expect(yield* writer.read(LEAKED_URI)).not.toContain('persimmon');
-        expect(yield* writer.remember('durable', 'next-note', 'A note meanwhile.')).toHaveProperty('operationId');
+        // The refresh that brought the file back can still run; after it, the share takes writes.
+        yield* eventually(
+          'a write of another memory',
+          Effect.map(writer.remember('durable', 'next-note', 'A note meanwhile.'), answer => 'operationId' in answer),
+        );
+        expect(registry.unfinished(SHARE)).toBeUndefined();
 
         writer.configureRemote(remote);
         // The writer looks again after a minute; the signal ends that wait.
