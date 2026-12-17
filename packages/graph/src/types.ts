@@ -221,6 +221,12 @@ export interface CodeGraphRationaleInput {
   readonly name: string;
 }
 
+export interface CodeGraphRelativeTarget {
+  /** The reexports on the way that do not use a relative specifier, so their own project must have access. */
+  readonly bareHops: readonly {readonly from: string; readonly to: string}[];
+  readonly path: string;
+}
+
 export interface CodeGraphReference {
   readonly aliasLookupKeys?: readonly string[];
   readonly arity?: number;
@@ -231,6 +237,8 @@ export interface CodeGraphReference {
   readonly lookupTiers: readonly (readonly string[])[];
   readonly provenance: CodeGraphProvenance;
   readonly relation: CodeGraphRelation;
+  /** Files that a relative import reaches. The workspace attributor uses and removes it; it is never stored. */
+  readonly relativeTargets?: readonly CodeGraphRelativeTarget[];
   readonly resolutionDomain: string;
   readonly sourceId?: string;
   readonly sourceName: string;

@@ -1,19 +1,12 @@
-import {Array as EffectArray, Effect, Option, Order} from 'effect';
-import * as EffectString from 'effect/String';
-import {moduleCandidates} from '../extractor.js';
-import {normalizeContainedSegments} from '../extractor_package_exports.js';
+import {Array as EffectArray, Effect, Order} from 'effect';
 import type {CodeGraphStoreShape} from '../store.js';
 import {isTestSourcePath} from '../test_source_path.js';
-import {isTypeScriptSource} from '../typescript_runtime.js';
 
 const SHOWN_LIMIT = 3;
 /** Import steps from a changed file to a test: 1 imports the file itself. */
 const DEPTH_LIMIT = 3;
 const FRONTIER_LIMIT = 32;
 const EDGE_LIMIT = 2_000;
-const UNRESOLVED_LIMIT = 2_000;
-/** Paths of one existence read. */
-const PATH_BATCH = 200;
 /** Symbols read per file to find its module, which the store returns among the exported ones. */
 const MODULE_SYMBOL_LIMIT = 500;
 
@@ -25,59 +18,7 @@ export interface IndirectTests {
   readonly files: readonly {readonly path: string; readonly via: string}[];
 }
 
-const withoutExtension = (path: string) => EffectString.replace(/(?:\.d)?\.[^./]+$/u, '')(path);
-const withoutIndex = (path: string) => EffectString.replace(/\/index$/u, '')(withoutExtension(path));
-
-/** `/css`, `/plugins/css` and so on: what follows the last dot of a relative specifier that names the path. */
-const pathSuffixes = (path: string) => {
-  const segments = EffectString.split('/')(path);
-  return EffectArray.map(segments, (_, index) => `/${EffectArray.join(segments.slice(index), '/')}`);
-};
-
-type ImportTestStore = Pick<
-  CodeGraphStoreShape,
-  'edgesForNodes' | 'effectiveSnapshotFilesByPaths' | 'searchSymbolsByPaths' | 'unresolvedImporters'
->;
-
-/**
- * TypeScript and JavaScript importers of the frontier files whose relative import the graph left unresolved. The
- * specifier names the first module candidate of the extractor that the snapshot has.
- */
-const readUnresolvedImporters = Effect.fn('codeGraph.importTests.unresolved')(function* (
-  input: {readonly databasePath: string; readonly snapshotId: string; readonly store: ImportTestStore},
-  frontier: readonly string[],
-) {
-  const targets = new Set(EffectArray.filter(frontier, isTypeScriptSource));
-  const rows = yield* input.store.unresolvedImporters(
-    input.databasePath,
-    input.snapshotId,
-    EffectArray.flatMap([...targets], path => [
-      ...pathSuffixes(withoutExtension(path)),
-      ...pathSuffixes(withoutIndex(path)),
-    ]),
-    UNRESOLVED_LIMIT,
-  );
-  const possible = EffectArray.flatMap(rows, ({path, specifier}) => {
-    if (!EffectString.startsWith('.')(specifier) || !isTypeScriptSource(path)) return [];
-    const directory = EffectArray.dropRight(EffectString.split('/')(path), 1);
-    const resolved = normalizeContainedSegments([...directory, specifier]);
-    const candidates = resolved === undefined ? [] : moduleCandidates(resolved);
-    return EffectArray.some(candidates, candidate => targets.has(candidate)) ? [{candidates, path}] : [];
-  });
-  const existing = new Set<string>();
-  const wanted = [...new Set(EffectArray.flatMap(possible, entry => entry.candidates))];
-  for (const batch of EffectArray.chunksOf(wanted, PATH_BATCH))
-    for (const observation of yield* input.store.effectiveSnapshotFilesByPaths(
-      input.databasePath,
-      input.snapshotId,
-      batch,
-    ))
-      if (observation.file !== undefined) existing.add(observation.path);
-  return EffectArray.flatMap(possible, ({candidates, path}) => {
-    const via = EffectArray.findFirst(candidates, candidate => existing.has(candidate));
-    return Option.isSome(via) && targets.has(via.value) ? [{path, via: via.value}] : [];
-  });
-});
+type ImportTestStore = Pick<CodeGraphStoreShape, 'edgesForNodes' | 'searchSymbolsByPaths'>;
 
 /**
  * The nearest test sources that reach a changed file through imports, at the first distance that has any. Files in
@@ -121,13 +62,12 @@ export const readNearestImportingTests = Effect.fn('codeGraph.importTests.read')
             ['imports', 'reexports'],
           );
     const importers = new Map<string, string>();
-    const add = (path: string, via: string | undefined) => {
-      if (via === undefined || visited.has(path)) return;
-      const known = importers.get(path);
-      if (known === undefined || byPreference(via, known) < 0) importers.set(path, via);
-    };
-    for (const edge of edges) if (edge.targetId !== undefined) add(edge.evidencePath, modulePaths.get(edge.targetId));
-    for (const {path, via} of yield* readUnresolvedImporters(input, frontier)) add(path, via);
+    for (const {evidencePath, targetId} of edges) {
+      const via = targetId === undefined ? undefined : modulePaths.get(targetId);
+      if (via === undefined || visited.has(evidencePath)) continue;
+      const known = importers.get(evidencePath);
+      if (known === undefined || byPreference(via, known) < 0) importers.set(evidencePath, via);
+    }
     const tests = EffectArray.sort(
       EffectArray.filter(
         EffectArray.map([...importers], ([path, via]) => ({path, via})),

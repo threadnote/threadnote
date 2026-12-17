@@ -1,6 +1,7 @@
 import {Effect, FileSystem, Path, Result, Schema} from 'effect';
 import {CodeGraphQueryService} from '@threadnote/graph/query';
 import {resolveRepositoryIdentity, worktreeIdForRoot} from '@threadnote/graph/repository';
+import {isAmbiguousCodeGraphScope} from '@threadnote/graph/scope/routing';
 import {CodeGraphRepositoryError} from '@threadnote/graph/types';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
@@ -92,22 +93,27 @@ export const classifyDeferredCodeAnchorCallerCheckoutAdmission = Effect.fn(
       state: 'conflict',
     } satisfies DeferredCodeAnchorCallerCheckoutAdmission;
   }
-  const status = yield* query
+  const observed = yield* query
     .status(threadnoteHome, intent.callerCwd, {
       observeWorktree: true,
       requestMaintenance: false,
     })
-    .pipe(Effect.result);
-  if (Result.isFailure(status)) {
-    if (isUnusableDeferredCodeAnchorCallerCheckout(status.failure) || !(yield* fs.exists(intent.callerCwd))) {
+    .pipe(
+      Effect.map(({identity}) => identity),
+      // A folder between several graph projects has no graph status of its own, but the checkout is still known.
+      Effect.catchIf(isAmbiguousCodeGraphScope, () => resolveRepositoryIdentity(intent.callerCwd)),
+      Effect.result,
+    );
+  if (Result.isFailure(observed)) {
+    if (isUnusableDeferredCodeAnchorCallerCheckout(observed.failure) || !(yield* fs.exists(intent.callerCwd))) {
       return {
         reason: 'caller-checkout-missing',
         state: 'conflict',
       } satisfies DeferredCodeAnchorCallerCheckoutAdmission;
     }
-    return yield* Effect.fail(status.failure);
+    return yield* Effect.fail(observed.failure);
   }
-  const identity = status.success.identity;
+  const identity = observed.success;
   if (!(yield* deferredCodeAnchorCallerIdentityMatches(intent, identity))) {
     return {
       reason: 'caller-repository-identity-changed',

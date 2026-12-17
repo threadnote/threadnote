@@ -472,7 +472,11 @@ describe('native task actions', () => {
     }).pipe(run),
   );
 
-  const startFromCheckout = (configuredProject: string, linkedWorktree: string | undefined) =>
+  const startFromCheckout = (
+    configuredProject: string,
+    linkedWorktree: string | undefined,
+    scopes: readonly string[] = [],
+  ) =>
     Effect.gen(function* () {
       const f = yield* nativeFixture();
       const repo = yield* f.fs.realPath(f.repo);
@@ -500,6 +504,13 @@ describe('native task actions', () => {
           version: 1,
           projects: [
             {name: configuredProject, path: repo, seed: [], uri: `threadnote://resources/repos/${configuredProject}`},
+            ...EffectArray.map(scopes, name => ({
+              graph: {closure: 'dependencies', roots: [name]},
+              name,
+              path: repo,
+              seed: [],
+              uri: `threadnote://resources/repos/${name}`,
+            })),
           ],
         }),
       );
@@ -538,20 +549,21 @@ describe('native task actions', () => {
     }).pipe(run),
   );
 
-  effectIt.effect('rejects an unroutable project before writing state, so the recommended retry starts', () =>
-    Effect.gen(function* () {
-      const checkout = yield* startFromCheckout('other', undefined);
-      const rejected = yield* checkout.start();
-      expect(yield* checkout.state).toBeUndefined();
-      expect(rejected).toMatchObject({failure: {code: 'graph-scope-required'}});
-      expect(yield* checkout.start('other')).toMatchObject({success: {taskRef: checkout.runId}});
-    }).pipe(run),
+  effectIt.effect(
+    'rejects a label between several projects before writing state, so the recommended retry starts',
+    () =>
+      Effect.gen(function* () {
+        const checkout = yield* startFromCheckout('other', undefined, ['one', 'two']);
+        const rejected = yield* checkout.start();
+        expect(yield* checkout.state).toBeUndefined();
+        expect(rejected).toMatchObject({failure: {code: 'graph-scope-required'}});
+        expect(yield* checkout.start('other')).toMatchObject({success: {taskRef: checkout.runId}});
+      }).pipe(run),
   );
 
-  effectIt.effect('starts in a repository with no configured project by routing on callerCwd', () =>
+  effectIt.effect('starts with a label beside one configured project by routing on callerCwd', () =>
     Effect.gen(function* () {
       const checkout = yield* startFromCheckout('other', undefined);
-      yield* checkout.fs.writeFileString(checkout.manifestPath, JSON.stringify({version: 1, projects: []}));
       expect(yield* checkout.start()).toMatchObject({success: {taskRef: checkout.runId}});
       expect((yield* checkout.state)?.state.project).toBe('repo');
     }).pipe(run),

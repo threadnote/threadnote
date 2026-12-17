@@ -5,6 +5,7 @@
   "exports": {
     "./agent_view_text": "./src/agent_view_text.ts",
     "./citation/capture": "./src/citation/capture.ts",
+    "./citation/graph_scope": "./src/citation/graph_scope.ts",
     "./citation_validation": "./src/citation_validation.ts",
     "./compiler": "./src/compiler.ts",
     "./graph/anchor_evidence": "./src/graph/anchor_evidence.ts",

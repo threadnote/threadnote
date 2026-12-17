@@ -7,6 +7,7 @@ import {
   runDetachedCommandEffect,
   withoutGitEnvironment,
 } from '@threadnote/platform/command';
+import {graphIndexCommand} from '@threadnote/context/citation/capture';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import {pipe as Effect2Pipe} from 'effect';
 import * as EffectString from 'effect/String';
@@ -22,7 +23,6 @@ import {requireWorkflowGraphProjectHint, resolveWorkflowGraphScope} from '../wor
 import {resolveWorkflowBinding} from '../workflow_memory/profile.js';
 import {nativeWorkflowError} from './memory.js';
 import {busyRetryCapMilliseconds} from './busy_refusal.js';
-import {shellQuote} from '../utils.js';
 import {readNativeWorkflowState} from './store.js';
 
 /** The first readiness condition this status fails, in plain words; undefined means exact current ready evidence. */
@@ -57,8 +57,6 @@ const graphIndexArgs = (project: string | undefined) => [
   '--no-vectors',
   ...(project ? ['--project', project] : []),
 ];
-const graphIndexCommand = (project: string | undefined) =>
-  `threadnote ${EffectArray.join(EffectArray.map(graphIndexArgs(project), shellQuote), ' ')}`;
 
 const workflowGraphRetryMilliseconds = 15_000;
 

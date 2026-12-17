@@ -7,9 +7,12 @@ import {
   type GitTreeEntry,
   isOverlayAdmissionControlPath,
   readDirtyOverlay,
-  sameInventoryPathSet,
 } from '../inventory.js';
-import {codeGraphInventoryReuseContract, readCodeGraphInventoryReuseEnvironment} from './reuse.js';
+import {
+  codeGraphInventoryReuseContract,
+  readCodeGraphInventoryReuseEnvironment,
+  sameInventoryPathSet,
+} from './reuse.js';
 import {codeGraphInventoryExclusionReason} from './policy.js';
 import {BUILTIN_LANGUAGE_PACK_REGISTRY} from '../languages/registry.js';
 import type {CodeGraphWorkspace} from '../languages/types.js';

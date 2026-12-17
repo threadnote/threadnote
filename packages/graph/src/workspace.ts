@@ -313,10 +313,12 @@ export function createWorkspaceAttributor(
       references: Option.getOrUndefined(
         Option.map(Option.fromNullishOr(file.references), __effectArrayReceiver =>
           EffectArray.map(__effectArrayReceiver, reference =>
-            Option.match(findProject(file.path, reference.resolutionDomain), {
-              onNone: () => reference,
-              onSome: project => attributeReference(reference, project, projectsById, findProject),
-            }),
+            attributeReference(
+              reference,
+              Option.getOrUndefined(findProject(file.path, reference.resolutionDomain)),
+              projectsById,
+              findProject,
+            ),
           ),
         ),
       ),
@@ -863,29 +865,50 @@ function attributeSymbol(symbol: CodeGraphSymbol, project: CodeGraphWorkspacePro
   };
 }
 
+/**
+ * A key of a file that a relative import reaches takes the scope of the project that owns the file. Any other key takes
+ * the scope of the importing project and of its declared dependencies.
+ */
 function attributeReference(
-  reference: CodeGraphReference,
-  project: CodeGraphWorkspaceProject,
+  {relativeTargets = [], ...reference}: CodeGraphReference,
+  project: CodeGraphWorkspaceProject | undefined,
   projectsById: ReadonlyMap<string, CodeGraphWorkspaceProject>,
   findProject: ReturnType<typeof createWorkspaceProjectLookup>,
 ): CodeGraphReference {
-  if (!projectSupportsResolutionDomain(project, reference.resolutionDomain)) return reference;
+  const {resolutionDomain} = reference;
+  if (
+    project === undefined ? relativeTargets.length === 0 : !projectSupportsResolutionDomain(project, resolutionDomain)
+  )
+    return reference;
+  const ownerOf = (path: string) => Option.getOrUndefined(findProject(path, 'typescript'));
+  const relativePaths = new Set(
+    EffectArray.flatMap(relativeTargets, ({bareHops, path}) =>
+      EffectArray.every(bareHops, ({from, to}) => canAccess(ownerOf(from), ownerOf(to))) ? [path] : [],
+    ),
+  );
   const lookupTiers: Array<readonly string[]> = [];
   for (const tier of reference.lookupTiers) {
-    const owners = EffectArray.map(tier, key => {
-      const path = reference.resolutionDomain === 'typescript' ? typeScriptLookupPath(key) : undefined;
-      return path === undefined ? undefined : Option.getOrUndefined(findProject(path, 'typescript'))?.id;
+    const targets = EffectArray.map(tier, key => {
+      const path = resolutionDomain === 'typescript' ? typeScriptLookupPath(key) : undefined;
+      return {
+        key,
+        owner: path === undefined ? undefined : ownerOf(path),
+        relative: path !== undefined && relativePaths.has(path),
+      };
     });
-    const keysForProject = (target: CodeGraphWorkspaceProject) =>
-      EffectArray.flatMap(tier, (key, index) =>
-        owners[index] === undefined || owners[index] === target.id
-          ? [scopedLookupKey(key, target, reference.resolutionDomain)]
+    const keysForProject = (candidate: CodeGraphWorkspaceProject | undefined) =>
+      EffectArray.flatMap(targets, ({key, owner, relative}) =>
+        !relative && (candidate === undefined || owner === undefined || owner.id === candidate.id)
+          ? [scopedLookupKey(key, candidate, resolutionDomain)]
           : [],
       );
-    lookupTiers.push(keysForProject(project));
-    const dependencyKeys = EffectArray.flatMap(project.dependencies, dependencyId => {
+    const relativeKeys = EffectArray.flatMap(targets, ({key, owner, relative}) =>
+      relative ? [scopedLookupKey(key, owner, resolutionDomain)] : [],
+    );
+    lookupTiers.push([...keysForProject(project), ...relativeKeys]);
+    const dependencyKeys = EffectArray.flatMap(project?.dependencies ?? [], dependencyId => {
       const dependency = projectsById.get(dependencyId);
-      return dependency && projectSupportsResolutionDomain(dependency, reference.resolutionDomain)
+      return dependency && projectSupportsResolutionDomain(dependency, resolutionDomain)
         ? keysForProject(dependency)
         : [];
     });
@@ -895,11 +918,19 @@ function attributeReference(
     ...reference,
     aliasLookupKeys: Option.getOrUndefined(
       Option.map(Option.fromNullishOr(reference.aliasLookupKeys), __effectArrayReceiver =>
-        EffectArray.map(__effectArrayReceiver, key => scopedLookupKey(key, project, reference.resolutionDomain)),
+        EffectArray.map(__effectArrayReceiver, key => scopedLookupKey(key, project, resolutionDomain)),
       ),
     ),
     lookupTiers,
   };
+}
+
+/** Whether files of a project can use another project by its name or by a path alias. */
+export function canAccess(
+  project: CodeGraphWorkspaceProject | undefined,
+  target: CodeGraphWorkspaceProject | undefined,
+): boolean {
+  return project?.id === target?.id || (target !== undefined && project?.dependencies.includes(target.id) === true);
 }
 
 function typeScriptLookupPath(key: string): string | undefined {
@@ -914,7 +945,12 @@ function typeScriptLookupPath(key: string): string | undefined {
   }
 }
 
-function scopedLookupKey(key: string, project: CodeGraphWorkspaceProject, resolutionDomain: string): string {
+function scopedLookupKey(
+  key: string,
+  project: CodeGraphWorkspaceProject | undefined,
+  resolutionDomain: string,
+): string {
+  if (project === undefined) return key;
   const prefix = `${resolutionDomain}:`;
   return Effect2.pipe(key, EffectString.startsWith(prefix))
     ? `${prefix}${project.id}:${Effect2.pipe(key, EffectString.slice(prefix.length))}`
