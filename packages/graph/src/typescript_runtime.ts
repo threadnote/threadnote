@@ -887,8 +887,10 @@ async function makeNativeTypeScriptPipeSession(
         if (guards) assertCurrent();
         else assertOpen();
         if (!watched) {
-          await nativeApiConnect(api, watchTransport);
-          if (!watched) throw nativeApiError();
+          await nativeApiConnect(api, () => {
+            watchTransport();
+            if (!watched) throw nativeApiError();
+          });
         }
         const value = await run();
         watchTransport();

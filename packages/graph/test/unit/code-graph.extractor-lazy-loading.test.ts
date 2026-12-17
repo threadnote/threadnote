@@ -497,9 +497,9 @@ native(it.skipIf(process.platform === 'win32'))(
         deadline: Date.now() + 30_000,
       });
       const failure = await borrowed
-        .withSourceFile({fileName: 'a.ts', text: 'export {};'}, () => 'parsed')
+        .withSourceFile({fileName: 'a.ts', text: 'export {};', deadline: Date.now() + 10_000}, () => 'parsed')
         .then(() => 'parsed', refusal);
-      // Without the watch from the connection on, this fails only at the 60-second request cap.
+      // A loss that the session does not see ends only at the deadline, with the reason 'request'.
       expect(failure).toBe('native-owner');
       await borrowed.close().catch(() => undefined);
     } finally {
