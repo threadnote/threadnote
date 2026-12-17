@@ -1,3 +1,4 @@
+import {CONTEXT_BRIEF_LEXICAL_TEST_SCAN_GAP} from './lexical_evidence.js';
 import {isContextBriefLexicalGap} from './lexical_projection.js';
 import {Array as EffectArray, Option as EffectOption} from 'effect';
 import {isMemoryId} from '@threadnote/memory/identity-alias';
@@ -51,10 +52,12 @@ export function contextBriefResumeFocusUri(logical: ContextBriefLogicalResultV1)
 /**
  * Where a coverage gap stands when the output is bounded. A read that stopped early or failed comes first. Then
  * come the gaps that say why evidence is missing or weak: a spent budget, no project memory, no ready graph
- * (the other graph gaps follow from it), weak leads, a ref outside the scope. The rest keep their own order.
+ * (the other graph gaps follow from it), weak leads, a ref outside the scope. The rest keep their own order,
+ * but a missing line of test files never takes the place of another gap.
  */
 export function contextBriefCoverageGapRank(gap: string, rank: number, count: number): number {
   if (CONTEXT_BRIEF_GRAPH_READ_INCOMPLETE_GAPS.includes(gap)) return rank - 2 * count;
+  if (gap === CONTEXT_BRIEF_LEXICAL_TEST_SCAN_GAP) return rank + count;
   const leading =
     EffectString.endsWith('-budget-exhausted')(gap) ||
     gap === CONTEXT_BRIEF_NO_PROJECT_MEMORY_GAP ||

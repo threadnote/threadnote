@@ -834,7 +834,8 @@ function renderActiveStorageStatus(storage: CodeGraphStorage): Effect.Effect<voi
     yield* Console.log(
       `Storage: ${formatBytes(storage.databaseBytes)} database · ${formatBytes(storage.walBytes)} WAL · ` +
         `${formatBytes(storage.journalBytes)} journal · ${formatBytes(storage.shmBytes)} SHM · ` +
-        `${formatBytes(storage.temporaryBytes)} TEMP · ${formatBytes(storage.filesystemBytes)} filesystem · ` +
+        `${formatBytes(storage.scopeBasisBytes)} scope cache · ${formatBytes(storage.temporaryBytes)} TEMP · ` +
+        `${formatBytes(storage.filesystemBytes)} filesystem · ` +
         `${formatBytes(storage.totalBytes)} observed total`,
     );
     if (storage.pageStorage.state === 'deferred') {

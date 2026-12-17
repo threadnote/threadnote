@@ -3,6 +3,7 @@ import * as EffectString from 'effect/String';
 import {parseCodeGraphSeedPath} from '@threadnote/graph/query/selector';
 import {codeGraphSymbolPathClass, codeGraphSymbolPathScoreMultiplier} from '@threadnote/graph/store/query/core';
 import {CONTEXT_BRIEF_LEXICAL_CONFIG_FILE} from './lexical_evidence.js';
+import {CONTEXT_BRIEF_AGENT_CARDS, CONTEXT_BRIEF_AGENT_TEXT_MATCHES} from './lexical_projection.js';
 import {
   CONTEXT_BRIEF_GRAPH_WEAK_MATCH_GAP,
   CONTEXT_BRIEF_WEAK_MATCH_LEADS,
@@ -290,6 +291,44 @@ export function withContextBriefLiteralCallers(
   const ownerIndex = EffectArray.findFirstIndex(others, card => card.id === owner.id).pipe(Option.getOrElse(() => 0));
   const cards = [...others.slice(0, ownerIndex + 1), ...callers, ...others.slice(ownerIndex + 1)];
   return withLeadingCalls(graph, cards, calls);
+}
+
+/** Put text matches in an example project that the task does not ask for after the others. None leaves the result. */
+export function withContextBriefExampleMatchesLast(
+  graph: ContextBriefGraphEvidenceV1,
+  taskTerms: readonly string[],
+): ContextBriefGraphEvidenceV1 {
+  if (graph.lexicalHits === undefined) return graph;
+  const unasked = ({path}: ContextBriefLexicalHitV1) =>
+    Number(codeGraphSymbolPathClass(path) === 'example' && codeGraphSymbolPathScoreMultiplier(path, taskTerms) < 1);
+  const lexicalHits = [...graph.lexicalHits].sort((left, right) => unasked(left) - unasked(right));
+  return {...graph, lexicalHits: EffectArray.map(lexicalHits, (hit, rank) => ({...hit, rank}))};
+}
+
+/**
+ * The card of a module names only a file. When a shown text match names a line of that file, the next card of a product
+ * symbol takes the place of the module card, if there is one.
+ */
+export function withContextBriefModuleCardsReplaced(
+  graph: ContextBriefGraphEvidenceV1,
+  taskTerms: readonly string[],
+): ContextBriefGraphEvidenceV1 {
+  const shown = EffectArray.map((graph.lexicalHits ?? []).slice(0, CONTEXT_BRIEF_AGENT_TEXT_MATCHES), hit => hit.path);
+  const [leads, others] = EffectArray.splitAt(graph.cards, CONTEXT_BRIEF_AGENT_CARDS);
+  const named = EffectArray.filter(leads, ({symbol}) => symbol.kind === 'module' && shown.includes(symbol.path));
+  const better = EffectArray.filter(
+    others,
+    ({symbol}) => symbol.kind !== 'module' && codeGraphSymbolPathScoreMultiplier(symbol.path, taskTerms) === 1,
+  ).slice(0, named.length);
+  if (better.length === 0) return graph;
+  const replaced = named.slice(0, better.length);
+  const cards = [
+    ...EffectArray.filter(leads, card => !replaced.includes(card)),
+    ...better,
+    ...replaced,
+    ...EffectArray.filter(others, card => !better.includes(card)),
+  ];
+  return {...graph, cards: EffectArray.map(cards, (card, rank) => ({...card, rank}))};
 }
 
 /**

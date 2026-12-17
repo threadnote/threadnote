@@ -294,6 +294,7 @@ const sharedRequest = {
 
 const span = Schema.Struct({column: count, endColumn: count, endLine: count, line: count});
 const graphCard = Schema.Struct({
+  endLine: optional(count),
   id: shortText,
   rank: count,
   reason: optional(text),

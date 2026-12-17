@@ -1115,6 +1115,7 @@ const ApiSchema11131 = Schema.Struct({
   filesystemBytes: Schema.Finite,
   journalBytes: Schema.Finite,
   pageStorage: ApiSchema11141,
+  scopeBasisBytes: Schema.Finite,
   shmBytes: Schema.Finite,
   totalBytes: Schema.Finite,
   temporaryBytes: Schema.Finite,

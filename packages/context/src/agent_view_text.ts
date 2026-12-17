@@ -13,6 +13,7 @@ import {
   type ContextBriefV1,
 } from './types.js';
 import {renderProjectionChannels} from './projector/selection.js';
+import {contextBriefCardTestsText} from './card_tests.js';
 import {contextBriefCardUsesText} from './card_uses.js';
 import {showsLocation} from './source_projection.js';
 import * as EffectRecord from 'effect/Record';
@@ -99,6 +100,7 @@ export function renderContextBriefAgentViewText(view: ContextBriefAgentViewV1): 
         `${index + 1}. ${card.ref} — ${inlineContextBriefText(card.kind)} ${inlineContextBriefText(card.qualifiedName)} — ${inlineContextBriefText(card.path)}:${card.line} — ${inlineContextBriefText(card.repositoryKey)}`,
       );
       if (card.uses !== undefined) lines.push(`   ${inlineContextBriefText(contextBriefCardUsesText(card.uses))}`);
+      if (card.tests !== undefined) lines.push(`   ${inlineContextBriefText(contextBriefCardTestsText(card.tests))}`);
       // A card shows the included span that contains its own line; otherwise its path:line is the pointer.
       const source = EffectOption.getOrUndefined(
         EffectArray.findFirst(

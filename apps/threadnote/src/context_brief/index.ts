@@ -62,7 +62,7 @@ import {
 import {retrieveContextBriefCodeLinkedMemoryEvidence, retrieveContextBriefMemoryEvidence} from './memory_evidence.js';
 import {planContextBrief} from '@threadnote/context/planner';
 import {projectContextBrief} from '@threadnote/context/projector';
-import {readContextBriefLexicalEvidence} from '@threadnote/context/lexical_evidence';
+import {readContextBriefLexicalEvidence, readContextBriefTestNames} from '@threadnote/context/lexical_evidence';
 import {parseContextBriefNavigationRequestV1} from '@threadnote/context/navigation/request';
 import {CONTEXT_BRIEF_GRAPH_READ_FAILED_GAP} from '@threadnote/context/types';
 import type {
@@ -511,7 +511,10 @@ const compileSelectedContextBrief = Effect.fn('contextBrief.compileSelected')(fu
         graphProject: requested => configuredContextBriefProject(config, requested),
         ...(symbolBound
           ? {}
-          : {lexicalEvidence: lexical === undefined ? readContextBriefLexicalEvidence : () => Effect.succeed(lexical)}),
+          : {
+              lexicalEvidence: lexical === undefined ? readContextBriefLexicalEvidence : () => Effect.succeed(lexical),
+              testNames: readContextBriefTestNames,
+            }),
       },
       {
         budgetTokens: request.outputBudgetTokens,
