@@ -1,3 +1,4 @@
+import type {CommandExecutor} from '@threadnote/platform/command';
 import type {Effect} from 'effect';
 import type {Command} from 'effect/cli';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
@@ -12,5 +13,10 @@ export type CliRuntimeRunner = <E, R>(
 ) => Effect.Effect<
   void,
   E | ApplicationError | PlatformErrorType.PlatformError,
-  R | Command.CommandContext<'threadnote'> | FileSystemService.FileSystem | PathService.Path | SystemInfo
+  | R
+  | CommandExecutor
+  | Command.CommandContext<'threadnote'>
+  | FileSystemService.FileSystem
+  | PathService.Path
+  | SystemInfo
 >;

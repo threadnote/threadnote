@@ -36,7 +36,8 @@ export interface AgentIntegrationMcpReceipt {
   readonly transport?: 'cli';
 }
 
-export function isLocalCodexMcpReceipt(receipt: AgentIntegrationMcpReceipt): boolean {
+/** A user-scope stdio MCP entry that this home manages on this computer. */
+export function isUserMcpReceipt(receipt: AgentIntegrationMcpReceipt): boolean {
   return (
     receipt.repair &&
     !receipt.external &&

@@ -9,7 +9,7 @@ import {Effect, FileSystem, Option, Path} from 'effect';
  * project file has the default mode, because other accounts can use the checkout.
  */
 export const openHookConfigFile = Effect.fn('hooks.openConfigFile')(function* <E>(
-  host: 'Codex' | 'Cursor',
+  host: 'Claude' | 'Codex' | 'Cursor' | 'omp',
   configPath: string,
   refuse: (message: string) => Effect.Effect<never, E>,
   isProject = false,

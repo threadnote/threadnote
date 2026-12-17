@@ -20,11 +20,13 @@ This is a deviation from the approved 6.0.0 plan, which included a Codex `PostTo
 `UserPromptSubmit` session boundary. The plan contract stores no record when a payload cannot determine success or
 failure. A Codex capture would therefore never store a record, so Threadnote does not install it or its boundary.
 
-`threadnote install-hooks claude --apply` installs the Claude entries and changes the managed SessionStart command to
-`threadnote session-start-hook --claude-payload`, which replaces the earlier managed entry. To stop capture, run
-`threadnote install-hooks claude --remove --apply`. This command removes all Threadnote-managed Claude hooks, not only
-the capture hooks. There is no capture-only opt-out. Records are local and disposable; removing
-`~/.threadnote/test-runs` loses nothing else.
+Threadnote installs the hooks of a connected agent by default; see [Agent hooks run by
+default](security.md#agent-hooks-run-by-default). `threadnote install-hooks claude --apply` installs the Claude entries
+by hand and changes the managed SessionStart command to `threadnote session-start-hook --claude-payload`, which replaces
+the earlier managed entry. To stop capture, run `threadnote install-hooks claude --remove --apply`. This command removes
+all Threadnote-managed Claude hooks, not only the capture hooks, and install, repair and update do not add them again.
+There is no capture-only opt-out. Records are local and disposable; removing `~/.threadnote/test-runs` loses nothing
+else.
 
 The Claude capture entries run `threadnote test-run-hook >/dev/null 2>&1 || true`, so they fail open. The Cursor entries
 run the same text inside `sh -c '...'`, because Cursor appends the payload to the command text as a heredoc, and without
@@ -35,8 +37,11 @@ binary rejects `session-start-hook --claude-payload` with exit 1, so Claude show
 stops when the older binary's repair rewrites that entry or when you run `threadnote install-hooks claude --remove
 --apply`. Before you downgrade Threadnote to a version without `test-run-hook`, run `threadnote install-hooks claude
 --remove --apply`. The Cursor capture entries keep working after a downgrade, because they fail open. To remove them,
-run `threadnote install-hooks cursor --remove --apply`. Add `--target cloud --project <repository>` for each project
-with committed Cursor Cloud hooks.
+run `threadnote install-hooks cursor --remove --apply`. After you update again, the hooks stay off, because a removal
+records your choice. To turn them on, run `threadnote install-hooks <claude|cursor> --apply`.
+
+The user commands do not change committed Cursor Cloud hooks. Add `--target cloud --project <repository>` for each
+project that has them.
 
 ## Host payloads and exit status
 
