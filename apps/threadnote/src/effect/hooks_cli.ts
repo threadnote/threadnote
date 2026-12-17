@@ -118,4 +118,4 @@ export const makeSessionStartHookCommand = (withRuntime: CliRuntimeRunner) =>
       withRuntime(config =>
         claudePayload ? runClaudeSessionStartHook(config, options) : runSessionStartHook(config, options),
       ),
-  ).pipe(Command.withDescription('Print current repo handoff context at session start'), Command.unlisted);
+  ).pipe(Command.withDescription('Print a short list of stored project memories at session start'), Command.unlisted);

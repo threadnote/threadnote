@@ -19,6 +19,7 @@ const fixture = async (
     'tools/ci/bazel-plan-shards.mjs',
     'tools/ci/bazel-run-selected.mjs',
     'tools/ci/bazel-shards.mjs',
+    'tools/ci/graph-lane.mjs',
     'tools/ci/selection.mjs',
   ])
     await Bun.write(join(root, path), await Bun.file(path).text());
