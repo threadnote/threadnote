@@ -181,7 +181,9 @@ async function session(): Promise<void> {
   writeFileSync(join(outDir, 'final.diff'), diff.stdout);
 
   // The check, then the tests of the area. Only added source lines count for the checks that read the diff.
-  const source = await run(['git', 'diff', '--cached', '-U0', snapshot, '--', ':(glob)packages/*/src/**'], {cwd: slot.repo});
+  const source = await run(['git', 'diff', '--cached', '-U0', snapshot, '--', ':(glob)packages/*/src/**'], {
+    cwd: slot.repo,
+  });
   const added = source.stdout
     .split('\n')
     .filter(l => l.startsWith('+') && !l.startsWith('+++'))
