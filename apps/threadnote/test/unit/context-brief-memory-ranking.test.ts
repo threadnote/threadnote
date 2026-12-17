@@ -87,7 +87,7 @@ const fixture = Effect.gen(function* () {
       Effect.map(({candidates}) => EffectArray.map(candidates, candidate => candidate.topic)),
     );
   };
-  return {index, topics};
+  return {config, index, topics};
 });
 
 describe('Context Brief memory order', () => {
@@ -128,6 +128,57 @@ describe('Context Brief memory order', () => {
       const {topics} = yield* fixture;
       meaning.read = Effect.never;
       expect(yield* topics(2_200, 'resume', 'Continue the work')).toEqual(['open-task']);
+    }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
+  );
+
+  effectIt.effect('reads further down the ranking when the first memories do not belong to the repository', () =>
+    Effect.gen(function* () {
+      const {config} = yield* fixture;
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const memories = path.join(config.agentContextHome, 'data/local/user/me/memories');
+      const task = 'Rotate the signing key of the release';
+      // An unconfigured checkout of `shop`: a memory without a project must cite it.
+      for (const command of [
+        ['git', 'init', '-q', config.agentContextHome],
+        ['git', '-C', config.agentContextHome, 'remote', 'add', 'origin', 'https://example.com/acme/shop.git'],
+      ])
+        expect(Bun.spawnSync(command).exitCode).toBe(0);
+      const write = (directory: string, project: string | undefined, topic: string, body: string) =>
+        Effect.gen(function* () {
+          const metadata = {
+            kind: 'durable',
+            ...(project === undefined ? {} : {project}),
+            sourceAgentClient: 'test',
+            status: 'active',
+            timestamp: '2026-12-01T00:00:00.000Z',
+            topic,
+          } as const;
+          yield* fs.makeDirectory(path.join(memories, directory), {recursive: true});
+          yield* fs.writeFileString(
+            path.join(memories, directory, `${topic}.md`),
+            formatMemoryDocument('MEMORY', metadata, body),
+          );
+        });
+      yield* write('durable/general', undefined, 'first-key', `${task}. ${task}.`);
+      yield* write('durable/general', undefined, 'second-key', `${task}, then publish.`);
+      yield* write('durable/projects/shop', 'shop', 'key-owner', 'Ask the owner before you rotate a signing key.');
+      yield* loadRecallIndexData(config, {forceRefresh: true, includeInactive: false});
+      meaning.read = Effect.never;
+      const {memory} = planContextBrief({
+        budgetTokens: 1_250,
+        mode: 'brief',
+        scope: {callerCwd: config.agentContextHome, kind: 'repository'},
+        task,
+      });
+      const deadline = yield* makeReadDeadline(2_200);
+      const {candidates} = yield* retrieveContextBriefMemoryEvidence(
+        config,
+        {...memory, candidateLimit: 1},
+        undefined,
+        deadline,
+      );
+      expect(EffectArray.map(candidates, candidate => candidate.topic)).toEqual(['key-owner']);
     }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
   );
 });

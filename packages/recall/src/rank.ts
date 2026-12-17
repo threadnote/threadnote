@@ -9,7 +9,7 @@ import {stripFragment} from '@threadnote/platform/string-boundaries';
 import type {MemoryKind, MemoryStatus} from '@threadnote/memory/types';
 import {hasExactCasedCodeIdentifierMatch} from './identifier.js';
 import {recallRankCandidateIsEligible, type RecallEligibilityPolicy} from './eligibility.js';
-import {cachedRecallLexicalTerms, iterateRecallLexicalTerms} from './tokenize.js';
+import {cachedRecallLexicalTerms, iterateRecallLexicalTerms, withRecallLexicalTermCache} from './tokenize.js';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
@@ -313,6 +313,14 @@ export function rankRecallCandidates(
   query: string,
   candidates: readonly RecallCandidate[],
   context: RecallRankContext = {},
+): RankedRecallSet {
+  return withRecallLexicalTermCache(() => rankCandidates(query, candidates, context));
+}
+
+function rankCandidates(
+  query: string,
+  candidates: readonly RecallCandidate[],
+  context: RecallRankContext,
 ): RankedRecallSet {
   const eligibility = context.eligibility;
   const eligibleCandidates = eligibility

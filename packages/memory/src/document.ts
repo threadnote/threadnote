@@ -974,7 +974,7 @@ export function boundedMemoryAuthority(
     ? 'canonical_repo'
     : Effect.pipe(canonicalUri, EffectString.startsWith('threadnote://resources/'))
       ? 'external'
-      : isSharedMemoryUri(canonicalUri)
+      : isCanonicalSharedMemoryUri(canonicalUri)
         ? 'reviewed_shared'
         : reviewedCandidate
           ? 'user_approved'
@@ -991,7 +991,7 @@ export function boundedMemoryTrust(
   const reviewedCandidate = isReviewedCandidateMetadata(metadata);
   const canonicalUri = canonicalResourceInput(uri);
   const fallback: MemoryTrust =
-    options.canonicalResource || isSharedMemoryUri(canonicalUri) || reviewedCandidate
+    options.canonicalResource || isCanonicalSharedMemoryUri(canonicalUri) || reviewedCandidate
       ? 'approved'
       : Effect.pipe(canonicalUri, EffectString.startsWith('threadnote://resources/'))
         ? 'untrusted'
@@ -1001,7 +1001,11 @@ export function boundedMemoryTrust(
 }
 
 export function isSharedMemoryUri(uri: string): boolean {
-  return /^threadnote:\/\/user\/[^/]+\/memories\/shared\/[^/]+\//.test(canonicalResourceInput(uri));
+  return isCanonicalSharedMemoryUri(canonicalResourceInput(uri));
+}
+
+function isCanonicalSharedMemoryUri(canonicalUri: string): boolean {
+  return /^threadnote:\/\/user\/[^/]+\/memories\/shared\/[^/]+\//.test(canonicalUri);
 }
 
 export function isAgentArtifactPath(segments: readonly string[]): boolean {
@@ -1124,29 +1128,15 @@ export function memoryHeaderValue(header: string, key: string): string | undefin
 
 function memoryHeaderValueFromLines(lines: readonly string[], key: string): string | undefined {
   const prefix = `${key}:`;
-  return Effect.pipe(
-    EffectOption.getOrUndefined(
-      EffectArray.findFirst(
-        lines,
-        __effectArrayValue => !!(line => Effect.pipe(line, EffectString.startsWith(prefix)))(__effectArrayValue),
-      ),
-    ),
-    effectOptionalString =>
-      effectOptionalString == null ? undefined : Effect.pipe(effectOptionalString, EffectString.slice(prefix.length)),
-    effectOptionalString =>
-      effectOptionalString == null ? undefined : Effect.pipe(effectOptionalString, EffectString.trim),
-  );
+  const line = EffectOption.getOrUndefined(EffectArray.findFirst(lines, EffectString.startsWith(prefix)));
+  return line === undefined ? undefined : EffectString.trim(EffectString.slice(prefix.length)(line));
 }
 
 function memoryHeaderValues(lines: readonly string[], key: string): readonly string[] | undefined {
   const prefix = `${key}:`;
   const values = EffectArray.filter(
-    EffectArray.map(
-      EffectArray.filter(
-        lines,
-        __effectArrayValue2 => !!(line => Effect.pipe(line, EffectString.startsWith(prefix)))(__effectArrayValue2),
-      ),
-      line => Effect.pipe(line, EffectString.slice(prefix.length), EffectString.trim),
+    EffectArray.map(EffectArray.filter(lines, EffectString.startsWith(prefix)), line =>
+      Effect.pipe(line, EffectString.slice(prefix.length), EffectString.trim),
     ),
     value => value.length > 0,
   );
