@@ -159,6 +159,7 @@ const runClaudeHooksInstall = Effect.fn('hooks.installClaude')(function* (
   }
 
   yield* Console.log(`${apply ? 'Updating' : 'Would update'} ${path}:`);
+  // A removal lists every managed hook below, so it adds only the retired hook here.
   if (isJsonObject(parsed.hooks))
     for (const {command, event} of unwantedHooks(parsed.hooks, remove || codeGraph))
       yield* Console.log(`  - ${event}: ${command}`);

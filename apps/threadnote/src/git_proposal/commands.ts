@@ -606,7 +606,7 @@ function reviewedMutation(
     }
     if (yield* hasDeferredCodeAnchorIntent(config, source.uri)) {
       return yield* operationError(
-        `Candidate ${candidateId} code citations are still pending. Prepare the graph, run \`threadnote finalize-code-refs --uri ${source.uri}\`, and retry the export.`,
+        `Candidate ${candidateId} code citations are still pending. Run \`threadnote finalize-code-refs --uri ${source.uri}\` and retry the export.`,
       );
     }
     const citationBlocker = memoryCodeCitationContentSharingBlocker(source.uri, source.content);

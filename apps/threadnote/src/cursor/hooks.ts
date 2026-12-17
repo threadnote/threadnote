@@ -28,8 +28,10 @@ class CursorHooksConfigError extends Schema.TaggedError<CursorHooksConfigError, 
 // Cursor uses flat command entries, unlike Claude's nested matcher/hook groups.
 // https://cursor.com/docs/hooks (verified 2026-09-08).
 const testRunCaptureEvents = ['postToolUse', 'postToolUseFailure'] as const;
-/** Earlier versions installed an entry for `preCompact`. The others have entries only while the code graph is on. */
-const UNUSED_EVENTS = ['preCompact', ...testRunCaptureEvents, 'beforeSubmitPrompt', 'stop'];
+/** Earlier versions installed an entry for this event. */
+const RETIRED_EVENT = 'preCompact';
+/** These events have entries only while the code graph is on. */
+const GRAPH_EVENTS = [...testRunCaptureEvents, 'beforeSubmitPrompt', 'stop'];
 
 function isManaged(value: unknown): boolean {
   return isJsonObject(value) && value[THREADNOTE_HOOK_MARKER] === THREADNOTE_HOOK_MARKER_VALUE;
@@ -43,7 +45,7 @@ export function withCursorHooks(
   codeGraph = true,
 ): JsonObject {
   const hooks = isJsonObject(input.hooks) ? {...input.hooks} : {};
-  const unused = codeGraph ? ['preCompact'] : UNUSED_EVENTS;
+  const unused = [RETIRED_EVENT, ...(codeGraph ? [] : GRAPH_EVENTS)];
   for (const [event, entries] of EffectRecord.toEntries(hooks)) {
     if (!EffectArray.isArray(entries) || !EffectArray.some(entries, isManaged)) continue;
     const remaining = EffectArray.filter(entries, entry => !isManaged(entry));

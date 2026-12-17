@@ -48,6 +48,7 @@ const safeSeededProjects = Effect.fn('onboarding.safeSeededProjects')((config: O
 // unit-testable without MCP plumbing. The text is instructions FOR
 // the agent (present conversationally, offer to run), not a message to paste.
 export function buildOnboardingGuide(state: OnboardingState): string {
+  const codeGraph = state.codeGraph !== false;
   if (state.toolset === 'cursor-cloud-local') {
     return EffectArray.join(
       [
@@ -59,12 +60,12 @@ export function buildOnboardingGuide(state: OnboardingState): string {
         'This local server deliberately has no recall, read, list, remember, resource, or Git-share tools.',
         'Never fall back to personal or VM-local memory when the managed service is unavailable.',
         '',
-        ...(state.codeGraph === false
-          ? []
-          : [
+        ...(codeGraph
+          ? [
               'Use inspect_code_graph before broad text search and analyze_code_graph for repository-wide',
               'structure in the current checkout. Named worksets are unavailable in this cloud-local profile.',
-            ]),
+            ]
+          : []),
         'Use cursor_cloud_status to check the two planes and confirm the same share binding independently.',
         '',
         'When the managed server returns an attestation challenge, pass its exact metadata to',
@@ -115,7 +116,6 @@ export function buildOnboardingGuide(state: OnboardingState): string {
 
   const hasTeam = state.teams.length > 0;
   const capabilities = mcpToolCapabilities(state.toolset ?? DEFAULT_MCP_TOOLSET);
-  const codeGraph = state.codeGraph !== false;
 
   return EffectArray.join(
     [

@@ -1,5 +1,5 @@
 import {Array as EffectArray, Effect, Option} from 'effect';
-import type {CliOutput, HelpDoc} from 'effect/cli';
+import {CliError, type CliOutput, type HelpDoc} from 'effect/cli';
 
 /** Help for a home with the code graph off: the commands still run when a user types them, but help does not name them. */
 const HIDDEN_COMMANDS: readonly string[] = ['graph', 'semantic', 'context prefinish', 'context topic dependencies'];
@@ -40,7 +40,7 @@ const TEXT: Readonly<Record<string, string>> = {
   'cloud codex remember --code-ref': 'Current source path; repeat for up to 8 citations',
 };
 
-export function helpDocWithoutGraph(doc: HelpDoc.HelpDoc, commandPath: readonly string[]): HelpDoc.HelpDoc {
+function helpDocWithoutGraph(doc: HelpDoc.HelpDoc, commandPath: readonly string[]): HelpDoc.HelpDoc {
   const key = (...parts: readonly string[]) => EffectArray.join([...commandPath.slice(1), ...parts], ' ');
   const flags = EffectArray.flatMap(doc.flags, flag => {
     const name = key(`--${flag.name}`);
@@ -65,6 +65,18 @@ export function helpDocWithoutGraph(doc: HelpDoc.HelpDoc, commandPath: readonly 
   };
 }
 
+/** A mistyped command gets no suggestion that help hides. */
+const errorWithoutGraph = (error: CliError.NonShowHelpErrors): CliError.NonShowHelpErrors =>
+  error._tag === 'UnknownSubcommand'
+    ? CliError.UnknownSubcommand.make({
+        ...error,
+        suggestions: EffectArray.filter(error.suggestions, name => {
+          const path = [...(error.parent ?? []).slice(1), name];
+          return !EffectArray.contains(HIDDEN_COMMANDS, EffectArray.join(path, ' '));
+        }),
+      })
+    : error;
+
 /** Presents each help page without the graph while `graphOn` gives false. */
 export const graphAwareHelpPresenter = (
   presenter: CliOutput.Presenter,
@@ -73,7 +85,13 @@ export const graphAwareHelpPresenter = (
   present: event =>
     event._tag === 'Version'
       ? presenter.present(event)
-      : Effect.flatMap(graphOn, on =>
-          presenter.present(on ? event : {...event, helpDoc: helpDocWithoutGraph(event.helpDoc, event.commandPath)}),
-        ),
+      : Effect.flatMap(graphOn, on => {
+          if (on) return presenter.present(event);
+          const helpDoc = helpDocWithoutGraph(event.helpDoc, event.commandPath);
+          return presenter.present(
+            event._tag === 'Help'
+              ? {...event, helpDoc}
+              : {...event, errors: EffectArray.map(event.errors, errorWithoutGraph), helpDoc},
+          );
+        }),
 });

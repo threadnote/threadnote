@@ -29,7 +29,8 @@ export const runModelList = Effect.fn('models.command.list')(function* (config: 
   const store = yield* LocalModelStore;
   const selection = yield* readModelSelection(config.agentContextHome);
   const setupDefault = (yield* catalog.get(CORE_EMBEDDING_MODEL_ID)).id;
-  for (const purpose of codeGraphEnabled(config) ? (['graph', 'recall'] as const) : (['recall'] as const)) {
+  const embeddingPurposes = codeGraphEnabled(config) ? (['graph', 'recall'] as const) : (['recall'] as const);
+  for (const purpose of embeddingPurposes) {
     const modelId = selectedEmbeddingModelId(selection, purpose);
     const source = selection.purposes?.[purpose] ? '' : ' (shared fallback)';
     yield* Console.log(
@@ -40,10 +41,7 @@ export const runModelList = Effect.fn('models.command.list')(function* (config: 
     const status = yield* store.status(config.agentContextHome, manifest);
     const purposes =
       manifest.role === 'embedding'
-        ? EffectArray.filter(
-            codeGraphEnabled(config) ? (['graph', 'recall'] as const) : (['recall'] as const),
-            purpose => selectedEmbeddingModelId(selection, purpose) === manifest.id,
-          )
+        ? EffectArray.filter(embeddingPurposes, purpose => selectedEmbeddingModelId(selection, purpose) === manifest.id)
         : [];
     const selected = EffectArray.join(
       EffectArray.filter(
