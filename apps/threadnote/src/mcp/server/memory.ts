@@ -668,7 +668,6 @@ export function writeDurableMemory(config: RuntimeConfig, inputParams: WriteDura
         const refresh = yield* refreshRecallDerivedIndexesAfterCanonicalMutation(
           config,
           invalidatedUris,
-          undefined,
           observer?.stage,
         );
         if (refresh.state === 'blocked') return savedBeforeSearch(result);

@@ -2,10 +2,6 @@ import {RECALL_INVENTORY_POLICY_CHANGED_REASON, RECALL_LOGICAL_SCOPE_CHANGED_REA
 import {loadRecallVectorAuthorizationKey} from '../vector/preparation-identity.js';
 import * as EffectString from 'effect/String';
 import {Cause, Clock, Effect, Option, Schema} from 'effect';
-import {
-  consumeResourceRecallInvalidationReceipt,
-  type ResourceRecallInvalidationReceipt,
-} from '@threadnote/store/resource/recall-invalidation';
 import {LocalModelCatalog, type LocalModelManifest} from '@threadnote/inference/models/catalog';
 import {readModelSelection, selectedEmbeddingModelId} from '@threadnote/inference/models/selection';
 import {LocalModelStore} from '@threadnote/inference/models/store';
@@ -123,17 +119,11 @@ export const refreshRecallDerivedIndexesFromSelection = Effect.fn('recall.refres
   function* (
     config: McpRecallRefreshConfig,
     invalidatedUris: readonly string[],
-    receipt?: ResourceRecallInvalidationReceipt,
     onStage?: (stage: 'lexical' | 'recall-demand') => Effect.Effect<void>,
   ) {
     const uris = [...new Set(invalidatedUris)];
     const forceRefresh =
-      uris.length === 0 ||
-      consumeResourceRecallInvalidationReceipt(
-        receipt,
-        {home: config.agentContextHome, account: config.account, user: config.user},
-        uris,
-      )
+      uris.length === 0
         ? false
         : yield* expireRecallIndexValidation(config.agentContextHome, false, uris).pipe(
             Effect.as(false),
@@ -215,10 +205,9 @@ export const refreshRecallDerivedIndexesAfterCanonicalMutation = Effect.fn(
 )(function* (
   config: McpRecallRefreshConfig,
   invalidatedUris: readonly string[],
-  receipt?: ResourceRecallInvalidationReceipt,
   onStage?: (stage: 'lexical' | 'recall-demand') => Effect.Effect<void>,
 ) {
-  const outcome = yield* refreshRecallDerivedIndexesFromSelection(config, invalidatedUris, receipt, onStage).pipe(
+  const outcome = yield* refreshRecallDerivedIndexesFromSelection(config, invalidatedUris, onStage).pipe(
     // Concurrent memory changes outlasted the retries. The commit is durable; queue durable lexical demand so the
     // background worker adds it. This is not a repair case.
     Effect.catchIf(

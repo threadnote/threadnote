@@ -37,6 +37,7 @@ import {
 } from '../installations.js';
 import {hasLegacyLifecycleHandoffCandidates, hasProjectNameMigrationCandidates} from '../memory/index.js';
 import {isLegacyHomeMigrationPending, isThreadnoteHomeMigrationPending} from '../migration/home.js';
+import {hasUnmigratedWorkflowRecords} from '../migration/workflow_records.js';
 import {whatsNewLinesForVersionRange} from './notes.js';
 import {
   GITHUB_RELEASES_URL,
@@ -140,6 +141,7 @@ interface PostUpdateMigration {
   readonly requiresPendingHomeMigration?: boolean;
   readonly requiresProjectNameConsolidation?: boolean;
   readonly requiresTelemetryConsentRenewal?: boolean;
+  readonly requiresUnmigratedWorkflowRecords?: boolean;
   readonly title: string;
 }
 
@@ -1236,6 +1238,7 @@ const runApplicablePostUpdateMigrationsUnlocked = Effect.fn('update.runApplicabl
     }
     yield* runStreamingSubcommand(options.dryRun, threadnoteCommand, migration.commandArgs);
     if (!options.dryRun) {
+      // A workflow that runs during the move can add a record, so only the home migrations must leave nothing behind.
       if (hasAuthoritativeHomeRequirements(migration) && (yield* migrationRequirementsSatisfied(config, migration))) {
         return yield* applicationError(
           'verify post-update migration',
@@ -1308,6 +1311,9 @@ const migrationRequirementsSatisfied = Effect.fn('update.migrationRequirementsSa
   if (migration.requiresProjectNameConsolidation === true && !(yield* hasProjectNameMigrationCandidates(config))) {
     return false;
   }
+  if (migration.requiresUnmigratedWorkflowRecords === true && !(yield* hasUnmigratedWorkflowRecords(config))) {
+    return false;
+  }
   if (
     migration.requiresTelemetryConsentRenewal === true &&
     (yield* readTelemetryConsentRenewal(config).pipe(Effect.orElseSucceed(() => undefined))) === undefined
@@ -1318,7 +1324,11 @@ const migrationRequirementsSatisfied = Effect.fn('update.migrationRequirementsSa
 });
 
 function hasAuthoritativeRequirements(migration: PostUpdateMigration): boolean {
-  return hasAuthoritativeHomeRequirements(migration) || migration.requiresTelemetryConsentRenewal === true;
+  return (
+    hasAuthoritativeHomeRequirements(migration) ||
+    migration.requiresTelemetryConsentRenewal === true ||
+    migration.requiresUnmigratedWorkflowRecords === true
+  );
 }
 
 function hasAuthoritativeHomeRequirements(migration: PostUpdateMigration): boolean {
@@ -1377,6 +1387,7 @@ function parsePostUpdateMigration(value: unknown): PostUpdateMigration {
     requiresLegacyHandoffs: value.requiresLegacyHandoffs === true,
     requiresLegacyHomeMigration: value.requiresLegacyHomeMigration === true,
     requiresPendingHomeMigration: value.requiresPendingHomeMigration === true,
+    requiresUnmigratedWorkflowRecords: value.requiresUnmigratedWorkflowRecords === true,
     requiresProjectNameConsolidation: value.requiresProjectNameConsolidation === true,
     requiresTelemetryConsentRenewal,
     title: value.title,

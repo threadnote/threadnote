@@ -183,6 +183,7 @@ export const cliCommands: CliCommandReference[] = [
       'threadnote migrate-memories --dry-run',
       'threadnote migrate-lifecycle --dry-run',
       'threadnote migrate-projects --dry-run',
+      'threadnote migrate-workflow-records',
     ],
   },
   {

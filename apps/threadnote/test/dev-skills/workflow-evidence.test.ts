@@ -16,7 +16,6 @@ import {
   loadRecallMemoryIdentities,
 } from '@threadnote/recall/index';
 import {resourceAccountMutationLockPath, resourceAccountMutationLockPolicy} from '@threadnote/store/resource/lock';
-import {CurrentResourceRecallInvalidationObserver} from '@threadnote/store/resource/recall-invalidation';
 import {ApplicationLayer} from '../../src/effect/runtime.js';
 import {verifyWorkflowEvidence, withWorkflowEvidenceAdmission} from '../../src/workflow_memory/evidence.js';
 import {prepareAuthoredMemoryRelationTargetIdentities} from '../../src/memory/relations.js';
@@ -293,7 +292,6 @@ describe('prepared workflow evidence admission', () => {
       const prior = yield* f.seedProjectMemory('fixture');
       const refs = [evidence(prior.uri, prior.memoryId, sha256HexSync(prior.content))];
       const database = f.path.join(f.home, 'indexes', 'lexical', recallIndexDatabaseFilename(false));
-      const events: {account: string; inactive: boolean; succeeded: boolean}[] = [];
       yield* withWorkflowEvidenceAdmission(f.config, bound.binding, refs, [], check =>
         Effect.gen(function* () {
           const marker = yield* f.fs.readFileString(database + '.stale');
@@ -312,20 +310,6 @@ describe('prepared workflow evidence admission', () => {
             check,
           );
         }),
-      ).pipe(
-        Effect.provideService(CurrentResourceRecallInvalidationObserver, {
-          begin: (location, _uris, _transition, inactive) => succeeded => {
-            events.push({account: location.account, inactive, succeeded});
-          },
-        }),
-      );
-      expect(events).toEqual(
-        expect.arrayContaining([
-          {account: 'another-account', inactive: false, succeeded: false},
-          {account: 'another-account', inactive: true, succeeded: true},
-          {account: f.location.account, inactive: false, succeeded: true},
-          {account: f.location.account, inactive: true, succeeded: true},
-        ]),
       );
       expect(yield* f.store.read(f.location, prior.uri)).toBe(prior.content);
     }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),

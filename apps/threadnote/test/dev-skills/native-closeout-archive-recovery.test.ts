@@ -1,8 +1,7 @@
-import {pipe as EffectArrayPipe} from 'effect';
 import {Array as EffectArray} from 'effect';
 import {it} from '@effect/vitest';
 import {Cause, Effect, Exit} from 'effect';
-import {expect, vi} from 'vitest';
+import {expect} from 'vitest';
 import {ResourceIoFailed, ResourceStore} from '@threadnote/store/resource-store';
 import {isJsonObject} from '@threadnote/platform/json';
 import {nativeCloseoutFixture} from './native-closeout-fixture.js';
@@ -11,47 +10,6 @@ import * as EffectRecord from 'effect/Record';
 
 // P0 Windows allowance for three real archive/recovery paths beyond 30s; revisit with performance data.
 const windowsArchiveTimeout = process.platform === 'win32' ? {timeout: 120_000} : undefined;
-
-const samples = vi.hoisted(() => ({
-  refreshes: [] as {uris: readonly string[]; receipt: boolean}[],
-  acknowledgements: [] as {uris: readonly string[]; inactive: boolean; succeeded: boolean}[],
-}));
-vi.mock('@threadnote/recall/mcp/refresh', async importOriginal => {
-  const original = await importOriginal<typeof import('@threadnote/recall/mcp/refresh')>();
-  return {
-    ...original,
-    refreshRecallDerivedIndexesAfterCanonicalMutation: (
-      ...args: Parameters<typeof original.refreshRecallDerivedIndexesAfterCanonicalMutation>
-    ) =>
-      Effect.suspend(() => {
-        samples.refreshes.push({uris: [...args[1]], receipt: args[2] !== undefined});
-        return original.refreshRecallDerivedIndexesAfterCanonicalMutation(...args);
-      }),
-  };
-});
-vi.mock('@threadnote/store/resource/recall-invalidation', async importOriginal => {
-  const original = await importOriginal<typeof import('@threadnote/store/resource/recall-invalidation')>();
-  return {
-    ...original,
-    makeResourceRecallInvalidationObservation: (
-      ...args: Parameters<typeof original.makeResourceRecallInvalidationObservation>
-    ) => {
-      const observation = original.makeResourceRecallInvalidationObservation(...args);
-      return {
-        ...observation,
-        observer: {
-          begin: (...beginArgs: Parameters<typeof observation.observer.begin>) => {
-            const complete = observation.observer.begin(...beginArgs);
-            return (succeeded: boolean) => {
-              samples.acknowledgements.push({uris: [...beginArgs[1]], inactive: beginArgs[3], succeeded});
-              complete(succeeded);
-            };
-          },
-        },
-      };
-    },
-  };
-});
 
 const object = (value: unknown): Record<string, unknown> => {
   if (!isJsonObject(value)) throw new Error('Expected an object response.');
@@ -122,7 +80,7 @@ const proposalFor = (value: unknown, includeCodeRefs = true) => {
 
 for (const outcome of ['success', 'lost-response', 'interrupted'] as const) {
   // prettier-ignore
-  it.effect(`batches real owned archives and resumes ${outcome}`, () =>
+  it.effect(`archives real owned drafts and resumes ${outcome}`, () =>
     Effect.gen(function* () {
       const f = yield* nativeCloseoutFixture(false);
       const loaded = yield* f.load();
@@ -134,8 +92,6 @@ for (const outcome of ['success', 'lost-response', 'interrupted'] as const) {
         const response = object(yield* f.call({...f.base('read', item.runId), uri: item.uri}));
         originalBodies.set(item.uri, object(response.artifact).body);
       }
-      samples.refreshes.length = 0;
-      samples.acknowledgements.length = 0;
       const target = loaded.owned[1];
       let injected = false;
       const removed: string[] = [];
@@ -167,9 +123,6 @@ for (const outcome of ['success', 'lost-response', 'interrupted'] as const) {
           ),
       };
       const result = yield* f.closeout('finish').pipe(Effect.provideService(ResourceStore, intercepted), Effect.exit);
-      const archiveRefreshes = () =>
-        EffectArrayPipe(samples.refreshes, __effectArrayValues2 => EffectArray.filter(__effectArrayValues2, (sample, __effectArrayIndex2) => __effectArrayIndex2 in __effectArrayValues2 && (EffectArray.some(loaded.owned, item => sample.uris.includes(item.uri)))));
-      expect(archiveRefreshes()).toHaveLength(1);
       if (outcome === 'success') {
         expect(Exit.isSuccess(result)).toBe(true);
         if (!Exit.isSuccess(result)) throw new Error(Cause.pretty(result.cause));
@@ -186,19 +139,11 @@ for (const outcome of ['success', 'lost-response', 'interrupted'] as const) {
         }
         expect(injected).toBe(true);
         expect(removed).toEqual(EffectArray.map(loaded.owned.slice(0, 2), item => item.uri));
-        expect(archiveRefreshes()[0].receipt).toBe(false);
         const partial = object(JSON.parse(yield* f.fs.readFileString(f.statePath(f.controllerRunId) + '.closeout.json')));
         expect(partial.status).toBe('archiving');
         expect(EffectRecord.keys(object(partial.archives))).toEqual([loaded.owned[0].uri]);
         const resumed = object(yield* f.closeout('finish'));
         expect(resumed.closeout).toMatchObject({state: 'complete', archived: loaded.owned.length});
-      }
-      // Observe acknowledgements from the actual prebuilt store, including both scopes.
-      for (const item of loaded.owned) {
-        for (const inactive of [false, true])
-          expect(
-            EffectArray.some(samples.acknowledgements, ack => ack.uris.includes(item.uri) && ack.inactive === inactive && ack.succeeded),
-          ).toBe(true);
       }
       const complete = object(JSON.parse(yield* f.fs.readFileString(f.statePath(f.controllerRunId) + '.closeout.json')));
       const archives = object(complete.archives);
@@ -206,12 +151,6 @@ for (const outcome of ['success', 'lost-response', 'interrupted'] as const) {
       for (const item of loaded.owned) {
         const archive = object(archives[item.uri]);
         const archiveUri = string(archive.uri);
-        if (outcome === 'success') {
-          expect(archiveRefreshes()[0].uris).toContain(archiveUri);
-          for (const uri of [item.uri, archiveUri]) {
-            expect(EffectArrayPipe(samples.acknowledgements, __effectArrayValues => EffectArray.filter(__effectArrayValues, (ack, __effectArrayIndex) => __effectArrayIndex in __effectArrayValues && (ack.uris.includes(uri))))).toHaveLength(2);
-          }
-        }
         const response = object(yield* f.call({...f.base('read', item.runId), uri: archiveUri}));
         expect(object(response.artifact)).toMatchObject({
           uri: archive.uri,
