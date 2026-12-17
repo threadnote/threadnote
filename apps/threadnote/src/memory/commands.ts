@@ -1,3 +1,4 @@
+import {dropForgottenFromRecall} from './forget_index.js';
 import {handoffBranchMetadata} from './handoff_retirement.js';
 import {
   readReadyRecallSections,
@@ -1283,6 +1284,9 @@ export const runForget = Effect.fn('runForget')(function* (config: RuntimeConfig
       yield* discardDeferredCodeAnchorIntentsWithin(config, canonicalUri);
     }),
   );
+  if (options.deferRecallIndexRefresh === true) return;
+  const pending = yield* dropForgottenFromRecall(config, [canonicalUri]);
+  if (pending !== undefined) yield* Console.warn(pending);
 });
 
 export const runFinalizeCodeRefs = Effect.fn('runFinalizeCodeRefs')(function* (

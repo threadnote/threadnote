@@ -53,6 +53,8 @@ import {runWorkflowMemory} from '../../src/workflow_memory/index.js';
 import {withWorkflowLock} from '../../src/workflow_memory/journal.js';
 import {readNativeTaskView} from '../../src/workflow_automation/task.js';
 import {runNativeTaskAction, runNativeTaskStart} from '../../src/workflow_automation/task_actions.js';
+import {runWorkflowAutomation} from '../../src/workflow_automation/index.js';
+import {decodeNativeTaskActionRef} from '@threadnote/workflow-automations/task';
 import {nativeFixture, provideNative} from './native-automation-fixture.js';
 import {ResourceStore} from '@threadnote/store/resource-store';
 import {uriSegment} from '@threadnote/store/resource-segment';
@@ -60,7 +62,11 @@ import {formatMemoryDocument} from '@threadnote/memory/document';
 import {sha256HexSync} from '../../src/workflow_memory/native_digest.js';
 import {AuthoringRootSchema, decodeAuthoringArtifact} from '../../src/workflow_automation/authoring_artifacts.js';
 import {inspectNativeSourcePaths} from '../../src/workflow_automation/authoring.js';
-import {CurrentNativeJobAutoLaunch, runNativeJob} from '../../src/workflow_automation/native_jobs.js';
+import {
+  CurrentNativeJobAutoLaunch,
+  runNativeJob,
+  runNativeJobWorker,
+} from '../../src/workflow_automation/native_jobs.js';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 import {TestClock} from 'effect/testing';
 import {object} from './native-cycle-lifecycle-fixture.js';
@@ -3743,4 +3749,104 @@ fcEffectProp(
       expect(afterJobs).toEqual(beforeJobs);
     }).pipe(TestClock.withLive, provideNative),
   {fastCheck: {numRuns: 4}},
+);
+
+effectIt.effect('completes a compact local cycle from Git alone while the code graph is off', () =>
+  Effect.gen(function* () {
+    const f = yield* setupWithCleanup(undefined, false);
+    const config = {...f.config, codeGraph: 'off' as const};
+    const git = (...args: string[]) =>
+      runCommandEffect('git', ['-C', f.repo, '-c', 'user.name=F', '-c', 'user.email=f@example.invalid', ...args]);
+    yield* git('checkout', '-b', 'work');
+    const act = (input: Record<string, unknown>) =>
+      runNativeTaskAction(config, {runId, callerCwd: f.repo, ...input}).pipe(
+        Effect.provideService(SystemInfo, f.scoped),
+        Effect.map(object),
+      );
+    const started = object(
+      yield* runNativeTaskStart(config, {
+        callerCwd: f.repo,
+        featureName: 'Graph off',
+        workflowProfile: 'standard',
+        installationTarget: 'codex',
+        intent: {
+          title: 'Change the fixture',
+          currentBehavior: 'The fixture is true.',
+          desiredChange: 'The fixture is false.',
+          affectedPaths: ['source.ts'],
+          acceptanceCriterion: 'The fixture is false.',
+          verification: 'Read the source.',
+          eligibilityRationale: 'One value in one file changes with no open decision.',
+          eligibility: {status: 'eligible' as const},
+          review: {required: false, reason: 'Routine change.'},
+        },
+      }).pipe(Effect.provideService(SystemInfo, f.scoped)),
+    );
+    const runId = String(started.taskRef);
+    yield* act({
+      command: 'compact-confirm',
+      presentedIntentHash: String(started.intentHash),
+      userDecision: 'approve',
+      userResponse: 'I approve this fixture intent.',
+      delivery: 'local',
+      bindings: {compact: {branch: 'work', baseBranch: 'main'}},
+    });
+    yield* f.fs.writeFileString(f.path.join(f.repo, 'source.ts'), 'export const fixture = false;\n');
+    yield* git('commit', '-am', 'Change the fixture');
+    const {snapshotRef} = yield* act({command: 'record-snapshot'});
+    yield* act({
+      command: 'record-review',
+      snapshotRef,
+      report: {mode: 'full', selected: ['correctness', 'simplicity'], findings: []},
+    });
+    const evidence = 'Read the source.';
+    const {validationRef} = yield* act({
+      command: 'record-validation',
+      snapshotRef,
+      validation: {
+        checks: [{command: 'cat source.ts', result: 'passed', evidence}],
+        acceptance: [{criterion: 'The fixture is false.', result: 'passed', evidence}],
+      },
+    });
+    yield* act({command: 'deliver-local', validationRef});
+    const proposal = {
+      architecture: {
+        summary: 'The fixture exports false.',
+        components: ['source.ts'],
+        contracts: [],
+        invariants: [],
+        unknowns: [],
+        deviations: [],
+        codeRefs: ['source.ts'],
+      },
+      architectureVerification: evidence,
+      combinedChecks: [{command: 'cat source.ts', result: 'passed', evidence}],
+      phaseEvidence: [{id: 'compact', acceptance: [{criterion: 'The fixture is false.', evidence}]}],
+      scenarios: [],
+      decisions: [],
+    };
+    let finish = yield* act({command: 'finish', proposal});
+    for (const key of ['prepareRef', 'finishRef'] as const) {
+      const ref = String(finish[key]);
+      const jobId = String(decodeNativeTaskActionRef(ref)?.jobId);
+      yield* runNativeJobWorker(config, runId, jobId, input =>
+        runWorkflowAutomation(config, input).pipe(Effect.provideService(SystemInfo, f.scoped)),
+      );
+      finish = yield* act({command: 'finish', [key]: ref});
+    }
+    expect(finish.status).toBe('complete');
+    expect(yield* f.fs.exists(f.path.join(f.home, 'indexes', 'code-graph'))).toBe(false);
+  }).pipe(
+    Effect.provideServiceEffect(
+      CodeGraphIndexer,
+      Effect.succeed(
+        CodeGraphIndexer.of({
+          ensureCommit: () => Effect.die('No graph build may start.'),
+          index: () => Effect.die('No graph build may start.'),
+        }),
+      ),
+    ),
+    TestClock.withLive,
+    provideNative,
+  ),
 );

@@ -6,6 +6,7 @@ removeGitRepositoryEnvironment();
 
 export default defineConfig({
   test: {
+    env: {THREADNOTE_CODE_GRAPH: 'on'},
     environment: 'node',
     fileParallelism: false,
     hookTimeout: 600_000,

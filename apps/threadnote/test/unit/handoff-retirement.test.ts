@@ -146,17 +146,24 @@ it.effect('a dry run changes nothing, and an archived handoff stays readable at 
   }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
 );
 
-it.effect('a save archives a few old handoffs and leaves a large backlog for the command', () =>
-  Effect.gen(function* () {
-    const f = yield* fixture;
-    const afterSave = retireProjectHandoffs(f.config, {cwd: f.cwd, project: 'demo'});
-    yield* f.save('old', 31);
-    yield* afterSave;
-    expect(yield* f.reasons).toEqual({});
+it.effect(
+  'a save archives a few old handoffs, but not the one that it replaces, and leaves a large backlog for the command',
+  () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const afterSave = retireProjectHandoffs(f.config, {
+        cwd: f.cwd,
+        project: 'demo',
+        replacedUri: `${ACTIVE}/replaced.md`,
+      });
+      yield* f.save('old', 31);
+      yield* f.save('replaced', 31);
+      yield* afterSave;
+      expect(yield* f.reasons).toEqual({replaced: 'idle'});
 
-    yield* Effect.forEach(EffectArray.range(1, 26), index => f.save(`old-${index}`, 31), {discard: true});
-    yield* afterSave;
-    expect(EffectRecord.keys(yield* f.reasons)).toHaveLength(26);
-    expect(yield* hasHandoffBacklog(f.config)).toBe(true);
-  }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
+      yield* Effect.forEach(EffectArray.range(1, 26), index => f.save(`old-${index}`, 31), {discard: true});
+      yield* afterSave;
+      expect(EffectRecord.keys(yield* f.reasons)).toHaveLength(27);
+      expect(yield* hasHandoffBacklog(f.config)).toBe(true);
+    }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
 );

@@ -27,7 +27,7 @@ import {provideTestLayer} from '../helpers/effect-layer.js';
 import {workflowPropertyDiagnostics} from './workflow-property-diagnostics.js';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
-import {Array as EffectArray, Option as EffectOption} from 'effect';
+import {Array as EffectArray} from 'effect';
 
 const JsonRecordSchema = Schema.Record(Schema.String, Schema.Unknown);
 const withRest = <const S extends Schema.StructWithRest.Objects>(schema: S) =>
@@ -770,17 +770,9 @@ describe('private workflow artifact protocol', () => {
   effectIt.effect('reports missing private manifests as task-state loss instead of recreating them', () =>
     Effect.gen(function* () {
       const f = yield* fixture();
-      const store = yield* ResourceStore;
-      const root = `threadnote://user/tester/memories/handoffs/active/fixture`;
-      const entries = yield* store.list({account: f.config.account, home: f.home, user: f.config.user}, root);
-      const manifest = EffectOption.getOrUndefined(
-        EffectArray.findFirst(
-          entries,
-          __effectArrayValue =>
-            !!(entry => Effect2.pipe(entry.uri, EffectString.endsWith('-manifest.md')))(__effectArrayValue),
-        ),
-      )!;
-      yield* store.remove({account: f.config.account, home: f.home, user: f.config.user}, manifest.uri);
+      const root = f.path.join(f.home, `data/${f.config.account}/user/tester/workflow-records/handoffs/active/fixture`);
+      const manifest = EffectArray.filter(yield* f.fs.readDirectory(root), EffectString.endsWith('-manifest.md'))[0];
+      yield* f.fs.remove(f.path.join(root, manifest));
       const result = yield* f.call(f.write).pipe(Effect.result);
       expect(result).toMatchObject({_tag: 'Failure', failure: {code: 'task-state-lost'}});
     }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),

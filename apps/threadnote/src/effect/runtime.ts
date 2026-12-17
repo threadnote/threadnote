@@ -3,6 +3,7 @@ import {readyRecallReadWorkerAdmissionLayer} from '../recall/ready_read_boundary
 import {BackgroundInferenceAdmission} from '@threadnote/inference/background/admission';
 import {cryptoLayer} from '@threadnote/platform/crypto';
 import {resumeExistingCodeGraphEmbeddingDemand} from '@threadnote/graph/indexer';
+import {isCodeGraphOn, requireCodeGraphOn} from '../code_graph/setting.js';
 import {codeGraphEmbeddingWorkerProcessLayer} from '../code_graph/embedding_worker.js';
 import {recallEmbeddingWakeLayer, resumeExistingRecallEmbeddingDemand} from '../recall/embedding_worker_process.js';
 import {codeGraphRuntimeAdapters} from '../code_graph/runtime_adapters.js';
@@ -121,9 +122,17 @@ export function applicationLayerWithCommands(
     CodeGraphIndexer,
     Effect.gen(function* () {
       const inner = yield* CodeGraphIndexer;
+      const services = yield* Effect.context<Effect.Services<ReturnType<typeof requireCodeGraphOn>>>();
+      // Every build uses this service, so no caller can build a graph while the feature is off.
+      const whenOn = <A, E, R>(home: string, build: Effect.Effect<A, E, R>) =>
+        requireCodeGraphOn(home, 'A graph build').pipe(Effect.provide(services), Effect.andThen(build));
       return CodeGraphIndexer.of(
-        withDeferredCodeAnchorIndexHeal(inner, (options, summary) =>
-          healAfterPublishedGraphIndex(options.threadnoteHome, options.cwd, summary.identity),
+        withDeferredCodeAnchorIndexHeal(
+          {
+            ensureCommit: options => whenOn(options.threadnoteHome, inner.ensureCommit(options)),
+            index: options => whenOn(options.threadnoteHome, inner.index(options)),
+          },
+          (options, summary) => healAfterPublishedGraphIndex(options.threadnoteHome, options.cwd, summary.identity),
         ),
       );
     }),
@@ -175,9 +184,13 @@ function embeddingDemandLayer(home: string, workerMode: boolean) {
     ? ApplicationLayer
     : Layer.effectDiscard(
         Effect.forkScoped(
-          Effect.all([resumeExistingCodeGraphEmbeddingDemand(home), resumeExistingRecallEmbeddingDemand(home)], {
-            concurrency: 2,
-          }).pipe(Effect.asVoid),
+          Effect.all(
+            [
+              Effect.when(resumeExistingCodeGraphEmbeddingDemand(home), isCodeGraphOn(home)),
+              resumeExistingRecallEmbeddingDemand(home),
+            ],
+            {concurrency: 2},
+          ).pipe(Effect.asVoid),
         ),
       ).pipe(Layer.provideMerge(recallEmbeddingWakeLayer.pipe(Layer.provideMerge(ApplicationLayer))));
 }

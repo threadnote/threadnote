@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import './support/code-graph-on.js';
 import {isSafeInteger as checkedIsSafeInteger} from '@threadnote/platform/validation';
 import {Array as EffectArray, Predicate} from 'effect';
 

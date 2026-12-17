@@ -386,6 +386,11 @@ describe('native workflow naming integration', () => {
           [`${handoffRoot}/workflow-reserved-plan-foreign.md`, 'foreign handoff bytes'],
         ] as const;
         for (const [uri, bytes] of seeded) yield* f.store.write(f.location, uri, bytes, {mode: 'create'});
+        // A record of another run takes its name too, although no memory list shows it.
+        yield* f.store.write(f.location, `${durableRoot}/workflow-reserved-plan-2-plan.md`, 'foreign record bytes', {
+          mode: 'create',
+          workflowRecord: true,
+        });
         const legacyJournal = f.path.join(
           f.home,
           'workflow-memory',
@@ -395,8 +400,8 @@ describe('native workflow naming integration', () => {
         yield* f.fs.writeFileString(legacyJournal, 'Original beta journal bytes.\n');
 
         const initialized = requireInitResult(yield* f.call(initInput(f, 'reserved-run', 'Reserved Plan')));
-        expect(initialized.naming).toEqual({policyVersion: 1, slug: 'reserved-plan', ordinal: 2});
-        const stateUri = `${handoffRoot}/workflow-reserved-plan-2-state.md`;
+        expect(initialized.naming).toEqual({policyVersion: 1, slug: 'reserved-plan', ordinal: 3});
+        const stateUri = `${handoffRoot}/workflow-reserved-plan-3-state.md`;
         expect(yield* f.store.read(f.location, stateUri)).toContain('"slug":"reserved-plan"');
         for (const [uri, bytes] of seeded) expect(yield* f.store.read(f.location, uri)).toBe(bytes);
 

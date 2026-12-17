@@ -239,6 +239,7 @@ const checkSelfContained = Effect.gen(function* () {
       path.join(root, 'dist', process.platform === 'win32' ? 'threadnote.exe' : 'threadnote'),
       path.join(root, 'dist', 'runtime', 'node-llama-cpp.js'),
       path.join(root, 'dist', 'config', 'agent-instructions.md'),
+      path.join(root, 'dist', 'config', 'agent-instructions-code-graph.md'),
       path.join(root, 'dist', 'config', 'agent-skills', 'threadnote-context', 'SKILL.md'),
       path.join(root, 'dist', 'config', 'agent-skills', 'threadnote-code-graph', 'SKILL.md'),
       path.join(root, 'dist', 'config', 'agent-skills', 'threadnote-memory', 'SKILL.md'),
@@ -267,6 +268,7 @@ const checkSelfContained = Effect.gen(function* () {
       ...EffectArray.map(
         [
           'agent-instructions.md',
+          'agent-instructions-code-graph.md',
           'start-skill.md',
           'agent-skills/threadnote-context/SKILL.md',
           'agent-skills/threadnote-memory/SKILL.md',

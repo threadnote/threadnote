@@ -11,6 +11,7 @@ import {
 } from '@threadnote/context/compiler';
 import type {Evidence} from '@threadnote/semantic/contracts';
 import {compileContextBriefNavigationWith, type NavigationLaneDependencies} from '@threadnote/context/navigation/lane';
+import {CodeGraphOffError} from '../code_graph/setting.js';
 import {makeNavigationSemanticDependency} from './navigation_semantic_adapter.js';
 import {readNavigationEvidenceWithMemory} from './navigation_memory.js';
 import {configuredContextBriefProject, selectContextBriefProject} from './project_selection.js';
@@ -40,7 +41,7 @@ import {
   makeContextBriefAnonymousTelemetryReporter,
   type ContextBriefCitationTelemetrySummary,
 } from '../telemetry/context_brief.js';
-import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
 import {recordContextBriefValueEvent, type ContextBriefValueEventV1} from '../value_report/events.js';
 import {loadPublishedProcedureCandidates} from '../procedure/repository.js';
 import {
@@ -49,6 +50,7 @@ import {
 } from '@threadnote/context/procedure/selection';
 import {validateContextBriefMemoryCitations} from '@threadnote/context/citation_validation';
 import {
+  gitContextBriefEvidence,
   retrieveContextBriefGraphEvidence,
   unavailableContextBriefGraphEvidence,
 } from '@threadnote/context/graph/evidence';
@@ -367,7 +369,7 @@ const compileContextBriefRuntime = Effect.fn('contextBrief.compileRuntime')(func
     const started = yield* makeContextBriefDeadlines;
     // A private projection has no place to name a project that it did not ask for, so it keeps the ambiguity error.
     const {deadlines, lexical, selection} =
-      options.projection !== undefined
+      options.projection !== undefined || !codeGraphEnabled(config)
         ? {deadlines: started}
         : yield* selectContextBriefProject(
             config,
@@ -495,6 +497,15 @@ const compileSelectedContextBrief = Effect.fn('contextBrief.compileSelected')(fu
           includeProcedureEvidence: options.includeProcedureEvidence,
           semantic: options.semanticContext,
         },
+      ).pipe(
+        Effect.map(sources =>
+          codeGraphEnabled(config)
+            ? sources
+            : {
+                ...sources,
+                graphEvidence: (graphPlan: ContextBriefPlanV1['graph']) => gitContextBriefEvidence(graphPlan.scope),
+              },
+        ),
       ),
       requestedRepositories,
     );
@@ -545,6 +556,7 @@ export const compileContextBriefNavigation = Effect.fn('contextBrief.compileNavi
   config: RuntimeConfig,
   input: unknown,
 ) {
+  if (!codeGraphEnabled(config)) return yield* CodeGraphOffError.of('Mode navigate');
   const request = parseContextBriefNavigationRequestV1(input);
   const {deadlines, selection} = yield* selectContextBriefProject(config, request, {
     deadlines: yield* makeContextBriefDeadlines,

@@ -1,6 +1,7 @@
 import {Array as EffectArray} from 'effect';
 import {Effect} from 'effect';
 import {readSeedManifest} from '@threadnote/workspace/manifest';
+import {codeGraphEnabled} from '@threadnote/workspace/config';
 import {DEFAULT_MCP_TOOLSET, mcpToolCapabilities, type McpToolset} from './mcp/toolset.js';
 import {readTeamsFile} from './share/index.js';
 import * as EffectRecord from 'effect/Record';
@@ -11,6 +12,7 @@ interface OnboardingConfig {
   readonly account: string;
   readonly agentContextHome: string;
   readonly agentId: string;
+  readonly codeGraph?: 'off';
   readonly manifestPath: string;
   readonly user: string;
 }
@@ -18,6 +20,7 @@ interface OnboardingConfig {
 // State the onboarding guide tailors itself to. All fields are best-effort: a
 // probe that fails leaves its field empty/undefined so the guide still renders.
 export interface OnboardingState {
+  readonly codeGraph?: boolean;
   readonly seededProjects: readonly string[];
   readonly runtimeReady?: boolean;
   readonly teams: readonly string[];
@@ -28,7 +31,7 @@ export interface OnboardingState {
 // seeded projects). Runtime readiness is probed separately by the caller.
 export const gatherOnboardingContext = Effect.fn('onboarding.gatherContext')(function* (config: OnboardingConfig) {
   const [seededProjects, teams] = yield* Effect.all([safeSeededProjects(config), safeTeams(config)]);
-  return {seededProjects, teams};
+  return {codeGraph: codeGraphEnabled(config), seededProjects, teams};
 });
 
 const safeTeams = Effect.fn('onboarding.safeTeams')((config: OnboardingConfig) =>
@@ -108,6 +111,7 @@ export function buildOnboardingGuide(state: OnboardingState): string {
 
   const hasTeam = state.teams.length > 0;
   const capabilities = mcpToolCapabilities(state.toolset ?? DEFAULT_MCP_TOOLSET);
+  const codeGraph = state.codeGraph !== false;
 
   return EffectArray.join(
     [
@@ -126,21 +130,25 @@ export function buildOnboardingGuide(state: OnboardingState): string {
       '## Capabilities to offer',
       '',
       'Start every reported problem or change request with a Context Brief, before repo search: run it with the task and absolute callerCwd;',
-      'it combines bounded graph evidence with freshness, decisions, and handoffs. Recall is the memory-focused alternative.',
+      `it combines ${codeGraph ? 'bounded graph evidence with freshness, ' : 'the Git state of the checkout with '}decisions, and handoffs. Recall is the memory-focused alternative.`,
       '  Run context_brief({"task":"<task>","callerCwd":"<abs cwd>","mode":"locate"}); otherwise use',
       '  recall_context({"query":"<repo> latest handoff","callerCwd":"<abs cwd>"}), then read the most relevant',
       '  threadnote:// URI with read_context. Results are unread pointers, not evidence.',
-      '  Next inspect_code_graph/analyze_code_graph, then verify exact source; use the CLI `threadnote context check`',
+      `  Next ${codeGraph ? 'inspect_code_graph/analyze_code_graph, then ' : ''}verify exact source; use the CLI \`threadnote context check\``,
       '  and `threadnote procedure status` / `threadnote procedure verify <manifest>` for maintenance and procedures.',
       '  Use `threadnote guidance import` / `threadnote guidance project`, `threadnote activate start` /',
       '  `threadnote activate continue`, and `threadnote value report` for the corresponding workflows.',
       '',
-      'Index a new repository before graph queries: run `threadnote graph index --cwd <abs repo>`, or call',
-      '  analyze_code_graph({"callerCwd":"<abs repo>","operation":"stats"}) with the default freshness; allow-stale never indexes.',
-      '',
-      'Turn on compiler-backed semantic analysis (TypeScript) once per repository: `threadnote semantic setup --yes`',
-      '  in the checkout. Then semantic_readiness and semantic_query answer precise symbol questions.',
-      '',
+      ...(codeGraph
+        ? [
+            'Index a new repository before graph queries: run `threadnote graph index --cwd <abs repo>`, or call',
+            '  analyze_code_graph({"callerCwd":"<abs repo>","operation":"stats"}) with the default freshness; allow-stale never indexes.',
+            '',
+            'Turn on compiler-backed semantic analysis (TypeScript) once per repository: `threadnote semantic setup --yes`',
+            '  in the checkout. Then semantic_readiness and semantic_query answer precise symbol questions.',
+            '',
+          ]
+        : []),
       'Develop with the bundled workflows: dev-spec → dev-plan → dev-cycle (with watch-pr).',
       '  Run `threadnote dev-skills list` for agent targets and `threadnote dev-skills install --agent <target>`.',
       '  Start a cycle with workflow_task_start; pass your host’s installed target (for example claude-code or',

@@ -14,6 +14,7 @@ import {composeSessionStartOutput, renderSessionStartMemoryQueue, renderSessionS
 import {encodedMcpBytes} from '../text/utf8.js';
 import {decode} from '../dev_skills/files.js';
 import {parseDevSkillsInventory} from '../dev_skills/manifest.js';
+import {agentInstructions} from './instructions.js';
 import {AGENT_SKILLS, CODEX_CLOUD_PERSONAL_AGENT_SKILLS, CURSOR_CLOUD_PERSONAL_AGENT_SKILLS} from './skills.js';
 
 /**
@@ -286,7 +287,8 @@ export const gatherStandingCostPieces = Effect.fn('standingCost.gather')(functio
   });
   const defaultSkills = yield* skills(['config'], AGENT_SKILLS);
   const defaultProfile: StandingCostProfile = {
-    instructionBlock: yield* read('config', 'agent-instructions.md'),
+    // The largest form: the code graph is on.
+    instructionBlock: yield* agentInstructions({}, path.join(root, 'config')),
     profile: 'default',
     serverInstructions: mcpServerInstructions(DEFAULT_MCP_TOOLSET),
     skills: defaultSkills,
@@ -299,7 +301,7 @@ export const gatherStandingCostPieces = Effect.fn('standingCost.gather')(functio
   ];
   // Personal Codex Cloud uses the CLI, so it installs no MCP server instructions.
   const codexCloud: StandingCostProfile = {
-    instructionBlock: yield* read(...codexCloudRoot, 'agent-instructions.md'),
+    instructionBlock: yield* agentInstructions({}, path.join(root, ...codexCloudRoot)),
     profile: 'codex-cloud-personal',
     skills: codexCloudSkills,
   };

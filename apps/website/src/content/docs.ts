@@ -432,7 +432,7 @@ export const docsSections: DocsSection[] = [
           },
           {
             type: 'paragraph',
-            text: 'Agents use `recall_context` for historical knowledge, `inspect_code_graph` for focused current-source questions such as query, node, neighbors, explain, path, and impact, and `analyze_code_graph` for repository-wide topology. The graph binds committed Git objects to an isolated staged, unstaged, renamed, deleted, and eligible-untracked overlay for the active worktree, so an answer reflects the checkout the agent is editing rather than a stale shared index.',
+            text: 'Agents use `recall_context` for historical knowledge. The code graph is optional and off by default; turn it on with `threadnote graph enable`. Then agents can use `inspect_code_graph` for focused current-source questions such as query, node, neighbors, explain, path, and impact, and `analyze_code_graph` for repository-wide topology. The graph binds committed Git objects to an isolated staged, unstaged, renamed, deleted, and eligible-untracked overlay for the active worktree, so an answer reflects the checkout the agent is editing rather than a stale shared index.',
           },
           {
             type: 'heading',
@@ -451,8 +451,7 @@ export const docsSections: DocsSection[] = [
       {
         id: 'agent-instructions-and-hooks',
         title: 'Agent instructions and hooks',
-        summary:
-          'Teach agents when to compile a brief, inspect the graph, write a handoff, and propose reviewed knowledge.',
+        summary: 'Teach agents when to compile a brief, write a handoff, and propose reviewed knowledge.',
         body: [
           {
             type: 'paragraph',
@@ -464,8 +463,8 @@ export const docsSections: DocsSection[] = [
               'Start non-trivial work with Context Brief using the task and absolute callerCwd; use recall_context plus read_context as the memory-only alternative.',
               'Ordinary Context Brief, recall, local repository graph analysis, and inspection reads default to compact agent text; read_context defaults to text plus non-duplicated metadata. Request responseFormat=dual when canonical structured content is required. Named Worksets default to lossless text until their agent projection exists.',
               'Use context_brief codeRefs to round-trip from current code to citing memories and from memory citations back to verified current code.',
-              'Use inspect_code_graph separately, before broad text search, for current source relationships.',
-              'Use analyze_code_graph for repository-wide statistics, structural communities, hubs, and surprising links.',
+              'While the optional code graph is on, use inspect_code_graph for current source relationships before broad text search.',
+              'While it is on, use analyze_code_graph for repository-wide statistics, structural communities, hubs, and surprising links.',
               'Write the required private handoff at meaningful closeout and propose the optional five-field Knowledge Delta for review; never apply it automatically.',
               'Ask before publishing durable memory; never publish handoffs or preferences.',
               'If Threadnote fails, show a privacy-safe issue preview and create it only after explicit approval.',
@@ -760,7 +759,7 @@ threadnote recall --query "checkout retry contract" --threshold 0.3 --caller-cwd
               ],
               [
                 'Where is this implemented and what calls it now?',
-                'inspect_code_graph',
+                'inspect_code_graph (code graph on)',
                 'query or explain RefreshSession',
               ],
               ['How are two concepts connected?', 'inspect_code_graph path', 'LoginScreen → TokenStore'],
@@ -769,7 +768,7 @@ threadnote recall --query "checkout retry contract" --threshold 0.3 --caller-cwd
           },
           {
             type: 'paragraph',
-            text: 'The tools are deliberately separate. Graph indexing never runs as a side effect of memory recall, and graph evidence cannot convert a memory no-answer into an answer. A memory may carry immutable file or symbol citations, but Context Brief validates those citations only against an already-ready exact-current graph and never starts a cold build. For large repositories, store-now/anchor-later can persist personal memory before graph preparation; a later successful graph/Workset preparation or local code-linked Context Brief automatically retries a bounded matching batch. Pending anchors are never evidence, and explicit finalization remains the repair fallback. Use recall and the graph together when a task needs historical rationale and current source evidence.',
+            text: 'The tools are deliberately separate. Graph indexing never runs as a side effect of memory recall, and graph evidence cannot convert a memory no-answer into an answer. A memory may carry immutable file or symbol citations, and Context Brief compares the cited files with the working tree through Git. While the optional code graph is on, it validates against an already-ready exact-current graph instead and never starts a cold build. For large repositories, store-now/anchor-later can persist personal memory before graph preparation; a later successful graph/Workset preparation or local code-linked Context Brief automatically retries a bounded matching batch. Pending anchors are never evidence, and explicit finalization remains the repair fallback. Use recall and the graph together when a task needs historical rationale and current source evidence.',
           },
         ],
       },

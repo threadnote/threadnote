@@ -1,3 +1,4 @@
+import './support/code-graph-on.js';
 import {Array as EffectArray, Predicate} from 'effect';
 import {createHash} from 'node:crypto';
 import {mkdir, readFile, realpath, stat} from 'node:fs/promises';

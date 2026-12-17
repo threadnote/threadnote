@@ -91,6 +91,7 @@ import {compactPersonalMemoryReferences, normalizeOptionalMetadata} from './comm
 import {codeGraphContractMcpResult} from './code_graph/contract.js';
 import {contextBriefPreflight} from './context_brief_scope.js';
 import {codeGraphCheckMcpResult} from './code_graph/check.js';
+import {codeGraphEnabled} from '@threadnote/workspace/config';
 import {argumentError, mcpErrorResult, requiredText, type RuntimeConfig} from './common.js';
 import {
   anonymousTelemetryDiagnosticFromCodeGraphRefreshFailure,
@@ -135,6 +136,7 @@ const MCP_CODE_GRAPH_STRUCTURED_CONTENT_RESERVE_BYTES = 768;
 const MCP_CODE_GRAPH_ANALYSIS_MAXIMUM_COMMUNITY_MEMBERS = 5_000;
 const MCP_CODE_GRAPH_PROJECT_SELECTOR_DESCRIPTION = 'Graph name/root; reuse the context_brief project';
 export function registerContextBriefTool(server: EffectMcpServerAdapter, config: RuntimeConfig): void {
+  const graph = codeGraphEnabled(config);
   server.registerTool(
     'context_brief',
     {
@@ -143,7 +145,9 @@ export function registerContextBriefTool(server: EffectMcpServerAdapter, config:
         destructiveHint: false,
         idempotentHint: true,
       },
-      description: 'First step for a task: ranked code and memory context. Never starts indexing.',
+      description: graph
+        ? 'First step for a task: ranked code and memory context. Never starts indexing.'
+        : 'First step for a task: related memories, text matches and the Git state of the checkout.',
       // Claude Code loads no Threadnote schema up front (standing-cost budget); keep this schema short anyway, and let
       // the handler enforce the bounds that the descriptions leave out.
       inputSchema: {
@@ -152,13 +156,21 @@ export function registerContextBriefTool(server: EffectMcpServerAdapter, config:
           maximum: CONTEXT_BRIEF_MAXIMUM_ESTIMATED_TOKENS,
         }),
         callerCwd: McpInput.string('Absolute cwd'),
-        codeRefs: McpInput.stringOrStrings('Repo paths/cgs_', {
+        codeRefs: McpInput.stringOrStrings(graph ? 'Repo paths/cgs_' : 'Repo paths', {
           maximumItems: CONTEXT_BRIEF_MAXIMUM_CODE_REFS,
         }),
         detail: McpInput.literals(['compact', 'source'], 'source adds excerpts'),
-        mode: McpInput.literals(['brief', 'locate', 'explain', 'trace', 'impact', 'resume', 'navigate']),
-        continuation: McpInput.string('From a prior navigate answer'),
-        project: McpInput.string('Graph project, not a memory tag'),
+        mode: McpInput.literals([
+          'brief',
+          'locate',
+          'explain',
+          'trace',
+          'impact',
+          'resume',
+          ...(graph ? (['navigate'] as const) : []),
+        ]),
+        ...(graph ? {continuation: McpInput.string('From a prior navigate answer')} : {}),
+        project: McpInput.string(graph ? 'Graph project, not a memory tag' : 'Memory project'),
         responseFormat: McpInput.literals(['dual', 'agent'], 'dual adds structure'),
         surface: McpInput.string(),
         task: McpInput.string(),

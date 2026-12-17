@@ -139,7 +139,6 @@ effectIt.effect('Codex Cloud repairs and removes CLI-only managed artifacts whil
     expect(repairableAgentClients(yield* readAgentIntegrationRegistry(config))).toEqual([]);
     const template = path.join(codexRoot, 'threadnote-start-skill.md');
     expect(yield* fs.readFileString(template)).toContain('threadnote-context/SKILL.md');
-    expect(yield* fs.readFileString(template)).toContain('threadnote-code-graph/SKILL.md');
     expect(yield* fs.readFileString(template)).toContain('--cwd "$PWD"');
     const graphSkill = path.join(userHome, '.agents', 'skills', 'threadnote-code-graph', 'SKILL.md');
     expect(yield* fs.readFileString(graphSkill)).toContain('threadnote graph');

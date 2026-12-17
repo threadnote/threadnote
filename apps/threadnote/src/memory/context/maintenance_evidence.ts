@@ -20,7 +20,7 @@ import {
   type ContextHealthCitationSubjectV1,
   type ContextBriefMemoryCitationValidationV2,
 } from '@threadnote/context/types';
-import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
@@ -104,19 +104,37 @@ export const readContextMaintenanceCitationAssociation = Effect.fn('contextMaint
       EffectString.localeCompare(`${b.repositoryId}:${b.sourceCommit}`),
     ),
   );
-  const resolve = yield* makeCodeGraphCitationRepositoryRouteObservation({
-    threadnoteHome: config.agentContextHome,
-    callerCwd: cwd,
+  const observeCitationRoutes = Effect.gen(function* () {
+    const resolve = yield* makeCodeGraphCitationRepositoryRouteObservation({
+      threadnoteHome: config.agentContextHome,
+      callerCwd: cwd,
+    });
+    return yield* Effect.forEach(
+      selectors,
+      citation =>
+        resolve({
+          repositoryId: citation.repositoryId,
+          sourceCommit: citation.sourceCommit,
+        }).pipe(Effect.orElseSucceed(() => ({generation: 'unavailable', routes: [], complete: false}))),
+      {concurrency: 4},
+    );
   });
-  const observations = yield* Effect.forEach(
-    selectors,
-    citation =>
-      resolve({
-        repositoryId: citation.repositoryId,
-        sourceCommit: citation.sourceCommit,
-      }).pipe(Effect.orElseSucceed(() => ({generation: 'unavailable', routes: [], complete: false}))),
-    {concurrency: 4},
+  // With the code graph off, only the caller checkout gives citation evidence.
+  const observeCallerCheckout = resolveRepositoryIdentity(cwd).pipe(
+    Effect.orElseSucceed(() => undefined),
+    Effect.map(identity =>
+      EffectArray.map(selectors, ({repositoryId}) => ({
+        generation: 'git',
+        routes: identity?.repositoryId === repositoryId ? [{identity}] : [],
+        complete: true,
+      })),
+    ),
   );
+  const observations: readonly {
+    readonly complete: boolean;
+    readonly generation: string;
+    readonly routes: readonly {readonly identity: {readonly repoRoot: string}}[];
+  }[] = codeGraphEnabled(config) ? yield* observeCitationRoutes : yield* observeCallerCheckout;
   const roots = [
     ...new Set(
       EffectArray.flatMap(observations, observation =>
@@ -161,16 +179,19 @@ const observeSource = Effect.fn('contextMaintenance.observeSource')(function* (
   project?: string,
 ) {
   const fs = yield* FileSystem.FileSystem;
+  const codeGraph = codeGraphEnabled(config);
   const query = yield* CodeGraphQueryService;
   const manifest = yield* fs.readFileString(config.manifestPath).pipe(Effect.orElseSucceed(() => 'unavailable'));
-  const status = yield* query
-    .status(config.agentContextHome, cwd, {
-      manifestPath: config.manifestPath,
-      ...(project === undefined ? {} : {project}),
-      observeWorktree: true,
-      requestMaintenance: false,
-    })
-    .pipe(Effect.orElseSucceed(() => undefined));
+  const status = codeGraph
+    ? yield* query
+        .status(config.agentContextHome, cwd, {
+          manifestPath: config.manifestPath,
+          ...(project === undefined ? {} : {project}),
+          observeWorktree: true,
+          requestMaintenance: false,
+        })
+        .pipe(Effect.orElseSucceed(() => undefined))
+    : undefined;
   const identity =
     status?.identity ?? (yield* resolveRepositoryIdentity(cwd).pipe(Effect.orElseSucceed(() => undefined)));
   const observedOverlay = status === undefined ? undefined : observationFromCodeGraphStatus(status)?.overlay;
@@ -186,11 +207,13 @@ const observeSource = Effect.fn('contextMaintenance.observeSource')(function* (
             Effect.map(observation => observation.state),
             Effect.orElseSucceed(() => undefined),
           );
-  return sourceObservation({cwd, manifest, status, identity, overlay});
+  return sourceObservation({codeGraph, cwd, manifest, status, identity, overlay});
 });
 
 /** Kept pure so source/cache invalidation invariants can be checked independently. */
 export function sourceObservation(input: {
+  /** False when Git alone gives the citation evidence, so no graph status is needed. */
+  readonly codeGraph?: boolean;
   readonly cwd: string;
   readonly manifest: string;
   readonly status?: CodeGraphStatus;
@@ -211,11 +234,15 @@ export function sourceObservation(input: {
         status?.freshness,
         status?.stale,
         overlay,
+        ...(input.codeGraph === false ? ['git'] : []),
       ]),
     ),
     ...(identity === undefined ? {} : {repositoryId: identity.repositoryId}),
     ...(status?.readySnapshot === undefined ? {} : {snapshotId: status.readySnapshot.id}),
-    current: identity !== undefined && overlay !== undefined && status?.freshness === 'current' && !status.stale,
+    current:
+      identity !== undefined &&
+      overlay !== undefined &&
+      (input.codeGraph === false || (status?.freshness === 'current' && !status.stale)),
   };
 }
 

@@ -44,6 +44,7 @@ export function compactMinimumContextBriefScope(scope: ContextBriefV1['scope']):
   return {
     freshness: scope.freshness,
     ...(scope.indexCommand === undefined ? {} : {indexCommand: scope.indexCommand}),
+    ...gitScopeFields(scope),
     kind: scope.kind,
     name,
     readyRepositories: scope.readyRepositories,
@@ -52,6 +53,12 @@ export function compactMinimumContextBriefScope(scope: ContextBriefV1['scope']):
     ...compactProjectSelection(scope, MINIMUM_SELECTION_PATH_BYTES),
   };
 }
+
+/** What the brief states about the checkout when the code graph is off. */
+const gitScopeFields = ({codeGraph, headCommit}: ContextBriefV1['scope']) => ({
+  ...(codeGraph === undefined ? {} : {codeGraph}),
+  ...(headCommit === undefined ? {} : {headCommit}),
+});
 
 /** The path that chose the project stays short in the minimum projection; the choice itself is never omitted. */
 const MINIMUM_SELECTION_PATH_BYTES = 64;
@@ -162,6 +169,8 @@ export const CONTEXT_BRIEF_AGENT_VIEW_SCOPE_FIELD_POLICY = {
   projectSelection: 'agent-view',
   freshness: 'agent-view',
   indexCommand: 'agent-view',
+  codeGraph: 'agent-view',
+  headCommit: 'agent-view',
   kind: 'audit-only',
   name: 'audit-only',
   nameTruncated: 'audit-only',
@@ -367,6 +376,7 @@ export function projectContextBriefAgentView(brief: ContextBriefV1, includeAnswe
       ...(brief.scope.projectSelection === undefined ? {} : {projectSelection: brief.scope.projectSelection}),
       freshness: brief.scope.freshness,
       ...(brief.scope.indexCommand === undefined ? {} : {indexCommand: brief.scope.indexCommand}),
+      ...gitScopeFields(brief.scope),
       readyRepositories: brief.scope.readyRepositories,
       requestedRepositories: brief.scope.requestedRepositories,
     },
@@ -407,7 +417,9 @@ function projectAgentAnswer(
     const evidence =
       cards.length > 0
         ? 'Start at graph.cards[0] and verify cited source; broaden only for a named gap.'
-        : 'Verify cited source directly; use the graph only if source differs or a dependency question remains.';
+        : brief.scope.codeGraph === 'off'
+          ? 'Verify cited source directly.'
+          : 'Verify cited source directly; use the graph only if source differs or a dependency question remains.';
     return utf8Prefix(`Resume from current handoff. ${evidence}${next}`, 192);
   }
   const scope = brief.scope.projectCoverage?.kind === 'project' ? brief.scope.projectCoverage : undefined;
@@ -489,6 +501,17 @@ function projectAgentAnswer(
           ? `Candidate locations (${brief.scope.freshness} graph)`
           : `Candidate source evidence (${brief.scope.freshness} graph)`;
     return contextBriefAnswerWithSourceReadSignal(brief, `${label}: ${contextBriefLocationList(named)}.`, named);
+  }
+  if (brief.scope.codeGraph === 'off') {
+    const memories = brief.durableDecisions.length + brief.activeHandoffs.length;
+    const matches = brief.graph.lexical?.length ?? 0;
+    const found = [
+      ...(memories === 0 ? [] : [`${memories} ${memories === 1 ? 'memory' : 'memories'}`]),
+      ...(matches === 0 ? [] : [`${matches} text ${matches === 1 ? 'match' : 'matches'}`]),
+    ];
+    return found.length === 0
+      ? 'No memory or text match found. Search the source.'
+      : `${EffectArray.join(found, ' and ')} found. Verify in source.`;
   }
   return projectMissingAgentAnswer(
     brief,

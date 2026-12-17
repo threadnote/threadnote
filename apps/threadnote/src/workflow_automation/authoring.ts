@@ -34,7 +34,7 @@ import {
 import {createNativeDocument, nativeDocumentTemplateDefinitions} from '@threadnote/workflow-automations/templates';
 import {compact, documentViews, projectNativeAuthoringDocumentViews} from './authoring_views.js';
 export {projectNativeAuthoringDocumentViews} from './authoring_views.js';
-import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
 import {
   admitNativeAuthoringSave,
   decodeNativeWorkflowRequest,
@@ -464,7 +464,8 @@ export const runNativeAuthoring = <R>(
     }
     if (request.command === 'scope-inspect') {
       if (!request.paths) return yield* fail('invalid-request', 'Provide the exact existing source paths to inspect.');
-      if (!request.literalOnly) yield* call(base('graph-ready'));
+      const literalOnly = request.literalOnly === true || !codeGraphEnabled(config);
+      if (!literalOnly) yield* call(base('graph-ready'));
       // currentBinding validation above admits this exact checkout.
       const journal = yield* withWorkflowLock(config, state.bindingId, inspectWorkflowJournal(config, state.bindingId));
       yield* inspectNativeNewPaths(
@@ -474,7 +475,7 @@ export const runNativeAuthoring = <R>(
       );
       return {
         source: yield* inspectSource(journal.state.binding.repo, request.paths),
-        discovery: request.literalOnly ? 'exact-literals' : 'ready-graph',
+        discovery: literalOnly ? 'exact-literals' : 'ready-graph',
       };
     }
     if (request.command === 'pin') {

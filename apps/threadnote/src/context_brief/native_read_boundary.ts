@@ -145,6 +145,7 @@ const runtimeConfigSchema = Schema.Struct({
     ]),
   ),
   manifestSource: optional(Schema.Literals(['bundled-example', 'configured', 'user'])),
+  codeGraph: optional(Schema.Literal('off')),
 });
 const fence = Schema.Union([
   Schema.Struct({kind: Schema.Literal('repository'), repositoryId: shortText, snapshotId: shortText}),

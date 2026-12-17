@@ -1,3 +1,4 @@
+import './support/code-graph-on.js';
 import {requireNativeTypeScriptAsset} from './support/native-typescript-preflight.js';
 import {codeGraphTypeScriptBackend} from '@threadnote/graph/typescript_runtime';
 import {lexicalV2PhysicalCountStatement, isLexicalV2Snapshot} from '@threadnote/graph/store';

@@ -1,8 +1,13 @@
 # Memory-to-code citations
 
-Threadnote 4.4 can bind a durable memory or handoff to exact file or symbol evidence from the current code graph. The
-stored citation records what Threadnote observed at write time. A Context Brief later checks that immutable evidence
-against an already-ready current graph and returns a disposable validation receipt.
+Threadnote can bind a durable memory or handoff to a file. The stored citation records the path, the commit and the Git
+blob of the file at write time. A Context Brief later compares the cited file with the working tree and returns a
+disposable validation receipt: `exact`, `changed` or `deleted`.
+
+This works from Git alone. While the optional [code graph](code-graph-readiness.md) is on, a citation can also name a
+symbol, and validation can find a moved symbol. The parts of this page about symbols, graph readiness, deferred capture,
+relocation and Worksets apply to that mode. With the graph off, name repository-relative paths; a path that is not a
+regular file in the checkout is refused, and a missing file counts as deleted.
 
 Code citations are optional. Existing uncited memories remain recallable after upgrading.
 

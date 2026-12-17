@@ -1438,6 +1438,8 @@ export function impactQueryWorkerEnvironment(source: NodeJS.ProcessEnv, threadno
     THREADNOTE_HOME: threadnoteHome,
   };
   for (const key of [
+    // A worker can refresh the graph, so it must see the same on/off override as its parent.
+    'THREADNOTE_CODE_GRAPH',
     'HOME',
     'USERPROFILE',
     'HOMEDRIVE',

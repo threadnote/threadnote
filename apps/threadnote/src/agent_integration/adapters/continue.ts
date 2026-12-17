@@ -10,7 +10,9 @@ export const continueAdapter = defineJsonAgentAdapter(
     instructionFile: 'rules/threadnote.md',
     instructionPrefix: '---\nname: Threadnote\nalwaysApply: true\n---\n\n',
     instructionContent:
-      'Route by situation: fresh/lost -> MCP `context_brief` task + absolute `callerCwd` (CLI: `threadnote context brief --cwd <cwd> --task <task>`); handoff/new session -> `mode=resume`; warm sufficient -> no bootstrap. Memory -> `recall_context` then `read_context`; unfamiliar relationships/evidence gaps/repo instructions -> `inspect_code_graph`/`analyze_code_graph`; exact paths/literals -> source. Verify exact source; repo guidance authoritative. End private `remember_context(kind=handoff)`. `review_session_context` optional five-field Knowledge Delta -> `apply_memory_candidates` only after `approve` (`editedText` optional), `defer`, or `reject`; never auto-apply/share, confirm durable sharing. Never store secrets, credentials, customer data, or raw production logs.',
+      'Route by situation: fresh/lost -> MCP `context_brief` task + absolute `callerCwd` (CLI: `threadnote context brief --cwd <cwd> --task <task>`); handoff/new session -> `mode=resume`; warm sufficient -> no bootstrap. Memory -> `recall_context` then `read_context`; exact paths/literals -> source. Verify exact source; repo guidance authoritative. End private `remember_context(kind=handoff)`. `review_session_context` optional five-field Knowledge Delta -> `apply_memory_candidates` only after `approve` (`editedText` optional), `defer`, or `reject`; never auto-apply/share, confirm durable sharing. Never store secrets, credentials, customer data, or raw production logs.',
+    codeGraphInstructionContent:
+      'Unfamiliar relationships/evidence gaps/repo instructions -> `inspect_code_graph`/`analyze_code_graph`.',
     skillRoot: 'none',
   },
   {

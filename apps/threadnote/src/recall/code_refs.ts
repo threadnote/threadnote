@@ -5,7 +5,7 @@ import {isReadCleanupUnconfirmed} from '@threadnote/platform/read_deadline';
 import type {RecallCodeLinkAnchor} from '@threadnote/recall/code_links';
 import type {RecallEligibilityPolicy} from '@threadnote/recall/eligibility';
 import {readRecallCodeLinks} from '@threadnote/recall/index';
-import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
 import {uriSegment} from '@threadnote/workspace/manifest';
 
 /**
@@ -73,7 +73,7 @@ export const readRecallCodeRefMemories = Effect.fn('recall.readCodeRefMemories')
     unresolved.length === 0
       ? []
       : [
-          `Code references not resolved: ${EffectArray.join(unresolved, ', ')}. Paths need a Git checkout at callerCwd; cgs_ IDs need a ready graph.`,
+          `Code references not resolved: ${EffectArray.join(unresolved, ', ')}. Paths need a Git checkout at callerCwd; cgs_ IDs need ${codeGraphEnabled(config) ? 'a ready graph' : 'the code graph, which is off'}.`,
         ];
   if (anchors.length === 0) return {uris: [] as readonly string[], warnings};
   const links = yield* readRecallCodeLinks(config, {

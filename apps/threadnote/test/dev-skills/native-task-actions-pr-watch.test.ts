@@ -1,3 +1,4 @@
+import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {Array as EffectArray, Effect, FileSystem, Path, Schema} from 'effect';
 import * as Clock from 'effect/Clock';
 import * as EffectOption from 'effect/Option';
@@ -3924,11 +3925,15 @@ describe('native task actions', () => {
     windowsRealGitFixtureTimeout,
   );
 
-  effectIt.effect(
-    'finishes a merged closeout that cites only a never-indexed file without a ready graph',
-    () =>
+  effectIt.effect.each([
+    {name: 'only a never-indexed file without a ready graph', codeGraph: 'on' as const},
+    {name: 'a changed source file while the code graph is off', codeGraph: 'off' as const},
+  ])(
+    'finishes a merged closeout that cites $name',
+    ({codeGraph}) =>
       Effect.gen(function* () {
         const f = yield* fixture(['one'], 'pr');
+        const config: RuntimeConfig = codeGraph === 'off' ? {...f.config, codeGraph} : f.config;
         const published = yield* publishOpenHistoricalPhase(f, 'one', 'main', 78);
         const receipt = (yield* readNativeWorkflowState(f.config, 'native-run'))?.state.cycle?.state.phases.one
           .delivery;
@@ -3978,7 +3983,7 @@ describe('native task actions', () => {
         });
         // The core action skips the fixture's graph index, so no snapshot has the merged source.
         const finish = (codeRefs: readonly string[], continuation?: {prepareRef: string} | {finishRef: string}) =>
-          runNativeTaskActionCore(f.config, {
+          runNativeTaskActionCore(config, {
             command: 'finish',
             runId: 'native-run',
             callerCwd: f.repo,
@@ -3987,23 +3992,26 @@ describe('native task actions', () => {
             Effect.provideService(CurrentNativeJobAutoLaunch, false),
             Effect.provideService(CommandExecutor, provider),
           );
-        const mixed = yield* finish(['source.ts', baseline]).pipe(Effect.flip);
-        expect(mixed).toMatchObject({code: expect.stringMatching(/^(?:job-capability|evidence-not-ready)$/u)});
-        expect(mixed.message).toContain('No ready graph snapshot has the cited source of delivered commit');
-        const prepare = object(yield* finish([baseline]));
+        if (codeGraph === 'on') {
+          const mixed = yield* finish(['source.ts', baseline]).pipe(Effect.flip);
+          expect(mixed).toMatchObject({code: expect.stringMatching(/^(?:job-capability|evidence-not-ready)$/u)});
+          expect(mixed.message).toContain('No ready graph snapshot has the cited source of delivered commit');
+        }
+        const prepare = object(yield* finish(codeGraph === 'on' ? [baseline] : ['source.ts', baseline]));
         expect(prepare).toMatchObject({status: 'pending', stage: 'prepare'});
         const prepareRef = String(prepare.prepareRef);
         const prepareJobId = decodeNativeTaskActionRef(prepareRef)?.jobId;
         if (!prepareJobId) throw new Error('Expected the closeout prepare job.');
-        const prepared = object(yield* runNativeJobWorker(f.config, 'native-run', prepareJobId, f.call));
+        const prepared = object(yield* runNativeJobWorker(config, 'native-run', prepareJobId, f.call));
         expect(prepared.status, JSON.stringify(prepared)).toBe('completed');
         const finishing = object(yield* finish([], {prepareRef}));
         const finishRef = String(finishing.finishRef);
         const finishJobId = decodeNativeTaskActionRef(finishRef)?.jobId;
         if (!finishJobId) throw new Error('Expected the closeout finish job.');
-        const finished = object(yield* runNativeJobWorker(f.config, 'native-run', finishJobId, f.call));
+        const finished = object(yield* runNativeJobWorker(config, 'native-run', finishJobId, f.call));
         expect(finished.status, JSON.stringify(finished)).toBe('completed');
         expect(yield* finish([], {finishRef})).toMatchObject({status: 'complete'});
+        if (codeGraph === 'off') expect(spawned).toEqual([]);
       }).pipe(run),
     windowsRealGitFixtureTimeout,
   );

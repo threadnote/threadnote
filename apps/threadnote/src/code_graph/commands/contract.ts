@@ -32,6 +32,7 @@ import {SystemInfo} from '@threadnote/platform/system';
 import {writeFinalCliOutput} from '../../effect/cli/output.js';
 import {boolean, optionalPath, optionalString} from '../../effect/cli/flags.js';
 import type {CliRuntimeRunner} from '../../effect/cli_runtime_contract.js';
+import {whenCodeGraphOn} from '../setting.js';
 import {CodeGraphCommandError} from './error.js';
 
 type CodeGraphContractRead =
@@ -301,7 +302,7 @@ export function makeCodeGraphContractCommand(withRuntime: CliRuntimeRunner) {
       project: optionalString('project', 'Configured project whose scoped graph to read'),
       symbol: optionalString('symbol', 'Symbol or path#symbol whose call sites and covering tests to show'),
     },
-    options => withRuntime(config => runCodeGraphContract(config, options)),
+    options => withRuntime(whenCodeGraphOn(config => runCodeGraphContract(config, options))),
   ).pipe(
     Command.withDescription(
       'Show resolved call sites with exact call text, and structural covering tests, for a symbol or file',

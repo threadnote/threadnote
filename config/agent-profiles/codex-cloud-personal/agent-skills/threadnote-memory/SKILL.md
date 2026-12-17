@@ -24,7 +24,7 @@ one configured private Git share. With multiple shares, pass `--team NAME`; do n
 and topic identities. Update an existing record with `--replace-uri URI`; it retains its established share.
 References and typed relations must remain inside that same share, including aliases and relocated pointers.
 For code decisions, pass `--cwd "$PWD" --code-ref path/to/source.ts` (up to eight current source citations).
-Verify the graph is current first; never share unresolved or pending citations.
+Never share unresolved or pending citations.
 
 ```sh
 "$HOME/.local/bin/threadnote" cloud codex remember --kind durable --team NAME \

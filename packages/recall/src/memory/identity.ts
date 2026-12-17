@@ -1,5 +1,6 @@
 import {Array as EffectArray} from 'effect';
-import {Effect, Schema} from 'effect';
+import {Effect, Predicate, Schema} from 'effect';
+import {isReadCleanupUnconfirmed} from '@threadnote/platform/read_deadline';
 import {parseMemoryDocument} from '@threadnote/memory/document';
 import {isMemoryId, memoryIdFromIdentityAlias} from '@threadnote/memory/identity-alias';
 import {loadMemoryRelocationIdentityWitnesses} from '@threadnote/memory/relocation';
@@ -93,7 +94,18 @@ const resolveMemoryIdentityAliasesInternal = Effect.fn('recall.resolveMemoryIden
     allowedUriScopes,
     memoryIds,
     validateNow: options.validateNow,
-  });
+  }).pipe(
+    // Workflow records need no index, so a home without a ready index still resolves them. Every other identity does.
+    Effect.catchIf(Predicate.not(isReadCleanupUnconfirmed), error =>
+      findWorkflowRecordIdentities(config, memoryIds, allowedUriScopes).pipe(
+        Effect.flatMap(records =>
+          EffectArray.every(memoryIds, memoryId => EffectArray.some(records, record => record.memoryId === memoryId))
+            ? Effect.succeed([])
+            : Effect.fail(error),
+        ),
+      ),
+    ),
+  );
   const indexedResolutions = new Map(
     EffectArray.map(
       memoryIds,

@@ -387,7 +387,8 @@ export const compileContextBriefWith = Effect.fn('contextBrief.compileWith')(fun
   let graph = initialGraph;
   let validatedMemory =
     initialValidations === undefined ? memory : {...memory, citationValidations: initialValidations};
-  if (ordinaryTaskAnchors) {
+  const codeGraphOff = initialGraph.codeGraphOff === true;
+  if (ordinaryTaskAnchors && !codeGraphOff) {
     const codeRefs = contextBriefTaskGraphAnchors(plan.graph.query, lexicalMemory, initialGraph, 8);
     if (codeRefs.length > 0) {
       const anchored = (yield* followUpGraphRead) ? yield* readGraph({...plan.graph, codeRefs}) : undefined;
@@ -423,7 +424,7 @@ export const compileContextBriefWith = Effect.fn('contextBrief.compileWith')(fun
       graph = {...initialGraph, gaps: [...new Set([...initialGraph.gaps, 'task-anchor-locators-unavailable'])]};
     }
   }
-  if (plan.mode === 'resume' && plan.graph.codeRefs.length === 0) {
+  if (plan.mode === 'resume' && plan.graph.codeRefs.length === 0 && !codeGraphOff) {
     const initialLogical = assembleContextBriefLogicalResult({
       graph,
       memory: withCitationBudgetGap(validatedMemory),
@@ -555,7 +556,9 @@ export const compileContextBriefWith = Effect.fn('contextBrief.compileWith')(fun
     };
   }
   const unresolvedProject =
-    plan.projectSelection === undefined && graph.projectCoverage === undefined ? plan.scope.project : undefined;
+    plan.projectSelection === undefined && graph.projectCoverage === undefined && !codeGraphOff
+      ? plan.scope.project
+      : undefined;
   const graphProject =
     unresolvedProject === undefined
       ? undefined

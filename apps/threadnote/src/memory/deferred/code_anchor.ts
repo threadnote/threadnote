@@ -17,9 +17,10 @@ import {
 } from '@threadnote/platform/system';
 import {uriSegment} from '@threadnote/workspace/manifest';
 import {parseResourceId, validatePortableSegment} from '@threadnote/store/resource-id';
-import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
 import {
   captureMemoryCodeCitationsWithProjects,
+  isCodeGraphSymbolRef,
   routeMemoryCodeRefs,
   memoryCodeCitationProjectScopeReceipt,
   MemoryCodeCitationCaptureError,
@@ -819,6 +820,14 @@ const finalizeDeferredCodeAnchor = Effect.fn('memoryCodeAnchor.finalizeOne')(fun
   );
   if (admission.state === 'rejected') return admission.item;
   const entry = admission.entry;
+
+  if (!codeGraphEnabled(config) && EffectArray.every(entry.intent.codeRefs, isCodeGraphSymbolRef))
+    return {
+      memoryUri: entry.intent.memoryUri,
+      reason:
+        'The code references name graph symbols, and the code graph is off. To turn it on, run: threadnote graph enable',
+      state: 'pending',
+    } satisfies DeferredCodeAnchorFinalizeItemV1;
 
   const captured = yield* verifyDeferredCodeAnchorProjectScope(config, entry.intent).pipe(
     Effect.andThen(() =>
