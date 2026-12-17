@@ -9,6 +9,7 @@ import {
   Semaphore,
   String as EffectString,
 } from 'effect';
+import {GIT_LOG_CONFIG, GIT_RAW_CHANGES, GIT_TEMPORARY_HEADS} from '../share/git.js';
 import {sharePurgeFileDigest, sharePurgedVersion, type SharePurgedVersion} from '../share/purge_tombstone.js';
 import {BLOB_GROUP_BYTES, type Lane, lines, parseGitSha, readGitBlobs, type ShareGitRunner} from './lane.js';
 
@@ -271,19 +272,12 @@ export const makePurgeGit = Effect.fnUntraced(function* (git: ShareGitRunner) {
       runBytes(
         worktree,
         [
-          '-c',
-          'log.showRoot=true',
-          '-c',
-          'log.showSignature=false',
+          ...GIT_LOG_CONFIG,
           'log',
           '--full-history',
           '--topo-order',
           '-m',
-          '--raw',
-          '--no-renames',
-          '--no-abbrev',
-          '--no-ext-diff',
-          '-z',
+          ...GIT_RAW_CHANGES,
           '--format=%x01%H',
           ...revisions,
           '--',
@@ -853,7 +847,7 @@ export const makePurgeGit = Effect.fnUntraced(function* (git: ShareGitRunner) {
         EffectArray.filter(refs, ref => !keep.has(ref)),
       );
       const directory = yield* gitDirectory(worktree);
-      for (const head of ['FETCH_HEAD', 'ORIG_HEAD', 'REBASE_HEAD', 'AUTO_MERGE'])
+      for (const head of GIT_TEMPORARY_HEADS)
         yield* fs
           .remove(path.join(directory, head), {force: true})
           .pipe(Effect.mapError(() => failed('git-prune-failed')));

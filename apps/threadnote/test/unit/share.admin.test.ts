@@ -36,6 +36,15 @@ vi.mock('@threadnote/threadnote/utils', async importOriginal => {
 });
 
 const ok = (stdout = ''): CommandResult => ({exitCode: 0, stderr: '', stdout});
+/** Git in the share of `makeRuntime`; a command without an answer here prints nothing. */
+const gitAnswer = (args: readonly string[]) =>
+  ok(
+    args.includes('--git-path')
+      ? join(args[1], '..', '..', 'teams', 'default.gitdir', args.at(-1) ?? '')
+      : args[2] === 'config'
+        ? 'git@example.com:old/memories.git\n'
+        : '',
+  );
 const sharedMemory = 'MEMORY\nkind: durable\nstatus: active\nvisibility: shared\n\nBody\n';
 
 async function makeRuntime(): Promise<ShareRuntime> {
@@ -123,7 +132,7 @@ describe('share administration', () => {
     vi.clearAllMocks();
     clearAutoShareStateForTest();
     vi.mocked(utils.requiredExecutable).mockReturnValue(Effect.succeed('git'));
-    vi.mocked(utils.runCommand).mockImplementation(() => Effect.succeed(ok()));
+    vi.mocked(utils.runCommand).mockImplementation((_executable, args) => Effect.succeed(gitAnswer(args)));
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
   });
 
@@ -324,17 +333,20 @@ describe('share administration', () => {
     const config = await makeRuntime();
     homes.push(config.agentContextHome);
 
+    const commands = vi.mocked(utils.runCommand).mock.calls;
+    let firstReader = 0;
     for (let reader = 0; reader < 12; reader += 1) {
       clearAutoShareStateForTest();
       await runEffect(syncSharedReposBeforeAgentRead(config));
+      firstReader ||= commands.length;
     }
 
-    const commands = vi.mocked(utils.runCommand).mock.calls;
     const fetches = EffectArray.filter(commands, ([, args]) => args[2] === 'fetch');
     const inspections = EffectArray.filter(commands, ([, args]) => args[2] === 'rev-list');
     expect(fetches).toHaveLength(1);
     expect(inspections).toHaveLength(1);
-    expect(commands).toHaveLength(2);
+    // The other readers run no Git command at all.
+    expect(commands).toHaveLength(firstReader);
     await expect(
       readFile(join(config.agentContextHome, 'share', 'fetch-receipts', 'default.json'), 'utf8'),
     ).resolves.toContain('"succeeded":true');
@@ -352,7 +364,7 @@ describe('share administration', () => {
               Effect.andThen(Deferred.await(fetchBlocked)),
               Effect.as(ok()),
             )
-          : Effect.succeed(ok()),
+          : Effect.succeed(gitAnswer(args)),
       );
       const first = yield* Effect.forkScoped(syncSharedReposBeforeAgentRead(config));
       yield* Deferred.await(fetchStarted);

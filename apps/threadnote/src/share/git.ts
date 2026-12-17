@@ -38,6 +38,41 @@ import * as Effect2 from 'effect';
  */
 export const GIT_SUBMODULES_AS_ENTRIES = '--ignore-submodules=none';
 
+/** For a history that is read: the changes of a root commit show, and no signature text does. */
+export const GIT_LOG_CONFIG = ['-c', 'log.showRoot=true', '-c', 'log.showSignature=false'] as const;
+/** The file changes of a diff or a log, for a parser. */
+export const GIT_RAW_CHANGES = ['--raw', '--no-renames', '--no-abbrev', '--no-ext-diff', '-z'] as const;
+/** Files in the Git directory that keep a commit reachable after its branch moved. */
+export const GIT_TEMPORARY_HEADS = ['FETCH_HEAD', 'ORIG_HEAD', 'REBASE_HEAD', 'AUTO_MERGE'] as const;
+
+/**
+ * Runs a Git command whose answer decides what a sync keeps, removes or pushes. There is no output limit, and a failure
+ * stops the sync: an empty answer would look like "no change" or "no old history". `accepted` names exit codes that are
+ * an answer, such as 1 for "none".
+ */
+export const gitRequired = Effect.fn('share.gitRequired')(function* (
+  worktree: string,
+  args: readonly string[],
+  options: {
+    readonly accepted?: readonly number[];
+    readonly input?: string;
+    readonly trustedGitIndexFile?: string;
+  } = {},
+) {
+  const {accepted = [], input, ...rest} = options;
+  const result = yield* runCommand('git', ['-C', worktree, ...args], {
+    allowFailure: true,
+    maxOutputBytes: 0,
+    ...rest,
+    ...(input === undefined ? {} : {input: new TextEncoder().encode(input)}),
+  });
+  if (result.exitCode !== 0 && !accepted.includes(result.exitCode))
+    return yield* ShareOperationError.make({
+      message: `Git could not read or prepare the history of ${worktree}, so Threadnote stopped there. Run \`threadnote share sync\` again. ${Effect2.pipe(result.stderr, EffectString.trim) || `git ${EffectArray.join(args, ' ')} failed`}`,
+    });
+  return result.stdout;
+});
+
 const stageShareableChanges = Effect.fn('share.stageShareableChanges')(function* (
   dryRun: boolean,
   git: string,
@@ -697,10 +732,8 @@ const runGitCommand = Effect.fn('share.runGitCommand')(function* (
 const hasUncommittedChanges = Effect.fn('share.hasUncommittedChanges')(function* (worktree: string) {
   // Read-only check; always run, even in dry-run, so the preamble reflects
   // what a non-dry-run sync would actually have to commit.
-  const result = yield* runCommand('git', ['-C', worktree, 'status', '--porcelain', GIT_SUBMODULES_AS_ENTRIES], {
-    allowFailure: true,
-  });
-  return Effect2.pipe(result.stdout, EffectString.trim).length > 0;
+  const status = yield* gitRequired(worktree, ['status', '--porcelain', GIT_SUBMODULES_AS_ENTRIES]);
+  return Effect2.pipe(status, EffectString.trim).length > 0;
 });
 
 const restoreTrackedSharedChanges = Effect.fn('share.restoreTrackedSharedChanges')(function* (
@@ -811,25 +844,22 @@ const gitOutput = Effect.fn('share.gitOutput')(function* (
   return Effect2.pipe(result.stdout, EffectString.trim);
 });
 
-const GIT_MODE_ABSENT = '000000';
-
-// Git records symbolic links as mode 120000.
-const GIT_MODE_SYMLINK = '120000';
+/** The mode of a regular file. A symbolic link, a submodule and an absent entry have no content to read or to store. */
+const isFileMode = (mode: string) => Effect2.pipe(mode, EffectString.startsWith('100'));
 
 export const listChangedFiles = Effect.fn('share.listChangedFiles')(function* (
   worktree: string,
   beforeRev: string,
   afterRev: string,
 ) {
-  const result = yield* runCommand(
-    'git',
-    ['-C', worktree, 'diff', '--raw', GIT_SUBMODULES_AS_ENTRIES, '-z', `${beforeRev}..${afterRev}`],
-    {allowFailure: true},
-  );
-  if (result.exitCode !== 0) {
-    return [];
-  }
-  const entries = EffectArray.filter(Effect2.pipe(result.stdout, EffectString.split('\0')), part => part.length > 0);
+  const diff = yield* gitRequired(worktree, [
+    'diff',
+    '--raw',
+    GIT_SUBMODULES_AS_ENTRIES,
+    '-z',
+    `${beforeRev}..${afterRev}`,
+  ]);
+  const entries = EffectArray.filter(Effect2.pipe(diff, EffectString.split('\0')), part => part.length > 0);
   const changes: ChangedFile[] = [];
   for (let index = 0; index < entries.length;) {
     const raw = entries[index++];
@@ -842,18 +872,19 @@ export const listChangedFiles = Effect.fn('share.listChangedFiles')(function* (
       continue;
     }
     const [, oldMode, newMode, head] = match;
+    const previousRevision = isFileMode(oldMode) ? beforeRev : undefined;
     if (head === 'R' || head === 'C') {
       const oldRel = entries[index];
       const newRel = entries[index + 1];
       if (oldRel) {
         changes.push({
           path: yield* pathJoin(worktree, oldRel),
-          previousRevision: oldMode === GIT_MODE_SYMLINK ? undefined : beforeRev,
+          previousRevision,
           relativePath: oldRel,
           status: 'removed',
         });
       }
-      if (newRel && newMode !== GIT_MODE_SYMLINK) {
+      if (newRel && isFileMode(newMode)) {
         changes.push({path: yield* pathJoin(worktree, newRel), relativePath: newRel, status: 'added'});
       }
       index += 2;
@@ -861,27 +892,15 @@ export const listChangedFiles = Effect.fn('share.listChangedFiles')(function* (
     }
     const rel = entries[index];
     if (rel) {
-      if (head === 'D') {
-        changes.push({
-          path: yield* pathJoin(worktree, rel),
-          previousRevision: oldMode === GIT_MODE_SYMLINK ? undefined : beforeRev,
-          relativePath: rel,
-          status: 'removed',
-        });
-      } else if (newMode === GIT_MODE_SYMLINK) {
-        if (oldMode !== GIT_MODE_ABSENT) {
-          changes.push({
-            path: yield* pathJoin(worktree, rel),
-            previousRevision: oldMode === GIT_MODE_SYMLINK ? undefined : beforeRev,
-            relativePath: rel,
-            status: 'removed',
-          });
+      if (head === 'D' || !isFileMode(newMode)) {
+        if (head !== 'A') {
+          changes.push({path: yield* pathJoin(worktree, rel), previousRevision, relativePath: rel, status: 'removed'});
         }
       } else {
         const status = head === 'A' ? 'added' : 'modified';
         changes.push({
           path: yield* pathJoin(worktree, rel),
-          previousRevision: oldMode === GIT_MODE_ABSENT || oldMode === GIT_MODE_SYMLINK ? undefined : beforeRev,
+          previousRevision,
           relativePath: rel,
           status,
         });

@@ -74,7 +74,7 @@ import {
 } from './core.js';
 
 import {gitOutput, publishShareGitChange, SHARE_GIT_NO_ATTRIBUTES} from './git.js';
-import {forgetShareUpstreamPositions} from './rewritten_history.js';
+import {fetchSharePositions} from './remote_positions.js';
 import {ingestSharedWorktree} from './sync.js';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
@@ -656,6 +656,9 @@ export const runShareSetUrl = Effect.fn('share.runShareSetUrl')(function* (
   const git = yield* requiredExecutable('git');
   if (dryRun) {
     yield* Console.log(
+      `Would run: ${formatShellCommand(git, ['-C', team.config.worktree, 'ls-remote', '--quiet', '--', remoteUrl])}`,
+    );
+    yield* Console.log(
       `Would run: ${formatShellCommand(git, ['-C', team.config.worktree, 'remote', 'set-url', DEFAULT_GIT_REMOTE_NAME, '--', remoteUrl])}`,
     );
     yield* Console.log(
@@ -664,9 +667,14 @@ export const runShareSetUrl = Effect.fn('share.runShareSetUrl')(function* (
     yield* Console.log(`Would write teams file: ${teamsFilePath(config)}`);
     return;
   }
+  // Nothing changes when the new remote does not answer.
+  yield* runCommand(git, ['-C', team.config.worktree, 'ls-remote', '--quiet', '--', remoteUrl]);
   yield* runCommand(git, ['-C', team.config.worktree, 'remote', 'set-url', DEFAULT_GIT_REMOTE_NAME, '--', remoteUrl]);
-  yield* runCommand(git, ['-C', team.config.worktree, 'fetch', DEFAULT_GIT_REMOTE_NAME]);
-  yield* forgetShareUpstreamPositions(team.config.worktree);
+  yield* fetchSharePositions(
+    team.config.worktree,
+    team.config.remote,
+    runCommand(git, ['-C', team.config.worktree, 'fetch', DEFAULT_GIT_REMOTE_NAME]),
+  );
   const teamsFile = yield* readTeamsFile(config);
   const updatedTeam: ShareTeamConfig = {...team.config, remote: remoteUrl};
   yield* writeTeamsFile(config, {
