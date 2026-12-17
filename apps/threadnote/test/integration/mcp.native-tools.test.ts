@@ -12,7 +12,7 @@ import {CallToolResultSchema, McpError, type CallToolResult} from '@modelcontext
 import {Schema} from 'effect';
 import {isReadonlyArray} from '@threadnote/platform/readonly-array';
 import fc from 'fast-check';
-import {describe, expect, it} from 'vitest';
+import {describe, expect, it, onTestFinished} from 'vitest';
 import {AGENT_RESPONSE_ESTIMATED_BYTES_PER_TOKEN} from '@threadnote/protocol/agent-response';
 import {renderSessionStartRecallQueue} from '@threadnote/threadnote/hooks';
 import {
@@ -346,14 +346,11 @@ async function withMcpClient<T>(
   options: McpClientOptions = {},
 ): Promise<T> {
   const root = await mkdtemp(join(tmpdir(), 'threadnote-mcp-native-'));
+  // Unlike a finally block, these hooks also run after a timeout. The client closes before the folder is removed.
+  onTestFinished(() => rm(root, {force: true, recursive: true}));
   const home = join(root, 'home');
   await mkdir(home, {recursive: true});
-  const fixture = {home, root};
-  try {
-    return await withMcpClientForFixture(fixture, fn, options);
-  } finally {
-    await rm(root, {force: true, recursive: true});
-  }
+  return withMcpClientForFixture({home, root}, fn, options);
 }
 async function withMcpClientForFixture<T>(
   fixture: McpFixture,
@@ -392,6 +389,7 @@ async function connectMcpClient(fixture: McpFixture, options: McpClientOptions =
     stderr: 'pipe',
   });
   const client = new NativeToolClient({name: 'threadnote-test', version: '0.0.0'});
+  onTestFinished(() => client.close().catch(() => undefined));
   try {
     await client.connect(transport);
     return client;

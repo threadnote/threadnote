@@ -179,6 +179,7 @@ interface ActiveProcessRegistration {
   readonly directory: string;
   readonly file: string;
   readonly fileSystem: FileSystem.FileSystem;
+  readonly home: string;
   idleWriteFiber?: Fiber.Fiber<void>;
   ownershipLost: boolean;
   repairFailures: number;
@@ -776,6 +777,7 @@ function registerThreadnoteProcess(home: string, baseRole: RegisteredThreadnoteP
       directory,
       file: path.join(directory, `${system.processId}.json`),
       fileSystem: fs,
+      home,
       parentProcessId: process.ppid,
       parentProcessStartIdentity: yield* observeProcessInstanceIdentity(system, process.ppid).pipe(
         Effect.timeoutOrElse({duration: 100, orElse: () => succeedUndefined}),
@@ -844,6 +846,9 @@ function writeCurrentRegistration(missingOnly = false): Effect.Effect<void, unkn
           }
           active.repairFailures = 0;
           if (missingOnly) return;
+        } else if (!(yield* active.fileSystem.exists(active.home))) {
+          // A detached worker can start or still run after its home was deleted. It must not create the home again.
+          return;
         }
         const current = currentProcessActivity();
         const role = current?.role ?? active.baseRole;
