@@ -89,6 +89,7 @@ import {
 } from './code_graph/ready_read.js';
 import {compactPersonalMemoryReferences, normalizeOptionalMetadata} from './common.js';
 import {codeGraphContractMcpResult} from './code_graph/contract.js';
+import {contextBriefPreflight} from './context_brief_scope.js';
 import {codeGraphCheckMcpResult} from './code_graph/check.js';
 import {argumentError, mcpErrorResult, requiredText, type RuntimeConfig} from './common.js';
 import {
@@ -179,25 +180,19 @@ export function registerContextBriefTool(server: EffectMcpServerAdapter, config:
     }) => {
       const selectedResponseFormat = responseFormat ?? 'agent';
       const worksetName = normalizeOptionalMetadata(workset);
-      const repositoryCwd = worksetName ? undefined : normalizeOptionalMetadata(callerCwd);
+      const requestedCwd = worksetName ? undefined : normalizeOptionalMetadata(callerCwd);
       const requestedTask = normalizeOptionalMetadata(task);
       return Effect.gen(function* () {
         const path = yield* Path.Path;
-        const missingArguments = [
-          ...(worksetName || repositoryCwd ? [] : ['"callerCwd" (absolute checkout path)']),
-          ...(requestedTask ? [] : ['"task" (the request)']),
-        ];
-        if (!requestedTask || missingArguments.length > 0) {
-          const example = {
-            ...(worksetName
-              ? {workset: worksetName}
-              : {callerCwd: repositoryCwd && path.isAbsolute(repositoryCwd) ? repositoryCwd : '/abs/checkout'}),
-            task: requestedTask ?? '<the request>',
-          };
-          return argumentError(
-            `context_brief needs ${EffectArray.join(missingArguments, ' and ')}. Call it again: context_brief(${JSON.stringify(example)})`,
-          );
-        }
+        const preflight = yield* contextBriefPreflight(config, {
+          callerCwd: requestedCwd,
+          nextCallArguments: {budgetTokens, codeRefs, continuation, detail, mode, project, responseFormat, surface},
+          task: requestedTask,
+          workset: worksetName,
+        });
+        if (preflight.kind === 'answer') return preflight.result;
+        const repositoryCwd = preflight.callerCwd;
+        const notice = preflight.notice === undefined ? [] : [{type: 'text' as const, text: preflight.notice}];
         if (!worksetName && (repositoryCwd === undefined || !path.isAbsolute(repositoryCwd))) {
           return argumentError('context_brief callerCwd must be an absolute workspace path.');
         }
@@ -245,10 +240,11 @@ export function registerContextBriefTool(server: EffectMcpServerAdapter, config:
                   type: 'text' as const,
                   text: compactPersonalMemoryReferences(response.text, config.user),
                 },
+                ...notice,
               ],
             }
           : {
-              content: [{type: 'text' as const, text: response.text}],
+              content: [{type: 'text' as const, text: response.text}, ...notice],
               structuredContent: response.structuredContent,
             };
       }).pipe(Effect.catch(error => Effect.succeed(mcpErrorResult(error))));
