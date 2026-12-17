@@ -69,11 +69,16 @@ export const readRecallCodeRefMemories = Effect.fn('recall.readCodeRefMemories')
     if (citation === undefined) unresolved.push(ref);
     else anchors.push(citation);
   }
+  const symbolNeed = codeGraphEnabled(config)
+    ? '; cgs_ IDs need a ready graph'
+    : EffectArray.some(unresolved, ref => SYMBOL_REF.test(ref))
+      ? '; cgs_ IDs need the code graph, which is off'
+      : '';
   const warnings =
     unresolved.length === 0
       ? []
       : [
-          `Code references not resolved: ${EffectArray.join(unresolved, ', ')}. Paths need a Git checkout at callerCwd; cgs_ IDs need ${codeGraphEnabled(config) ? 'a ready graph' : 'the code graph, which is off'}.`,
+          `Code references not resolved: ${EffectArray.join(unresolved, ', ')}. Paths need a Git checkout at callerCwd${symbolNeed}.`,
         ];
   if (anchors.length === 0) return {uris: [] as readonly string[], warnings};
   const links = yield* readRecallCodeLinks(config, {

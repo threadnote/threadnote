@@ -293,8 +293,7 @@ function registerCursorCloudLocalTools(server: EffectMcpServerAdapter, config: R
     'cursor_cloud_status',
     {
       annotations: {readOnlyHint: true, destructiveHint: false},
-      description:
-        'Check the local graph plane and remote-memory configuration independently. This never reads local memory or tests Cursor-managed OAuth credentials.',
+      description: `Check the local ${codeGraphEnabled(config) ? 'graph plane' : 'checkout'} and remote-memory configuration independently. This never reads local memory or tests Cursor-managed OAuth credentials.`,
       inputSchema: {
         callerCwd: McpInput.string('Required absolute path to the current Cursor Cloud checkout'),
       },

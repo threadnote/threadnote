@@ -16,7 +16,7 @@ import {makeNavigationSemanticDependency} from './navigation_semantic_adapter.js
 import {readNavigationEvidenceWithMemory} from './navigation_memory.js';
 import {configuredContextBriefProject, selectContextBriefProject} from './project_selection.js';
 export {compileContextBriefWith, type ContextBriefCompilerDependencies} from '@threadnote/context/compiler';
-import {Cause, Clock, DateTime, Effect, Exit, Schema} from 'effect';
+import {Cause, Clock, DateTime, Effect, Exit, Predicate, Schema} from 'effect';
 import {CodeGraphScopeRoutingError} from '@threadnote/graph/scope/routing';
 import type {CodeGraphScopeSelection} from '@threadnote/graph/scope/selection';
 import {withReadyRecallReadBoundary} from '../recall/ready_read_boundary.js';
@@ -362,7 +362,12 @@ const compileContextBriefRuntime = Effect.fn('contextBrief.compileRuntime')(func
   options: ContextBriefCompilerOptions = {},
 ) {
   const startedAt = yield* Clock.currentTimeMillis;
-  const plan = planContextBrief(input);
+  // Trace and impact read only the graph. Without it they give the normal brief.
+  const plan = planContextBrief(
+    !codeGraphEnabled(config) && Predicate.isObject(input) && (input.mode === 'trace' || input.mode === 'impact')
+      ? {...input, mode: 'brief'}
+      : input,
+  );
   let request = plan;
   const symbolBound = options.codeLinkedMemoryOnly === true || options.semanticMemoryTarget !== undefined;
   return yield* Effect.gen(function* () {

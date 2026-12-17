@@ -4,9 +4,10 @@ import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {repairRegisteredAgentAdapters} from '../agent_integration/adapter_actions.js';
 import {repairAgentIntegrations} from '../agent_integration/index.js';
 import type {CliRuntimeRunner} from '../effect/cli.js';
+import {applyHookDefaults} from '../hook_defaults.js';
 import {CODE_GRAPH_ENV, isCodeGraphOn, writeCodeGraphSetting} from './setting.js';
 
-/** Store the setting, then give the installed agents the skills and instructions of that mode. */
+/** Store the setting, then give the installed agents the skills, instructions and hooks of that mode. */
 const runCodeGraphSetting = Effect.fn('codeGraphSetting.command')(function* (config: RuntimeConfig, enabled: boolean) {
   yield* writeCodeGraphSetting(config.agentContextHome, enabled);
   const {codeGraph: _previous, ...base} = config;
@@ -18,6 +19,7 @@ const runCodeGraphSetting = Effect.fn('codeGraphSetting.command')(function* (con
       Console.warn(`Could not update the agent skills (${String(error)}). Run \`threadnote repair\`.`),
     ),
   );
+  yield* applyHookDefaults(next, {dryRun: false});
   if (on !== enabled)
     yield* Console.warn(`${CODE_GRAPH_ENV}=${on ? 'on' : 'off'} in this environment overrides the stored setting.`);
   yield* Console.log(

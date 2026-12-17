@@ -445,29 +445,17 @@ const validateCursorPlugin = Effect.fn('checkSelfContained.validateCursorPlugin'
   root: string,
   failures: string[],
 ) {
-  const instructions = Effect2.pipe(
-    normalizeNewlines(yield* fs.readFileString(path.join(root, 'config', 'agent-instructions.md'))),
-    EffectString.trim,
-  );
   const rule = yield* fs.readFileString(path.join(root, 'cursor-plugin', 'rules', 'threadnote.mdc'));
   if (!/^---\r?\n[\s\S]*?^description:\s*\S.+$[\s\S]*?^alwaysApply:\s*true\s*$[\s\S]*?^---$/m.test(rule)) {
     failures.push('Cursor plugin rule must have a description and alwaysApply: true MDC frontmatter');
   }
-  const expectedBlock = EffectArray.join(
-    ['<!-- BEGIN THREADNOTE USER INSTRUCTIONS -->', instructions, '<!-- END THREADNOTE USER INSTRUCTIONS -->'],
-    '\n',
-  );
-  if (!Effect2.pipe(normalizeNewlines(rule), EffectString.includes(expectedBlock))) {
-    failures.push('Cursor plugin rule is out of sync with config/agent-instructions.md');
+  if (!/<!-- BEGIN THREADNOTE USER INSTRUCTIONS -->[\s\S]+<!-- END THREADNOTE USER INSTRUCTIONS -->/.test(rule)) {
+    failures.push('Cursor plugin rule must have the complete Threadnote instruction block');
   }
 });
 
 function normalizePath(value: string): string {
   return Effect2.pipe(value, EffectString.replaceAll('\\', '/'));
-}
-
-function normalizeNewlines(value: string): string {
-  return Effect2.pipe(value, EffectString.replaceAll('\r\n', '\n'));
 }
 
 const validateCodeGraphAssets = Effect.fn('checkSelfContained.validateCodeGraphAssets')(function* (

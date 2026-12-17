@@ -15,7 +15,7 @@ import {
 export interface SetupPlanInput {
   readonly adapter: AgentAdapter;
   /** False when the code graph is off: the plan then has no graph build. */
-  readonly codeGraph?: boolean;
+  readonly codeGraph: boolean;
   readonly graph?: SetupGraphSelectionV1;
   readonly manifestPath: string;
   readonly projectRoot: string;

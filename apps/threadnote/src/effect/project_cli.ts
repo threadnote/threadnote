@@ -7,7 +7,7 @@ import {
   readManagerWorksetCatalog,
   type ManagerManifestProjectMutationResult,
 } from '../manager/worksets.js';
-import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
 import type {CliRuntimeRunner} from './cli.js';
 import {applicationError} from '@threadnote/platform/errors';
 import {argument, boolean, optionalString, repeatedString} from './cli/flags.js';
@@ -95,14 +95,15 @@ export function runProjectShowCommand(config: RuntimeConfig, project: string, op
       yield* Console.log(JSON.stringify({project: current, version: 1}));
       return;
     }
+    const scope = codeGraphEnabled(config) ? 'Graph scope' : 'Scope';
     yield* Console.log(`Project: ${current.name}`);
     yield* Console.log(`Path: ${current.path}`);
     yield* Console.log(`URI: ${current.uri}`);
     yield* Console.log(`Seed patterns: ${current.seed.length === 0 ? 'none' : EffectArray.join(current.seed, ', ')}`);
     yield* Console.log(
       current.graph === undefined
-        ? 'Graph scope: full repository'
-        : `Graph scope: ${EffectArray.join(current.graph.roots, ', ')}${
+        ? `${scope}: full repository`
+        : `${scope}: ${EffectArray.join(current.graph.roots, ', ')}${
             current.graph.include?.length ? ` (includes ${EffectArray.join(current.graph.include, ', ')})` : ''
           }`,
     );

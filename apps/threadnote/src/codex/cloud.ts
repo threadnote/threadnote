@@ -160,7 +160,9 @@ export const runCodexCloudBootstrap = Effect.fn('codexCloud.bootstrap')(function
       {apply: false, devSkills: options.devSkills, noDevSkills: options.noDevSkills, key: 'bootstrap:codex-personal'},
       () => Effect.void,
     );
-    yield* Console.log('Dry run complete; no profile, artifacts, graph, Git share, or remote was changed.');
+    yield* Console.log(
+      `Dry run complete; no profile, artifacts, ${codeGraphEnabled(config) ? 'graph, ' : ''}Git share, or remote was changed.`,
+    );
     return;
   }
   yield* composeWorkflowSetup(
@@ -261,22 +263,26 @@ export const runCodexCloudVerify = Effect.fn('codexCloud.verify')(function* (
   }
   const receipt = {
     checks,
-    graph:
-      graph === undefined
-        ? {status: 'not-requested'}
-        : {
-            freshness: graph.freshness,
-            projectCoverage: graph.projectCoverage,
-            repository: {displayName: graph.identity.displayName, headCommit: graph.identity.headCommit},
-            snapshot:
-              graph.readySnapshot === undefined
-                ? undefined
-                : {
-                    commit: graph.readySnapshot.commit,
-                    dirty: graph.readySnapshot.dirty,
-                    id: graph.readySnapshot.id,
-                  },
-          },
+    ...(codeGraphEnabled(config)
+      ? {
+          graph:
+            graph === undefined
+              ? {status: 'not-requested'}
+              : {
+                  freshness: graph.freshness,
+                  projectCoverage: graph.projectCoverage,
+                  repository: {displayName: graph.identity.displayName, headCommit: graph.identity.headCommit},
+                  snapshot:
+                    graph.readySnapshot === undefined
+                      ? undefined
+                      : {
+                          commit: graph.readySnapshot.commit,
+                          dirty: graph.readySnapshot.dirty,
+                          id: graph.readySnapshot.id,
+                        },
+                },
+        }
+      : {}),
     identity: {account: config.account, agentId: config.agentId, user: config.user},
     provider: 'codex-cloud',
     runtime: {platform: (yield* SystemInfo).platform, version: yield* getThreadnoteVersion()},
