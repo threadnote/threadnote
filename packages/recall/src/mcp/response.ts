@@ -28,6 +28,7 @@ import type {
 } from '../memory/connections.js';
 import {
   mergeRecallOperationalWarnings,
+  refreshingIndexConfidence,
   renderRecallOperationalWarning,
   type RecallOperationalWarning,
 } from '../warning.js';
@@ -540,7 +541,7 @@ function renderStructuredContent(
     ...EffectArray.map(results, result => result.uri),
   ]).slice(0, NEXT_ACTION_URI_LIMIT);
   const confidence = renderConfidence(
-    logical.confidence,
+    refreshingIndexConfidence(logical.confidence, warnings),
     actionableConnectionUris.length > 0,
     hasUnprojectedActionableConnection,
   );

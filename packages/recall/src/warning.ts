@@ -1,4 +1,5 @@
 import {Array as EffectArray, Option, Predicate} from 'effect';
+import type {RecallConfidence} from './rank.js';
 export const RECALL_OPERATIONAL_WARNING_LIMIT = 4;
 
 /** Closed read failure causes; any failure without a transport reason is `worker-failed`. */
@@ -131,6 +132,23 @@ export function recallReadStateWarnings(
         ]
       : []),
   ];
+}
+
+const REFRESHING_INDEX_WARNINGS: readonly RecallOperationalWarning['code'][] = [
+  'lexical_index_stale',
+  'lexical_index_unavailable',
+];
+export const RECALL_INDEX_REFRESHING_REASON =
+  'Not a final answer: the recall index is being refreshed after a change, so matching notes can be missing. Try again in about 15 seconds.';
+
+/** An empty answer from a stale or missing index is not "no notes"; say so and when to retry. */
+export function refreshingIndexConfidence(
+  confidence: RecallConfidence | undefined,
+  warnings: readonly RecallOperationalWarning[],
+): RecallConfidence | undefined {
+  if (confidence !== undefined && confidence.level !== 'no_answer') return confidence;
+  if (!EffectArray.some(warnings, warning => REFRESHING_INDEX_WARNINGS.includes(warning.code))) return confidence;
+  return {level: 'no_answer', margin: 0, score: confidence?.score ?? 0, reason: RECALL_INDEX_REFRESHING_REASON};
 }
 
 export function mergeRecallOperationalWarnings(

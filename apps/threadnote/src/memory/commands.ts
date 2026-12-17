@@ -150,7 +150,7 @@ import {
   type RecallOperationalWarning,
 } from '@threadnote/recall/warning';
 import {recallOrderingVersion, type RecallConfidence, type RecallRankerVersion} from '@threadnote/recall/rank';
-import {parseRecallCliInput, projectRecallCliResponse} from '../recall/cli_response.js';
+import {parseRecallCliInput, projectRecallCliResponse, withRefreshingIndexAnswer} from '../recall/cli_response.js';
 import type {RecallMemoryConnectionsResult} from '@threadnote/recall/memory/connections';
 import type {
   CompactOptions,
@@ -800,7 +800,10 @@ const runRecallProgram = Effect.fn('runRecall')(function* (config: RuntimeConfig
       };
   }
   yield* recordRecallVectorRefreshAnonymousTelemetry(config.agentContextHome, observedReadState);
-  const cliProjection = projectRecallCliResponse(recallSections, navigationOnly);
+  const cliProjection = projectRecallCliResponse(
+    withRefreshingIndexAnswer(recallSections, operationalWarnings),
+    navigationOnly,
+  );
   for (const section of cliProjection.sections) {
     yield* Console.log(`\n${section}`);
   }

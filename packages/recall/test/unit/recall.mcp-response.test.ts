@@ -2,7 +2,7 @@ import {Array as EffectArray} from 'effect';
 import fc from 'fast-check';
 import {describe, expect, it} from 'vitest';
 import {projectRecallMcpResponse, RECALL_MCP_RESPONSE_MINIMUM_ESTIMATED_TOKENS} from '@threadnote/recall/mcp/response';
-import {lexicalIndexUnavailableWarning} from '@threadnote/recall/warning';
+import {lexicalIndexUnavailableWarning, recallReadStateWarnings} from '@threadnote/recall/warning';
 import type {RecallHit} from '@threadnote/recall/results';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
@@ -774,6 +774,22 @@ describe('recall MCP response projection', () => {
     const empty = projectRecallMcpResponse(seededNavigation([]), {budgetTokens: 700});
     expect(empty.structuredContent.confidence).toMatchObject({basis: 'ranked-relevance', level: 'no_answer'});
     expect(empty.structuredContent.output).not.toHaveProperty('budgetLimited');
+  });
+
+  it('tells the agent to retry when a stale index gives no answer', () => {
+    const noAnswer = {
+      ...logical([]),
+      confidence: {level: 'no_answer' as const, margin: 0, reason: 'below threshold', score: 0},
+    };
+    const stale = projectRecallMcpResponse(
+      {...noAnswer, warnings: recallReadStateWarnings({freshness: 'stale', maintenance: 'queued'})},
+      {budgetTokens: 700},
+    );
+    const current = projectRecallMcpResponse(noAnswer, {budgetTokens: 700});
+
+    expect(stale.structuredContent.confidence?.level).toBe('no_answer');
+    expect(stale.structuredContent.confidence?.reason).not.toBe('below threshold');
+    expect(current.structuredContent.confidence?.reason).toBe('below threshold');
   });
 
   it('preserves topical confidence when a later verified neighbor is budget-omitted', () => {

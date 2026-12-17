@@ -52,6 +52,7 @@ import {
   lexicalReadFailureWarning,
   mergeRecallOperationalWarnings,
   recallReadStateWarnings,
+  refreshingIndexConfidence,
 } from '@threadnote/recall/warning';
 import {advanceCanonicalMutationGeneration} from '@threadnote/store/resource/mutation_generation';
 import {withExclusiveFileLock} from '@threadnote/platform/file/lock';
@@ -287,6 +288,21 @@ describe('ready lexical readers', () => {
     expect(capped).toEqual([unavailable[0], indexUnavailable, readBudgetExhausted, readFailed]);
     expect(indexUnavailable.remediation).toContain('`threadnote repair`');
     expect(mergeRecallOperationalWarnings(queued, capped)).toEqual(capped);
+  });
+
+  it('says to retry when a stale or missing index gives no answer', () => {
+    const noAnswer = {level: 'no_answer', margin: 0.1, reason: 'below threshold', score: 0.2} as const;
+    const answer = {level: 'medium', margin: 0.1, reason: 'useful', score: 0.6} as const;
+    const stale = recallReadStateWarnings({freshness: 'stale', maintenance: 'queued'});
+    const missing = [lexicalIndexUnavailableWarning()];
+    const retry = (confidence: ReturnType<typeof refreshingIndexConfidence>) =>
+      confidence?.level === 'no_answer' && confidence.reason !== noAnswer.reason;
+
+    expect(retry(refreshingIndexConfidence(noAnswer, stale))).toBe(true);
+    expect(retry(refreshingIndexConfidence(undefined, missing))).toBe(true);
+    expect(refreshingIndexConfidence(answer, stale)).toBe(answer);
+    expect(refreshingIndexConfidence(noAnswer, [])).toBe(noAnswer);
+    expect(refreshingIndexConfidence(noAnswer, [lexicalIndexUnavailableWarning('budget-exhausted')])).toBe(noAnswer);
   });
 
   effectIt.effect('fills the eligible ranked quota after date exclusion without counting pinned results', () =>

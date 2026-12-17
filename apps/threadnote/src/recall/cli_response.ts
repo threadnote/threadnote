@@ -1,6 +1,7 @@
 import {Array as EffectArray} from 'effect';
 import type {RecallOptions} from '../types.js';
 import type {RecallConfidence} from '@threadnote/recall/rank';
+import {refreshingIndexConfidence, type RecallOperationalWarning} from '@threadnote/recall/warning';
 import {
   EXPLICIT_MEMORY_CONNECTION_CONFIDENCE_BASIS,
   actionableMemoryConnectionUris,
@@ -105,6 +106,19 @@ export function renderSeedOnlyRecallNavigation(result: RecallMemoryConnectionsRe
     ],
     '\n',
   );
+}
+
+/** A no-answer from a stale or missing index tells the reader to retry, not that no notes exist. */
+export function withRefreshingIndexAnswer<
+  T extends {
+    readonly confidence?: RecallConfidence;
+    readonly ranked: readonly unknown[];
+    readonly semanticSection?: string;
+  },
+>(sections: T, warnings: readonly RecallOperationalWarning[]): T {
+  const confidence = refreshingIndexConfidence(sections.confidence, warnings);
+  if (confidence === sections.confidence || confidence === undefined || sections.ranked.length > 0) return sections;
+  return {...sections, confidence, semanticSection: `⚠ Recall confidence: no answer — ${confidence.reason}`};
 }
 
 export function projectRecallCliResponse(
