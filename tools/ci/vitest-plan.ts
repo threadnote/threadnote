@@ -61,6 +61,9 @@ export const ciLongRunningTestGroups = {
     'apps/threadnote/test/integration/share.sync.test.ts',
     'apps/threadnote/test/unit/code-graph.cache-coalescer.test.ts',
   ],
+  // Each of these runs thousands of Git processes, so each has its own time limit and can get its own shard.
+  'share-remote-address': ['apps/threadnote/test/integration/share.remote-address.test.ts'],
+  'share-rewritten-history': ['apps/threadnote/test/integration/share.rewritten-history.test.ts'],
 } as const satisfies Readonly<Record<string, readonly string[]>>;
 
 export type CiLongRunningTestGroupName = keyof typeof ciLongRunningTestGroups;
