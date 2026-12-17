@@ -8,6 +8,7 @@ import {SystemInfo} from '@threadnote/platform/system';
 import {loadRecallMemoryIdentities} from '@threadnote/recall/index';
 import {refreshRecallDerivedIndexesAfterCanonicalMutation} from '@threadnote/recall/mcp/refresh';
 import {uriSegment} from '@threadnote/workspace/manifest';
+import {withUserGitEnvironment} from '../hook_git.js';
 import {notifySharePublished} from './publish_notification.js';
 
 import type {ShareRuntime, ShareSyncOptions, ShareTeamConfig} from '../types.js';
@@ -99,6 +100,14 @@ export const refreshSharedReposInBackground = Effect.fn('share.refreshSharedRepo
 });
 
 export const syncSharedReposBeforeAgentRead = Effect.fn('share.syncSharedReposBeforeAgentRead')(function* (
+  config: ShareRuntime,
+  teamSelector?: string | readonly string[],
+) {
+  // A hook can start the process that does this sync.
+  return yield* withUserGitEnvironment(syncSharedRepos(config, teamSelector));
+});
+
+const syncSharedRepos = Effect.fn('share.syncSharedRepos')(function* (
   config: ShareRuntime,
   teamSelector?: string | readonly string[],
 ) {

@@ -1,13 +1,27 @@
-import {Array as EffectArray, Effect} from 'effect';
+import {Array as EffectArray, Effect, Option, Schema} from 'effect';
+import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
 import {SystemInfo} from '@threadnote/platform/system';
-import {runCommandEffect} from '@threadnote/platform/command';
+import {CommandExecutor, runCommandEffect} from '@threadnote/platform/command';
 import {getInvocationCwd} from '@threadnote/platform/paths';
 import {gitValue} from './utils.js';
 
 /** With this count each Git command fails, so it starts no program of the repository. It stays for the whole process. */
 const NO_GIT = 'invalid';
+
+/**
+ * A partial clone must not fetch a missing object, because the repository chooses the transport. An older Git ignores
+ * `GIT_NO_LAZY_FETCH`, and then the fetch fails because no protocol is allowed.
+ */
+const NO_GIT_TRANSPORT = {GIT_ALLOW_PROTOCOL: '', GIT_NO_LAZY_FETCH: '1'} as const;
+
+/** The values of the user for the variables below, as JSON. The background processes of a hook inherit it. */
+const USER_GIT_ENVIRONMENT = 'THREADNOTE_HOOK_USER_GIT_ENVIRONMENT';
+const CHANGED_GIT_VARIABLES: readonly string[] = [...EffectRecord.keys(NO_GIT_TRANSPORT), 'GIT_CONFIG_COUNT'];
+const decodeUserGitEnvironment = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.String)),
+);
 
 /** Settings for each Git command of this process and of its children. They win over the repository configuration. */
 const addGitConfiguration = Effect.fn('hookGit.addConfiguration')(function* (
@@ -38,16 +52,26 @@ export const turnOffConfiguredGitHooks = Effect.fn('hookGit.turnOffConfiguredHoo
   }).pipe(Effect.orElseSucceed(() => undefined));
   // Exit code 1 means that no name matches.
   if (listed === undefined || listed.exitCode > 1) return system.setEnvironmentVariable('GIT_CONFIG_COUNT', NO_GIT);
-  // A name can contain dots, so only the last part of the key is the variable.
-  const names = EffectArray.flatMap(
-    EffectString.split(listed.stdout, '\0'),
-    key => /^hook\.(.+)\.[^.]+$/su.exec(key)?.slice(1) ?? [],
-  );
-  yield* addGitConfiguration(EffectArray.map(EffectArray.dedupe(names), name => [`hook.${name}.enabled`, 'false']));
+  const names = new Set<string>();
+  for (const key of EffectArray.filter(EffectString.split(listed.stdout, '\0'), EffectString.isNonEmpty)) {
+    // A name can be empty and can contain dots, so only the last part of the key is the variable. A key without a name
+    // starts no hook. U+FFFD replaces bytes that are not UTF-8, and then the real name is not known.
+    const parsed = /^hook\.(?:([^\uFFFD]*)\.)?[^.\uFFFD]+$/su.exec(key);
+    if (parsed === null) return system.setEnvironmentVariable('GIT_CONFIG_COUNT', NO_GIT);
+    if (parsed[1] !== undefined) names.add(parsed[1]);
+  }
+  yield* addGitConfiguration(EffectArray.map([...names], name => [`hook.${name}.enabled`, 'false']));
 });
 
 /** Agents start hooks without a user request, so a repository must not choose a program for them. */
 export const protectHookGit = Effect.gen(function* () {
+  const system = yield* SystemInfo;
+  const environment = system.environment();
+  if (environment[USER_GIT_ENVIRONMENT] === undefined) {
+    const user = EffectRecord.filter(environment, (_, name) => EffectArray.contains(CHANGED_GIT_VARIABLES, name));
+    system.setEnvironmentVariable(USER_GIT_ENVIRONMENT, JSON.stringify(user));
+  }
+  for (const [name, value] of EffectRecord.toEntries(NO_GIT_TRANSPORT)) system.setEnvironmentVariable(name, value);
   yield* addGitConfiguration([
     ['core.fsmonitor', 'false'],
     ['core.hooksPath', '/dev/null'],
@@ -55,13 +79,37 @@ export const protectHookGit = Effect.gen(function* () {
   yield* turnOffConfiguredGitHooks(yield* getInvocationCwd());
 });
 
+/**
+ * Runs Git for the repositories that the user shares, with the Git variables of the user. The background processes of a
+ * hook keep its protection for all other repositories. Outside a hook this changes nothing.
+ */
+export const withUserGitEnvironment = Effect.fn('hookGit.withUserEnvironment')(function* <A, E, R>(
+  effect: Effect.Effect<A, E, R>,
+) {
+  const system = yield* SystemInfo;
+  const command = yield* CommandExecutor;
+  const user = decodeUserGitEnvironment(system.environment()[USER_GIT_ENVIRONMENT]);
+  if (Option.isNone(user)) return yield* effect;
+  const changed = [...CHANGED_GIT_VARIABLES, USER_GIT_ENVIRONMENT];
+  const restore = (environment: NodeJS.ProcessEnv) => ({
+    ...EffectRecord.filter(environment, (_, name) => !EffectArray.contains(changed, name)),
+    ...user.value,
+  });
+  const executor = CommandExecutor.of({
+    ...command,
+    execute: (executable, args, options) =>
+      command.execute(executable, args, {...options, env: restore(options?.env ?? system.environment())}),
+  });
+  return yield* effect.pipe(Effect.provideService(CommandExecutor, executor));
+});
+
 /** A submodule counts by its commit, so Git does not run in it under its own configuration. */
 export const SNAPSHOT_SUBMODULES = ['--ignore-submodules=dirty'] as const;
 
-/** A partial clone must not fetch a missing object for a snapshot: the repository chooses that transport. */
+/** Git for a snapshot. `threadnote handoff` also uses it, and that command has no protected environment. */
 export const snapshotGit = Effect.fn('hookGit.snapshot')(function* (args: readonly string[], cwd: string) {
   const environment = (yield* SystemInfo).environment();
-  return yield* gitValue(args, cwd, {...environment, GIT_ALLOW_PROTOCOL: '', GIT_NO_LAZY_FETCH: '1'});
+  return yield* gitValue(args, cwd, {...environment, ...NO_GIT_TRANSPORT});
 });
 
 /** The changed and untracked files, for a snapshot. */

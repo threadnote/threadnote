@@ -263,13 +263,17 @@ it(
       const {base, exec, git, threadnote, write} = workspace;
       const log = join(base, 'started.log');
       expect(await threadnote(['graph', 'index', '--no-vectors'])).toMatchObject({code: 0});
-      await git('config', 'hook.my.dotted hook.command', await logProgram(join(base, 'configured'), log));
-      await git('config', 'hook.my.dotted hook.event', 'post-index-change');
+      for (const name of ['my.dotted hook', '']) {
+        await git('config', `hook.${name}.command`, await logProgram(join(base, `configured-${name.length}`), log));
+        await git('config', `hook.${name}.event`, 'post-index-change');
+      }
       await writeFile(log, '');
       await write('asset.ts', asset('return `__FIX_ASSET__${id}`;'));
       expect(await exec('git', ['status', '--short'])).toMatchObject({code: 0});
       // Git has these hooks since version 2.54.
-      if ((await readFile(log, 'utf8')) === '') return context.skip();
+      const started = await readFile(log, 'utf8');
+      if (started === '') return context.skip();
+      expect(started).toContain('configured-0');
       await writeFile(log, '');
       await runDefaultHooks(workspace, async name => expect([name, await readFile(log, 'utf8')]).toEqual([name, '']));
     }),
@@ -277,28 +281,30 @@ it(
 );
 
 it(
-  'fetches no missing object of a partial clone for a snapshot',
+  'fetches no missing object of a partial clone, in any default hook',
   () =>
-    withWorkspace(async ({base, exec, git, repo, threadnote}) => {
+    withWorkspace(async workspace => {
+      const {base, exec, git, repo, threadnote, write} = workspace;
       const log = join(base, 'fetched.log');
-      const clone = join(base, 'clone');
+      expect(await threadnote(['graph', 'index', '--no-vectors'])).toMatchObject({code: 0});
+      // Git reads the content of a deleted file to find out if a new file is its new name.
+      await git('rm', '-q', '--cached', 'src/html.ts');
+      await write('page.ts', `${user('html')}// renamed\n`);
+      await git('add', 'src/page.ts');
+      for (const file of ['asset', 'css', 'html']) {
+        const blob = EffectString.trim((await exec('git', ['rev-parse', `HEAD:src/${file}.ts`])).stdout);
+        await rm(join(repo, '.git', 'objects', EffectString.slice(0, 2)(blob), EffectString.slice(2)(blob)));
+      }
+      await git('config', 'remote.origin.url', `ext::${await logProgram(join(base, 'transport'), log)}`);
+      await git('config', 'remote.origin.promisor', 'true');
+      await git('config', 'protocol.ext.allow', 'always');
       await writeFile(log, '');
-      await git('config', 'uploadpack.allowFilter', 'true');
-      await git('clone', '-q', '--no-checkout', '--filter=blob:none', `file://${repo}`, clone);
-      const inClone = (...args: readonly string[]) => exec('git', ['-C', clone, ...args]);
-      await inClone('read-tree', 'HEAD');
-      await inClone('config', 'remote.origin.uploadpack', await logProgram(join(base, 'upload-pack'), log));
-      await mkdir(join(clone, 'src'));
-      await writeFile(join(clone, 'src', 'css.ts'), 'changed\n');
-
-      const payload = {session_id: 'session-clone', workspace_roots: [clone], hook_event_name: 'preCompact'};
-      expect(await threadnote(['cursor-hook', 'preCompact'], JSON.stringify(payload))).toMatchObject({code: 0});
-      expect(await readFile(log, 'utf8')).toBe('');
-      const snapshots = await threadnote(['recall', '--query', 'auto-precompact clone snapshot']);
+      await runDefaultHooks(workspace, async name => expect([name, await readFile(log, 'utf8')]).toEqual([name, '']));
+      const snapshots = await threadnote(['recall', '--query', 'auto-precompact snapshot']);
       expect(snapshots.stdout).toContain('auto-precompact');
 
-      await inClone('diff', '--stat', 'HEAD');
-      expect(await readFile(log, 'utf8')).toContain('upload-pack');
+      await exec('git', ['diff', '--stat', 'HEAD']);
+      expect(await readFile(log, 'utf8')).toContain('transport');
     }),
-  120_000,
+  240_000,
 );

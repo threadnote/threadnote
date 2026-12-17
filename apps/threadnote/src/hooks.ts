@@ -228,12 +228,13 @@ const CLAUDE_HOOK_COMMANDS: readonly string[] = [
   'threadnote test-run-hook',
 ];
 
-/** The groups without the hooks of Threadnote. A hook that the user added to a marked group stays, without the marker. */
+/** The groups without the hooks of Threadnote. A hook that the user added to a managed group stays, without the marker. */
 function userGroups(groups: readonly unknown[]): unknown[] {
   return EffectArray.flatMap(groups, group => {
     if (!isManagedThreadnoteEntry(group)) return [group];
     if (!isJsonObject(group) || !EffectArray.isArray(group.hooks)) return [];
-    const hooks = EffectArray.filter(group.hooks, hook => !isThreadnoteHook(hook));
+    const managed = hasMarker(group) ? isThreadnoteHook : isKnownHook;
+    const hooks = EffectArray.filter(group.hooks, hook => !managed(hook));
     if (hooks.length === 0) return [];
     const {[THREADNOTE_HOOK_MARKER]: _, ...others} = group;
     return [{...others, hooks}];
@@ -249,11 +250,12 @@ const isThreadnoteHook = (hook: unknown) =>
 const isKnownHook = (hook: unknown) =>
   isJsonObject(hook) && EffectArray.some(CLAUDE_HOOK_COMMANDS, command => command === hook.command);
 
-/** A group with the marker, or one with only known commands. Without the marker, a group with a user hook is not managed. */
+const hasMarker = (group: JsonObject) => group[THREADNOTE_HOOK_MARKER] === THREADNOTE_HOOK_MARKER_VALUE;
+
+/** A group with the marker or a known command. Claude Code can drop the marker, also when the user added a hook. */
 function isManagedThreadnoteEntry(value: unknown): boolean {
   if (!isJsonObject(value)) return false;
-  if (value[THREADNOTE_HOOK_MARKER] === THREADNOTE_HOOK_MARKER_VALUE) return true;
-  return EffectArray.isArray(value.hooks) && value.hooks.length > 0 && EffectArray.every(value.hooks, isKnownHook);
+  return hasMarker(value) || (EffectArray.isArray(value.hooks) && EffectArray.some(value.hooks, isKnownHook));
 }
 
 function ensureMutableObject(value: unknown): Record<string, unknown> {

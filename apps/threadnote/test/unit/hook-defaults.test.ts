@@ -28,7 +28,7 @@ import {
   removeManagedHooks,
   runHooksCommand,
 } from '@threadnote/threadnote/hook_defaults';
-import {withThreadnoteHooks} from '@threadnote/threadnote/hooks';
+import {hasManagedClaudeHooks, withThreadnoteHooks} from '@threadnote/threadnote/hooks';
 import type {AgentClient} from '@threadnote/threadnote/types';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 import {TestSystemInfoLayer} from '../helpers/system-layer.js';
@@ -284,8 +284,7 @@ describe('hook defaults', () => {
       const f = yield* fixture;
       yield* f.connect({claude: userReceipt});
       const ownHook = {hooks: [{type: 'command', command: 'own-hook'}], matcher: 'Bash'};
-      const mixed = {hooks: [{type: 'command', command: 'threadnote pre-compact-hook'}, ...ownHook.hooks], matcher: ''};
-      const own = {hooks: {Stop: [ownHook], PreCompact: [mixed]}};
+      const own = {hooks: {Stop: [ownHook]}};
       const managed = withThreadnoteHooks(own);
       const stripped = EffectString.replaceAll('"_threadnote":"managed",', '')(JSON.stringify(managed));
       expect(stripped).not.toContain('_threadnote');
@@ -308,6 +307,20 @@ describe('hook defaults', () => {
       yield* f.write(f.files.claude, JSON.stringify({hooks: doubled}));
       yield* f.step();
       expect(yield* read).toEqual(withThreadnoteHooks({hooks: EffectRecord.map(doubled, () => [ownHook])}));
+
+      // Claude Code also drops the marker of a group that got a hook of the user.
+      const kept = {hooks: [{type: 'command', command: 'own-c'}], matcher: ''};
+      const mixed = {...kept, hooks: [{type: 'command', command: 'threadnote pre-compact-hook'}, ...kept.hooks]};
+      yield* f.write(f.files.claude, JSON.stringify({hooks: {PreCompact: [mixed]}}));
+      expect(yield* f.provide(hasManagedClaudeHooks())).toBe(true);
+      yield* f.step();
+      expect(yield* read).toEqual(withThreadnoteHooks({hooks: {PreCompact: [kept]}}));
+      const repaired = yield* f.fs.readFileString(f.files.claude);
+      expect(yield* f.step()).toBe('');
+      expect(yield* f.fs.readFileString(f.files.claude)).toBe(repaired);
+      yield* f.write(f.files.claude, JSON.stringify({hooks: {PreCompact: [mixed]}}));
+      yield* f.command('claude', true);
+      expect(yield* read).toEqual({hooks: {PreCompact: [kept]}});
 
       yield* f.write(f.files.claude, stripped);
       yield* f.command('claude', true);
