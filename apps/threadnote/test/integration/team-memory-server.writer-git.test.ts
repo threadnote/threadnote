@@ -235,11 +235,20 @@ const pushLaptopEdit = Effect.fnUntraced(function* (fixture: WriterHome, from: s
 /** The store sync marker of the share; the share refuses writes while it exists. */
 const storeSyncMarkerOf = (fixture: WriterHome) => `${fixture.home}/threadnote/team-memory/store-sync/${SHARE}.json`;
 
-/** Waits until the store followed Git and the share accepts writes again. */
+/** Waits until the store followed Git. The share can refuse writes a moment longer; see `afterRefresh`. */
 const storeSynced = (fixture: WriterHome) =>
   Effect.flatMap(FileSystem.FileSystem, fs =>
     eventually(fs.exists(storeSyncMarkerOf(fixture)), exists => !exists, 'the cleared store sync marker'),
   );
+
+/** Sends the same write again while the share refuses it as `share-refreshing`, as a client does. */
+const afterRefresh = <E, R>(
+  write: Effect.Effect<
+    {readonly structuredContent?: unknown; readonly isError?: boolean; readonly content?: unknown},
+    E,
+    R
+  >,
+) => eventually(write, result => structured(result).failureCode !== 'share-refreshing', 'the share to accept writes');
 
 /** The native store copy of the cache memory. */
 const storeFileOf = (fixture: WriterHome) =>
@@ -482,7 +491,9 @@ describe('team memory writer over a local bare Git remote', () => {
           sharedContent: expect.stringContaining('The laptop says the cache evicts entries after an hour.'),
         });
 
-        const next = yield* tool('remember_context', remember('runbook', 'Page the on-call engineer first.'));
+        const next = yield* afterRefresh(
+          tool('remember_context', remember('runbook', 'Page the on-call engineer first.')),
+        );
         yield* writer.retryShare(SHARE);
         yield* eventually(
           tool('memory_write_status', {operationId: String(structured(next).operationId)}),
@@ -599,7 +610,7 @@ describe('team memory writer over a local bare Git remote', () => {
         const conflict = yield* writer.shareConflict(SHARE, String(listed?.conflicts[0]?.id));
         yield* fs.writeFileString(storeFileOf(fixture), String(conflict?.localContent));
         const commits = yield* worktreeCommits(fixture.worktree);
-        const retry = yield* tool('remember_context', local);
+        const retry = yield* afterRefresh(tool('remember_context', local));
         expect(retry).toMatchObject({isError: true, structuredContent: {failureCode: 'memory-conflict'}});
         expect(yield* worktreeCommits(fixture.worktree)).toBe(commits);
         yield* eventually(
@@ -727,7 +738,7 @@ describe('team memory writer over a local bare Git remote', () => {
         expect((yield* writer.shareConflicts(SHARE))?.total).toBe(0);
         yield* storeSynced(fixture);
         // The retry with the old base hash cannot revert the merge.
-        expect(yield* tool('remember_context', update)).toMatchObject({
+        expect(yield* afterRefresh(tool('remember_context', update))).toMatchObject({
           isError: true,
           structuredContent: {failureCode: 'memory-conflict'},
         });
@@ -812,7 +823,7 @@ describe('team memory writer over a local bare Git remote', () => {
         // A store copy that did not follow Git, and a client that resends it unchanged.
         yield* fs.writeFileString(storeFileOf(fixture), oldStore);
         const commits = yield* worktreeCommits(fixture.worktree);
-        const stale = yield* tool('remember_context', remember('cache', oldText));
+        const stale = yield* afterRefresh(tool('remember_context', remember('cache', oldText)));
         const cacheUri = EffectString.replace('runbook', 'cache')(String(structured(next).memoryUri));
         const laptopRecord = parseMemoryDocument(
           cacheUri,
@@ -927,7 +938,7 @@ describe('team memory writer over a local bare Git remote', () => {
           unresolvedRemoteFilesTotal: 1,
         });
         // Another memory of the share accepts writes.
-        const other = yield* tool('remember_context', remember('other', 'Another note.'));
+        const other = yield* afterRefresh(tool('remember_context', remember('other', 'Another note.')));
         expect(other.isError, JSON.stringify(other.content)).not.toBe(true);
         // Reads of the unloadable memory serve the last good store copy; writes to it fail with a per-URI code.
         const uri = String(structured(runbook).memoryUri);
