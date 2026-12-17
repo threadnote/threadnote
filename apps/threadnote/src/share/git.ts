@@ -32,6 +32,12 @@ import {
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
 
+/**
+ * For commands that compare files: a submodule shows as an entry, and Git does not read `.gitmodules` for it. Anyone who
+ * pushes to the share can damage that file, and the command would fail.
+ */
+export const GIT_SUBMODULES_AS_ENTRIES = '--ignore-submodules=none';
+
 const stageShareableChanges = Effect.fn('share.stageShareableChanges')(function* (
   dryRun: boolean,
   git: string,
@@ -691,7 +697,9 @@ const runGitCommand = Effect.fn('share.runGitCommand')(function* (
 const hasUncommittedChanges = Effect.fn('share.hasUncommittedChanges')(function* (worktree: string) {
   // Read-only check; always run, even in dry-run, so the preamble reflects
   // what a non-dry-run sync would actually have to commit.
-  const result = yield* runCommand('git', ['-C', worktree, 'status', '--porcelain'], {allowFailure: true});
+  const result = yield* runCommand('git', ['-C', worktree, 'status', '--porcelain', GIT_SUBMODULES_AS_ENTRIES], {
+    allowFailure: true,
+  });
   return Effect2.pipe(result.stdout, EffectString.trim).length > 0;
 });
 
@@ -705,7 +713,18 @@ const restoreTrackedSharedChanges = Effect.fn('share.restoreTrackedSharedChanges
   }
   const changed = yield* runCommand(
     git,
-    ['-C', worktree, 'diff', '--name-only', '--no-renames', '-z', 'HEAD', '--', ...pathspecs],
+    [
+      '-C',
+      worktree,
+      'diff',
+      '--name-only',
+      '--no-renames',
+      GIT_SUBMODULES_AS_ENTRIES,
+      '-z',
+      'HEAD',
+      '--',
+      ...pathspecs,
+    ],
     {allowFailure: true},
   );
   if (changed.exitCode !== 0) {
@@ -802,9 +821,11 @@ export const listChangedFiles = Effect.fn('share.listChangedFiles')(function* (
   beforeRev: string,
   afterRev: string,
 ) {
-  const result = yield* runCommand('git', ['-C', worktree, 'diff', '--raw', '-z', `${beforeRev}..${afterRev}`], {
-    allowFailure: true,
-  });
+  const result = yield* runCommand(
+    'git',
+    ['-C', worktree, 'diff', '--raw', GIT_SUBMODULES_AS_ENTRIES, '-z', `${beforeRev}..${afterRev}`],
+    {allowFailure: true},
+  );
   if (result.exitCode !== 0) {
     return [];
   }
@@ -886,7 +907,12 @@ export function mergeChanges(...lists: ReadonlyArray<readonly ChangedFile[]>): r
   const map = new Map<string, ChangedFile>();
   for (const list of lists) {
     for (const change of list) {
-      map.set(change.relativePath, change);
+      // The store can still hold the purged version that an earlier change was about.
+      const purged = map.get(change.relativePath)?.previousPurged === true;
+      map.set(
+        change.relativePath,
+        purged ? {...change, previousPurged: true, previousContent: undefined, previousRevision: undefined} : change,
+      );
     }
   }
   return [...map.values()];

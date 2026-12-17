@@ -304,7 +304,13 @@ describe('share administration', () => {
 
     expect(vi.mocked(utils.runCommand)).toHaveBeenCalledWith(
       'git',
-      ['-C', join(config.agentContextHome, 'share', 'worktrees', 'default'), 'fetch', 'origin'],
+      [
+        '-C',
+        join(config.agentContextHome, 'share', 'worktrees', 'default'),
+        'fetch',
+        '--no-recurse-submodules',
+        'origin',
+      ],
       {allowFailure: true, timeoutMs: 5_000},
     );
     expect(vi.mocked(utils.runCommand)).toHaveBeenCalledWith(

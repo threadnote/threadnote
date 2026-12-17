@@ -6,7 +6,7 @@ import {tmpdir} from '@threadnote/testing/node-os';
 import {dirname, join} from '@threadnote/testing/node-path';
 import fc from 'fast-check';
 import {it as effectIt} from '@effect/vitest';
-import {Effect, FileSystem, Schema} from 'effect';
+import {Cause, Effect, Exit, FileSystem, Schema} from 'effect';
 import {TestClock} from 'effect/testing';
 import {afterEach, beforeEach, describe, expect, it} from 'vitest';
 import {
@@ -14,6 +14,7 @@ import {
   MAX_SUPPORTED_MEMORY_SCHEMA_VERSION,
   MEMORY_SCHEMA_VERSION,
 } from '@threadnote/memory/code/citation';
+import {loadRecallIndexData} from '@threadnote/recall/index';
 import {corpusProvenanceBodyHash} from '@threadnote/memory/consolidation';
 import {formatMemoryDocument, parseMemoryDocument} from '@threadnote/memory/document';
 import {
@@ -34,10 +35,34 @@ import {
   syncSharedReposBeforeAgentRead as syncSharedReposBeforeAgentReadEffect,
 } from '@threadnote/threadnote/effect/share';
 import {runForget as runForgetEffect} from '@threadnote/threadnote/memory/commands';
+import {EffectMcpServerRegistry} from '@threadnote/threadnote/effect/ai/mcp';
+import {registerReadTool, registerSearchTool} from '@threadnote/threadnote/mcp/server/recall';
+import {captureConsole} from '@threadnote/threadnote/effect/console';
+import {runShareSetUrl as runShareSetUrlEffect} from '@threadnote/threadnote/share/admin';
+import {
+  encodeSharePurgeTombstones,
+  MAX_SHARE_PURGE_TOMBSTONE_BYTES,
+  SHARE_PURGE_TOMBSTONE_FILE,
+  sharePurgedVersion,
+  sharePurgePathHash,
+} from '@threadnote/threadnote/share/purge_tombstone';
 import type {ShareRuntime, ShareTeamConfig, ShareTeamsFile} from '@threadnote/threadnote/types';
 import {runCommand} from '@threadnote/threadnote/utils';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {runEffect} from '../helpers/effect-runtime.js';
+import {gitIdentity, gitIn} from '../helpers/team-memory-server.js';
+import {
+  gitLeaks,
+  LEAKED,
+  LEAKED_URI,
+  leaksIn,
+  NEWER_SECRET,
+  purge as serverPurge,
+  SECRET,
+  setup as setupServer,
+  writeLeakedNote,
+} from '../helpers/team-memory-purge.js';
+import {PROJECT, remoteHas, USER} from '../helpers/team-memory-writer.js';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import * as EffectString from 'effect/String';
@@ -2748,6 +2773,562 @@ type TestPendingReindexes = {
   readonly version: number;
   readonly teams: Record<string, unknown> & {default: TestPendingReindexEntry[]};
 };
+
+/** A shared memory document. */
+const note = (topic: string, body: string, id = topic) =>
+  `MEMORY\nkind: durable\nstatus: active\nvisibility: shared\nproject: ${PROJECT}\ntopic: ${topic}\nmemory_id: tn_${EffectString.replaceAll('-', '_')(id)}\n\n${body}\n`;
+const noteFile = (topic: string) => `durable/projects/${PROJECT}/${topic}.md`;
+const LEAKED_NOTE = note('leaked-note', SECRET);
+const NEWER_LEAKED_NOTE = note('leaked-note', NEWER_SECRET);
+const PURGED_VERSIONS = [LEAKED_NOTE, NEWER_LEAKED_NOTE];
+
+const tombstonesOf = (versions: readonly string[], relativePath = LEAKED, purgedAt = 1) =>
+  encodeSharePurgeTombstones([
+    {
+      pathHash: sharePurgePathHash(relativePath),
+      purgedAt,
+      versions: EffectArray.map(versions, content => sharePurgedVersion(LEAKED_URI, content)),
+    },
+  ]);
+
+/** The text of a failure, or of a defect: a sync also throws. */
+const failureOf = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.map(Effect.exit(effect), exit => (Exit.isFailure(exit) ? Cause.pretty(exit.cause) : 'no failure'));
+
+const writeIn = (worktree: string, relativePath: string, content: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const target = join(worktree, relativePath);
+    yield* fs.makeDirectory(dirname(target), {recursive: true});
+    yield* fs.writeFileString(target, content);
+  });
+
+const commitIn = (worktree: string, message: string, files: Readonly<Record<string, string>> = {}) =>
+  Effect.gen(function* () {
+    yield* Effect.forEach(EffectRecord.toEntries(files), ([file, content]) => writeIn(worktree, file, content));
+    yield* gitIn(worktree, 'add', '--all');
+    yield* gitIn(worktree, 'commit', '--quiet', '-m', message);
+  });
+
+/**
+ * A laptop that synced the two versions of the leaked note, and the notes of a colleague before and after it. `purge`
+ * rewrites the remote as the server does: every commit without the file, then the tombstone, and a forced push.
+ */
+const rewriteFixture = Effect.gen(function* () {
+  const repo = yield* Effect.acquireRelease(Effect.promise(makeShareRepo), ({root}) =>
+    Effect.promise(() => rm(root, {force: true, recursive: true})),
+  );
+  yield* Effect.addFinalizer(() => Effect.sync(clearAutoShareStateForTest));
+  const {config, remote, seed, worktree} = repo;
+  yield* commitIn(seed, 'before', {
+    [noteFile('before-note')]: note('before-note', 'Before.'),
+    [noteFile('edited-note')]: note('edited-note', 'Original.'),
+    [noteFile('moved-note')]: note('moved-note', 'A note that moves.'),
+    [noteFile('deleted-note')]: note('deleted-note', 'A note to delete.'),
+  });
+  yield* commitIn(seed, 'first version', {[LEAKED]: LEAKED_NOTE});
+  yield* commitIn(seed, 'second version', {[LEAKED]: NEWER_LEAKED_NOTE});
+  yield* commitIn(seed, 'after', {[noteFile('after-note')]: note('after-note', 'After.')});
+  yield* gitIn(seed, 'push', 'origin', 'main');
+  yield* runShareSyncEffect(config, {});
+  // The first sync of a laptop pushes its .gitignore.
+  yield* gitIn(seed, 'pull', '--quiet', '--rebase', 'origin', 'main');
+  const rewrite = (relativePath = LEAKED) =>
+    runCommand(
+      'git',
+      ['filter-branch', '--force', '--index-filter', `git rm -q --cached --ignore-unmatch '${relativePath}'`, 'main'],
+      {cwd: seed, env: {...process.env, FILTER_BRANCH_SQUELCH_WARNING: '1'}},
+    );
+  const purge = (tombstones = tombstonesOf(PURGED_VERSIONS), relativePath = LEAKED) =>
+    Effect.gen(function* () {
+      yield* rewrite(relativePath);
+      yield* commitIn(seed, 'cloud: purge a memory', {[SHARE_PURGE_TOMBSTONE_FILE]: tombstones});
+      yield* gitIn(seed, 'push', '--force', 'origin', 'main');
+    });
+  const stored = (relativePath: string) =>
+    Effect.flatMap(FileSystem.FileSystem, fs =>
+      fs
+        .readFileString(
+          canonicalResourceFile(repo.home, `threadnote://user/denys/memories/shared/default/${relativePath}`),
+        )
+        .pipe(Effect.orElseSucceed(() => undefined)),
+    );
+  expect(yield* stored(LEAKED)).toContain(NEWER_SECRET);
+  const sync = (options: Parameters<typeof runShareSyncEffect>[1] = {}) =>
+    Effect.map(captureConsole(runShareSyncEffect(config, options)), ({output}) => output);
+  const onRemote = (relativePath: string) => gitIn(remote, 'show', `main:${relativePath}`);
+  const gitdir = join(repo.home, 'share', 'teams', 'default.gitdir');
+  /** The clone is clean and at the remote head, and no object of it or of the remote branch holds the purged text. */
+  const expectPurged = Effect.gen(function* () {
+    expect(yield* stored(LEAKED)).toBeUndefined();
+    expect(yield* gitIn(worktree, 'status', '--porcelain')).toBe('');
+    expect(yield* gitIn(worktree, 'rev-parse', 'HEAD')).toBe(yield* gitIn(remote, 'rev-parse', 'main'));
+    expect(yield* gitLeaks(worktree, 'all')).toEqual([]);
+    expect(yield* gitLeaks(remote, 'reachable')).toEqual([]);
+    expect(yield* leaksIn(repo.home)).toEqual([]);
+  });
+  return {...repo, expectPurged, gitdir, onRemote, purge, stored, sync};
+});
+
+const rewriteTest = <A, E>(
+  name: string,
+  test: (fixture: Effect.Success<typeof rewriteFixture>) => Effect.Effect<A, E, Effect.Services<typeof rewriteFixture>>,
+) =>
+  effectIt.effect(name, () =>
+    Effect.flatMap(rewriteFixture, test).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
+  );
+
+describe('share sync after the remote history was rewritten', () => {
+  effectIt.effect('a laptop recovers from a purge by the team memory server', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const {remote, root, start} = yield* setupServer();
+      const writer = yield* start();
+      yield* writeLeakedNote(writer);
+      const config: RuntimeConfig = {
+        account: 'local',
+        agentContextHome: join(root, 'laptop'),
+        agentId: 'threadnote',
+        manifestPath: join(root, 'laptop', 'seed-manifest.yaml'),
+        user: USER,
+      };
+      yield* runShareInitEffect(config, remote, {team: 'docs'});
+      yield* Effect.addFinalizer(() => Effect.sync(clearAutoShareStateForTest));
+      const worktree = join(config.agentContextHome, 'share', 'worktrees', 'docs');
+      yield* gitIdentity(worktree);
+      const registry = new EffectMcpServerRegistry();
+      registerSearchTool(registry, config, 'recall_context', 'Recall.', {heartbeatMilliseconds: 100});
+      registerReadTool(registry, config, 'read_context', 'Read.');
+      const read = Effect.map(registry.invokeTool('read_context', {uri: LEAKED_URI}), JSON.stringify);
+      const recall = Effect.map(registry.invokeTool('recall_context', {query: 'leaked note'}), JSON.stringify);
+      const indexed = Effect.map(loadRecallIndexData(config, {includeInactive: false}), data =>
+        EffectArray.map(data.candidates, ({uri}) => uri),
+      );
+      expect(yield* read).toContain(NEWER_SECRET);
+      expect(yield* indexed).toContain(LEAKED_URI);
+      expect(yield* recall).toContain('leaked-note');
+      yield* commitIn(worktree, 'laptop note', {[noteFile('laptop-note')]: note('laptop-note', 'Not pushed.')});
+
+      expect((yield* serverPurge(writer))?.state).toBe('success');
+      const purgedHead = yield* gitIn(remote, 'rev-parse', 'main');
+      const {output} = yield* captureConsole(runShareSyncEffect(config, {team: 'docs'}));
+
+      expect(output).toContain('was rewritten');
+      expect(output).toContain('keeps 1 unpushed file change(s)');
+      // Only the kept memory is new on the remote, on top of the purged history.
+      expect(yield* gitIn(remote, 'rev-parse', 'main^')).toBe(purgedHead);
+      expect(yield* gitIn(remote, 'diff', '--name-only', purgedHead, 'main')).toBe(noteFile('laptop-note'));
+      expect(yield* gitLeaks(remote, 'reachable')).toEqual([]);
+      expect(yield* gitLeaks(worktree, 'all')).toEqual([]);
+      expect(yield* leaksIn(join(config.agentContextHome, 'data'))).toEqual([]);
+      expect(yield* read).toContain('does not exist');
+      expect(yield* indexed).not.toContain(LEAKED_URI);
+      expect(yield* recall).not.toContain('leaked-note');
+      expect(yield* fs.exists(join(worktree, noteFile('laptop-note')))).toBe(true);
+    }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
+  );
+
+  rewriteTest('a normal sync rebases as before and reports no rewrite', ({onRemote, purge, seed, sync, worktree}) =>
+    Effect.gen(function* () {
+      yield* purge();
+      yield* sync();
+      yield* commitIn(seed, 'a colleague', {[noteFile('colleague-note')]: note('colleague-note', 'Remote.')});
+      yield* gitIn(seed, 'push', 'origin', 'main');
+      const remoteHead = yield* gitIn(seed, 'rev-parse', 'HEAD');
+      yield* commitIn(worktree, 'my first commit', {[noteFile('first-note')]: note('first-note', 'One.')});
+      yield* commitIn(worktree, 'my second commit', {[noteFile('second-note')]: note('second-note', 'Two.')});
+
+      const output = yield* sync();
+
+      expect(output).not.toMatch(/rewritten|Dropped|old history/u);
+      expect(yield* gitIn(worktree, 'log', '--format=%s', `${remoteHead}..HEAD`)).toBe(
+        'my second commit\nmy first commit',
+      );
+      expect(yield* onRemote(noteFile('second-note'))).toContain('Two.');
+      // The reflog is still there: nothing was cleaned up.
+      expect(yield* gitIn(worktree, 'reflog', 'show', 'main')).toContain('rebase');
+    }),
+  );
+
+  rewriteTest(
+    'keeps every kind of unpushed change after a background fetch, also over a second purge',
+    ({config, expectPurged, home, onRemote, purge, remote, seed, stored, sync, worktree}) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const glob = `durable/projects/${PROJECT}/[a]*-data.json`;
+        yield* commitIn(worktree, 'committed', {
+          [noteFile('committed-note')]: note('committed-note', 'Committed.'),
+          [noteFile('edited-note')]: note('edited-note', 'Edited on the laptop.'),
+        });
+        yield* gitIn(worktree, 'mv', noteFile('moved-note'), noteFile('renamed-note'));
+        yield* writeIn(worktree, noteFile('staged-note'), note('staged-note', 'Staged.'));
+        yield* gitIn(worktree, 'add', noteFile('staged-note'));
+        yield* writeIn(worktree, noteFile('committed-note'), note('committed-note', 'Committed, then changed.'));
+        yield* fs.remove(join(worktree, noteFile('deleted-note')));
+        yield* writeIn(worktree, glob, '{}');
+        yield* writeIn(worktree, noteFile('untracked-note'), note('untracked-note', 'Untracked.'));
+        // A colleague deletes a note after the laptop synced it; it must not come back.
+        yield* gitIn(seed, 'rm', '--quiet', noteFile('after-note'));
+        yield* gitIn(seed, 'commit', '--quiet', '-m', 'delete');
+        yield* purge();
+        yield* refreshSharedReposInBackground(config, true);
+        const purgedHead = yield* gitIn(remote, 'rev-parse', 'main');
+
+        const output = yield* sync();
+
+        expect(output).toContain('was rewritten');
+        expect(output).not.toContain('Dropped');
+        yield* expectPurged;
+        expect(yield* gitIn(remote, 'diff', '--name-status', '--no-renames', purgedHead, 'main')).toBe(
+          EffectArray.join(
+            [
+              `A\t${glob}`,
+              `A\t${noteFile('committed-note')}`,
+              `D\t${noteFile('deleted-note')}`,
+              `M\t${noteFile('edited-note')}`,
+              `D\t${noteFile('moved-note')}`,
+              `A\t${noteFile('renamed-note')}`,
+              `A\t${noteFile('staged-note')}`,
+              `A\t${noteFile('untracked-note')}`,
+            ],
+            '\n',
+          ),
+        );
+        expect(yield* onRemote(noteFile('committed-note'))).toContain('Committed, then changed.');
+        expect(yield* stored(noteFile('untracked-note'))).toContain('Untracked.');
+        expect(yield* stored(noteFile('deleted-note'))).toBeUndefined();
+        expect(yield* stored(noteFile('after-note'))).toBeUndefined();
+
+        // The next purge rewrites the new history, which holds the laptop's own pushed commit.
+        yield* gitIn(seed, 'fetch', '--quiet');
+        yield* gitIn(seed, 'reset', '--quiet', '--hard', 'origin/main');
+        const second = noteFile('staged-note');
+        yield* purge(tombstonesOf([note('staged-note', 'Staged.')], second, 2), second);
+        yield* writeIn(worktree, noteFile('last-note'), note('last-note', 'Last.'));
+        expect(yield* sync()).toContain('keeps 1 unpushed file change(s)');
+        expect(yield* stored(second)).toBeUndefined();
+        expect(yield* onRemote(noteFile('last-note'))).toContain('Last.');
+        expect(yield* gitIn(remote, 'ls-tree', '-r', '--name-only', 'main')).not.toContain(second);
+        expect(yield* leaksIn(home, ['Staged.'])).toEqual([]);
+      }),
+  );
+
+  rewriteTest(
+    'drops and reports a local change of the purged memory',
+    ({expectPurged, onRemote, purge, sync, worktree}) =>
+      Effect.gen(function* () {
+        const changed = `${NEWER_LEAKED_NOTE}\nA remark of the laptop.\n`;
+        yield* commitIn(worktree, 'change', {[LEAKED]: changed});
+        yield* writeIn(worktree, LEAKED, `${changed}\nMore.\n`);
+        yield* writeIn(worktree, noteFile('kept-note'), note('kept-note', 'Kept.'));
+        yield* purge();
+        const output = yield* sync();
+        expect(output).toContain('keeps 1 unpushed file change(s)');
+        expect(output).toContain(`Dropped the local change of ${LEAKED}`);
+        yield* expectPurged;
+        expect(yield* onRemote(noteFile('kept-note'))).toContain('Kept.');
+        expect(yield* sync()).not.toMatch(/rewritten|Dropped/u);
+      }),
+  );
+
+  rewriteTest(
+    'drops a local change after a purge that could only delete the file',
+    ({onRemote, remote, seed, stored, sync, worktree}) =>
+      Effect.gen(function* () {
+        yield* commitIn(worktree, 'change', {
+          [LEAKED]: `${NEWER_LEAKED_NOTE}\nA remark of the laptop.\n`,
+          [noteFile('kept-note')]: note('kept-note', 'Kept.'),
+        });
+        yield* gitIn(seed, 'rm', '--quiet', LEAKED);
+        yield* commitIn(seed, 'cloud: purge a memory', {[SHARE_PURGE_TOMBSTONE_FILE]: tombstonesOf(PURGED_VERSIONS)});
+        yield* gitIn(seed, 'push', 'origin', 'main');
+        const purgedHead = yield* gitIn(remote, 'rev-parse', 'main');
+        const output = yield* sync();
+        expect(output).not.toContain('rewritten');
+        expect(output).toContain(`Dropped the local change of ${LEAKED}`);
+        expect(yield* stored(LEAKED)).toBeUndefined();
+        expect(yield* gitIn(remote, 'log', '--format=', '--name-only', `${purgedHead}..main`)).toBe(
+          noteFile('kept-note'),
+        );
+        expect(yield* onRemote(noteFile('kept-note'))).toContain('Kept.');
+      }),
+  );
+
+  rewriteTest(
+    'does not push the old history that an older Threadnote rebased onto the new one',
+    ({expectPurged, purge, remote, sync, worktree}) =>
+      Effect.gen(function* () {
+        yield* commitIn(worktree, 'laptop', {[noteFile('kept-note')]: note('kept-note', 'Kept.')});
+        yield* purge();
+        yield* gitIn(worktree, 'fetch', '--quiet');
+        yield* gitIn(worktree, 'rebase', '--quiet', 'origin/main');
+        expect(yield* gitLeaks(worktree, 'reachable')).not.toEqual([]);
+        yield* gitIn(worktree, 'merge-base', '--is-ancestor', 'origin/main', 'HEAD');
+        yield* sync();
+        yield* expectPurged;
+        expect(yield* remoteHas(remote, noteFile('kept-note'))).toBe(true);
+      }),
+  );
+
+  rewriteTest(
+    'recognizes the old history without any record of the earlier remote branch',
+    ({config, expectPurged, purge, remote, seed, sync, worktree}) =>
+      Effect.gen(function* () {
+        yield* commitIn(worktree, 'laptop', {[noteFile('kept-note')]: note('kept-note', 'Kept.')});
+        yield* gitIn(seed, 'rm', '--quiet', noteFile('after-note'));
+        yield* gitIn(seed, 'commit', '--quiet', '-m', 'delete');
+        yield* purge();
+        yield* refreshSharedReposInBackground(config, true);
+        yield* gitIn(worktree, 'reflog', 'expire', '--expire=now', '--all');
+        yield* sync();
+        yield* expectPurged;
+        expect(yield* remoteHas(remote, noteFile('kept-note'))).toBe(true);
+        expect(yield* remoteHas(remote, noteFile('after-note'))).toBe(false);
+      }),
+  );
+
+  rewriteTest(
+    'replaces the purged memory in the store when a new one has its path',
+    ({config, purge, remote, seed, stored, worktree}) =>
+      Effect.gen(function* () {
+        yield* purge();
+        const replacement = note('leaked-note', 'A harmless note.', 'another-memory');
+        yield* commitIn(seed, 'a new memory', {[LEAKED]: replacement});
+        yield* gitIn(seed, 'push', 'origin', 'main');
+        yield* refreshSharedReposInBackground(config, true);
+
+        // The automatic sync before a read recovers too when the laptop has no local work.
+        const result = yield* syncSharedReposBeforeAgentReadEffect(config);
+
+        expect(result.syncedTeams).toEqual(['default']);
+        expect(EffectArray.join(result.warnings, '\n')).toContain('was rewritten');
+        expect(yield* stored(LEAKED)).toContain('A harmless note.');
+        expect(yield* gitIn(worktree, 'rev-parse', 'HEAD')).toBe(yield* gitIn(remote, 'rev-parse', 'main'));
+        expect(yield* gitIn(worktree, 'cat-file', '--batch-all-objects', '--batch')).not.toContain('zanzibar');
+      }),
+  );
+
+  rewriteTest(
+    'the automatic sync leaves local work for a manual sync',
+    ({config, expectPurged, onRemote, purge, sync, worktree}) =>
+      Effect.gen(function* () {
+        yield* purge();
+        yield* refreshSharedReposInBackground(config, true);
+        const edited = noteFile('edited-note');
+        yield* writeIn(worktree, edited, note('edited-note', 'Not committed.'));
+        const dirty = yield* syncSharedReposBeforeAgentReadEffect(config);
+        expect(dirty.syncedTeams).toEqual([]);
+        expect(EffectArray.join(dirty.warnings, '\n')).toMatch(/was rewritten.*uncommitted changes/u);
+        yield* commitIn(worktree, 'laptop');
+        const ahead = yield* syncSharedReposBeforeAgentReadEffect(config);
+        expect(ahead.syncedTeams).toEqual([]);
+        expect(EffectArray.join(ahead.warnings, '\n')).toContain('local commits ahead');
+        yield* sync();
+        yield* expectPurged;
+        expect(yield* onRemote(edited)).toContain('Not committed.');
+      }),
+  );
+
+  rewriteTest('a read-only clone moves to the new history', ({config, expectPurged, purge}) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const teamsFile = join(config.agentContextHome, 'share', 'teams.json');
+      const teams = decodeShareTeamsFile(yield* fs.readFileString(teamsFile));
+      yield* fs.writeFileString(
+        teamsFile,
+        JSON.stringify({...teams, teams: {default: {...teams.teams.default, access: 'read-only'}}}),
+      );
+      yield* purge();
+      yield* refreshSharedReposInBackground(config, true);
+      const {output} = yield* captureConsole(runShareSyncEffect(config, {}));
+      expect(output).toContain('was rewritten');
+      expect(output).toContain('push disabled');
+      yield* expectPurged;
+    }),
+  );
+
+  rewriteTest(
+    'a conflict stops as in every sync, and the sync after it finishes the recovery',
+    ({expectPurged, onRemote, purge, seed, sync, worktree}) =>
+      Effect.gen(function* () {
+        const edited = noteFile('edited-note');
+        yield* commitIn(worktree, 'laptop', {[edited]: note('edited-note', 'From the laptop.')});
+        yield* commitIn(seed, 'colleague', {[edited]: note('edited-note', 'From a colleague.')});
+        yield* purge();
+        expect(yield* failureOf(sync())).toContain('reported conflicts');
+        // Another sync does not take the conflict markers as the content.
+        expect(yield* failureOf(sync())).toContain('unfinished Git operation');
+        expect(yield* gitIn(worktree, 'ls-files', '--unmerged')).toContain(edited);
+        yield* writeIn(worktree, edited, note('edited-note', 'From both.'));
+        yield* gitIn(worktree, 'add', edited);
+        yield* gitIn(worktree, '-c', 'core.editor=true', 'rebase', '--continue');
+        yield* sync();
+        yield* expectPurged;
+        expect(yield* onRemote(edited)).toContain('From both.');
+      }),
+  );
+
+  rewriteTest(
+    'a failure at any step loses nothing, and the next sync finishes',
+    ({expectPurged, gitdir, home, onRemote, purge, stored, sync, worktree}) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const kept = noteFile('kept-note');
+        const hooks = join(gitdir, 'hooks');
+        const pending = join(home, 'share', 'auto-sync-pending-reindexes.json');
+        const hook = (name: string, body: string) =>
+          Effect.gen(function* () {
+            yield* fs.makeDirectory(hooks, {recursive: true});
+            yield* fs.writeFileString(join(hooks, name), `#!/bin/sh\n${body}\n`);
+            yield* fs.chmod(join(hooks, name), 0o755);
+          });
+        yield* writeIn(worktree, kept, note('kept-note', 'Kept.'));
+        yield* writeIn(worktree, LEAKED, `${NEWER_LEAKED_NOTE}\nA remark of the laptop.\n`);
+        yield* purge();
+
+        // After the move to the commit with the kept work, before the rebase.
+        yield* hook('pre-rebase', 'exit 1');
+        expect(yield* failureOf(sync())).toContain('rebase');
+        expect(yield* gitIn(worktree, 'show', `HEAD:${kept}`)).toContain('Kept.');
+        yield* fs.remove(join(hooks, 'pre-rebase'));
+
+        // After the rebase, before the ingest: the hook makes the pending file unreadable.
+        yield* hook('post-rewrite', `mv '${pending}' '${pending}.saved'; mkdir '${pending}'`);
+        yield* failureOf(sync());
+        expect(yield* gitIn(worktree, 'merge-base', '--is-ancestor', 'origin/main', 'HEAD')).toBe('');
+        expect(yield* stored(LEAKED)).toContain(NEWER_SECRET);
+        yield* fs.remove(join(hooks, 'post-rewrite'));
+        yield* fs.remove(pending, {recursive: true});
+        yield* fs.rename(`${pending}.saved`, pending);
+        clearAutoShareStateForTest();
+
+        // After the ingest, in the cleanup: another garbage collection holds the lock of the clone.
+        const host = yield* Effect.map(runCommand('hostname', []), result => EffectString.trim(result.stdout));
+        yield* fs.writeFileString(join(gitdir, 'gc.pid'), `${process.pid} ${host}`);
+        expect(yield* sync()).toContain('the next sync tries again');
+        expect(yield* stored(LEAKED)).toBeUndefined();
+        yield* fs.remove(join(gitdir, 'gc.pid'));
+        yield* sync();
+        yield* expectPurged;
+        expect(yield* onRemote(kept)).toContain('Kept.');
+      }),
+  );
+
+  rewriteTest(
+    'keeps and reports the branches, tags and stashes that still hold the old history',
+    ({purge, sync, worktree}) =>
+      Effect.gen(function* () {
+        yield* gitIn(worktree, 'branch', 'mine');
+        yield* gitIn(worktree, 'branch', 'early', 'HEAD~4');
+        yield* gitIn(worktree, 'tag', 'old-tag');
+        yield* writeIn(worktree, noteFile('edited-note'), note('edited-note', 'Stashed first.'));
+        yield* gitIn(worktree, 'stash');
+        yield* writeIn(worktree, noteFile('edited-note'), note('edited-note', 'Stashed second.'));
+        yield* gitIn(worktree, 'stash');
+        yield* purge();
+        const output = yield* sync();
+        expect(output).toMatch(
+          /still hold it: refs\/heads\/mine, refs\/tags\/old-tag, stash@\{0\}, stash@\{1\}\. Delete them/u,
+        );
+        expect(yield* gitIn(worktree, 'show', `mine:${LEAKED}`)).toContain(NEWER_SECRET);
+        expect(yield* gitIn(worktree, 'stash', 'show', '-p', 'stash@{1}')).toContain('Stashed first.');
+      }),
+  );
+
+  effectIt.effect.each([
+    ['damaged', 'file', '{"version": 1, "entries": [{"pathHash": "x"}]}'],
+    ['too large', 'file', EffectString.repeat(MAX_SHARE_PURGE_TOMBSTONE_BYTES + 1)(' ')],
+    ['a directory', 'directory', 'text'],
+    ['a link', 'link', 'README.md'],
+    ['without the local version', 'file', tombstonesOf(['another text'])],
+  ] as const)('a tombstone file that is %s drops no local work', ([, kind, content]) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const {onRemote, purge, seed, sync, worktree} = yield* rewriteFixture;
+      yield* purge();
+      const file = join(seed, SHARE_PURGE_TOMBSTONE_FILE);
+      yield* fs.remove(file);
+      if (kind === 'link') yield* fs.symlink(content, file);
+      else
+        yield* writeIn(seed, kind === 'file' ? SHARE_PURGE_TOMBSTONE_FILE : `${SHARE_PURGE_TOMBSTONE_FILE}/x`, content);
+      yield* gitIn(seed, 'add', '--all');
+      yield* gitIn(seed, 'commit', '--quiet', '--amend', '-m', 'forged');
+      yield* gitIn(seed, 'push', '--force', 'origin', 'main');
+      yield* commitIn(worktree, 'laptop', {
+        [LEAKED]: `${NEWER_LEAKED_NOTE}\nA remark of the laptop.\n`,
+        [noteFile('kept-note')]: note('kept-note', 'Kept.'),
+      });
+      // The changed file is a conflict for the user, not a drop, and the user can end it.
+      expect(yield* failureOf(sync())).toContain('reported conflicts');
+      expect(yield* gitIn(worktree, 'show', `REBASE_HEAD:${LEAKED}`)).toContain('A remark of the laptop.');
+      yield* gitIn(worktree, 'rm', '--quiet', LEAKED);
+      yield* gitIn(worktree, '-c', 'core.editor=true', 'rebase', '--continue');
+      yield* sync();
+      expect(yield* onRemote(noteFile('kept-note'))).toContain('Kept.');
+    }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
+  );
+
+  rewriteTest(
+    'never commits a local change or deletion of the tombstone file',
+    ({onRemote, purge, remote, sync, worktree}) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const file = join(worktree, SHARE_PURGE_TOMBSTONE_FILE);
+        yield* fs.writeFileString(file, 'local before the first purge');
+        yield* purge();
+        yield* sync();
+        const committed = yield* onRemote(SHARE_PURGE_TOMBSTONE_FILE);
+        const history = gitIn(remote, 'log', '--format=%s', 'main', '--', SHARE_PURGE_TOMBSTONE_FILE);
+        for (const change of [
+          fs.remove(file),
+          Effect.andThen(fs.writeFileString(file, 'staged'), gitIn(worktree, 'add', '--all')),
+          Effect.andThen(fs.writeFileString(file, 'committed'), commitIn(worktree, 'a local commit')),
+        ]) {
+          yield* change;
+          yield* sync();
+          expect(yield* fs.readFileString(file).pipe(Effect.map(EffectString.trim))).toBe(committed);
+          expect(yield* history).toBe('cloud: purge a memory');
+        }
+      }),
+  );
+
+  rewriteTest(
+    'a damaged .gitmodules, a submodule and attributes in the share stop nothing',
+    ({config, onRemote, purge, seed, sync, worktree}) =>
+      Effect.gen(function* () {
+        const head = yield* gitIn(seed, 'rev-parse', 'HEAD');
+        yield* writeIn(seed, '.gitmodules', '[damaged\n');
+        yield* writeIn(seed, '.gitattributes', '*.md text eol=crlf\n');
+        yield* gitIn(seed, 'add', '--force', '.gitmodules', '.gitattributes');
+        yield* gitIn(seed, 'update-index', '--add', '--cacheinfo', `160000,${head},module`);
+        yield* gitIn(seed, 'commit', '--quiet', '-m', 'damage');
+        yield* gitIn(seed, 'push', 'origin', 'main');
+        yield* sync();
+        yield* writeIn(worktree, noteFile('kept-note'), note('kept-note', 'Kept.'));
+        yield* purge();
+        yield* refreshSharedReposInBackground(config, true);
+        expect(yield* sync()).toContain('keeps 1 unpushed file change(s)');
+        expect(yield* onRemote(noteFile('kept-note'))).toContain('Kept.');
+        expect(yield* gitLeaks(worktree, 'all')).toEqual([]);
+      }),
+  );
+
+  rewriteTest('a new remote URL is no rewritten history', ({config, root, stored, sync, worktree}) =>
+    Effect.gen(function* () {
+      const other = join(root, 'other');
+      yield* gitIn(root, 'init', '--quiet', '--bare', '--initial-branch=main', 'other.git');
+      yield* gitIn(root, 'clone', '--quiet', `${other}.git`, 'other');
+      yield* gitIdentity(other);
+      yield* commitIn(other, 'initial', {'NOTES.txt': 'A new repository.\n'});
+      yield* gitIn(other, 'push', '--quiet', 'origin', 'HEAD:main');
+      yield* runShareSetUrlEffect(config, `${other}.git`, {});
+      expect(yield* sync()).not.toContain('rewritten');
+      expect(yield* stored(noteFile('before-note'))).toContain('Before.');
+      expect(yield* gitIn(`${other}.git`, 'ls-tree', '-r', '--name-only', 'main')).toContain(noteFile('before-note'));
+      expect(yield* gitIn(worktree, 'status', '--porcelain')).toBe('');
+    }),
+  );
+});
 
 function decodeShareTeamsFile(text: string): ShareTeamsFile {
   const value: unknown = JSON.parse(text);

@@ -348,6 +348,8 @@ export interface ResolvedTeam {
 
 export interface ChangedFile {
   readonly path: string;
+  /** The version that this change replaces or deletes was purged: the store must drop it, and nothing keeps its text. */
+  readonly previousPurged?: boolean;
   readonly previousContent?: string;
   readonly previousRevision?: string;
   readonly relativePath: string;
@@ -554,6 +556,7 @@ const loadPendingReindexes = Effect.fn('share.loadPendingReindexes')(function* (
           path: entry.path,
           previousContent: typeof entry.previousContent === 'string' ? entry.previousContent : undefined,
           previousRevision: typeof entry.previousRevision === 'string' ? entry.previousRevision : undefined,
+          ...(entry.previousPurged === true ? {previousPurged: true} : {}),
           relativePath: entry.relativePath,
           status: entry.status,
         });
