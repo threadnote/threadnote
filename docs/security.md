@@ -108,9 +108,10 @@ Git status and the diff statistics. It has no file content. The host decides wha
 
 Some hooks add text to the conversation, so this text goes to the model provider of the agent:
 
-- The session start hooks add the addresses of recalled memories for the repository, not their text. They can also queue
-  a synchronization of the local indexes and the shared memory repositories in the background. They can start an
-  automatic update, unless you turned automatic updates off.
+- The session start hooks add the project name and the addresses of recalled memories for the repository, not their text.
+  They can also add a recall warning or an update line. They can queue a synchronization of the local indexes and the
+  shared memory repositories in the background. They can start an automatic update. When automatic updates are off, they
+  still check for a new version about once a day.
 - `code-brief-hook` runs before Claude edits an existing file. It adds up to two memories that cite this file: the
   address, the recorded outcome, and an excerpt or the action card.
 - `codex-resume-hook` uses your prompt to find one handoff to continue, and adds at most 800 estimated tokens from it. It
@@ -134,15 +135,23 @@ out. A plain path, a name or a literal can still contain words. See [Claude Code
 hook](./prefinish-check.md#claude-code-stop-hook) and [Codex and Cursor stop
 hooks](./prefinish-check.md#codex-and-cursor-stop-hooks).
 
-The managed hooks of these hosts run Git automatically, at the session start or at a prompt, and after turns, in the
-directory of the session and under the configuration of that repository. The baseline and the stop check turn off the
-file system monitor command, the Git hooks of the repository, external diff and text conversion commands, and the check
-inside submodules. They allow Git no transport protocol, so a partial clone fetches no missing object and the hook stays
-silent instead. Two effects remain. The diff can refresh the Git index, and then it takes the index lock for a moment.
-Content filters stay active, because Git LFS needs them: when Git compares a changed file, it can run a `clean` or
-`process` filter that the Git configuration defines. A cloned repository cannot define such a command by itself, but an
-unpacked archive with its own `.git` directory can. Do not start a session in a repository whose Git configuration you
-do not trust.
+The hooks that run by default start Git without a user action, in the directory of the session and under the
+configuration of that repository. Each hook turns off these programs for its Git commands:
+
+- the file system monitor command (`core.fsmonitor`)
+- the Git hooks of the repository, also those that Git 2.54 and later read from the configuration (`hook.<name>.command`)
+
+The baseline, the stop check and the compaction snapshot also do not run Git inside submodules. They allow Git no
+transport protocol, so a partial clone fetches no missing object.
+
+Two effects remain:
+
+- Git can refresh its index, and then it takes the index lock for a moment.
+- A content filter (`clean` or `process`) that the Git configuration of the repository, or of a submodule, defines can run
+  in a session without a user action. Threadnote keeps filters active, because Git LFS needs them.
+
+A normal `git clone` does not bring such a configuration. An unpacked archive or a copied folder with its own `.git`
+directory can. Do not start a session in a repository whose Git configuration you do not trust.
 
 ### Network, telemetry and releases
 
