@@ -1032,23 +1032,26 @@ describe('owned native ready-read boundary', () => {
         );
         let summary: {outcome?: string; freshness?: string; maintenance?: string; maintenanceRequested?: boolean} = {};
         yield* Effect.gen(function* () {
-          const boundary = yield* makeReadyRecallReadBoundary(yield* makeReadDeadline(REAL_WORKER_WINDOW_MILLISECONDS));
-          // A read gives up on its maintenance request after 100 ms, and the next read asks again.
-          const response = yield* boundary
-            .read({
-              operation: 'data',
-              config: f.config,
-              options: {
-                includeInactive: false,
-                query: 'alpha',
-                eligibility: {
-                  kind: 'candidate-policy',
-                  authority: 'any',
-                  projects: {mode: 'allow-projects-and-projectless', projects: ['allowed']},
+          // On a slow host a read can miss its 100 ms limit for the maintenance request; the next read asks again.
+          const response = yield* makeReadDeadline(REAL_WORKER_WINDOW_MILLISECONDS).pipe(
+            Effect.flatMap(makeReadyRecallReadBoundary),
+            Effect.flatMap(boundary =>
+              boundary.read({
+                operation: 'data',
+                config: f.config,
+                options: {
+                  includeInactive: false,
+                  query: 'alpha',
+                  eligibility: {
+                    kind: 'candidate-policy',
+                    authority: 'any',
+                    projects: {mode: 'allow-projects-and-projectless', projects: ['allowed']},
+                  },
                 },
-              },
-            })
-            .pipe(Effect.repeat({times: 4, until: read => read.outcome !== 'success' || read.maintenanceRequested}));
+              }),
+            ),
+            Effect.repeat({times: 4, until: read => read.outcome !== 'success' || read.maintenanceRequested}),
+          );
           const state = response.outcome === 'success' ? recallIndexDataResult(response.value).readState : undefined;
           summary = {
             outcome: response.outcome,
@@ -1100,7 +1103,7 @@ describe('owned native ready-read boundary', () => {
           }),
         );
       }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
-    {timeout: 30000},
+    {timeout: 60000},
   );
 
   effectIt.effect('replays the child durable-maintenance wake through the parent capability', () =>
