@@ -76,7 +76,7 @@ export function managerGraphStorageSummary(storage: CodeGraphStorage): ManagerGr
     databaseBytes: storage.databaseBytes,
     pageStorage,
     physicalBytes: storage.filesystemBytes,
-    sidecarBytes: Math.max(0, storage.filesystemBytes - storage.databaseBytes),
+    sidecarBytes: Math.max(0, storage.filesystemBytes - storage.databaseBytes - storage.scopeBasisBytes),
     state: 'available',
   };
 }
