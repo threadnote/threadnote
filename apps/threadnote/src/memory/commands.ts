@@ -855,7 +855,7 @@ export function stripAdvancedSearchFlags(args: readonly string[]): readonly stri
   return stripped;
 }
 
-const readResourceContent = Effect.fn('runRead.content')(function* (config: RuntimeConfig, uri: string) {
+const readResourceContent = Effect.fn('memory.readResourceContent')(function* (config: RuntimeConfig, uri: string) {
   const store = yield* ResourceStore;
   const [identity] = yield* resolveMemoryIdentityAliases(
     config,

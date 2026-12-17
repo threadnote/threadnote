@@ -156,29 +156,26 @@ describe('native memory workflow', () => {
           text: 'A slow reader still receives this memory.',
           topic: 'slow-reader',
         });
-        const writing = yield* Deferred.make<string>();
+        let written = '';
         const output = yield* CliOutput;
-        const reading = yield* runRead(
-          config,
-          'threadnote://user/tester/memories/durable/projects/threadnote/slow-reader.md',
-          {},
-        ).pipe(
+        yield* runRead(config, 'threadnote://user/tester/memories/durable/projects/threadnote/slow-reader.md', {}).pipe(
           Effect.provideService(
             CliOutput,
             CliOutput.of({
               ...output,
               writeFinal: content =>
-                Deferred.succeed(writing, content).pipe(
-                  Effect.andThen(Effect.sleep(RECALL_READY_READ_MILLISECONDS * 2)),
+                TestClock.adjust(RECALL_READY_READ_MILLISECONDS * 2).pipe(
+                  Effect.andThen(
+                    Effect.sync(() => {
+                      written = content;
+                    }),
+                  ),
                 ),
             }),
           ),
           Effect.provideService(ReadyRecallReadWorkerAdmission, {enabled: true}),
-          Effect.forkChild,
         );
-        expect(yield* Deferred.await(writing)).toContain('A slow reader still receives this memory.');
-        yield* TestClock.adjust(RECALL_READY_READ_MILLISECONDS * 2);
-        expect(Exit.isSuccess(yield* Fiber.await(reading))).toBe(true);
+        expect(written).toContain('A slow reader still receives this memory.');
       }),
     ).pipe(provideTestLayer(ApplicationLayer)),
   );
