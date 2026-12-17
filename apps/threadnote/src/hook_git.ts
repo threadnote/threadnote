@@ -54,11 +54,11 @@ export const turnOffConfiguredGitHooks = Effect.fn('hookGit.turnOffConfiguredHoo
   if (listed === undefined || listed.exitCode > 1) return system.setEnvironmentVariable('GIT_CONFIG_COUNT', NO_GIT);
   const names = new Set<string>();
   for (const key of EffectArray.filter(EffectString.split(listed.stdout, '\0'), EffectString.isNonEmpty)) {
-    // A name can be empty and can contain dots, so only the last part of the key is the variable. A key without a name
-    // starts no hook. U+FFFD replaces bytes that are not UTF-8, and then the real name is not known.
+    // A name can contain dots, so only the last part of the key is the variable. For Git, a key without a name has the
+    // empty name. U+FFFD replaces bytes that are not UTF-8, and then the real name is not known.
     const parsed = /^hook\.(?:([^\uFFFD]*)\.)?[^.\uFFFD]+$/su.exec(key);
     if (parsed === null) return system.setEnvironmentVariable('GIT_CONFIG_COUNT', NO_GIT);
-    if (parsed[1] !== undefined) names.add(parsed[1]);
+    names.add(parsed[1] ?? '');
   }
   yield* addGitConfiguration(EffectArray.map([...names], name => [`hook.${name}.enabled`, 'false']));
 });
@@ -93,7 +93,7 @@ export const withUserGitEnvironment = Effect.fn('hookGit.withUserEnvironment')(f
   const changed = [...CHANGED_GIT_VARIABLES, USER_GIT_ENVIRONMENT];
   const restore = (environment: NodeJS.ProcessEnv) => ({
     ...EffectRecord.filter(environment, (_, name) => !EffectArray.contains(changed, name)),
-    ...user.value,
+    ...EffectRecord.filter(user.value, (_, name) => EffectArray.contains(CHANGED_GIT_VARIABLES, name)),
   });
   const executor = CommandExecutor.of({
     ...command,

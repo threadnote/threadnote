@@ -45,7 +45,7 @@ const environmentAfter = (
 
 effectIt.effect('keeps the Git settings of both directories', () =>
   Effect.gen(function* () {
-    expect(yield* environmentAfter({exitCode: 0, stdout: 'hook.a.command\0hook..command\0hook.jobs\0'})).toEqual({
+    expect(yield* environmentAfter({exitCode: 0, stdout: 'hook.a.command\0hook.jobs\0'})).toEqual({
       GIT_ALLOW_PROTOCOL: '',
       GIT_NO_LAZY_FETCH: '1',
       THREADNOTE_HOOK_USER_GIT_ENVIRONMENT: '{}',

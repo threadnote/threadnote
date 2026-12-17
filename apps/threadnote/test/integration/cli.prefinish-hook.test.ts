@@ -256,29 +256,31 @@ it(
   240_000,
 );
 
-it(
-  'starts no Git hook from the repository configuration, in any default hook',
-  context =>
-    withWorkspace(async workspace => {
-      const {base, exec, git, threadnote, write} = workspace;
-      const log = join(base, 'started.log');
-      expect(await threadnote(['graph', 'index', '--no-vectors'])).toMatchObject({code: 0});
-      for (const name of ['my.dotted hook', '']) {
-        await git('config', `hook.${name}.command`, await logProgram(join(base, `configured-${name.length}`), log));
-        await git('config', `hook.${name}.event`, 'post-index-change');
-      }
-      await writeFile(log, '');
-      await write('asset.ts', asset('return `__FIX_ASSET__${id}`;'));
-      expect(await exec('git', ['status', '--short'])).toMatchObject({code: 0});
-      // Git has these hooks since version 2.54.
-      const started = await readFile(log, 'utf8');
-      if (started === '') return context.skip();
-      expect(started).toContain('configured-0');
-      await writeFile(log, '');
-      await runDefaultHooks(workspace, async name => expect([name, await readFile(log, 'utf8')]).toEqual([name, '']));
-    }),
-  240_000,
-);
+// `hook.` is the section `[hook ""]` and `hook` is the section `[hook]`. Git gives both the empty name.
+for (const sections of [['hook.my.dotted hook', 'hook.'], ['hook']])
+  it(
+    `starts no Git hook from the repository configuration, in any default hook: ${EffectArray.join(sections, ', ')}`,
+    context =>
+      withWorkspace(async workspace => {
+        const {base, exec, git, threadnote, write} = workspace;
+        const log = join(base, 'started.log');
+        expect(await threadnote(['graph', 'index', '--no-vectors'])).toMatchObject({code: 0});
+        for (const [index, section] of sections.entries()) {
+          await git('config', `${section}.command`, await logProgram(join(base, `configured-${index}`), log));
+          await git('config', `${section}.event`, 'post-index-change');
+        }
+        await writeFile(log, '');
+        await write('asset.ts', asset('return `__FIX_ASSET__${id}`;'));
+        expect(await exec('git', ['status', '--short'])).toMatchObject({code: 0});
+        // Git has these hooks since version 2.54.
+        const started = await readFile(log, 'utf8');
+        if (started === '') return context.skip();
+        for (const index of sections.keys()) expect(started).toContain(`configured-${index}\n`);
+        await writeFile(log, '');
+        await runDefaultHooks(workspace, async name => expect([name, await readFile(log, 'utf8')]).toEqual([name, '']));
+      }),
+    240_000,
+  );
 
 it(
   'fetches no missing object of a partial clone, in any default hook',
