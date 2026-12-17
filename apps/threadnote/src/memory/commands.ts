@@ -855,12 +855,7 @@ export function stripAdvancedSearchFlags(args: readonly string[]): readonly stri
   return stripped;
 }
 
-const runReadProgram = Effect.fn('runRead')(function* (config: RuntimeConfig, uri: string, options: ReadOptions) {
-  yield* attemptSync(() => assertResourceUri(uri));
-  if (options.dryRun === true) {
-    yield* Console.log(`Would read native resource: ${uri}`);
-    return;
-  }
+const readResourceContent = Effect.fn('memory.readResourceContent')(function* (config: RuntimeConfig, uri: string) {
   const store = yield* ResourceStore;
   const [identity] = yield* resolveMemoryIdentityAliases(
     config,
@@ -879,19 +874,24 @@ const runReadProgram = Effect.fn('runRead')(function* (config: RuntimeConfig, ur
     if (identity.requestedUri !== resolved.canonicalUri) {
       yield* Console.error(`Resolved memory: ${identity.requestedUri} -> ${resolved.canonicalUri}`);
     }
-    yield* writeFinalCliOutput(resolved.content);
-    return;
+    return resolved.content;
   }
   const content = yield* store.read(resourceStoreLocation(config), canonicalUri);
   yield* verifyResolvedMemoryIdentity(identity, canonicalUri, content);
-  yield* writeFinalCliOutput(content);
+  return content;
 });
 
-export const runRead = (config: RuntimeConfig, uri: string, options: ReadOptions) =>
-  Effect.gen(function* () {
-    if (options.dryRun !== true) yield* deferRecallReadMaintenance(config, {kind: 'synchronize', sources: true});
-    return yield* withReadyRecallReadBoundary(runReadProgram(config, uri, options), {boundProgram: true});
-  });
+export const runRead = Effect.fn('runRead')(function* (config: RuntimeConfig, uri: string, options: ReadOptions) {
+  if (options.dryRun !== true) yield* deferRecallReadMaintenance(config, {kind: 'synchronize', sources: true});
+  yield* attemptSync(() => assertResourceUri(uri));
+  if (options.dryRun === true) {
+    yield* Console.log(`Would read native resource: ${uri}`);
+    return;
+  }
+  const content = yield* withReadyRecallReadBoundary(readResourceContent(config, uri), {boundProgram: true});
+  // The read deadline does not bound the output: a pipe accepts a large memory only as fast as its reader takes it.
+  yield* writeFinalCliOutput(content);
+});
 
 const syncSharedReposAndLog = Effect.fn('memory.syncSharedReposAndLog')(function* (config: RuntimeConfig) {
   const syncResult = yield* syncSharedReposBeforeAgentRead(config).pipe(

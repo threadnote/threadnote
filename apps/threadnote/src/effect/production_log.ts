@@ -88,6 +88,7 @@ export const PRODUCTION_LOG_PHASES = [
   'context.brief.procedures',
   'context.brief.projection',
   'hook.session-baseline',
+  'hook.code-brief',
   'recall.shared-sync',
   'recall.obsidian-sync',
   'recall.workspace-context',
