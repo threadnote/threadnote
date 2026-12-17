@@ -267,8 +267,9 @@ const assertContinues = Effect.fn('share.assertContinues')(function* (
 const knownShareRemote = Effect.fn('share.knownRemote')(function* (worktree: string, teamUrl: string | undefined) {
   const {recorded, url} = yield* readShareRemote(worktree);
   const known = recorded ?? (teamUrl === undefined ? undefined : urlHash(teamUrl));
-  const unchanged = known === undefined || known === urlHash(url);
-  if (recorded === undefined && known !== undefined && unchanged) yield* recordUrl(worktree, url);
+  // Without a URL there is no other remote: a push and a fetch fail there.
+  const unchanged = url === '' || known === undefined || known === urlHash(url);
+  if (recorded === undefined && known === urlHash(url)) yield* recordUrl(worktree, url);
   return {known, unchanged, url};
 });
 
