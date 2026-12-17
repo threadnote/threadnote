@@ -81,10 +81,13 @@ export const citationGraphScopes = Effect.fn('contextHealth.citationGraphScopes'
 ) {
   const same = (value: ContextBriefScopeV1) => (_citation: MemoryCodeCitationV1) => value;
   if (scope.kind !== 'repository') return same(scope);
-  // Without a manifest every name routes to the full repository graph.
-  if (!(yield* (yield* FileSystem.FileSystem).exists(config.manifestPath))) return same(scope);
   const {project: label, ...unnamed} = scope;
-  if (config.manifestSource === 'bundled-example') return same(unnamed);
+  // Without a project list every name is only a label.
+  if (
+    config.manifestSource === 'bundled-example' ||
+    !(yield* (yield* FileSystem.FileSystem).exists(config.manifestPath))
+  )
+    return same(unnamed);
   const named = yield* resolveMemoryGraphProject(config.manifestPath, scope.callerCwd, label);
   if (named.project !== undefined) return same(scope);
   // A folder of one project still reads citations of the others.

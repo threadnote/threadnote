@@ -8,6 +8,7 @@ import {
   type ManagerManifestProjectMutationResult,
 } from '../manager/worksets.js';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {ensureManifestFile} from '../runtime.js';
 import type {CliRuntimeRunner} from './cli.js';
 import {applicationError} from '@threadnote/platform/errors';
 import {argument, boolean, optionalString, repeatedString} from './cli/flags.js';
@@ -119,6 +120,7 @@ export function runProjectCreateCommand(
   },
 ) {
   return Effect.gen(function* () {
+    yield* ensureManifestFile(config.manifestPath);
     const catalog = yield* readManagerWorksetCatalog(config);
     const system = yield* SystemInfo;
     const result = yield* mutateManagerManifestProject(config, {

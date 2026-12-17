@@ -4,7 +4,7 @@ import {sha256HexSync} from '@threadnote/platform/sha256';
 import {parseSeedManifest} from '@threadnote/workspace/manifest';
 import type {ProjectManifest} from '@threadnote/workspace/config';
 import {expandPath} from '@threadnote/platform/paths';
-import {runBinaryCommandEffect} from '@threadnote/platform/command';
+import {formatShellCommand, runBinaryCommandEffect} from '@threadnote/platform/command';
 import {resolveRepositoryIdentity} from '../repository.js';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
@@ -20,6 +20,8 @@ export const CODE_GRAPH_EXPECTED_MANIFEST_REVISION_ENV = 'THREADNOTE_CODE_GRAPH_
 
 const WORKTREE_LIST_OUTPUT_BYTES_MAXIMUM = 1_048_576;
 const WORKTREE_LIST_TIMEOUT_MS = 10_000;
+const CHOOSE_LOCAL_PROJECT =
+  'Choose a project in this repository: `threadnote project list` shows the path of each project.';
 const WORKTREE_ROOT_OUTPUT_BYTES_MAXIMUM = 4_096;
 
 export class CodeGraphScopeRoutingError extends Schema.TaggedError<
@@ -41,6 +43,37 @@ export type CodeGraphScopeRoute =
   | {readonly project: Pick<ProjectManifest, 'graph' | 'name' | 'uri'>; readonly state: 'selected'}
   | {readonly state: 'full'};
 
+/** The command that creates a project for the repository of `cwd`. Reads no Git data, because a label pays for it too. */
+const createProjectCommand = Effect.fn('codeGraph.createProjectCommand')(function* (cwd: string, name: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const caller = path.resolve(cwd);
+  let root = caller;
+  while (!(yield* fs.exists(path.join(root, '.git')).pipe(Effect.orElseSucceed(() => false)))) {
+    const parent = path.dirname(root);
+    if (parent === root) {
+      root = caller;
+      break;
+    }
+    root = parent;
+  }
+  return formatShellCommand('threadnote', ['project', 'create', EffectString.trim(name) || '<name>', '--path', root]);
+});
+
+/** The refusal of a graph project name when no project list exists. The full graph is not what the name asked for. */
+export const graphProjectWithoutManifest = Effect.fn('codeGraph.projectWithoutManifest')(function* (
+  cwd: string,
+  name: string,
+  manifestPath?: string,
+) {
+  return CodeGraphScopeRoutingError.make({
+    message:
+      `Graph project "${name}" cannot be used: no project list exists${manifestPath === undefined ? '' : ` at ${manifestPath}`}. ` +
+      `Run \`${yield* createProjectCommand(cwd, name)}\` to create the project, ` +
+      'or omit project/--project to use the full-repository graph.',
+  });
+});
+
 /**
  * Route only a caller that lies in exactly one configured graph project. A
  * root-level caller of a multi-project repository therefore remains explicit
@@ -57,6 +90,8 @@ export const resolveCodeGraphScopeRoute = Effect.fn('codeGraph.resolveScopeRoute
   if (!(yield* fs.exists(manifestPath))) {
     if (expectedManifestRevision !== undefined && expectedManifestRevision !== CODE_GRAPH_ABSENT_MANIFEST_REVISION)
       return yield* manifestRevisionChanged();
+    if (explicitProject !== undefined && selection !== 'full')
+      return yield* yield* graphProjectWithoutManifest(cwd, explicitProject, manifestPath);
     return {state: 'full'} as const satisfies CodeGraphScopeRoute;
   }
   const raw = yield* fs
@@ -90,14 +125,14 @@ export const resolveCodeGraphScopeRoute = Effect.fn('codeGraph.resolveScopeRoute
     if (project === undefined) {
       if (aliasProjects.length > 0) {
         return yield* CodeGraphScopeRoutingError.make({
-          message: `Graph root alias "${explicitProject}" is outside this cwd. Choose a project in this repository.`,
+          message: `Graph root alias "${explicitProject}" is outside this cwd. ${CHOOSE_LOCAL_PROJECT}`,
         });
       }
       return yield* CodeGraphScopeRoutingError.make({
         message:
           `No configured graph project named "${explicitProject}" exists. ` +
           'Run `threadnote project list` to see configured names, ' +
-          'run `threadnote project create <name> --path <repository>` to add one, ' +
+          `run \`${yield* createProjectCommand(cwd, explicitProject)}\` to add it, ` +
           'or omit project/--project to infer scope from callerCwd/--cwd. ' +
           'The selector also accepts an unambiguous configured graph root.',
       });
@@ -110,7 +145,7 @@ export const resolveCodeGraphScopeRoute = Effect.fn('codeGraph.resolveScopeRoute
       : Effect.all([resolveRepositoryIdentity(caller), resolveRepositoryIdentity(root).pipe(Effect.option)]);
     if (!sameCheckoutRepository(callerIdentity, projectIdentity)) {
       return yield* CodeGraphScopeRoutingError.make({
-        message: `Configured project "${project.name}" is outside this cwd. Choose a project in this repository.`,
+        message: `Configured project "${project.name}" is outside this cwd. ${CHOOSE_LOCAL_PROJECT}`,
       });
     }
     return selectedRoute(project);

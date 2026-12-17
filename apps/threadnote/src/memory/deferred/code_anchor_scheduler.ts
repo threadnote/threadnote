@@ -6,7 +6,7 @@ import {
   MemoryCodeCitationCaptureError,
 } from '@threadnote/context/citation/capture';
 import type {ProjectManifest, RuntimeConfig} from '@threadnote/workspace/config';
-import type {DeferredCodeAnchorProjectScopeExpectationV1} from './code_anchor_scope.js';
+import {deferredCodeAnchorGraphProject, type DeferredCodeAnchorProjectScopeExpectationV1} from './code_anchor_scope.js';
 
 export interface DeferredCodeAnchorRefreshSchedulerShape {
   readonly schedule: (options: {
@@ -35,7 +35,8 @@ export const scheduleDeferredCodeAnchorWorkspaceRefresh = Effect.fn('memoryCodeA
   ) {
     const scheduler = yield* Effect.serviceOption(DeferredCodeAnchorRefreshScheduler);
     if (Option.isNone(scheduler)) return;
-    const route = yield* resolveCodeGraphScopeRoute(config.manifestPath, target.cwd, target.project);
+    const project = yield* deferredCodeAnchorGraphProject(config, target.cwd, target.project);
+    const route = yield* resolveCodeGraphScopeRoute(config.manifestPath, target.cwd, project);
     const graphProject = route.state === 'selected' ? route.project : undefined;
     const query = yield* CodeGraphQueryService;
     const status = yield* query.status(config.agentContextHome, target.cwd, {

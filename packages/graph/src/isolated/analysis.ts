@@ -7,6 +7,7 @@ import {codeGraphAnalysisLimitsForView} from '../analysis/render.js';
 import {codeGraphRefreshFailure, type CodeGraphRefreshFailure} from '../watcher.js';
 import {CodeGraphIndexer} from '../indexer.js';
 import {codeGraphCliReadPlan} from '../cli/freshness.js';
+import {CodeGraphScopeRoutingError} from '../scope/routing.js';
 import {CodeGraphQueryService, observationFromCodeGraphStatus} from '../query.js';
 import {discloseCodeGraphAnalysisProjectCoverage, type CodeGraphQueryScope} from '../query/scope.js';
 import type {CodeGraphStatus} from '../types.js';
@@ -231,6 +232,9 @@ export const analyzeCodeGraphReadIsolated = Effect.fn('codeGraph.analysisReadIso
   const response = yield* Effect.try({
     try: () => {
       const response: unknown = JSON.parse(result.stdout);
+      // A refused project name has its own reason, which a failed read would hide.
+      if (isRecord(response) && response.protocol === 1 && typeof response.projectRefused === 'string')
+        return {projectRefused: response.projectRefused};
       if (!isRecord(response) || response.protocol !== 1 || response.ok !== true || !validReadResult(response.result)) {
         throw new Error('Invalid response');
       }
@@ -240,6 +244,8 @@ export const analyzeCodeGraphReadIsolated = Effect.fn('codeGraph.analysisReadIso
     },
     catch: () => CodeGraphAnalysisReadError.make({message: 'Analysis worker returned an invalid response.'}),
   });
+  if (response.projectRefused !== undefined)
+    return yield* CodeGraphScopeRoutingError.make({message: response.projectRefused});
   yield* replayCodeGraphIsolatedQueryTelemetry(response.telemetry, options.onTelemetryObservation);
   return response.result;
 });
@@ -285,11 +291,14 @@ export const codeGraphAnalysisWorkerProgram = (threadnoteHome: string) =>
             telemetry: codeGraphIsolatedQueryTelemetryRecorder(telemetry),
           }).pipe(
             Effect.match({
-              onFailure: error => ({
-                protocol: 1,
-                ok: true,
-                result: {state: 'failed', reason: 'read-failed', failure: codeGraphRefreshFailure(error)},
-              }),
+              onFailure: error =>
+                request.project !== undefined && Schema.is(CodeGraphScopeRoutingError)(error)
+                  ? {protocol: 1, ok: false, projectRefused: error.message}
+                  : {
+                      protocol: 1,
+                      ok: true,
+                      result: {state: 'failed', reason: 'read-failed', failure: codeGraphRefreshFailure(error)},
+                    },
               onSuccess: result => ({protocol: 1, ok: true, result}),
             }),
           );

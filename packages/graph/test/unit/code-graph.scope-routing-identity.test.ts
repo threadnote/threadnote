@@ -6,6 +6,7 @@ import {symlinkSync} from 'node:fs';
 import {CommandExecutor, runCommandEffect} from '@threadnote/platform/command';
 import {
   callerRepositoryProjects,
+  resolveCodeGraphRefreshRoute,
   resolveCodeGraphScopeRoute,
   memoryProjectLabelNote,
   resolveMemoryGraphProject,
@@ -302,6 +303,33 @@ describe('fresh scope routing identity observations', () => {
           expect(yield* resolveMemoryGraphProject(f.manifest, f.root, 'repo-label')).toEqual({});
         }
       }).pipe(TestClock.withLive),
+    );
+
+    test.effect(
+      'refuses a graph project without a project list, but not a memory label or a request without a name',
+      () =>
+        Effect.gen(function* () {
+          const f = yield* fixture;
+          const folder = f.path.join(f.root, 'services/alpha');
+          yield* f.fs.makeDirectory(folder, {recursive: true});
+          const create = (name: string) => `\`threadnote project create ${name} --path ${f.root}\``;
+
+          const refused = yield* observeGit(resolveCodeGraphScopeRoute(f.manifest, folder, 'alpha'));
+          expect(refused).toMatchObject({commands: 0, result: {failure: {_tag: 'CodeGraphScopeRoutingError'}}});
+          expect(String(refused.result)).toContain(create('alpha'));
+          expect(
+            yield* resolveCodeGraphRefreshRoute(f.manifest, f.root, {
+              name: 'alpha',
+              uri: 'threadnote://resources/repos/alpha',
+            }).pipe(Effect.flip),
+          ).toMatchObject({message: expect.stringContaining(create('alpha'))});
+          expect(yield* resolveCodeGraphScopeRoute(f.manifest, folder)).toEqual({state: 'full'});
+          expect(yield* resolveMemoryGraphProject(f.manifest, folder, 'alpha')).toEqual({});
+
+          yield* f.configure(f.root);
+          const unknown = yield* resolveCodeGraphScopeRoute(f.manifest, folder, 'two words').pipe(Effect.flip);
+          expect(unknown).toMatchObject({message: expect.stringContaining(create("'two words'"))});
+        }).pipe(TestClock.withLive),
     );
 
     test.effect('spends no Git call on each graph project of other repositories', () =>

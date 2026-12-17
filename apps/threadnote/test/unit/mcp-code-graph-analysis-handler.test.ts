@@ -388,7 +388,7 @@ describe('registered analyze_code_graph snapshot resolution', () => {
       });
       expect(unknown.isError).toBe(true);
       expect(JSON.stringify(unknown.content)).toContain('No configured graph project named');
-      expect(JSON.stringify(unknown.content)).toContain('threadnote project create <name> --path <repository>');
+      expect(JSON.stringify(unknown.content)).toContain('threadnote project create unknown --path ');
       expect(JSON.stringify(unknown.content)).not.toContain('configured project \\"unknown\\"');
       expect(harness.observation.statusOptions).toHaveLength(0);
     }).pipe(
@@ -560,6 +560,7 @@ describe('registered analyze_code_graph snapshot resolution', () => {
   });
 
   effectIt.effect('rediscovers the resolved project scope in the isolated worker', () => {
+    const manifestPath = '/tmp/threadnote-mcp-code-graph-rediscovered-scope.yaml';
     const projectScope = scopedProjectObservation();
     const base = codeGraphStatus({ready: true, stale: false});
     const ready = attachCodeGraphStatusObservation(
@@ -582,11 +583,15 @@ describe('registered analyze_code_graph snapshot resolution', () => {
     );
     const harness = analyzeHandlerHarness({
       attachResults: [],
+      liveGit: true,
+      manifestPath,
       refresh: false,
       statuses: [ready],
     });
 
     return Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      yield* fs.writeFileString(manifestPath, graphManifest(['web'], ready.identity.repoRoot));
       const result = yield* harness.invokeInspect({
         callerCwd: ready.identity.repoRoot,
         operation: 'query',
@@ -616,7 +621,10 @@ describe('registered analyze_code_graph snapshot resolution', () => {
       const [discovery] = harness.observation.isolatedRequests;
       expect(discovery).not.toHaveProperty('readySnapshotId');
       expect(discovery).not.toHaveProperty('projectScopeReceipt');
-    }).pipe(provideTestLayer(harness.layer));
+    }).pipe(
+      Effect.ensuring(FileSystem.FileSystem.pipe(Effect.flatMap(fs => fs.remove(manifestPath).pipe(Effect.ignore)))),
+      provideTestLayer(harness.layer),
+    );
   });
 
   for (const [refreshState, refreshStatus] of [

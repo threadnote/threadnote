@@ -78,9 +78,16 @@ export const ensureUserManifestRuntimeConfig = Effect.fn('runtime.ensureUserMani
   config: RuntimeConfig,
 ) {
   if (config.manifestSource !== 'bundled-example') return config;
-  const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const manifestPath = path.join(config.agentContextHome, USER_MANIFEST_NAME);
+  yield* ensureManifestFile(manifestPath);
+  return {...config, manifestPath, manifestSource: 'user' as const};
+});
+
+/** Create an empty manifest if none exists. An existing file never changes. */
+export const ensureManifestFile = Effect.fn('runtime.ensureManifestFile')(function* (manifestPath: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
   yield* fs.makeDirectory(path.dirname(manifestPath), {recursive: true});
   yield* fs.writeFileString(manifestPath, EMPTY_USER_MANIFEST, {flag: 'wx', mode: 0o600}).pipe(
     Effect.catchIf(
@@ -88,5 +95,4 @@ export const ensureUserManifestRuntimeConfig = Effect.fn('runtime.ensureUserMani
       () => Effect.void,
     ),
   );
-  return {...config, manifestPath, manifestSource: 'user' as const};
 });

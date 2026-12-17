@@ -210,8 +210,24 @@ describe('code graph CLI project selection', () => {
       expect(unknown).toMatchObject({code: 1});
       expect(String(unknown.stderr)).toContain('No configured graph project named "missing" exists.');
       expect(String(unknown.stderr)).toContain('threadnote project list');
-      expect(String(unknown.stderr)).toContain('threadnote project create <name> --path <repository>');
+      expect(String(unknown.stderr)).toContain('threadnote project create missing --path ');
       expect(String(unknown.stderr)).toContain('omit project/--project to infer scope from callerCwd/--cwd');
+
+      // Without a project list, no surface reads or indexes the full repository for a project name.
+      const noList = ['--home', join(root, '.empty-home'), '--manifest', join(home, 'absent.yaml'), '--cwd', root];
+      for (const args of [
+        ['graph', 'index', ...noList, '--no-vectors'],
+        ['graph', 'analyze', ...noList],
+        ['context', 'brief', ...noList, '--task', 'find a'],
+        ['context', 'prefinish', ...noList],
+      ]) {
+        const refused = await runCli([...args, '--project', 'a']).catch(asProcessError);
+        expect(refused, `${args[0]} ${args[1]}`).toMatchObject({code: 1});
+        expect(String(refused.stderr), `${args[0]} ${args[1]}`).toContain(
+          'Graph project "a" cannot be used: no project list',
+        );
+      }
+      expect((await runCli(['graph', 'status', ...noList])).stdout).toContain('Ready snapshot: none');
     } finally {
       await rm(root, {force: true, recursive: true});
     }
