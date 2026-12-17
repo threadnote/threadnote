@@ -25,13 +25,19 @@ const DIRTY_PATH_LIMIT = 2_000;
 const GIT_OUTPUT_BYTES = 1_048_576;
 const GIT_TIMEOUT_MILLISECONDS = 2_000;
 /**
- * The last two settings make Git compare only the size and the modification time of a file. In a copied checkout the
- * inode and the change time of each file differ from the index, and Git would read all files. An edit that keeps both
- * the size and the time stays unseen.
+ * The last two settings make Git compare only the size of a file and the second of its modification time. In a copied
+ * checkout the inode and the change time of each file differ from the index, and Git would read all files. An edited or
+ * replaced file with the same size and the same second stays unseen.
  */
 const SAFE_CONFIGURATION = [
-  ...['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null'],
-  ...['-c', 'core.checkStat=minimal', '-c', 'core.trustctime=false'],
+  '-c',
+  'core.fsmonitor=false',
+  '-c',
+  'core.hooksPath=/dev/null',
+  '-c',
+  'core.checkStat=minimal',
+  '-c',
+  'core.trustctime=false',
 ];
 /** Paths of one text search, so that the argument list stays short on every system. */
 const GREP_PATHS = 200;
@@ -115,12 +121,10 @@ const storeSessionBaseline = Effect.fn('sessionBaseline.store')(function* (
     return 'success' as const;
   }).pipe(
     Effect.timeoutOrElse({duration: BASELINE_TIMEOUT, orElse: () => endHook(Effect.void)}),
-    Effect.onErrorIf(Predicate.not(Cause.hasInterruptsOnly), () => Effect.ignore(files.write('silent', {}))),
     Effect.catchCauseIf(Predicate.not(Cause.hasInterruptsOnly), cause =>
-      Effect.succeed(
-        EffectArray.some(cause.reasons, reason => Cause.isDieReason(reason) && reason.defect === TOO_SLOW)
-          ? ('timed-out' as const)
-          : ('unavailable' as const),
+      Effect.ignore(files.write('silent', {})).pipe(
+        Effect.as(Cause.squash(cause) === TOO_SLOW ? ('timed-out' as const) : ('unavailable' as const)),
+        Effect.uninterruptible,
       ),
     ),
   );

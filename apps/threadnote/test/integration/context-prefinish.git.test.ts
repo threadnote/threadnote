@@ -83,6 +83,10 @@ const FORMATTED: Readonly<Record<string, readonly [string, string]>> = {
     'export const A = () => <a b="c">\n  <i /> {d}\n</a>\n',
   ],
   listed: ["const a = 'x';\nexport {a, b};\n", 'const a = "x"\nexport {\n  a,\n  b,\n}\n'],
+  commentAfter: [
+    'export const a = () => {\n  b(); // c\n  d([\n    1, // e\n    2 // f\n  ]);\n}; // g\n',
+    'export const a = () => {\n    b() // c\n    d([\n        1, // e\n        2, // f\n    ])\n} // g',
+  ],
 };
 const EDITED: Readonly<Record<string, readonly [string, string]>> = {
   string: ["export const a = 'b';\n", "export const a = 'b;';\n"],
@@ -97,6 +101,16 @@ const EDITED: Readonly<Record<string, readonly [string, string]>> = {
   grouping: ['export const a = (b + c) * d;\n', 'export const a = b + c * d;\n'],
   operator: ['export const a = b | c;\n', 'export const a = b || c;\n'],
   comment: ['export const a = [\n  b, // c d\n];\n', 'export const a = [\n  b, // c  d\n];\n'],
+  'commentParenthesis.js': ['export const a = /** @type {X} */ (y);\n', 'export const a = (/** @type {X} */ y);\n'],
+  commentJoined: [
+    'export function a() {\n  /* @ts-ignore */\n  f(1);\n}\n',
+    'export function a() {\n  /* @ts-ignore */ f(1);\n}\n',
+  ],
+  commentOwnLine: [
+    'export function a() {\n  b(); // eslint-disable-line\n}\n',
+    'export function a() {\n  b();\n  // eslint-disable-line\n}\n',
+  ],
+  commentPure: ['export const a = b(/* @__PURE__ */ c());\n', 'export const a = b/* @__PURE__ */(c());\n'],
   identifier: ['export const a = b;\n', 'export const a = c;\n'],
   neighbour: ['export const a = 1;\nexport const b = [c];\n', 'export const a = 2\nexport const b = [\n  c,\n]\n'],
   'text.tsx': ['export const A = () => <a>b {c}</a>;\n', 'export const A = () => <a>b{c}</a>;\n'],

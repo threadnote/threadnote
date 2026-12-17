@@ -103,14 +103,10 @@ const lastLine = ({endColumn, endLine, line}: CodeGraphSymbol['span']) =>
 /** The region of the full source lines of a span, with the line numbers that the extractors use. */
 function spanRegion(text: string) {
   const {lineStarts} = createSourceLineIndex(text);
-  return ({span}: CodeGraphSymbol): SourceRegion => {
-    const start = lineStarts[span.line - 1] ?? text.length;
-    const end = lineStarts[lastLine(span)] ?? text.length;
-    return {
-      start,
-      end: /[\n\u2028\u2029]/u.test(EffectString.slice(Math.max(start, end - 1), end)(text)) ? end - 1 : end,
-    };
-  };
+  return ({span}: CodeGraphSymbol): SourceRegion => ({
+    start: lineStarts[span.line - 1] ?? text.length,
+    end: lineStarts[lastLine(span)] ?? text.length,
+  });
 }
 
 /**
@@ -187,7 +183,7 @@ function fileDeclarations({symbols, text}: FileSide) {
   const regionOf = spanRegion(text);
   const linesOf = (symbol: CodeGraphSymbol) => {
     const {end, start} = regionOf(symbol);
-    return EffectString.slice(start, end)(text);
+    return EffectString.replace(/[\n\u2028\u2029]$/u, '')(EffectString.slice(start, end)(text));
   };
   const groups = new Map<string, CodeGraphSymbol[]>();
   for (const symbol of all) {
@@ -220,7 +216,8 @@ const longest = (...sides: readonly (readonly CodeGraphSymbol[])[]) =>
  * that only moved is the same, and so is one of a TypeScript or JavaScript file that differs only in its formatting; in
  * other languages white space can have a meaning. `current` is undefined for a deleted file. When the current content
  * does not parse, its declarations prove nothing: a base declaration is then changed when its lines are nowhere in the
- * current text, and none is called removed. When a side is incomplete, a declaration that it misses must also have no equal lines there.
+ * current text, and none is called removed. When a side is incomplete, a declaration that it misses must also have no
+ * equal lines there.
  */
 function selectChangedDeclarations(path: string, base: FileSide, current: FileSide | undefined, parses: boolean) {
   const before = fileDeclarations(base);

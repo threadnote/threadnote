@@ -3,7 +3,7 @@ import * as EffectString from 'effect/String';
 import type bundled from 'typescript-compiler';
 import {readBundledTypeScriptSource} from '../typescript_runtime.js';
 
-/** Character offsets of full source lines, without the line break after the last one. */
+/** Character offsets of full source lines, with the line break after the last one if the text has it. */
 export interface SourceRegion {
   readonly start: number;
   readonly end: number;
@@ -13,17 +13,25 @@ export interface SourceRegion {
 const FORMATTING_CHARACTERS = /[\s'"\\;,()|&]+/gu;
 
 /**
- * The nodes and tokens of a region as one text, without what only a formatter decides. Every character of the region
- * that is in no token, such as a comment, is added line by line without its indentation.
+ * The text between two tokens, such as a comment, without indentation. A line break stays, because it can decide what a
+ * comment belongs to.
+ */
+const betweenTokens = (text: string) => {
+  const lines = EffectArray.map(EffectString.split('\n')(text), EffectString.trim);
+  return EffectString.replace(/\n+/gu, '\n')(EffectArray.join(lines, '\n'));
+};
+
+/**
+ * The nodes and tokens of a region as one text, without what only a formatter decides. Text that is in no token, such
+ * as a comment, is added at its place.
  */
 function describeRegion({ast, file}: BundledSource, {end, start}: SourceRegion): string {
   const {SyntaxKind} = ast;
   const nodes: string[] = [];
-  const comments: string[] = [];
   let position = start;
   const readUntil = (next: number) => {
-    const lines = EffectString.split('\n')(EffectString.slice(position, next)(file.text));
-    comments.push(...EffectArray.filter(EffectArray.map(lines, EffectString.trim), EffectString.isNonEmpty));
+    const text = EffectString.slice(position, next)(file.text);
+    if (EffectString.trim(text) !== '') nodes.push(`text:${betweenTokens(text)}`);
     position = Math.max(position, next);
   };
   const isFormatting = ({kind}: bundled.Node, parent: bundled.Node) => {
@@ -54,8 +62,9 @@ function describeRegion({ast, file}: BundledSource, {end, start}: SourceRegion):
     nodes.push(`${node.kind}:${JSON.stringify(whole && ast.isStringLiteral(node) ? node.text : text)}`);
   };
   visit(file, file);
-  readUntil(end);
-  return JSON.stringify([nodes, comments]);
+  // The last line of a file can have no line break.
+  readUntil(start + EffectString.trimEnd(EffectString.slice(start, end)(file.text)).length);
+  return JSON.stringify(nodes);
 }
 
 interface BundledSource {
@@ -70,9 +79,9 @@ const parse = (path: string, text: string) =>
 /**
  * Compare regions of two texts of one TypeScript or JavaScript file that parses. The result is true only when a
  * formatter can make the whole difference: white space, quotes, optional semicolons, trailing commas, a leading `|` or
- * `&` of a type, and parentheses around arrow function parameters. A changed comment is a difference. Each text is
- * parsed at most once, and only when the regions are equal without those characters, so a real edit almost never costs
- * a parse. In doubt the result is false.
+ * `&` of a type, and parentheses around arrow function parameters. A changed or moved comment is a difference. Each
+ * text is parsed at most once, and only when the regions are equal without those characters, so a real edit almost
+ * never costs a parse. In doubt the result is false.
  */
 export function formattingComparison(path: string, before: string, after: string) {
   let sources: {readonly before: BundledSource; readonly after: BundledSource} | undefined;
