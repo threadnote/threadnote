@@ -1,0 +1,152 @@
+{
+  "studyId": "team-decisions-v1",
+  "status": "pilot",
+  "protocol": "PROTOCOL.md",
+  "freezeTag": "agent-efficiency-v1-protocol",
+  "arms": [
+    "bare",
+    "threadnote"
+  ],
+  "repositories": [
+    {
+      "id": "vue",
+      "github": "vuejs/core",
+      "cloneUrl": "https://github.com/vuejs/core.git",
+      "defaultBranch": "main",
+      "testFiles": [
+        "**/__tests__/**",
+        "packages-private/**",
+        "**/__snapshots__/**",
+        "**/*.snap"
+      ],
+      "runnableTests": [
+        "packages/*/__tests__/**/*.spec.ts",
+        "!**/e2e/**"
+      ],
+      "excludedFiles": [
+        "**/*.md",
+        "**/package.json",
+        "**/pnpm-lock.yaml",
+        "**/yarn.lock",
+        "**/tsconfig*.json",
+        "**/vitest.config.*",
+        ".github/**",
+        "docs/**",
+        "scripts/**"
+      ],
+      "sourceRoots": [
+        "packages/"
+      ],
+      "verifier": {
+        "setup": [
+          "corepack pnpm install --frozen-lockfile"
+        ],
+        "build": [],
+        "test": "npx vitest run {units}",
+        "unitArgument": "{unit}",
+        "environment": {
+          "CI": "1"
+        }
+      },
+      "testInstructions": "To run tests, use `npx vitest run <path of a test file>` from the root of the repository. Test files are in the `__tests__/` folder of each package and end in `.spec.ts`.",
+      "agentEnvironment": {
+        "COREPACK_HOME": "{workspace}/corepack",
+        "COREPACK_ENABLE_DOWNLOAD_PROMPT": "0"
+      }
+    }
+  ],
+  "pool": {
+    "minNonTestChangedLines": 5,
+    "maxNonTestChangedLines": 400,
+    "minIssueTextCharacters": 40
+  },
+  "sampling": {
+    "crossFileTasks": 36,
+    "localTasks": 12,
+    "quotas": {
+      "storybook": {
+        "crossFile": 24,
+        "local": 4
+      },
+      "vite": {
+        "crossFile": 8,
+        "local": 4
+      },
+      "vue": {
+        "crossFile": 4,
+        "local": 4
+      }
+    },
+    "seed": "sha256 of the frozen protocol commit ID"
+  },
+  "repetitions": 10,
+  "budgets": {
+    "steps": 80,
+    "tokens": 3000000,
+    "wallTimeMinutes": 20,
+    "verifierMinutes": 10
+  },
+  "agent": {
+    "name": "claude-code",
+    "version": null,
+    "sha256": null,
+    "mode": "claude -p --output-format stream-json",
+    "disallowedTools": [
+      "WebFetch",
+      "WebSearch"
+    ],
+    "environment": {
+      "DISABLE_AUTOUPDATER": "1",
+      "THREADNOTE_MODEL_SETUP": "off",
+      "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"
+    },
+    "passEnvironment": [
+      "PATH",
+      "LANG",
+      "LC_ALL",
+      "TMPDIR"
+    ],
+    "promptTemplate": "Make the change below in the repository in the current directory. Check your change as you would before you open a pull request. Do not commit.\n\n{testInstructions}\nBefore you finish, run the tests that cover your change this way and make them pass.\n\n# {title}\n\n{body}\n",
+    "fixedCostPrompt": "Reply with the single word OK."
+  },
+  "model": {
+    "id": "claude-sonnet-5-5",
+    "parameters": {
+      "arguments": [],
+      "environment": {}
+    },
+    "trainingCutoff": null
+  },
+  "threadnote": {
+    "version": null,
+    "sha256": null,
+    "requires": "6.0.0 with test-run capture, contract evidence and the pre-finish check",
+    "embeddingModel": "bge-small-en-v1.5-q8",
+    "readyTimeoutMinutes": 120
+  },
+  "referenceMachine": null,
+  "pricingTable": {
+    "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+    "retrievedOn": "2026-12-15",
+    "unit": "USD per million tokens",
+    "cacheWriteLifetime": "1h",
+    "models": {
+      "claude-sonnet-5-5": {
+        "input": 2,
+        "cacheWrite": 4,
+        "cacheRead": 0.1,
+        "output": 10
+      }
+    }
+  },
+  "tokenPriceWeights": {
+    "input": 1,
+    "cacheWrite": 2,
+    "cacheRead": 0.05,
+    "output": 5
+  },
+  "pilot": {
+    "note": "Team decisions that the code does not show, among many unrelated notes.",
+    "spendCapTokens": 25000000
+  }
+}

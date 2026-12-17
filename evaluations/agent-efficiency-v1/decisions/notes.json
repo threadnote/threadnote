@@ -1,0 +1,520 @@
+[
+  {
+    "id": "release-day",
+    "date": "2026-01-08",
+    "title": "Release day",
+    "text": "We publish minor releases on Tuesdays, never on the last working day of a week. The person who publishes stays available for the next day.",
+    "files": []
+  },
+  {
+    "id": "who-reviews-compiler-changes",
+    "date": "2026-01-12",
+    "title": "Who reviews compiler changes",
+    "text": "A change in the compiler packages needs a review from one person of the compiler group and one person who works on the language tools.",
+    "files": [
+      "packages/compiler-core/src/parser.ts"
+    ]
+  },
+  {
+    "id": "snapshot-updates",
+    "date": "2026-01-15",
+    "title": "Snapshot updates",
+    "text": "Snapshot updates go into a commit of their own, so that a reviewer can skip them or look only at them.",
+    "files": []
+  },
+  {
+    "id": "benchmarks-before-a-claim",
+    "date": "2026-01-19",
+    "title": "Benchmarks before a claim",
+    "text": "A pull request that says it is faster shows numbers from the js-framework-benchmark on the same machine, before and after, with at least ten runs.",
+    "files": []
+  },
+  {
+    "id": "tokenizer-state-table",
+    "date": "2026-01-21",
+    "title": "Tokenizer state table",
+    "text": "We tried a generated state table for the tokenizer. It was 4% faster and nobody could debug it. We keep the handwritten version.",
+    "files": [
+      "packages/compiler-core/src/tokenizer.ts"
+    ]
+  },
+  {
+    "id": "keepalive-eviction-order",
+    "date": "2026-01-23",
+    "title": "KeepAlive eviction order",
+    "text": "KeepAlive removes the entry that was used least recently. A request to make this configurable was declined in January, because each strategy needs its own tests.",
+    "files": [
+      "packages/runtime-core/src/components/KeepAlive.ts"
+    ]
+  },
+  {
+    "id": "new-config-options-first",
+    "date": "2026-01-27",
+    "title": "Names of new app options",
+    "text": "The name of a new option in `app.config` starts with `unstable` until it was in two minor releases.",
+    "files": [
+      "packages/runtime-core/src/apiCreateApp.ts"
+    ]
+  },
+  {
+    "id": "teleport-in-tests",
+    "date": "2026-01-29",
+    "title": "Teleport in tests",
+    "text": "Tests for Teleport create their own target element and remove it at the end. A shared target made tests depend on their order.",
+    "files": [
+      "packages/runtime-core/src/components/Teleport.ts"
+    ]
+  },
+  {
+    "id": "hydration-mismatch-reports",
+    "date": "2026-02-02",
+    "title": "Hydration mismatch reports",
+    "text": "We collect reports about hydration mismatches in one issue and close duplicates with a link to it.",
+    "files": [
+      "packages/runtime-core/src/hydration.ts"
+    ]
+  },
+  {
+    "id": "no-decorators-in-examples",
+    "date": "2026-02-04",
+    "title": "No decorators in examples",
+    "text": "Examples in the documentation do not use decorators, also not for class components.",
+    "files": []
+  },
+  {
+    "id": "computed-chains-deeper-than-100",
+    "date": "2026-02-06",
+    "title": "Computed chains deeper than 100",
+    "text": "Very deep chains of computed values are not a target for optimization. Two attempts made the normal case slower.",
+    "files": [
+      "packages/reactivity/src/computed.ts"
+    ]
+  },
+  {
+    "id": "error-codes-of-the-compiler",
+    "date": "2026-02-09",
+    "title": "Error codes of the compiler",
+    "text": "A new compiler error code goes to the end of the list. The numbers are in the documentation, so the order never changes.",
+    "files": [
+      "packages/compiler-core/src/errors.ts"
+    ]
+  },
+  {
+    "id": "automatic-retries-first",
+    "date": "2026-02-11",
+    "title": "Automatic retries",
+    "text": "Everything that tries again by itself waits 1000 ms before each new attempt. The time is fixed.",
+    "files": [
+      "packages/runtime-core/src/apiAsyncComponent.ts"
+    ]
+  },
+  {
+    "id": "server-renderer-streams",
+    "date": "2026-02-13",
+    "title": "Server renderer streams",
+    "text": "Streams flush when an async component is reached, not after a number of bytes. Byte limits split tags and broke two proxies.",
+    "files": [
+      "packages/server-renderer/src/renderToStream.ts"
+    ]
+  },
+  {
+    "id": "windows-paths-in-sfc-tests",
+    "date": "2026-02-16",
+    "title": "Windows paths in SFC tests",
+    "text": "Tests with file names use forward slashes and run the same on Windows. We do not add special cases for backslashes.",
+    "files": [
+      "packages/compiler-sfc/src/parse.ts"
+    ]
+  },
+  {
+    "id": "support-for-old-browsers",
+    "date": "2026-02-18",
+    "title": "Support for old browsers",
+    "text": "We support browsers of the last three years. A bug that occurs only in older ones is closed with a link to this rule.",
+    "files": []
+  },
+  {
+    "id": "custom-element-styles",
+    "date": "2026-02-20",
+    "title": "Custom element styles",
+    "text": "Styles of a child custom element are not copied to the parent. People asked for it, but it breaks the isolation that they chose.",
+    "files": [
+      "packages/runtime-dom/src/apiCustomElement.ts"
+    ]
+  },
+  {
+    "id": "triage-of-new-issues",
+    "date": "2026-02-23",
+    "title": "Triage of new issues",
+    "text": "New issues get a label within two working days. An issue without a reproduction is closed after two weeks.",
+    "files": []
+  },
+  {
+    "id": "suspense-stays-experimental",
+    "date": "2026-02-25",
+    "title": "Suspense stays experimental",
+    "text": "Suspense keeps its experimental label until nested pending branches are specified. Do not remove the notice in the console.",
+    "files": [
+      "packages/runtime-core/src/components/Suspense.ts"
+    ]
+  },
+  {
+    "id": "size-budget",
+    "date": "2026-02-27",
+    "title": "Size budget",
+    "text": "The runtime build may grow by at most 100 bytes after compression in one pull request. Larger growth needs a reason in the description.",
+    "files": []
+  },
+  {
+    "id": "transition-classes",
+    "date": "2026-03-02",
+    "title": "Transition classes",
+    "text": "Transition adds its classes in the next frame, not with a timeout. A timeout of 0 failed in Safari.",
+    "files": [
+      "packages/runtime-dom/src/components/Transition.ts"
+    ]
+  },
+  {
+    "id": "watch-cleanup-order",
+    "date": "2026-03-04",
+    "title": "Watch cleanup order",
+    "text": "Cleanup functions of a watcher run before the new callback and in the order in which they were added.",
+    "files": [
+      "packages/reactivity/src/watch.ts"
+    ]
+  },
+  {
+    "id": "where-design-notes-go",
+    "date": "2026-03-06",
+    "title": "Where design notes go",
+    "text": "Design notes for larger work go into a discussion, not into the description of a pull request.",
+    "files": []
+  },
+  {
+    "id": "type-tests",
+    "date": "2026-03-09",
+    "title": "Type tests",
+    "text": "Each new public type gets a test in the dts folder. One positive and one negative case are enough.",
+    "files": []
+  },
+  {
+    "id": "slot-flags",
+    "date": "2026-03-11",
+    "title": "Slot flags",
+    "text": "We do not add new slot flags. The three that exist cover all cases that the compiler can prove.",
+    "files": [
+      "packages/shared/src/slotFlags.ts"
+    ]
+  },
+  {
+    "id": "v-memo-inside-v-for",
+    "date": "2026-03-13",
+    "title": "v-memo inside v-for",
+    "text": "Support for v-memo on a child inside v-for was rejected. The result was correct only when the list never moved.",
+    "files": [
+      "packages/compiler-core/src/transforms/vFor.ts"
+    ]
+  },
+  {
+    "id": "playground-link-in-bug-reports",
+    "date": "2026-03-17",
+    "title": "Playground link in bug reports",
+    "text": "The bug template asks for a playground link. A repository is accepted when the bug needs a build tool.",
+    "files": []
+  },
+  {
+    "id": "batching-of-effects",
+    "date": "2026-03-19",
+    "title": "Batching of effects",
+    "text": "Effects are batched per tick. We do not offer a synchronous mode for a whole app, only for a single watcher.",
+    "files": [
+      "packages/reactivity/src/effect.ts"
+    ]
+  },
+  {
+    "id": "changelog-language",
+    "date": "2026-03-24",
+    "title": "Changelog language",
+    "text": "The changelog says what a user notices. Internal names appear only when users import them.",
+    "files": [
+      "CHANGELOG.md"
+    ]
+  },
+  {
+    "id": "set-and-map-in-reactive-state",
+    "date": "2026-03-26",
+    "title": "Set and Map in reactive state",
+    "text": "Iteration over a reactive Map gives reactive values. Changing this would break stores, so it waits for a major release.",
+    "files": [
+      "packages/reactivity/src/collectionHandlers.ts"
+    ]
+  },
+  {
+    "id": "module-caches",
+    "date": "2026-03-30",
+    "title": "Limit of caches in module scope",
+    "text": "A cache in module scope holds at most 500 entries. When it is full, we clear all of it instead of tracking which entry is the oldest. Servers that run for weeks ran out of memory with caches that had no limit.",
+    "files": [
+      "packages/shared/src/general.ts"
+    ],
+    "target": "cache"
+  },
+  {
+    "id": "async-setup-in-tests",
+    "date": "2026-04-01",
+    "title": "Async setup in tests",
+    "text": "Tests with async setup wait for the promises that they create. A fixed delay is not accepted in a review.",
+    "files": []
+  },
+  {
+    "id": "compat-build",
+    "date": "2026-04-03",
+    "title": "Compat build",
+    "text": "The compat build gets security fixes only. New features do not need to work there.",
+    "files": [
+      "packages/vue-compat/src/index.ts"
+    ]
+  },
+  {
+    "id": "scheduler-limit",
+    "date": "2026-04-07",
+    "title": "Scheduler limit",
+    "text": "The scheduler stops after 100 recursive updates of one job. Raising the number hid real loops in two apps.",
+    "files": [
+      "packages/runtime-core/src/scheduler.ts"
+    ]
+  },
+  {
+    "id": "event-modifiers",
+    "date": "2026-04-09",
+    "title": "Event modifiers",
+    "text": "We do not add modifiers for single keys. Users can write the key name already.",
+    "files": [
+      "packages/runtime-dom/src/directives/vOn.ts"
+    ]
+  },
+  {
+    "id": "inject-defaults",
+    "date": "2026-04-14",
+    "title": "Inject defaults",
+    "text": "A default of `undefined` for inject counts as a default, so there is no warning in this case.",
+    "files": [
+      "packages/runtime-core/src/apiInject.ts"
+    ]
+  },
+  {
+    "id": "mathml-support",
+    "date": "2026-04-16",
+    "title": "MathML support",
+    "text": "MathML is supported in the same way as SVG: by namespace, without own components.",
+    "files": [
+      "packages/runtime-dom/src/nodeOps.ts"
+    ]
+  },
+  {
+    "id": "dependencies-of-the-runtime",
+    "date": "2026-04-20",
+    "title": "Dependencies of the runtime",
+    "text": "The runtime packages have no dependencies outside this repository. A small helper is copied with its license.",
+    "files": []
+  },
+  {
+    "id": "early-end",
+    "date": "2026-04-22",
+    "title": "Ending a composable before unmount",
+    "text": "A composable that the caller can end early returns an object with a `dispose()` method. We do not return a bare function and do not use other names for it, so that the devtools can find and call it.",
+    "files": [
+      "packages/runtime-core/src/index.ts"
+    ],
+    "target": "interval"
+  },
+  {
+    "id": "test-names",
+    "date": "2026-04-24",
+    "title": "Test names",
+    "text": "A test name says the behavior, not the number of the issue. The issue number goes into a comment.",
+    "files": []
+  },
+  {
+    "id": "definemodel-and-local-state",
+    "date": "2026-04-28",
+    "title": "defineModel and local state",
+    "text": "A model without a parent value keeps its own state. The parent wins as soon as it passes a value.",
+    "files": [
+      "packages/runtime-core/src/helpers/useModel.ts"
+    ]
+  },
+  {
+    "id": "source-maps-of-templates",
+    "date": "2026-04-30",
+    "title": "Source maps of templates",
+    "text": "Source maps point to the template, not to the generated render function. The column may be wrong inside interpolations.",
+    "files": [
+      "packages/compiler-sfc/src/compileTemplate.ts"
+    ]
+  },
+  {
+    "id": "custom-directives-on-components",
+    "date": "2026-05-05",
+    "title": "Custom directives on components",
+    "text": "A directive on a component applies to its root element. With more than one root it is ignored, with the warning that exists today.",
+    "files": [
+      "packages/runtime-core/src/directives.ts"
+    ]
+  },
+  {
+    "id": "security-reports",
+    "date": "2026-05-07",
+    "title": "Security reports",
+    "text": "Security reports go to the mail address in SECURITY.md. We do not discuss them in public issues before the fix is released.",
+    "files": [
+      "SECURITY.md"
+    ]
+  },
+  {
+    "id": "canary-builds",
+    "date": "2026-05-12",
+    "title": "Canary builds",
+    "text": "Canary builds run every Monday. Nobody publishes one by hand, because the version numbers collided.",
+    "files": [
+      "scripts/release.js"
+    ]
+  },
+  {
+    "id": "attrs-fallthrough-in-functional-components",
+    "date": "2026-05-14",
+    "title": "Attrs fallthrough in functional components",
+    "text": "Functional components without declared props pass on only class, style and listeners.",
+    "files": [
+      "packages/runtime-core/src/componentRenderUtils.ts"
+    ]
+  },
+  {
+    "id": "shared-renames",
+    "date": "2026-05-19",
+    "title": "Renamed exports of the shared package",
+    "text": "When we rename an export of `@vue/shared`, the old name stays as a deprecated alias of the new one for one minor release. Other packages of the ecosystem import these helpers directly, and the last rename broke them in a patch release.",
+    "files": [
+      "packages/shared/src/index.ts"
+    ],
+    "target": "rename"
+  },
+  {
+    "id": "lazy-hydration-and-events",
+    "date": "2026-05-21",
+    "title": "Lazy hydration and events",
+    "text": "Events before hydration are replayed for the interaction strategy only. The other strategies drop them.",
+    "files": [
+      "packages/runtime-core/src/hydrationStrategies.ts"
+    ]
+  },
+  {
+    "id": "long-stack-traces",
+    "date": "2026-05-26",
+    "title": "Long stack traces",
+    "text": "The component trace in the console shows at most the names and the files. We do not add timing to it.",
+    "files": [
+      "packages/runtime-core/src/warning.ts"
+    ]
+  },
+  {
+    "id": "formatting",
+    "date": "2026-05-28",
+    "title": "Formatting",
+    "text": "Prettier decides the format. A pull request that only changes the format is closed.",
+    "files": []
+  },
+  {
+    "id": "unref-in-templates",
+    "date": "2026-06-01",
+    "title": "Unref in templates",
+    "text": "Only top-level refs are unwrapped in templates. Nested ones were tried and changed the meaning of existing code.",
+    "files": [
+      "packages/reactivity/src/ref.ts"
+    ]
+  },
+  {
+    "id": "warning-text",
+    "date": "2026-06-03",
+    "title": "What a warning may contain",
+    "text": "The text of a development warning names the option or the prop and the problem. It never contains the value that the app passed. Customers forward their warnings to us from staging, and values from their apps ended up in our tracker.",
+    "files": [
+      "packages/runtime-core/src/warning.ts"
+    ],
+    "target": "warning"
+  },
+  {
+    "id": "loading-component-of-async-components",
+    "date": "2026-06-09",
+    "title": "Loading component of async components",
+    "text": "The loading component appears after the delay, also when the chunk is in the cache. A shortcut for this case caused flicker.",
+    "files": [
+      "packages/runtime-core/src/apiAsyncComponent.ts"
+    ]
+  },
+  {
+    "id": "comments-in-production-templates",
+    "date": "2026-06-15",
+    "title": "Comments in production templates",
+    "text": "Comments are removed from templates in production unless the user asks for them.",
+    "files": [
+      "packages/compiler-core/src/options.ts"
+    ]
+  },
+  {
+    "id": "helpers-of-the-server-renderer",
+    "date": "2026-06-18",
+    "title": "Helpers of the server renderer",
+    "text": "Helpers that compiled templates import never change their signature in a minor release.",
+    "files": [
+      "packages/server-renderer/src/internal.ts"
+    ]
+  },
+  {
+    "id": "new-config-options",
+    "date": "2026-06-24",
+    "title": "Names of new app options, second version",
+    "text": "The name of a new option in `app.config` starts with `experimental` until it was in two minor releases, for example `experimentalFoo`. This replaces the prefix `unstable` from January, which users read as \"crashes\".",
+    "files": [
+      "packages/runtime-core/src/apiCreateApp.ts"
+    ],
+    "target": "option",
+    "supersedes": "new-config-options-first"
+  },
+  {
+    "id": "select-with-numbers",
+    "date": "2026-06-29",
+    "title": "Select with numbers",
+    "text": "The number modifier on a select works for each option on its own. Mixed lists stay mixed.",
+    "files": [
+      "packages/runtime-dom/src/directives/vModel.ts"
+    ]
+  },
+  {
+    "id": "pull-requests-from-new-people",
+    "date": "2026-07-02",
+    "title": "Pull requests from new people",
+    "text": "The first pull request of a new person gets an answer within three days, also if it is only a thank you.",
+    "files": []
+  },
+  {
+    "id": "automatic-retries",
+    "date": "2026-07-08",
+    "title": "Automatic retries back off",
+    "text": "Everything that tries again by itself waits 300 ms before the first new attempt and doubles the time for each one after it (300, 600, 1200). This replaces the decision of February with the fixed 1000 ms, which was too slow for short network drops.",
+    "files": [
+      "packages/runtime-core/src/apiAsyncComponent.ts"
+    ],
+    "target": "retry",
+    "supersedes": "automatic-retries-first"
+  },
+  {
+    "id": "global-component-types",
+    "date": "2026-07-14",
+    "title": "Global component types",
+    "text": "Types for global components are added by the library that registers them, not here.",
+    "files": [
+      "packages/runtime-core/src/component.ts"
+    ]
+  }
+]
