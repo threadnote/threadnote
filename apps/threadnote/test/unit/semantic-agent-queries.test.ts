@@ -22,6 +22,9 @@ import * as Reactivity from 'effect/reactivity/Reactivity';
 import {CodeGraphQueryService} from '@threadnote/graph/query';
 import {CodeGraphStore} from '@threadnote/graph/store';
 import {CodeGraphLanguagePackRegistry, createCodeGraphLanguagePackRegistry} from '@threadnote/graph/languages/registry';
+import {LocalModelRuntime} from '@threadnote/inference/engine/local-model-runtime';
+import {LocalModelCatalog} from '@threadnote/inference/models/catalog';
+import {LocalModelStore} from '@threadnote/inference/models/store';
 import {ResourceStore} from '@threadnote/store/resource-store';
 import {codeGraphCommittedFileContentHash} from '@threadnote/graph/content_identity';
 import {nativeTypeScriptAssetPins} from '@threadnote/graph/typescript_native_asset_pins';
@@ -1479,6 +1482,9 @@ describe('document-linked semantic context', () => {
           const services = yield* Layer.build(
             Layer.mergeAll(
               Layer.mock(ResourceStore, {}),
+              Layer.mock(LocalModelCatalog, {}),
+              Layer.mock(LocalModelRuntime, {}),
+              Layer.mock(LocalModelStore, {path: () => ''}),
               Layer.succeed(CodeGraphLanguagePackRegistry, createCodeGraphLanguagePackRegistry([])),
               Layer.mock(CodeGraphQueryService, {
                 status: () =>

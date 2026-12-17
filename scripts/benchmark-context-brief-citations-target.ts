@@ -47,6 +47,7 @@ import {
   type ContextBriefCitationRssReadyV2,
   type ContextBriefCitationRssRequestV2,
 } from './context-brief-citation-rss-observer.js';
+import {ScriptNoModelLayer} from './effect/no-model-layer.js';
 import {provideScriptLayer, ScriptError} from './effect/errors.js';
 import {atomicWrite, printJson, readJsonFile, scriptArguments} from './effect/script.js';
 import * as EffectString from 'effect/String';
@@ -600,6 +601,7 @@ const forbiddenMaintenance = () =>
   );
 const queryDependencies = Layer.mergeAll(
   platformLayer,
+  ScriptNoModelLayer,
   graphInstrumentationLayer,
   instrumentedStoreLayer,
   Layer.succeed(CodeGraphLanguagePackRegistry, createCodeGraphLanguagePackRegistry([])),

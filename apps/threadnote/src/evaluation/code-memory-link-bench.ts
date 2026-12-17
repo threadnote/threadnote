@@ -21,6 +21,7 @@ import type {
 import {compileContextBriefWith} from '@threadnote/context/compiler';
 import {
   retrieveContextBriefCodeLinkedMemoryEvidence,
+  type ContextBriefMemorySource,
   retrieveContextBriefMemoryEvidence,
   type ContextBriefGraphEvidenceV1,
   type ProjectedContextBriefV1,
@@ -288,7 +289,8 @@ function compileRuntimeBrief(
         ? {
             citationValidation: (scope, candidates, fence) =>
               validateContextBriefMemoryCitations(config, scope, candidates, fence),
-            codeLinkedMemoryEvidence: plan => retrieveContextBriefCodeLinkedMemoryEvidence(config, plan),
+            codeLinkedMemoryEvidence: (plan): ContextBriefMemorySource =>
+              retrieveContextBriefCodeLinkedMemoryEvidence(config, plan),
             graphEvidence: () => Effect.succeed(runtimeGraphEvidence(definition)),
             memoryEvidence: plan => retrieveContextBriefMemoryEvidence(config, plan),
           }
@@ -297,7 +299,7 @@ function compileRuntimeBrief(
               observe('citationValidation', () =>
                 validateContextBriefMemoryCitations(config, scope, candidates, fence),
               ),
-            codeLinkedMemoryEvidence: plan =>
+            codeLinkedMemoryEvidence: (plan): ContextBriefMemorySource =>
               observe('codeLinkedMemoryEvidence', () => retrieveContextBriefCodeLinkedMemoryEvidence(config, plan)),
             graphEvidence: () => observe('graphEvidence', () => Effect.succeed(runtimeGraphEvidence(definition))),
             memoryEvidence: plan => observe('memoryEvidence', () => retrieveContextBriefMemoryEvidence(config, plan)),

@@ -76,6 +76,7 @@ export const CONTEXT_BRIEF_AGENT_VIEW_ROOT_FIELD_POLICY = {
   evidenceState: 'agent-view',
   graph: 'represented',
   mode: 'agent-view',
+  moreDecisions: 'agent-view',
   output: 'represented',
   recommendedFollowUps: 'agent-view',
   scope: 'represented',
@@ -347,6 +348,7 @@ export function projectContextBriefAgentView(brief: ContextBriefV1, includeAnswe
     ...(brief.durableDecisions.length === 0
       ? {}
       : {durableDecisions: EffectArray.map(brief.durableDecisions, projectAgentViewMemory)}),
+    ...(brief.moreDecisions === undefined ? {} : {moreDecisions: brief.moreDecisions}),
     evidenceState: brief.evidenceState,
     ...(cards.length === 0 &&
     contracts.length === 0 &&
