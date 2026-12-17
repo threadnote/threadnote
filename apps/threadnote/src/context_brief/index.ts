@@ -64,6 +64,7 @@ import {planContextBrief} from '@threadnote/context/planner';
 import {projectContextBrief} from '@threadnote/context/projector';
 import {readContextBriefLexicalEvidence} from '@threadnote/context/lexical_evidence';
 import {parseContextBriefNavigationRequestV1} from '@threadnote/context/navigation/request';
+import {CONTEXT_BRIEF_GRAPH_READ_FAILED_GAP} from '@threadnote/context/types';
 import type {
   ContextBriefGraphEvidenceV1,
   ContextBriefLexicalEvidenceV1,
@@ -231,7 +232,7 @@ export function instrumentContextBriefCompilerDependencies<
               !isReadCleanupUnconfirmed(error),
             () =>
               Effect.succeed(
-                unavailableContextBriefGraphEvidence('graph-repository-read-failed', requestedRepositories),
+                unavailableContextBriefGraphEvidence(CONTEXT_BRIEF_GRAPH_READ_FAILED_GAP, requestedRepositories),
               ),
           ),
         ),

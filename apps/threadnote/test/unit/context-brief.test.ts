@@ -2554,6 +2554,30 @@ describe('Context Brief compiler', () => {
     }),
   );
 
+  effectIt.effect('calls the scope of a workset with a failed member unknown, not stale', () =>
+    Effect.gen(function* () {
+      const result = yield* compileContextBriefWith(
+        {
+          graphEvidence: () =>
+            Effect.succeed({
+              ...minimalGraphEvidence(),
+              coverage: {
+                complete: false,
+                consideredRepositories: 2,
+                readyRepositories: 1,
+                requestedRepositories: 2,
+                states: {current: 1, failed: 1},
+              },
+              gaps: ['graph-coverage-incomplete', 'graph-repository-read-failed'],
+            }),
+          memoryEvidence: () => Effect.succeed({...memoryEvidence(), candidates: []}),
+        },
+        {...request(1_250), scope: {kind: 'workset', name: 'suite'}},
+      );
+      expect(result.structuredContent.scope).toMatchObject({freshness: 'unknown', readyRepositories: 1});
+    }),
+  );
+
   effectIt.effect('reports a Git timeout as a degraded, retryable graph read instead of a missing match', () =>
     Effect.gen(function* () {
       const result = yield* compileContextBriefWith(
