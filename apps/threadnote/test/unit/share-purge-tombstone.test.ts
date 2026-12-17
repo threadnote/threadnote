@@ -45,6 +45,20 @@ describe('share purge tombstones', () => {
       expect(decodeSharePurgeTombstones(damaged)).toBeUndefined();
   });
 
+  it('merges a file that names one path very often in linear work', () => {
+    const entries = EffectArray.makeBy(12_000, index => ({
+      pathHash: sharePurgePathHash(PATH),
+      purgedAt: index % 7,
+      versions: [{fileDigest: EffectString.padStart(64, '0')(((index * 7919) % 12_000).toString(16))}],
+    }));
+    const started = performance.now();
+    const merged = mergeSharePurgeTombstones(entries, []);
+    expect(merged[0]?.versions).toHaveLength(12_000);
+    expect(merged[0]?.purgedAt).toBe(6);
+    // Merging the whole list again for each entry takes far longer than this, also on a fast machine.
+    expect(performance.now() - started).toBeLessThan(2000);
+  });
+
   it('merges the versions of a path, and the later purge decides its time and its pending rewrite', () => {
     const older = tombstone(['one', 'two'], 5, {pendingRewrite: {onto: HEAD}});
     const newer = tombstone(['two', 'three'], 9);

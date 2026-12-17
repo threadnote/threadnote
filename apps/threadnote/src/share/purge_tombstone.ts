@@ -10,7 +10,8 @@ export {SHARE_PURGE_TOMBSTONE_FILE} from './core.js';
 export const MAX_SHARE_PURGE_TOMBSTONE_BYTES = 4 * 1024 * 1024;
 
 const Digest = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u));
-const CommitId = Schema.String.check(Schema.isPattern(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u));
+export const GIT_COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
+const CommitId = Schema.String.check(Schema.isPattern(GIT_COMMIT_ID));
 
 /**
  * One purged version of a memory, by hash only. `fileDigest` is the SHA-256 of the file bytes; the Git checks compare
@@ -105,14 +106,22 @@ export const mergeSharePurgeTombstones = (
   left: readonly SharePurgeTombstone[],
   right: readonly SharePurgeTombstone[],
 ): readonly SharePurgeTombstone[] => {
-  const merged = new Map<string, SharePurgeTombstone>();
+  // The versions of a path are merged once, at the end: a file can name one path very often.
+  const merged = new Map<string, {latest: SharePurgeTombstone; readonly versions: SharePurgedVersion[]}>();
   for (const entry of [...left, ...right]) {
     const known = merged.get(entry.pathHash);
-    const latest = known !== undefined && known.purgedAt > entry.purgedAt ? known : entry;
-    merged.set(entry.pathHash, {...latest, versions: mergeSharePurgedVersions(known?.versions ?? [], entry.versions)});
+    if (known === undefined) {
+      merged.set(entry.pathHash, {latest: entry, versions: [...entry.versions]});
+      continue;
+    }
+    if (known.latest.purgedAt <= entry.purgedAt) known.latest = entry;
+    for (const version of entry.versions) known.versions.push(version);
   }
   return EffectArray.sort(
-    [...merged.values()],
+    EffectArray.map([...merged.values()], ({latest, versions}): SharePurgeTombstone => ({
+      ...latest,
+      versions: mergeSharePurgedVersions(versions, []),
+    })),
     Order.mapInput(Order.String, (entry: SharePurgeTombstone) => entry.pathHash),
   );
 };
