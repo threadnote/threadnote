@@ -90,6 +90,14 @@ const hitSchema = Schema.Struct({
   rankWarnings: optional(strings),
   score: finite,
   snippet: Schema.String,
+  summary: optional(
+    Schema.Struct({
+      age: optional(Schema.String),
+      line: Schema.String,
+      title: Schema.String,
+      why: Schema.String,
+    }),
+  ),
   uri: Schema.String,
 });
 export const recallReadySectionsResultSchema = Schema.Struct({

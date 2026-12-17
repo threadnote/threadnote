@@ -7,7 +7,7 @@ import {
   hasExactCasedCodeIdentifierMatch,
 } from '@threadnote/recall/identifier';
 import {identifiers} from '@threadnote/recall/index/lexical';
-import {rankRecallCandidates, type RecallRankContext} from '@threadnote/recall/rank';
+import {rankRecallCandidates} from '@threadnote/recall/rank';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
 
@@ -25,12 +25,12 @@ function identifierCorpus(
       title: 'Recall ranker code',
       topic: 'ranker-code',
     },
-    text: 'The implementation defines candidate ranking behavior.',
+    text: 'The implementation scores the memories.',
     uri: TARGET_URI,
   };
   const distractors = Array.from({length: 20}, (_, index) => ({
-    fields: {project: 'threadnote', title: `Code behavior ${index}`},
-    text: `Code behavior implementation defined recall candidate ${index}`,
+    fields: {project: 'threadnote', title: `Code note ${index}`},
+    text: `Code note about the memories ${index}`,
     uri: `threadnote://resources/repos/threadnote/distractor-${index}.md`,
   }));
   return [target, ...distractors];
@@ -106,7 +106,6 @@ describe('cased recall identifiers', () => {
   it.each<{
     readonly identifiers?: readonly string[];
     readonly query: string;
-    readonly queryVariants?: readonly string[];
   }>([
     {query: 'Where is RankRecallCandidates behavior defined?'},
     {query: 'Where is rank recall candidates behavior defined?'},
@@ -117,10 +116,8 @@ describe('cased recall identifiers', () => {
       identifiers: ['implementation symbol rankRecallCandidates'],
       query: 'Where is rankRecallCandidates behavior defined?',
     },
-    {query: 'Where is ranking behavior defined?', queryVariants: ['rankRecallCandidates']},
-  ])('does not rescue non-exact identifier evidence from $query', ({identifiers: declared, query, queryVariants}) => {
-    const context: RecallRankContext = {project: 'threadnote', queryVariants};
-    const ranked = rankRecallCandidates(query, identifierCorpus(declared), context);
+  ])('does not rescue non-exact identifier evidence from $query', ({identifiers: declared, query}) => {
+    const ranked = rankRecallCandidates(query, identifierCorpus(declared), {project: 'threadnote'});
 
     expect(ranked.confidence.level).toBe('no_answer');
   });

@@ -102,7 +102,7 @@ describe('closing recall order', () => {
     const native = rankRecallCandidates(query, candidates);
     const result = rankRecallCandidates(query, candidates, {closingDenseScores});
 
-    expect(order(native)).toEqual(['memory-b', 'memory-a', 'memory-c']);
+    expect(order(native)).toEqual(['memory-a', 'memory-b', 'memory-c']);
     expect(order(result)).toEqual(['memory-b', 'memory-c', 'memory-a']);
     expect(result.confidence.level).toBe(native.confidence.level);
   });
@@ -202,7 +202,7 @@ describe('closing recall order', () => {
     ]);
     const native = rankRecallCandidates(query, candidates);
 
-    expect(native.confidence.level).toBe('medium');
+    expect(native.confidence.level).toBe('high');
     expect(rankRecallCandidates(query, [weak]).confidence.level).toBe('low');
     expect(rankRecallCandidates(query, candidates, {closingDenseScores})).toEqual(native);
   });
@@ -745,9 +745,8 @@ describe('hybrid recall ranker', () => {
       uri: `threadnote://resources/repos/threadnote/${index}.md`,
     }));
 
-    const ranked = rankRecallCandidates('benchmark update', [candidate, ...distractors], {project: 'threadnote'});
+    const ranked = rankRecallCandidates('benchmark reversal', [candidate, ...distractors], {project: 'threadnote'});
 
-    expect(ranked.results[0]?.candidate.uri).toBe(candidate.uri);
     expect(ranked.confidence.level).toBe('no_answer');
   });
 

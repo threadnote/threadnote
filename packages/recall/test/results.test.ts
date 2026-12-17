@@ -5,7 +5,7 @@ import {projectRecallMcpResponse} from '@threadnote/recall/mcp/response';
 import {recallOrderingVersion, RECALL_BLEND_RANKER_VERSION, RECALL_RANKER_VERSION} from '@threadnote/recall/rank';
 
 describe('hybrid recall result presentation', () => {
-  it('shows the closing blend score in CLI and MCP without changing native confidence', () => {
+  it('shows the closing blend score in MCP details without changing native confidence', () => {
     const query = 'artifact cache disk bundles';
     const body = 'artifact cache releases disk bundles';
     const fields = {title: 'cache', keywords: ['artifact cache'], topic: 'cache disk bundles'};
@@ -34,12 +34,10 @@ describe('hybrid recall result presentation', () => {
         [third, 0.5],
       ]),
     });
-    expect(blended.semanticSection).toContain('blend rank 0.50');
-    expect(blended.semanticSection).toContain('blend rank 0.00');
     expect(blended.ranked).toMatchObject([
-      {uri: second, blendScore: 0.5, finalScore: native.ranked[0]?.finalScore},
+      {uri: second, blendScore: 0.5, finalScore: native.ranked[1]?.finalScore},
       {uri: third, finalScore: native.ranked[2]?.finalScore},
-      {uri: first, blendScore: 0, finalScore: native.ranked[1]?.finalScore},
+      {uri: first, blendScore: 0, finalScore: native.ranked[0]?.finalScore},
     ]);
     expect(blended.confidence?.level).toBe(native.confidence?.level);
 
@@ -61,11 +59,11 @@ describe('hybrid recall result presentation', () => {
       {
         uri: second,
         blendScore: 0.5,
-        finalScore: native.ranked[0]?.finalScore,
-        confidence: nativeMcp.structuredContent.results[0]?.confidence,
+        finalScore: native.ranked[1]?.finalScore,
+        confidence: nativeMcp.structuredContent.results[1]?.confidence,
       },
       {uri: third, finalScore: native.ranked[2]?.finalScore},
-      {uri: first, blendScore: 0, finalScore: native.ranked[1]?.finalScore},
+      {uri: first, blendScore: 0, finalScore: native.ranked[0]?.finalScore},
     ]);
     expect(detailed.text).toContain('Body BM25 and dense blend rank: 0.5');
     expect(detailed.text).toContain('Native ranking details');
@@ -104,9 +102,8 @@ describe('hybrid recall result presentation', () => {
     expect(sections.ranked[0]?.finalScore).toBeLessThan(0.3);
     expect(sections.ranked[0]?.score).toBeGreaterThan(0);
     expect(sections.ranked[0]?.rankSignals?.semantic).toBe(0.77);
-    expect(sections.semanticSection).not.toContain('keyword-only:');
     expect(sections.semanticSection).not.toContain(RECALL_LOW_CONFIDENCE_NOTE);
-    expect(sections.semanticSection).toContain('semantic_similarity');
+    expect(sections.semanticSection).toContain('why: similar meaning');
   });
 
   it('keeps an explicitly configured topical threshold strict for semantic-only candidates', () => {

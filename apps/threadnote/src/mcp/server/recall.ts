@@ -1,3 +1,4 @@
+import {RECALL_DEFAULT_RESULT_LIMIT} from '@threadnote/recall/results';
 import {recordUnavailableProductionPhase} from '../../effect/production_log.js';
 import {
   readReadyRecallSections,
@@ -1226,7 +1227,7 @@ function runRecallTool(
         const selectRecallCandidates = makeMcpRecallCandidateSelector(config, effectAi, workspaceContext.jev, sections);
         let hybridMinimumScore = recallHybridMinimumScore(Number(threshold));
         const expansionQueries: string[] = [];
-        const recallLimit = params.nodeLimit ?? 12;
+        const recallLimit = params.nodeLimit ?? RECALL_DEFAULT_RESULT_LIMIT;
         let semanticResult: McpRecallSemanticScoresResult['result'] = {
           corpusGeneration: Option.none(),
           scores: Option.none(),
@@ -1550,7 +1551,7 @@ function runRecallTool(
                 warnings: operationalWarnings,
                 queryExpansions: expansionQueries,
                 rankerVersion: recallOrderingVersion(recallSections.ranked[0]),
-                results: recallSections.ranked.slice(0, params.nodeLimit ?? 12),
+                results: recallSections.ranked.slice(0, params.nodeLimit ?? RECALL_DEFAULT_RESULT_LIMIT),
               },
               params,
             ),

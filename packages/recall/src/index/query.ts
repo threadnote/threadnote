@@ -1,4 +1,4 @@
-import {indexTerms} from './lexical.js';
+import {recallQueryTerms} from '../tokenize.js';
 import {Array as EffectArray} from 'effect';
 
 const LOGICAL_RESULT_OVERFETCH_MULTIPLIER = 8;
@@ -30,5 +30,5 @@ export function recallStatisticTerms(options: RecallStatisticRequest): readonly 
       : options.query === undefined
         ? []
         : [options.query];
-  return [...new Set(EffectArray.flatMap(queries, indexTerms))];
+  return [...new Set(EffectArray.flatMap(queries, recallQueryTerms))];
 }

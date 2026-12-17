@@ -186,6 +186,7 @@ import {
   exactRecallScopeIntents,
   exactRecallTerms,
   type RecallHit,
+  RECALL_DEFAULT_RESULT_LIMIT,
 } from '@threadnote/recall/results';
 import {expandPath, getInvocationCwd} from '@threadnote/platform/paths';
 import {
@@ -546,7 +547,7 @@ const runRecallProgram = Effect.fn('runRecall')(function* (config: RuntimeConfig
   let operationalWarnings: readonly RecallOperationalWarning[] = [];
   let hybridMinimumScore = recallHybridMinimumScore(Number(recallThreshold));
   const expansionQueries: string[] = [];
-  const recallLimit = nodeLimit ?? 12;
+  const recallLimit = nodeLimit ?? RECALL_DEFAULT_RESULT_LIMIT;
   let semanticResult = Option.some(emptyRecallSemanticScoresResult());
   const surfacedSemanticWarnings = new Set<string>();
   const surfacedOperationalWarningCodes = new Set<RecallOperationalWarning['code']>();

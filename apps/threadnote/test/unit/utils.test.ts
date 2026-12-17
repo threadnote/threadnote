@@ -1411,7 +1411,7 @@ describe('parseRecallHits / mergeRecallHits / formatRecallHits', () => {
       uri: `threadnote://m${index}.md`,
     }));
     const text = formatRecallHits(hits, 2) ?? '';
-    expect(text).toContain('1. memory · score 0.50 · threadnote://m0.md');
+    expect(text).toContain('1. memory · threadnote://m0.md');
     expect(text).toContain('(+2 more');
     expect(formatRecallHits([], 5)).toBeUndefined();
   });
@@ -1836,7 +1836,7 @@ describe('applyExactMatchBoost', () => {
     expect(lines[promotedIndex]).not.toContain('score');
     expect(lines[promotedIndex + 1] ?? '').not.toMatch(/^ {3}/);
     // A semantic hit that a term also matched keeps the "exact:" label.
-    expect(EffectArray.join(lines, '\n')).toContain('resource · score 0.62 · exact: x · threadnote://sem');
+    expect(EffectArray.join(lines, '\n')).toContain('resource · exact: x · threadnote://sem');
   });
 
   it('weights a rare exact term above a common one (inverse document frequency)', () => {

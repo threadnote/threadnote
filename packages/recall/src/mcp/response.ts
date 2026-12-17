@@ -137,6 +137,11 @@ export interface RecallMcpResult {
   readonly omittedAliases?: number;
   readonly rankWarnings?: RecallHit['rankWarnings'];
   readonly readState: 'unread';
+  readonly age?: string;
+  /** One line of the memory text, the one that matches the query best. */
+  readonly line?: string;
+  readonly title?: string;
+  /** Why the memory matches the query. */
   readonly reason: string;
   readonly reasons?: RecallHit['rankReasons'];
   readonly signals?: RecallHit['rankSignals'];
@@ -387,8 +392,9 @@ export function renderRecallMcpAgentText(
     const rank = index + 1;
     const category = result.category === 'memories' ? 'Memory' : result.category === 'resources' ? 'Resource' : 'Skill';
     lines.push(
-      `${rank}. ${category}, confidence ${result.confidence}, URI: ${oneLine(result.uri)} — ${oneLine(result.reason)}`,
+      `${rank}. ${category}${result.title === undefined ? '' : ` "${oneLine(result.title)}"`}${result.age === undefined ? '' : `, ${result.age}`}, confidence ${result.confidence}, URI: ${oneLine(result.uri)} — ${oneLine(result.reason)}`,
     );
+    if (result.line !== undefined) lines.push(`   ${oneLine(result.line)}`);
     if (result.contentHash !== undefined) lines.push(`   contentHash: ${result.contentHash}`);
     if (result.external !== undefined) {
       const fetched =
@@ -757,6 +763,9 @@ function renderResult(hit: RecallHit, explain: boolean): RecallMcpResult {
     ...(hit.callerContentHash === undefined ? {} : {contentHash: hit.callerContentHash}),
     confidence: roundedConfidence(hit.finalScore ?? hit.score),
     readState: 'unread' as const,
+    ...(hit.summary?.age === undefined ? {} : {age: hit.summary.age}),
+    ...(hit.summary?.line ? {line: hit.summary.line} : {}),
+    ...(hit.summary === undefined ? {} : {title: hit.summary.title}),
     reason: compactReason(hit),
     ...(omittedAliases > 0 ? {omittedAliases} : {}),
     uri: hit.uri,
@@ -775,6 +784,7 @@ function renderResult(hit: RecallHit, explain: boolean): RecallMcpResult {
 
 function compactReason(hit: RecallHit): string {
   const reason =
+    hit.summary?.why ??
     hit.rankReasons?.[0]?.detail ??
     (hit.exactTerms && hit.exactTerms.length > 0
       ? `Matched ${EffectArray.join(hit.exactTerms.slice(0, 3), ', ')}`
