@@ -22,7 +22,7 @@ import {
   sharePurgePathHash,
   type SharePurgeTombstone,
 } from './purge_tombstone.js';
-import {named} from './purged_leftovers.js';
+import {named, recordRewrite, recordRewrittenPaths} from './purged_leftovers.js';
 import {
   expireReflog,
   notContained,
@@ -547,7 +547,9 @@ export const prepareShareReplay = Effect.fn('share.prepareReplay')(function* <E,
       : []),
   ]);
   if (oldCommits.size > 0) {
-    for (const commit of yield* readGitFile(clone, OLD_HISTORY_MARKER)) oldCommits.add(commit);
+    const known = new Set(yield* readGitFile(clone, OLD_HISTORY_MARKER));
+    if (EffectArray.some([...oldCommits], commit => !known.has(commit))) yield* recordRewrite(clone, upstream);
+    for (const commit of known) oldCommits.add(commit);
     yield* writeGitFile(clone, OLD_HISTORY_MARKER, [...oldCommits]);
   }
   if (!replays) {
@@ -556,6 +558,7 @@ export const prepareShareReplay = Effect.fn('share.prepareReplay')(function* <E,
       purgedVersions,
       yield* normalChanges(worktree, history, options.beforeRev),
     );
+    yield* recordRewrittenPaths(clone, changes);
     if (EffectArray.some(changes, change => change.previousPurged === true)) yield* options.persist(changes);
     yield* reportCopies(local);
     return {changes, rebase: ['@{u}'], tombstones};
@@ -597,6 +600,7 @@ export const prepareShareReplay = Effect.fn('share.prepareReplay')(function* <E,
       ),
     ),
   );
+  yield* recordRewrittenPaths(clone, changes);
   yield* options.persist(changes);
   if (history.rewritten) {
     yield* options.report(

@@ -37,6 +37,11 @@ import {readGitFile, type ShareClone, writeGitFile} from './remote_positions.js'
  * is not there, so a crash, a failure, a damaged file and an upgrade each only repeat it.
  */
 const CLEANED_FILE = 'threadnote-share-cleaned-purges';
+/**
+ * In the Git directory: the new remote commit and the hashed paths of the changes after a rewrite of the history, until
+ * the search indexes are cleaned. A rewrite can remove a text without a tombstone, or the tombstone file can be gone.
+ */
+const REWRITE_FILE = 'threadnote-share-index-cleanup';
 const CONFLICT_BACKUP_FILES = ['local.md', 'shared.md', 'previous.md'];
 /** The most names in one line of a report. */
 const MAX_REPORTED_NAMES = 20;
@@ -44,6 +49,22 @@ const MAX_REPORTED_NAMES = 20;
 /** A bounded list of names. */
 export const named = (names: readonly string[]) =>
   `${EffectArray.join(EffectArray.map(EffectArray.take(names, MAX_REPORTED_NAMES), shownPath), ', ')}${names.length > MAX_REPORTED_NAMES ? ` and ${names.length - MAX_REPORTED_NAMES} more` : ''}`;
+
+/** Records, before the branch moves, that the history was rewritten and the search indexes need a cleanup. */
+export const recordRewrite = (clone: ShareClone, upstream: string) =>
+  Effect.flatMap(readGitFile(clone, REWRITE_FILE), before =>
+    writeGitFile(clone, REWRITE_FILE, [...new Set([...before, upstream])]),
+  );
+
+/** Adds the paths that a sync changes to the record of a rewrite, when there is one. */
+export const recordRewrittenPaths = (clone: ShareClone, changes: readonly ChangedFile[]) =>
+  Effect.flatMap(readGitFile(clone, REWRITE_FILE), before =>
+    before.length === 0
+      ? Effect.void
+      : writeGitFile(clone, REWRITE_FILE, [
+          ...new Set([...before, ...EffectArray.map(changes, change => sharePurgePathHash(change.relativePath))]),
+        ]),
+  );
 
 type PurgedVersions = ReadonlyMap<string, readonly SharePurgedVersion[]>;
 
@@ -121,12 +142,13 @@ const removePurgedBackups = Effect.fn('share.removePurgedBackups')(function* (
 
 /**
  * Removes the purged text from the pages of the search indexes. The purged version need not be the last one that this
- * clone had: an older version leaves its text in the free pages, so each new purge compacts the indexes.
+ * clone had: an older version leaves its text in the free pages, so each new purge compacts the indexes. SQLite zeroes
+ * deleted text only in some builds, so a deletion alone is not enough.
  */
 const compactIndexes = Effect.fn('share.compactIndexesAfterPurge')(function* (
   config: ShareRuntime,
   root: string,
-  purged: PurgedVersions,
+  purged: {readonly has: (pathHash: string) => boolean},
 ) {
   const services = yield* Effect.context<Effect.Services<ReturnType<typeof loadRecallIndexData>>>();
   const store = yield* ResourceStore;
@@ -164,8 +186,8 @@ const compactIndexes = Effect.fn('share.compactIndexesAfterPurge')(function* (
 
 /**
  * Removes the text of purged memories from the files of Threadnote outside Git: the pages of the search indexes, and the
- * conflict backups. Runs once for each new state of the tombstones, whatever this clone had of the memory, and again
- * until it worked. `failed` names the changes that the store did not take: it can still hold a purged text, so the
+ * conflict backups. Runs once for each new state of the tombstones, whatever this clone had of the memory, and for each
+ * rewrite of the history, and again until it worked. `failed` names the changes that the store did not take: it can still hold a purged text, so the
  * indexes are done only when no such change is left. Returns the lines to report.
  */
 export const removePurgedLeftovers = Effect.fn('share.removePurgedLeftovers')(function* (
@@ -175,7 +197,8 @@ export const removePurgedLeftovers = Effect.fn('share.removePurgedLeftovers')(fu
   tombstones: readonly SharePurgeTombstone[],
   failed: readonly ChangedFile[],
 ) {
-  if (tombstones.length === 0) return [];
+  const rewrite = yield* readGitFile(clone, REWRITE_FILE).pipe(Effect.orElseSucceed(() => ['unreadable']));
+  if (tombstones.length === 0 && rewrite.length === 0) return [];
   const root = `threadnote://user/${uriSegment(config.user)}/memories/${SHARED_SEGMENT}/${team.name}/`;
   const purged: PurgedVersions = new Map(EffectArray.map(tombstones, entry => [entry.pathHash, entry.versions]));
   const hashOf = (value: unknown) => sha256HexSync(JSON.stringify(value));
@@ -186,11 +209,14 @@ export const removePurgedLeftovers = Effect.fn('share.removePurgedLeftovers')(fu
       EffectArray.map(versions, version => version.fileDigest),
     ]),
   );
+  const cleaned = new Set([...purged.keys(), ...rewrite]);
   const waiting = EffectArray.filter(
     EffectArray.map(failed, change => change.relativePath),
-    relativePath => purged.has(sharePurgePathHash(relativePath)),
+    relativePath => cleaned.has(sharePurgePathHash(relativePath)),
   );
-  const index = `index ${hashOf([purges, waiting])}`;
+  const indexLine = (rewritten: readonly string[]) =>
+    `index ${hashOf(rewritten.length === 0 ? [purges, waiting] : [purges, waiting, rewritten])}`;
+  const index = indexLine(rewrite);
   const backups = `backups ${hashOf([purges, team.name])}`;
   const before = yield* readGitFile(clone, CLEANED_FILE).pipe(Effect.orElseSucceed(() => [] as readonly string[]));
   const done = new Set(EffectArray.filter(before, line => line === index || line === backups));
@@ -211,24 +237,29 @@ export const removePurgedLeftovers = Effect.fn('share.removePurgedLeftovers')(fu
             }),
           ),
         );
-  yield* step(index, 'search indexes', Effect.as(compactIndexes(config, root, purged), true));
-  yield* step(
-    backups,
-    'conflict backups',
-    Effect.map(removePurgedBackups(config, team.name, root, purged), ({kept, unchecked}) => {
-      if (kept.length > 0)
-        report.push(
-          `Conflict backups of a purged memory of shared team "${team.name}" hold another text, so they stay: ${named(kept)}. Delete them when you do not need them.`,
-        );
-      if (unchecked.length > 0)
-        report.push(
-          `Could not check or delete these conflict backups, which can hold the text of a purged memory of shared team "${team.name}": ${named(unchecked)}; ${retry}.`,
-        );
-      return unchecked.length === 0;
-    }),
-  );
-  if (done.size !== before.length)
+  yield* step(index, 'search indexes', Effect.as(compactIndexes(config, root, cleaned), true));
+  // A change that the store did not take still needs the record.
+  const ended = rewrite.length > 0 && waiting.length === 0 && done.has(index);
+  if (ended) done.add(indexLine([]));
+  if (tombstones.length > 0)
+    yield* step(
+      backups,
+      'conflict backups',
+      Effect.map(removePurgedBackups(config, team.name, root, purged), ({kept, unchecked}) => {
+        if (kept.length > 0)
+          report.push(
+            `Conflict backups of a purged memory of shared team "${team.name}" hold another text, so they stay: ${named(kept)}. Delete them when you do not need them.`,
+          );
+        if (unchecked.length > 0)
+          report.push(
+            `Could not check or delete these conflict backups, which can hold the text of a purged memory of shared team "${team.name}": ${named(unchecked)}; ${retry}.`,
+          );
+        return unchecked.length === 0;
+      }),
+    );
+  if (ended || done.size !== before.length)
     yield* writeGitFile(clone, CLEANED_FILE, [...done]).pipe(
+      Effect.andThen(ended ? writeGitFile(clone, REWRITE_FILE, []) : Effect.void),
       Effect.catch(error =>
         Effect.sync(() => {
           report.push(

@@ -1,3 +1,4 @@
+import {Database} from 'bun:sqlite';
 import {ingestSharedWorktree} from '@threadnote/threadnote/share/sync';
 import {Array as EffectArray, Record as EffectRecord} from 'effect';
 import {dirname, join} from '@threadnote/testing/node-path';
@@ -58,6 +59,13 @@ import {
   SYSTEM_PATH,
   withEnvironment,
 } from '../helpers/share-sync.js';
+
+const databasesIn = (directory: string) =>
+  Effect.flatMap(FileSystem.FileSystem, fs =>
+    Effect.map(fs.readDirectory(directory, {recursive: true}), files =>
+      EffectArray.map(EffectArray.filter(files, EffectString.endsWith('.sqlite')), file => join(directory, file)),
+    ),
+  );
 
 describe('share sync after the remote history was rewritten', () => {
   effectIt.effect('a laptop recovers from a purge by the team memory server', () =>
@@ -822,6 +830,52 @@ describe('share sync after the remote history was rewritten', () => {
         yield* writeIn(dirname(index), 'marker.sqlite', 'no database');
         expect(yield* sync()).not.toContain('search indexes');
       }),
+    );
+
+  for (const tombstone of ['never there', 'removed'] as const)
+    rewriteTest(
+      `a rewrite whose tombstone file was ${tombstone} cleans the indexes, and again when a reader held them`,
+      fixture =>
+        Effect.gen(function* () {
+          const {home, purge, rewrite, seed, stored, sync} = fixture;
+          const {path, text} = yield* indexedNote(fixture);
+          if (tombstone === 'removed') {
+            yield* purge(tombstonesOf([text], path), path);
+            yield* gitIn(seed, 'rm', '--quiet', SHARE_PURGE_TOMBSTONE_FILE);
+            yield* commitIn(seed, 'remove the file');
+          } else yield* rewrite(path);
+          yield* gitIn(seed, 'push', '--force', 'origin', 'main');
+          const indexes = join(home, 'indexes');
+          const lexical = yield* databasesIn(join(indexes, 'lexical'));
+          expect(lexical).not.toEqual([]);
+          // An open read transaction keeps the old pages in the log.
+          yield* Effect.acquireUseRelease(
+            Effect.sync(() =>
+              EffectArray.map(lexical, file => {
+                const reader = new Database(file, {readonly: true});
+                reader.run('BEGIN');
+                reader.query('SELECT count(*) FROM documents').get();
+                return reader;
+              }),
+            ),
+            () =>
+              Effect.gen(function* () {
+                const output = yield* sync();
+                expect(output).toContain('from the search indexes; the next `threadnote share sync` tries again');
+                expect(yield* stored(path)).toBeUndefined();
+                expect(yield* leaksIn(indexes, ['qwyjibo'])).not.toEqual([]);
+              }),
+            readers =>
+              Effect.sync(() => {
+                for (const reader of readers) reader.close();
+              }),
+          );
+          expect(yield* sync()).not.toContain('search indexes');
+          expect(yield* leaksIn(home, ['qwyjibo'])).toEqual([]);
+          // Nothing is left to do, so the next sync does not compact again.
+          yield* writeIn(join(indexes, 'lexical'), 'marker.sqlite', 'no database');
+          expect(yield* sync()).not.toContain('search indexes');
+        }),
     );
 
   rewriteTest('the indexes are cleaned again after the store took the place of a purged memory', fixture =>
