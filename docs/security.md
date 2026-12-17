@@ -125,10 +125,14 @@ for longer.
 
 Some hooks add text to the conversation, so this text goes to the model provider of the agent:
 
-- The session start hooks add the project name and the addresses of recalled memories for the repository, not their text.
-  They can also add a recall warning or an update line. They can queue a synchronization of the local indexes and the
-  shared memory repositories in the background. They can start an automatic update. When automatic updates are off, they
-  still check for a new version about once a day.
+- The session start hooks add the project name, and the addresses and short titles of up to three stored memories of the
+  project. A title is at most 80 bytes from the topic or one line of the memory. Titles can come from shared team
+  memories that other people wrote. Threadnote redacts the secrets that it recognizes, not all of them. They can also
+  add an update line. They can queue a synchronization of the local indexes and the shared memory repositories in the
+  background. They can start an automatic update. When automatic updates are off, they still check for a new version
+  about once a day.
+- `context_brief` without a task returns up to five such titles and addresses. Without `callerCwd` it can use the
+  directory where the MCP server started, if that directory is in a Git repository that is not the home directory.
 - `code-brief-hook` runs before Claude edits an existing file. It adds up to two memories that cite this file: the
   address, the recorded outcome, and an excerpt or the action card.
 - `codex-resume-hook` uses your prompt to find one handoff to continue, and adds at most 800 estimated tokens from it. It

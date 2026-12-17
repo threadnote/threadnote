@@ -866,7 +866,7 @@ it('runs the original graph repair smoke exactly once without sharding or changi
   const quarantine = step(jobs['windows-smoke'], 'Graph repair quarantine smoke');
   expect(quarantine).toEqual({
     name: 'Graph repair quarantine smoke',
-    if: "matrix.shard == '1/4'",
+    if: "matrix.shard == '1/4' && vars.CODE_GRAPH_CI == 'true'",
     run: 'bun --bun vitest run apps/threadnote/test/unit/code-graph.maintenance-bounded.test.ts -t "removes a database-less orphan spool"',
   });
   const matrix = jobs['windows-smoke']?.strategy?.matrix;

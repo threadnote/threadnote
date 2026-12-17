@@ -166,6 +166,12 @@ staging layout, and process-launch overhead cannot enter cold or warm
 measurements. Moving a capture behind `bazel test` requires a focused experiment
 that proves measurement parity.
 
+Pull requests, pushes to `main` and scheduled runs leave out the code graph tests and benchmarks, because the graph is
+off by default in the product. `tools/ci/graph-lane.mjs` says which tests these are. Set the repository variable
+`CODE_GRAPH_CI` to `true` to run them again, then start the CI workflow by hand once on `main`: a manual run there uses
+the full inventory, and changes made while the variable was off had no graph tests. A change in `packages/graph` or `packages/semantic` needs its graph tests run locally
+with `bun run bazel -- test <label>`.
+
 Preview selection with `bun run bazel:affected`. The command writes the exact
 selection, generation fingerprints, changed paths, fallback reason, base/head graph evidence, and shard plan under
 `.context/bazel-selection/`, which is ignored by Git and suitable for attaching to

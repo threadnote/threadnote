@@ -32,8 +32,8 @@ The budgets are constants in `apps/threadnote/src/agent_integration/standing_cos
 - Claude Code loads a tool schema up front only when the tool has the `anthropic/alwaysLoad` meta. No Threadnote tool
   has it, so every tool stays behind ToolSearch.
 - The SessionStart worst case is the update banner with oversized versions, followed by the unread-context queue with
-  an oversized project name, the one bounded warning, and pointers of every length. The queue renders at most three
-  pointers and adds a pointer only while it fits.
+  an oversized project name, the longest titles, and addresses of every length. The queue renders at most three
+  pointers, each with a title of at most 80 bytes, and adds a pointer only while it fits.
 - The Codex resume preload runs on `UserPromptSubmit`, once for each evidence generation. Its existing cap is 800
   estimated tokens at 3 bytes per token. It is measured as its own piece.
 
