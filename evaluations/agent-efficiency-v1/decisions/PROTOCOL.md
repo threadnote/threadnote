@@ -19,13 +19,13 @@ that the agent can solve by reading the code. This study tests the opposite case
 
 ## Setups
 
-| Setup        | Where the 60 notes are                                                                                     |
-| ------------ | ---------------------------------------------------------------------------------------------------------- |
-| `none`       | nowhere                                                                                                    |
-| `file`       | `docs/decisions.md`, by date. `CLAUDE.md` has one line that names the file                                  |
-| `native`     | the memory folder of Claude Code: one file for each note, and the index with all titles                     |
-| `threadnote` | Threadnote as installed, with its instructions and hooks: one durable memory for each note                  |
-| `told`       | only the right decision, in the task text. It tests the checks and is not part of the comparison            |
+| Setup        | Where the 60 notes are                                                                           |
+| ------------ | ------------------------------------------------------------------------------------------------ |
+| `none`       | nowhere                                                                                          |
+| `file`       | `docs/decisions.md`, by date. `CLAUDE.md` has one line that names the file                       |
+| `native`     | the memory folder of Claude Code: one file for each note, and the index with all titles          |
+| `threadnote` | Threadnote as installed, with its instructions and hooks: one durable memory for each note       |
+| `told`       | only the right decision, in the task text. It tests the checks and is not part of the comparison |
 
 The text of a note is the same in all setups. `file` and `native` keep both versions of a replaced decision; the later
 text says that it replaces the earlier one. In Threadnote, the later note replaces the earlier one.
@@ -65,3 +65,9 @@ The limits are for 18 runs. With fewer tasks they scale with the number of runs.
 - 60 short notes fit into one file that an agent can read in one step (about 2,500 tokens). A team with many hundred notes
   is not tested, and there a file is weaker.
 - `told`, `file` and `native` do not test how a decision gets into the store.
+
+## Trial result (before the comparison)
+
+All six tasks stay: `told` follows the decision in 6 of 6 runs, `none` in 0 of 6. The trial runs of `file`, `native` and
+`threadnote` follow it in 6, 5 and 6 of 6. Two checks read an empty diff at first (a wrong path pattern in `run.ts`);
+the four runs of these tasks were repeated. Nothing changes in the notes, tasks and checks after this point.

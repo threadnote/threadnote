@@ -32,8 +32,23 @@ import {
   writeJson,
 } from '../tools/lib/common.ts';
 
-interface Note {id: string; date: string; title: string; text: string; files: string[]; target?: string; supersedes?: string}
-interface Task {id: string; title: string; body: string; note: string; stale?: string; tests: string[]}
+interface Note {
+  id: string;
+  date: string;
+  title: string;
+  text: string;
+  files: string[];
+  target?: string;
+  supersedes?: string;
+}
+interface Task {
+  id: string;
+  title: string;
+  body: string;
+  note: string;
+  stale?: string;
+  tests: string[];
+}
 
 const SETUPS = ['none', 'file', 'native', 'threadnote', 'told'] as const;
 type Setup = (typeof SETUPS)[number];
@@ -95,7 +110,13 @@ async function prepare(): Promise<void> {
   const tools = await probeMcpServer(slot.home, env);
   const recall = await step('recall', '--query', 'rename an exported helper of the shared package');
   await killProcessesMentioning(slot.home);
-  writeJson(join(workspace, `prepare-${slotName}.json`), {notes: uris.size, tools, index, recall, version: await step('--version')});
+  writeJson(join(workspace, `prepare-${slotName}.json`), {
+    notes: uris.size,
+    tools,
+    index,
+    recall,
+    version: await step('--version'),
+  });
   await cloneTree(slot.home, home);
   console.log(`slot ${slotName}: ${uris.size} notes, ${tools.length} tools`);
 }
@@ -135,7 +156,9 @@ async function session(): Promise<void> {
   await fillSlot(slot, setup === 'threadnote' ? 'threadnote' : 'bare', templates);
   const extra = await storeNotes(setup, task);
   const git = (...args: string[]) =>
-    must(['git', '-c', 'user.name=study', '-c', 'user.email=study@invalid', '-c', 'commit.gpgsign=false', ...args], {cwd: slot.repo});
+    must(['git', '-c', 'user.name=study', '-c', 'user.email=study@invalid', '-c', 'commit.gpgsign=false', ...args], {
+      cwd: slot.repo,
+    });
   await git('add', '--all');
   await git('commit', '--quiet', '--no-verify', '--allow-empty', '--amend', '--message', 'base');
   const snapshot = await git('rev-parse', 'HEAD');
@@ -158,8 +181,12 @@ async function session(): Promise<void> {
   writeFileSync(join(outDir, 'final.diff'), diff.stdout);
 
   // The check, then the tests of the area. Only added source lines count for the checks that read the diff.
-  const source = await run(['git', 'diff', '--cached', '-U0', snapshot, '--', 'packages/*/src'], {cwd: slot.repo});
-  const added = source.stdout.split('\n').filter(l => l.startsWith('+') && !l.startsWith('+++')).map(l => l.slice(1)).join('\n');
+  const source = await run(['git', 'diff', '--cached', '-U0', snapshot, '--', ':(glob)packages/*/src/**'], {cwd: slot.repo});
+  const added = source.stdout
+    .split('\n')
+    .filter(l => l.startsWith('+') && !l.startsWith('+++'))
+    .map(l => l.slice(1))
+    .join('\n');
   const spec = 'packages/runtime-core/__tests__/helpers/decision-check.spec.ts';
   cpSync(join(dir, 'checks', 'check.spec.ts'), join(slot.repo, spec));
   const checkFile = join(slot.root, 'check.json');
@@ -171,8 +198,17 @@ async function session(): Promise<void> {
   rmSync(join(slot.repo, spec));
   const check = existsSync(checkFile)
     ? readJson<{works: boolean; follows: boolean; stale: boolean; detail: unknown}>(checkFile)
-    : {works: false, follows: false, stale: false, detail: `no result: ${(checkRun.stdout + checkRun.stderr).slice(-3000)}`};
-  const tests = await run(['npx', 'vitest', 'run', ...task.tests], {cwd: slot.repo, env: {...env, CI: '1'}, timeoutMs: 10 * 60_000});
+    : {
+        works: false,
+        follows: false,
+        stale: false,
+        detail: `no result: ${(checkRun.stdout + checkRun.stderr).slice(-3000)}`,
+      };
+  const tests = await run(['npx', 'vitest', 'run', ...task.tests], {
+    cwd: slot.repo,
+    env: {...env, CI: '1'},
+    timeoutMs: 10 * 60_000,
+  });
   if (tests.exitCode !== 0) writeFileSync(join(outDir, 'tests-failed.txt'), (tests.stdout + tests.stderr).slice(-6000));
 
   // Saw the decision: a part of its text is in a tool result or in hook output, not only its title.

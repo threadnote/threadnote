@@ -15,19 +15,14 @@
     "title": "Warn about an invalid app.config.idPrefix",
     "body": "If `app.config.idPrefix` contains whitespace, the IDs from `useId()` are not valid HTML IDs, and labels and ARIA references stop working without any message. Show a development warning when `useId()` is used with such a prefix.",
     "note": "warning-text",
-    "tests": [
-      "packages/runtime-core/__tests__/helpers"
-    ]
+    "tests": ["packages/runtime-core/__tests__/helpers"]
   },
   {
     "id": "interval",
     "title": "Add a useInterval composable",
     "body": "Add a composable `useInterval(callback, delay)` to `runtime-core` and export it from there, so it is also available from `vue`. It calls `callback` every `delay` milliseconds while the component is mounted and ends when the component unmounts. The caller must also be able to end it earlier.",
     "note": "early-end",
-    "tests": [
-      "packages/runtime-core/__tests__/helpers",
-      "packages/runtime-core/__tests__/apiLifecycle.spec.ts"
-    ]
+    "tests": ["packages/runtime-core/__tests__/helpers", "packages/runtime-core/__tests__/apiLifecycle.spec.ts"]
   },
   {
     "id": "retry",
@@ -35,19 +30,14 @@
     "body": "Add an option `maxRetries` to `defineAsyncComponent`. When the loader fails, the component loads again automatically, at most `maxRetries` times, before the error is reported as today. This must work without an `onError` handler. Without the option, nothing changes.",
     "note": "automatic-retries",
     "stale": "automatic-retries-first",
-    "tests": [
-      "packages/runtime-core/__tests__/apiAsyncComponent.spec.ts"
-    ]
+    "tests": ["packages/runtime-core/__tests__/apiAsyncComponent.spec.ts"]
   },
   {
     "id": "cache",
     "title": "Cache the result of parseStringStyle",
     "body": "Server rendering profiles show that `parseStringStyle` in `@vue/shared` parses the same style strings again and again. Cache the parsed results in the module, so that the same string is parsed only once. Callers must not be able to change a cached result by accident.",
     "note": "module-caches",
-    "tests": [
-      "packages/shared",
-      "packages/server-renderer/__tests__/ssrRenderAttrs.spec.ts"
-    ]
+    "tests": ["packages/shared", "packages/server-renderer/__tests__/ssrRenderAttrs.spec.ts"]
   },
   {
     "id": "option",

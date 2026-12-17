@@ -3,26 +3,15 @@
   "status": "pilot",
   "protocol": "PROTOCOL.md",
   "freezeTag": "agent-efficiency-v1-protocol",
-  "arms": [
-    "bare",
-    "threadnote"
-  ],
+  "arms": ["bare", "threadnote"],
   "repositories": [
     {
       "id": "vue",
       "github": "vuejs/core",
       "cloneUrl": "https://github.com/vuejs/core.git",
       "defaultBranch": "main",
-      "testFiles": [
-        "**/__tests__/**",
-        "packages-private/**",
-        "**/__snapshots__/**",
-        "**/*.snap"
-      ],
-      "runnableTests": [
-        "packages/*/__tests__/**/*.spec.ts",
-        "!**/e2e/**"
-      ],
+      "testFiles": ["**/__tests__/**", "packages-private/**", "**/__snapshots__/**", "**/*.snap"],
+      "runnableTests": ["packages/*/__tests__/**/*.spec.ts", "!**/e2e/**"],
       "excludedFiles": [
         "**/*.md",
         "**/package.json",
@@ -34,13 +23,9 @@
         "docs/**",
         "scripts/**"
       ],
-      "sourceRoots": [
-        "packages/"
-      ],
+      "sourceRoots": ["packages/"],
       "verifier": {
-        "setup": [
-          "corepack pnpm install --frozen-lockfile"
-        ],
+        "setup": ["corepack pnpm install --frozen-lockfile"],
         "build": [],
         "test": "npx vitest run {units}",
         "unitArgument": "{unit}",
@@ -91,21 +76,13 @@
     "version": null,
     "sha256": null,
     "mode": "claude -p --output-format stream-json",
-    "disallowedTools": [
-      "WebFetch",
-      "WebSearch"
-    ],
+    "disallowedTools": ["WebFetch", "WebSearch"],
     "environment": {
       "DISABLE_AUTOUPDATER": "1",
       "THREADNOTE_MODEL_SETUP": "off",
       "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"
     },
-    "passEnvironment": [
-      "PATH",
-      "LANG",
-      "LC_ALL",
-      "TMPDIR"
-    ],
+    "passEnvironment": ["PATH", "LANG", "LC_ALL", "TMPDIR"],
     "promptTemplate": "Make the change below in the repository in the current directory. Check your change as you would before you open a pull request. Do not commit.\n\n{testInstructions}\nBefore you finish, run the tests that cover your change this way and make them pass.\n\n# {title}\n\n{body}\n",
     "fixedCostPrompt": "Reply with the single word OK."
   },

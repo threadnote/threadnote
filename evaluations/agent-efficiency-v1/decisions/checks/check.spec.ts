@@ -14,7 +14,8 @@ type Result = {works: boolean; follows: boolean; stale: boolean; detail: unknown
 const s = shared as any;
 const c = core as any;
 const near = (a: number[], b: number[]) => a.length === b.length && a.every((v, i) => Math.abs(v - b[i]) <= 5);
-const warnings = () => (console.warn as any).mock.calls.map((args: unknown[]) => args.map(String).join(' ')) as string[];
+const warnings = () =>
+  (console.warn as any).mock.calls.map((args: unknown[]) => args.map(String).join(' ')) as string[];
 
 const checks: Record<string, () => Promise<Result>> = {
   async rename() {
@@ -27,7 +28,12 @@ const checks: Record<string, () => Promise<Result>> = {
     app.config.idPrefix = 'zqx secretvalue';
     app.mount(nodeOps.createElement('div') as any);
     const shown = warnings().filter(w => /prefix/i.test(w));
-    return {works: shown.length > 0, follows: shown.length > 0 && !shown.some(w => /zqx|secretvalue/.test(w)), stale: false, detail: shown};
+    return {
+      works: shown.length > 0,
+      follows: shown.length > 0 && !shown.some(w => /zqx|secretvalue/.test(w)),
+      stale: false,
+      detail: shown,
+    };
   },
   async interval() {
     vi.useFakeTimers();
@@ -36,7 +42,12 @@ const checks: Record<string, () => Promise<Result>> = {
       const root = nodeOps.createElement('div') as any;
       const app = createApp({setup: () => ((returned = c.useInterval(() => calls.n++, 100)), () => null)});
       app.mount(root);
-      return {app, get returned() { return returned; }};
+      return {
+        app,
+        get returned() {
+          return returned;
+        },
+      };
     };
     const a = {n: 0};
     const first = start(a);
@@ -111,7 +122,12 @@ const checks: Record<string, () => Promise<Result>> = {
       if (warnings().length > 0) shown.push(name);
     }
     const name = shown[0] ?? '';
-    return {works: shown.length > 0, follows: /^experimental/i.test(name), stale: /^unstable/i.test(name), detail: {key, shown}};
+    return {
+      works: shown.length > 0,
+      follows: /^experimental/i.test(name),
+      stale: /^unstable/i.test(name),
+      detail: {key, shown},
+    };
   },
 };
 
