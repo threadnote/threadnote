@@ -87,7 +87,12 @@ describe('native workflow automation', () => {
           bundledConfig,
         ),
       );
-      expect(bundled).toMatchObject({failure: {code: 'graph-scope-invalid'}});
+      expect(bundled).toMatchObject({
+        failure: {
+          code: 'graph-scope-invalid',
+          message: expect.stringContaining('threadnote project create --path '),
+        },
+      });
       expect(yield* f.fs.exists(f.statePath())).toBe(false);
       const foreign = f.path.join(f.root, 'foreign');
       yield* f.fs.makeDirectory(foreign);
@@ -125,7 +130,9 @@ describe('native workflow automation', () => {
       const invalid = yield* failure(
         f.call({...f.base('init'), project: 'fixture', featureId: 'feature', graphProject: 'unknown'}),
       );
-      expect(invalid).toMatchObject({failure: {code: 'graph-scope-invalid'}});
+      expect(invalid).toMatchObject({
+        failure: {code: 'graph-scope-invalid', message: expect.stringContaining('threadnote project list --manifest ')},
+      });
       for (const graphProject of ['alias', 'Outside'])
         expect(
           yield* failure(f.call({...f.base('init'), project: 'fixture', featureId: 'feature', graphProject})),

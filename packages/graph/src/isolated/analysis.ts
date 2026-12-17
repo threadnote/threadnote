@@ -7,6 +7,7 @@ import {codeGraphAnalysisLimitsForView} from '../analysis/render.js';
 import {codeGraphRefreshFailure, type CodeGraphRefreshFailure} from '../watcher.js';
 import {CodeGraphIndexer} from '../indexer.js';
 import {codeGraphCliReadPlan} from '../cli/freshness.js';
+import {codeGraphManifest, CodeGraphScopeRoutingError, resolveCodeGraphScopeRoute} from '../scope/routing.js';
 import {CodeGraphQueryService, observationFromCodeGraphStatus} from '../query.js';
 import {discloseCodeGraphAnalysisProjectCoverage, type CodeGraphQueryScope} from '../query/scope.js';
 import type {CodeGraphStatus} from '../types.js';
@@ -201,8 +202,24 @@ export const analyzeCodeGraphReadIsolated = Effect.fn('codeGraph.analysisReadIso
     readonly onTelemetryObservation?: (observation: CodeGraphQueryTelemetryObservation) => Effect.Effect<void>;
   } = {},
 ) {
-  const remaining = input.deadlineMilliseconds - (yield* Clock.currentTimeMillis);
   const timeout = CodeGraphAnalysisReadTimedOut.make({message: 'Analysis read deadline expired.'});
+  const budget = input.deadlineMilliseconds - (yield* Clock.currentTimeMillis);
+  if (budget <= 0) return yield* timeout;
+  // The worker reports a failed read without its reason, so refuse a wrong project name here.
+  if (input.project !== undefined) {
+    yield* resolveCodeGraphScopeRoute(
+      yield* codeGraphManifest(input.threadnoteHome, input.manifestPath),
+      input.cwd,
+      input.project,
+    ).pipe(
+      Effect.catchIf(
+        error => !Schema.is(CodeGraphScopeRoutingError)(error),
+        () => Effect.void,
+      ),
+      Effect.timeoutOrElse({duration: budget, orElse: () => Effect.fail(timeout)}),
+    );
+  }
+  const remaining = input.deadlineMilliseconds - (yield* Clock.currentTimeMillis);
   if (remaining <= 0) return yield* timeout;
   const command = yield* CommandExecutor;
   const system = yield* SystemInfo;

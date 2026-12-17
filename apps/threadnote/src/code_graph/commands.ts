@@ -897,7 +897,7 @@ export const runCodeGraphIndex = Effect.fn('codeGraph.command.index')(function* 
   const cwd = yield* commandCwd(options.cwd);
   const system = yield* SystemInfo;
   const route = yield* resolveCodeGraphScopeRoute(
-    config.manifestPath,
+    config,
     cwd,
     options.project,
     system.environment()[CODE_GRAPH_EXPECTED_MANIFEST_REVISION_ENV],

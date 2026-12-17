@@ -1,6 +1,8 @@
 import {it as effectIt} from '@effect/vitest';
 import {Effect, FileSystem, Path} from 'effect';
+import {TestClock} from 'effect/testing';
 import {describe, expect} from 'vitest';
+import {resolveCodeGraphScopeRoute} from '@threadnote/graph/scope/routing';
 import {runCommandEffect} from '@threadnote/platform/command';
 import {captureConsole} from '@threadnote/threadnote/effect/console';
 import {runCodeGraphScopeSet} from '@threadnote/threadnote/effect/graph_scope_cli';
@@ -95,6 +97,42 @@ describe('project CLI', () => {
         });
       }),
     ).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('creates the missing project list for a first project or graph scope', () =>
+    Effect.gen(function* () {
+      const fixture = yield* projectFixture();
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const configAt = (folder: string) => ({
+        ...fixture.config,
+        manifestPath: path.join(fixture.config.agentContextHome, folder, 'seed-manifest.yaml'),
+      });
+      const scoped = configAt('scope');
+      yield* captureConsole(
+        runCodeGraphScopeSet(scoped, {
+          closure: 'dependencies',
+          include: [],
+          json: false,
+          path: fixture.repository,
+          project: 'docs',
+          roots: ['apps/docs'],
+        }),
+      );
+      expect(yield* readManagerManifestProject(scoped, 'docs')).toMatchObject({
+        graph: {roots: ['apps/docs']},
+        path: fixture.repository,
+      });
+
+      const plain = configAt('plain');
+      yield* captureConsole(
+        runProjectCreateCommand(plain, {json: false, name: 'whole', path: fixture.repository, seed: []}),
+      );
+      expect(yield* resolveCodeGraphScopeRoute(plain.manifestPath, fixture.repository, 'whole')).toMatchObject({
+        state: 'selected',
+      });
+      expect((yield* fs.stat(plain.manifestPath)).mode & 0o777).toBe(0o600);
+    }).pipe(Effect.scoped, TestClock.withLive, provideTestLayer(ApplicationLayer)),
   );
 
   effectIt.effect('lists, shows, updates, renames, and deletes a Threadnote project', () =>

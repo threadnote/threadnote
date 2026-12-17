@@ -1,4 +1,4 @@
-import {Array as EffectArray, Effect, FileSystem, Schema} from 'effect';
+import {Array as EffectArray, Effect, Schema} from 'effect';
 import * as EffectString from 'effect/String';
 import {
   CodeGraphScopeRoutingError,
@@ -21,30 +21,23 @@ export const validateWorkflowGraphProject = Effect.fn('workflowGraph.validatePro
   repo: string,
   requested: string,
 ) {
-  if (
-    !EffectString.trim(requested) ||
-    new TextEncoder().encode(requested).byteLength > 256 ||
-    config.manifestSource === 'bundled-example'
-  )
-    return yield* workflowError(
-      'graph-scope-invalid',
-      'graphProject must name a configured graph project in this checkout. Use a configured project name with graphProject or --graph-project.',
-    );
-  const fs = yield* FileSystem.FileSystem;
-  if (!(yield* fs.exists(config.manifestPath)))
-    return yield* workflowError(
-      'graph-scope-invalid',
-      'No configured graph manifest is available. Configure a graph project before selecting graphProject.',
-    );
-  const route = yield* resolveCodeGraphScopeRoute(config.manifestPath, repo, requested).pipe(
-    Effect.catch(() =>
+  const notConfigured =
+    'graphProject must name a configured graph project in this checkout. Use a configured project name with graphProject or --graph-project.';
+  if (!EffectString.trim(requested) || new TextEncoder().encode(requested).byteLength > 256)
+    return yield* workflowError('graph-scope-invalid', notConfigured);
+  const route = yield* resolveCodeGraphScopeRoute(config, repo, requested).pipe(
+    Effect.catch(error =>
       workflowError(
         'graph-scope-invalid',
-        'graphProject must name a configured graph project in this checkout. Use a configured project name with graphProject or --graph-project.',
+        Schema.is(CodeGraphScopeRoutingError)(error) ? error.message : notConfigured,
       ),
     ),
   );
-  if (route.state !== 'selected' || normalized(route.project.name) !== normalized(requested))
+  if (
+    config.manifestSource === 'bundled-example' ||
+    route.state !== 'selected' ||
+    normalized(route.project.name) !== normalized(requested)
+  )
     return yield* workflowError(
       'graph-scope-invalid',
       'graphProject must be a configured project name in this checkout; graph root aliases are not accepted.',

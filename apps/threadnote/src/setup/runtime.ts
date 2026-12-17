@@ -13,7 +13,7 @@ import {runCodeGraphScopeSet} from '../effect/graph_scope_cli.js';
 import {worktreeBuildRequestState} from '@threadnote/graph/inventory';
 import {resolveRepositoryIdentity} from '@threadnote/graph/repository';
 import {compileSetupSourceVerificationBrief} from '../context_brief/index.js';
-import {retrieveContextBriefGraphEvidence} from '@threadnote/context/graph/evidence';
+import {readContextBriefGraphEvidence} from '../context_brief/project_selection.js';
 import {planContextBrief} from '@threadnote/context/planner';
 import {USER_MANIFEST_NAME} from '../constants.js';
 import {CONTEXT_BRIEF_MAXIMUM_ESTIMATED_TOKENS, type ContextBriefRequestV1} from '@threadnote/context/types';
@@ -562,7 +562,7 @@ const verifyContextBrief = Effect.fn('setup.verifyContextBrief')(function* (
   return yield* verifySetupSourceVerificationWith(
     {
       compileFinal: request => compileSetupSourceVerificationBrief(config, request),
-      graphLocator: request => retrieveContextBriefGraphEvidence(config, planContextBrief(request).graph),
+      graphLocator: request => readContextBriefGraphEvidence(config, planContextBrief(request).graph),
       guidanceAnchor: setupGuidanceAnchor,
       // A named graph project selects the scoped graph that setup built; the brief only verifies source evidence.
       resolveProject: root => (graph === undefined ? resolveRepoName(root) : Effect.succeed(graph.project)),

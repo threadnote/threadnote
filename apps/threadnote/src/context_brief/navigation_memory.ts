@@ -25,6 +25,7 @@ import {
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {contextBriefMemoryEligibility, retrieveContextBriefCodeLinkedMemoryEvidence} from './memory_evidence.js';
 import {navigationSemanticReadiness} from './navigation_semantic_adapter.js';
+import {contextBriefGraphScope} from './project_selection.js';
 
 /** The memory step's own cap; the effective graph deadline and the semantic step's share can end it earlier. */
 const NAVIGATION_MEMORY_MILLISECONDS = 750;
@@ -47,7 +48,8 @@ export const readNavigationEvidenceWithMemory = Effect.fn('navigation.readEviden
   deadline: ReadDeadline,
   baseDeadline: ReadDeadline,
 ) {
-  const evidence = yield* readNavigationEvidence(config, request, deadline, baseDeadline);
+  const scope = yield* contextBriefGraphScope(config, request.scope);
+  const evidence = yield* readNavigationEvidence(config, {...request, scope}, deadline, baseDeadline);
   if (evidence.status !== 'ok') return evidence;
   const semanticReadiness = yield* navigationSemanticReadiness(
     config,

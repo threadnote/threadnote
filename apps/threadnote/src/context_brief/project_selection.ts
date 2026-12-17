@@ -2,14 +2,15 @@ import {Array as EffectArray, Clock, Effect, FileSystem, Path, Schema} from 'eff
 import * as EffectString from 'effect/String';
 import {extendContextBriefDeadlines, type ContextBriefDeadlines} from '@threadnote/context/compiler';
 import {contextBriefTaskPaths, readContextBriefLexicalEvidence} from '@threadnote/context/lexical_evidence';
-import type {ContextBriefLexicalEvidenceV1, ContextBriefScopeV1} from '@threadnote/context/types';
+import {retrieveContextBriefGraphEvidence, type ContextBriefGraphReadBudget} from '@threadnote/context/graph/evidence';
+import type {ContextBriefLexicalEvidenceV1, ContextBriefPlanV1, ContextBriefScopeV1} from '@threadnote/context/types';
 import {
   selectCodeGraphScopeProject,
   type CodeGraphScopeEvidence,
   type CodeGraphScopeEvidenceTier,
   type CodeGraphScopeRepository,
 } from '@threadnote/graph/scope/selection';
-import {requestedCodeGraphProjectName} from '@threadnote/graph/scope/routing';
+import {graphProjectOfMemoryName, requestedCodeGraphProjectName} from '@threadnote/graph/scope/routing';
 import {CommandExecutor} from '@threadnote/platform/command';
 import {
   isReadCleanupUnconfirmed,
@@ -101,15 +102,37 @@ type ContextBriefEvidenceTier = CodeGraphScopeEvidenceTier<
   Effect.Services<EvidenceRead>
 >;
 
+/** The scope for the graph reads of a brief. Its project name also selects memories, so here it can be only a label. */
+export const contextBriefGraphScope = Effect.fn('contextBrief.graphScope')(function* (
+  config: Pick<RuntimeConfig, 'manifestPath'>,
+  {project: name, ...scope}: Extract<ContextBriefScopeV1, {readonly kind: 'repository'}>,
+) {
+  const project = yield* graphProjectOfMemoryName(config.manifestPath, name);
+  return project === undefined ? scope : {...scope, project};
+});
+
+/** The graph read of a brief, in this process and in the native worker. A failed scope check fails only this read. */
+export const readContextBriefGraphEvidence = Effect.fn('contextBrief.readGraphEvidence')(function* <R = never>(
+  config: RuntimeConfig,
+  plan: ContextBriefPlanV1['graph'],
+  sourceEvidence?: Parameters<typeof retrieveContextBriefGraphEvidence<R>>[2],
+  readBudget?: ContextBriefGraphReadBudget,
+) {
+  const scope = plan.scope.kind === 'repository' ? yield* contextBriefGraphScope(config, plan.scope) : plan.scope;
+  return yield* retrieveContextBriefGraphEvidence(config, {...plan, scope}, sourceEvidence, readBudget);
+});
+
 /**
  * The configured project that the requested name or graph root selects, for a graph read that expired or failed before
- * it could report its project. Absent for a name that the manifest does not know: that is only a memory label.
+ * it could report its project. Absent without a project list and for a name that the list does not know: that is only
+ * a memory label.
  */
 export const configuredContextBriefProject = (config: Pick<RuntimeConfig, 'manifestPath'>, requested: string) =>
-  readSeedManifest(config.manifestPath).pipe(
-    Effect.map(manifest => requestedCodeGraphProjectName(manifest?.projects ?? [], requested)),
-    Effect.orElseSucceed(() => undefined),
-  );
+  Effect.gen(function* () {
+    const name = yield* graphProjectOfMemoryName(config.manifestPath, requested);
+    if (name === undefined) return undefined;
+    return requestedCodeGraphProjectName((yield* readSeedManifest(config.manifestPath)).projects, name);
+  }).pipe(Effect.orElseSucceed(() => undefined));
 
 /**
  * Select the graph project of a brief before its reads start, strongest evidence first: code refs, then paths in the

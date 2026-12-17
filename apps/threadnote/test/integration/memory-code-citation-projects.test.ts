@@ -27,6 +27,7 @@ import {
   stageDeferredCodeAnchorIntent,
 } from '../../src/memory/deferred/code_anchor.js';
 import {previewTopicEnrollment} from '../../src/memory/maintenance/topic_enrollment.js';
+import {verifyDeferredCodeAnchorProjectScope} from '../../src/memory/deferred/code_anchor_scope.js';
 import {workflowGraphProjectHint} from '../../src/workflow_memory/graph_scope.js';
 import {ApplicationLayer} from '../../src/effect/runtime.js';
 import {provideTestLayer} from '../helpers/effect-layer.js';
@@ -321,6 +322,22 @@ describe('citations in a repository with several graph projects', () => {
         expect((yield* finalizeDeferredCodeAnchors(config, {})).items).toMatchObject([
           {citationCount: 1, graphProjects: ['b'], state: 'finalized'},
         ]);
+      }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
+    {timeout: 120_000},
+  );
+
+  effectIt.effect(
+    'keeps a save of the full repository valid after the project list is removed',
+    () =>
+      Effect.gen(function* () {
+        const {config, index, root} = yield* makeFixture(['whole']);
+        yield* index;
+        yield* (yield* FileSystem.FileSystem).remove(config.manifestPath);
+        yield* verifyDeferredCodeAnchorProjectScope(config, {
+          callerCwd: root,
+          project: 'whole',
+          projectScope: {kind: 'full'},
+        });
       }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
     {timeout: 120_000},
   );

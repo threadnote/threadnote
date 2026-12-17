@@ -1,10 +1,12 @@
 import {Array as EffectArray} from 'effect';
-import {Effect, FileSystem, Option, Path, Result, Schema} from 'effect';
+import {Effect, FileSystem, Option, Path, Predicate, Result, Schema} from 'effect';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import {parseSeedManifest} from '@threadnote/workspace/manifest';
-import type {ProjectManifest} from '@threadnote/workspace/config';
+import type {ProjectManifest, RuntimeConfig} from '@threadnote/workspace/config';
+import {USER_MANIFEST_NAME} from '@threadnote/workspace/constants';
+import {isPackagedExampleManifest} from '@threadnote/workspace/installation';
 import {expandPath} from '@threadnote/platform/paths';
-import {runBinaryCommandEffect} from '@threadnote/platform/command';
+import {formatShellCommand, runBinaryCommandEffect} from '@threadnote/platform/command';
 import {resolveRepositoryIdentity} from '../repository.js';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
@@ -41,24 +43,112 @@ export type CodeGraphScopeRoute =
   | {readonly project: Pick<ProjectManifest, 'graph' | 'name' | 'uri'>; readonly state: 'selected'}
   | {readonly state: 'full'};
 
+/** The manifest to route with. The home locates the project list of a user who has only the packaged example. */
+export type CodeGraphManifestSelection = string | Pick<RuntimeConfig, 'agentContextHome' | 'manifestPath'>;
+
+/** The given manifest, or the default one of this home. */
+export const codeGraphManifest = (agentContextHome: string, manifestPath?: string) =>
+  Effect.map(Path.Path, path => ({
+    agentContextHome,
+    manifestPath: manifestPath ?? path.join(agentContextHome, USER_MANIFEST_NAME),
+  }));
+
+/**
+ * The command that creates a project for the repository of `cwd`. It always names the manifest, because the caller's
+ * manifest can come from a flag or from the environment of an MCP client, which the shell of the user does not have.
+ * Reads no Git data, because a memory label pays for it too.
+ */
+const createProjectCommand = Effect.fn('codeGraph.createProjectCommand')(function* (
+  cwd: string,
+  name: string,
+  manifestPath: string | undefined,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const caller = path.resolve(cwd);
+  let root = caller;
+  while (!(yield* fs.exists(path.join(root, '.git')).pipe(Effect.orElseSucceed(() => false)))) {
+    const parent = path.dirname(root);
+    if (parent === root) {
+      root = caller;
+      break;
+    }
+    root = parent;
+  }
+  const project = EffectString.trim(name);
+  return formatShellCommand('threadnote', [
+    'project',
+    'create',
+    '--path',
+    root,
+    ...(manifestPath === undefined ? [] : ['--manifest', manifestPath]),
+    ...(EffectString.startsWith('-')(project) ? ['--'] : []),
+    project,
+  ]);
+});
+
+/** The refusal of a graph project name when no project list exists. The full graph is not what the name asked for. */
+const projectWithoutManifest = Effect.fn('codeGraph.projectWithoutManifest')(function* (
+  cwd: string,
+  name: string,
+  manifestPath: string | undefined,
+) {
+  return yield* CodeGraphScopeRoutingError.make({
+    message:
+      `Graph project "${name}" cannot be used: no project list exists${manifestPath === undefined ? '' : ` at ${manifestPath}`}. ` +
+      `Run \`${yield* createProjectCommand(cwd, name, manifestPath)}\` to create the project, ` +
+      'or omit project/--project to use the full-repository graph.',
+  });
+});
+
+/** Whether a project list exists. The packaged example is not a project list of the user. */
+export const codeGraphProjectListExists = Effect.fn('codeGraph.projectListExists')(function* (manifestPath: string) {
+  const fs = yield* FileSystem.FileSystem;
+  return (yield* fs.exists(manifestPath)) && !(yield* isPackagedExampleManifest(manifestPath));
+});
+
+/**
+ * The graph project to read for a request whose one project name selects memories too. Without a project list the name
+ * is only a memory label, so it names no graph project. With a list, routing accepts or refuses the name.
+ */
+export const graphProjectOfMemoryName = Effect.fn('codeGraph.graphProjectOfMemoryName')(function* (
+  manifestPath: string,
+  name: string | undefined,
+) {
+  return name !== undefined && (yield* codeGraphProjectListExists(manifestPath)) ? name : undefined;
+});
+
 /**
  * Route only a caller that lies in exactly one configured graph project. A
  * root-level caller of a multi-project repository therefore remains explicit
  * rather than silently selecting an arbitrary partial view.
  */
 export const resolveCodeGraphScopeRoute = Effect.fn('codeGraph.resolveScopeRoute')(function* (
-  manifestPath: string,
+  selected: CodeGraphManifestSelection,
   cwd: string,
   explicitProject?: string,
   expectedManifestRevision?: string,
   selection?: 'full',
 ) {
   const fs = yield* FileSystem.FileSystem;
-  if (!(yield* fs.exists(manifestPath))) {
-    if (expectedManifestRevision !== undefined && expectedManifestRevision !== CODE_GRAPH_ABSENT_MANIFEST_REVISION)
-      return yield* manifestRevisionChanged();
-    return {state: 'full'} as const satisfies CodeGraphScopeRoute;
+  const path = yield* Path.Path;
+  const manifestPath = Predicate.isString(selected) ? selected : selected.manifestPath;
+  // A blank name is no name.
+  const named = selection !== 'full' && explicitProject !== undefined && EffectString.trim(explicitProject) !== '';
+  const present = yield* fs.exists(manifestPath);
+  if (
+    !present &&
+    expectedManifestRevision !== undefined &&
+    expectedManifestRevision !== CODE_GRAPH_ABSENT_MANIFEST_REVISION
+  )
+    return yield* manifestRevisionChanged();
+  if (named && !(yield* codeGraphProjectListExists(manifestPath))) {
+    // No command may write to the packaged example, also when that file is missing.
+    const packaged = yield* isPackagedExampleManifest(manifestPath);
+    const own = Predicate.isString(selected) ? undefined : path.join(selected.agentContextHome, USER_MANIFEST_NAME);
+    return yield* projectWithoutManifest(cwd, explicitProject, packaged ? own : manifestPath);
   }
+  if (!present) return {state: 'full'} as const satisfies CodeGraphScopeRoute;
   const raw = yield* fs
     .readFileString(manifestPath)
     .pipe(
@@ -72,7 +162,6 @@ export const resolveCodeGraphScopeRoute = Effect.fn('codeGraph.resolveScopeRoute
     catch: () => CodeGraphScopeRoutingError.make({message: 'Configured graph manifest could not be read.'}),
   });
   if (selection === 'full') return {state: 'full'} as const satisfies CodeGraphScopeRoute;
-  const path = yield* Path.Path;
   const caller = path.resolve(cwd);
   if (explicitProject !== undefined) {
     const {exactProject, aliasProjects} = requestedProjects(manifest.projects, explicitProject);
@@ -93,11 +182,18 @@ export const resolveCodeGraphScopeRoute = Effect.fn('codeGraph.resolveScopeRoute
           message: `Graph root alias "${explicitProject}" is outside this cwd. Choose a project in this repository.`,
         });
       }
+      // Each command names the manifest. A blank name has no command to run, so it keeps the placeholders.
+      const [list, create] = named
+        ? [
+            formatShellCommand('threadnote', ['project', 'list', '--manifest', manifestPath]),
+            yield* createProjectCommand(cwd, explicitProject, manifestPath),
+          ]
+        : ['threadnote project list', 'threadnote project create <name> --path <repository>'];
       return yield* CodeGraphScopeRoutingError.make({
         message:
           `No configured graph project named "${explicitProject}" exists. ` +
-          'Run `threadnote project list` to see configured names, ' +
-          'run `threadnote project create <name> --path <repository>` to add one, ' +
+          `Run \`${list}\` to see configured names, ` +
+          `run \`${create}\` to add one, ` +
           'or omit project/--project to infer scope from callerCwd/--cwd. ' +
           'The selector also accepts an unambiguous configured graph root.',
       });

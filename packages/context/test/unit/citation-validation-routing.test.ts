@@ -20,6 +20,8 @@ const SOURCE = 'export const supported = true;\n';
 
 const scenario = (options: {
   readonly manifest: string;
+  /** A requested name that no manifest configures. */
+  readonly label?: string;
   readonly project?: string;
   readonly service: ServicePath;
   readonly finalChange?: 'snapshot' | 'stale';
@@ -36,6 +38,14 @@ const scenario = (options: {
     const repositoryId = sha256HexSync(root);
     const snapshotId = `cgsn_${Effect2.pipe(repositoryId, EffectString.slice(0, 40))}`;
     yield* fs.writeFileString(path.join(root, 'source.ts'), SOURCE);
+    if (options.project !== undefined)
+      yield* fs.writeFileString(
+        manifestPath,
+        JSON.stringify({
+          version: 1,
+          projects: [{name: options.project, path: root, seed: [], uri: 'threadnote://resources/repos/selected'}],
+        }),
+      );
     const citation = createMemoryCodeCitation({
       extractorSet: 'test',
       fileContentHash: {algorithm: 'sha256', value: sha256HexSync(SOURCE)},
@@ -161,9 +171,10 @@ const scenario = (options: {
       },
     ];
     const before = JSON.stringify(candidates);
+    const requested = options.project ?? options.label;
     const validations = yield* validateContextBriefMemoryCitations(
       {account: 'test', agentContextHome: root, agentId: 'test', manifestPath, user: 'test'},
-      {kind: 'repository', callerCwd: root, ...(options.project === undefined ? {} : {project: options.project})},
+      {kind: 'repository', callerCwd: root, ...(requested === undefined ? {} : {project: requested})},
       candidates,
       options.fenced === undefined
         ? undefined
@@ -215,6 +226,9 @@ describe('citation validation configured routing authority', () => {
       }
       it.effect(`preserves full repository routing through ${service}`, () =>
         scenario({manifest: 'manifest.yaml', service}),
+      );
+      it.effect(`reads the full repository for a memory label without a project list through ${service}`, () =>
+        scenario({manifest: 'manifest.yaml', label: 'memory-label', service}),
       );
       it.effect(
         `reports repository-unavailable for a foreign repository citation under a fence through ${service}`,

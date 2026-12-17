@@ -13,6 +13,7 @@ import {
   validateManagerProjectGraph,
 } from '../manager/worksets.js';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {ensureManifestFile} from '../runtime.js';
 import type {CliRuntimeRunner} from './cli.js';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
@@ -38,6 +39,7 @@ export function runCodeGraphScopeSet(
         validateManagerProjectGraph({closure: options.closure, include: options.include, roots: options.roots}),
       catch: cause => applicationError('set graph scope', cause),
     });
+    yield* ensureManifestFile(config.manifestPath);
     const catalog = yield* readManagerWorksetCatalog(config);
     const project = yield* readManagerManifestProject(config, options.project).pipe(
       Effect.map(value => ({_tag: 'Found' as const, value})),

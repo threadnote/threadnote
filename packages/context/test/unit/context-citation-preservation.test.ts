@@ -358,12 +358,13 @@ describe('citation proof before source retirement', () => {
                   cwd: data.cwd,
                   options: {
                     manifestPath: data.config.manifestPath,
-                    project: 'fixture',
                     observeWorktree: true,
                     observeSemantic: false,
                     requestMaintenance: false,
                   },
                 });
+                // Without a project list the name is only a label.
+                expect(observation.options).not.toHaveProperty('project');
                 if (!legacyQuery)
                   expect(observation.expected).toMatchObject({
                     repositoryId: data.identity.repositoryId,

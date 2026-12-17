@@ -1,6 +1,7 @@
 import {Array as EffectArray} from 'effect';
 import {Effect, Predicate} from 'effect';
 import {CodeGraphQueryService} from '@threadnote/graph/query';
+import {resolveMemoryGraphProject} from '@threadnote/graph/scope/routing';
 import {sha256Hex} from '@threadnote/platform/digest';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import type {
@@ -43,14 +44,24 @@ export interface DeferredCodeAnchorIntentV1 {
   readonly worktreeId: string;
 }
 
+/** The graph project of a stored save. A stored name without a configured project is a label, as at its capture. */
+export const deferredCodeAnchorGraphProject = Effect.fn('memoryCodeAnchor.graphProject')(function* (
+  config: Pick<RuntimeConfig, 'manifestPath'>,
+  cwd: string,
+  project: string | undefined,
+) {
+  if (project === undefined) return undefined;
+  return (yield* resolveMemoryGraphProject(config.manifestPath, cwd, project)).project;
+});
+
 export const verifyDeferredCodeAnchorProjectScope = Effect.fn('memoryCodeAnchor.verifyProjectScope')(function* (
   config: RuntimeConfig,
-  intent: DeferredCodeAnchorIntentV1,
+  intent: Pick<DeferredCodeAnchorIntentV1, 'callerCwd' | 'project' | 'projectScope'>,
 ) {
   if (intent.projectScope === undefined) return;
   const query = yield* CodeGraphQueryService;
   const status = yield* query.status(config.agentContextHome, intent.callerCwd, {
-    project: intent.project,
+    project: yield* deferredCodeAnchorGraphProject(config, intent.callerCwd, intent.project),
     manifestPath: config.manifestPath,
     observeWorktree: true,
     requestMaintenance: false,

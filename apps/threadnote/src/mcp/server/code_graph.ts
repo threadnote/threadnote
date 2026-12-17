@@ -680,7 +680,7 @@ export function registerCodeGraphTool(
           const topologyScopeRoute = yield* queryTelemetry.stage(
             'graph.query.status',
             'query-repository-identity',
-            resolveCodeGraphScopeRoute(config.manifestPath, checkedCwd.value, project),
+            resolveCodeGraphScopeRoute(config, checkedCwd.value, project),
           );
           if (topologyScopeRoute.state === 'selected') {
             const selectedProject = topologyScopeRoute.project.name;
@@ -714,7 +714,7 @@ export function registerCodeGraphTool(
             ? yield* queryTelemetry.stage(
                 'graph.query.status',
                 'query-repository-identity',
-                resolveCodeGraphScopeRoute(config.manifestPath, inspectionCwd, project),
+                resolveCodeGraphScopeRoute(config, inspectionCwd, project),
               )
             : undefined;
         const inspectionProject =

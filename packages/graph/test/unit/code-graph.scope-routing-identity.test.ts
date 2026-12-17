@@ -18,6 +18,7 @@ import {
   type CodeGraphScopeEvidence,
   type CodeGraphScopeEvidenceSource,
 } from '@threadnote/graph/scope/selection';
+import {packagedExampleManifestPath} from '@threadnote/workspace/installation';
 import {citationPlatformLayer} from '../helpers/citation-platform.js';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
@@ -302,6 +303,53 @@ describe('fresh scope routing identity observations', () => {
           expect(yield* resolveMemoryGraphProject(f.manifest, f.root, 'repo-label')).toEqual({});
         }
       }).pipe(TestClock.withLive),
+    );
+
+    test.effect(
+      'refuses a graph project without a project list, but not a memory label or a request without a name',
+      () =>
+        Effect.gen(function* () {
+          const f = yield* fixture;
+          const folder = f.path.join(f.root, 'services/alpha');
+          yield* f.fs.makeDirectory(folder, {recursive: true});
+          const create = (name: string, manifest = f.manifest) =>
+            `\`threadnote project create --path ${f.root} --manifest ${manifest} ${name}\``;
+
+          const refused = yield* observeGit(resolveCodeGraphScopeRoute(f.manifest, folder, 'alpha'));
+          expect(refused).toMatchObject({commands: 0, result: {failure: {_tag: 'CodeGraphScopeRoutingError'}}});
+          expect(String(refused.result)).toContain(create('alpha'));
+          expect(String(yield* resolveCodeGraphScopeRoute(f.manifest, folder, '-x').pipe(Effect.flip))).toContain(
+            create('-- -x'),
+          );
+          for (const none of [undefined, '', ' '])
+            expect(yield* resolveCodeGraphScopeRoute(f.manifest, folder, none)).toEqual({state: 'full'});
+          expect(yield* resolveMemoryGraphProject(f.manifest, folder, 'alpha')).toEqual({});
+
+          // The packaged example is not a project list, and no command may write to it.
+          const example = yield* packagedExampleManifestPath();
+          const home = f.path.join(f.root, 'home');
+          const packaged = yield* resolveCodeGraphScopeRoute(
+            {agentContextHome: home, manifestPath: example},
+            folder,
+            'alpha',
+          ).pipe(Effect.flip);
+          expect(String(packaged)).toContain(create('alpha', f.path.join(home, 'seed-manifest.yaml')));
+
+          yield* f.configure(f.root);
+          // A file of the user with the name of the example is a project list.
+          const own = f.path.join(f.root, f.path.basename(example));
+          yield* f.fs.copyFile(f.manifest, own);
+          const owned = yield* resolveCodeGraphScopeRoute(
+            {agentContextHome: home, manifestPath: own},
+            folder,
+            'fixture',
+          );
+          expect(owned).toMatchObject({state: 'selected', project: {name: 'fixture'}});
+
+          const unknown = yield* resolveCodeGraphScopeRoute(f.manifest, folder, 'two words').pipe(Effect.flip);
+          expect(String(unknown)).toContain(create("'two words'"));
+          expect(String(unknown)).toContain(`\`threadnote project list --manifest ${f.manifest}\``);
+        }).pipe(TestClock.withLive),
     );
 
     test.effect('spends no Git call on each graph project of other repositories', () =>

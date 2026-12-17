@@ -55,6 +55,11 @@ Commands and agent tools select a scope from the working directory:
 - Other commands, such as `graph query` and `graph index`, do not use paths to select a scope.
 - `threadnote graph status` at the repository root shows each scope: its roots, its ready snapshot, and the index
   command if the snapshot is missing or stale. With `--json` you must select one scope.
+- A project name that cannot be used (no project list exists, the name is not configured, or the project belongs to
+  another repository) is refused. Nothing is indexed, and the error names the command to create or list projects.
+  `project create` and `graph scope set` create the project list if it does not exist.
+- A context brief also uses its project name to select memories. If no project list exists, the name is only a memory
+  label, and the brief reads the full-repository graph.
 - To keep a full-repository graph next to the scopes, create a project without a scope:
   `threadnote project create <name> --path <repository>`.
 - A scope selects code only. Memories stay with the repository: a context brief or `recall_context` with the scope as

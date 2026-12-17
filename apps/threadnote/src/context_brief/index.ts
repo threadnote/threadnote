@@ -13,7 +13,11 @@ import type {Evidence} from '@threadnote/semantic/contracts';
 import {compileContextBriefNavigationWith, type NavigationLaneDependencies} from '@threadnote/context/navigation/lane';
 import {makeNavigationSemanticDependency} from './navigation_semantic_adapter.js';
 import {readNavigationEvidenceWithMemory} from './navigation_memory.js';
-import {configuredContextBriefProject, selectContextBriefProject} from './project_selection.js';
+import {
+  configuredContextBriefProject,
+  readContextBriefGraphEvidence,
+  selectContextBriefProject,
+} from './project_selection.js';
 export {compileContextBriefWith, type ContextBriefCompilerDependencies} from '@threadnote/context/compiler';
 import {Cause, Clock, DateTime, Effect, Exit, Schema} from 'effect';
 import {CodeGraphScopeRoutingError} from '@threadnote/graph/scope/routing';
@@ -48,10 +52,7 @@ import {
   type VerifiedProcedureCoverageGap,
 } from '@threadnote/context/procedure/selection';
 import {validateContextBriefMemoryCitations} from '@threadnote/context/citation_validation';
-import {
-  retrieveContextBriefGraphEvidence,
-  unavailableContextBriefGraphEvidence,
-} from '@threadnote/context/graph/evidence';
+import {unavailableContextBriefGraphEvidence} from '@threadnote/context/graph/evidence';
 import {retrieveContextBriefSourceEvidence} from '@threadnote/context/graph/source_evidence';
 import type {ContextBriefSourceEvidenceRequest} from '@threadnote/context/graph/source_evidence';
 import {
@@ -425,7 +426,7 @@ const compileSelectedContextBrief = Effect.fn('contextBrief.compileSelected')(fu
           citationValidation: (scope, candidates, fence) =>
             validateContextBriefMemoryCitations(config, scope, candidates, fence),
           graphEvidence: (graphPlan, readBudget) =>
-            retrieveContextBriefGraphEvidence(
+            readContextBriefGraphEvidence(
               config,
               graphPlan,
               options.sourceEvidence ?? retrieveContextBriefSourceEvidence,
@@ -557,7 +558,7 @@ export const compileContextBriefNavigation = Effect.fn('contextBrief.compileNavi
         citationValidation: (scope, candidates, fence) =>
           validateContextBriefMemoryCitations(config, scope, candidates, fence),
         graphEvidence: (graphPlan, readBudget) =>
-          retrieveContextBriefGraphEvidence(config, graphPlan, retrieveContextBriefSourceEvidence, readBudget),
+          readContextBriefGraphEvidence(config, graphPlan, retrieveContextBriefSourceEvidence, readBudget),
         memoryEvidence: memoryPlan => retrieveContextBriefMemoryEvidence(config, memoryPlan),
         navigationEvidence: (request, deadline, baseDeadline) =>
           readNavigationEvidenceWithMemory(config, request, deadline, baseDeadline),

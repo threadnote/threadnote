@@ -17,7 +17,7 @@ export const runCodeGraphWatch = Effect.fn('codeGraph.command.watch')(function* 
       effectOptionalString == null ? undefined : Effect2.pipe(effectOptionalString, EffectString.trim),
     ) || system.currentDirectory(),
   );
-  const route = yield* resolveCodeGraphScopeRoute(config.manifestPath, cwd, options.project);
+  const route = yield* resolveCodeGraphScopeRoute(config, cwd, options.project);
   const watcher = yield* CodeGraphWatcher;
   yield* Console.log(`Watching code graph inputs in ${cwd}. Press Ctrl-C to stop.`);
   yield* watcher.watch({

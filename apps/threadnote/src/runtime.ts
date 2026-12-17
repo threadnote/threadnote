@@ -3,7 +3,7 @@ import {DEFAULT_ACCOUNT, DEFAULT_AGENT_ID, USER_MANIFEST_NAME} from './constants
 import {CodexCloudError, readCodexCloudProfile, sameCloudIdentity} from './codex/profile.js';
 import {readCursorCloudIdentityProfile} from './cursor/profile.js';
 import {expandPath} from '@threadnote/platform/paths';
-import {toolRoot} from '@threadnote/workspace/installation';
+import {packagedExampleManifestPath} from '@threadnote/workspace/installation';
 import {SystemInfo} from '@threadnote/platform/system';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 
@@ -64,10 +64,7 @@ export const defaultManifestPath = Effect.fn('runtime.defaultManifestPath')(func
   return (yield* fs.exists(userManifest)) ? userManifest : yield* builtInExampleManifestPath();
 });
 
-export const builtInExampleManifestPath = Effect.fn('runtime.builtInExampleManifestPath')(function* () {
-  const pathService = yield* Path.Path;
-  return pathService.join(yield* toolRoot(), 'config', 'seed-manifest.example.yaml');
-});
+export const builtInExampleManifestPath = packagedExampleManifestPath;
 
 /**
  * Select a user-owned manifest for project, graph-scope, and workset management.
@@ -78,9 +75,16 @@ export const ensureUserManifestRuntimeConfig = Effect.fn('runtime.ensureUserMani
   config: RuntimeConfig,
 ) {
   if (config.manifestSource !== 'bundled-example') return config;
-  const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const manifestPath = path.join(config.agentContextHome, USER_MANIFEST_NAME);
+  yield* ensureManifestFile(manifestPath);
+  return {...config, manifestPath, manifestSource: 'user' as const};
+});
+
+/** Create an empty manifest if none exists. An existing file never changes. */
+export const ensureManifestFile = Effect.fn('runtime.ensureManifestFile')(function* (manifestPath: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
   yield* fs.makeDirectory(path.dirname(manifestPath), {recursive: true});
   yield* fs.writeFileString(manifestPath, EMPTY_USER_MANIFEST, {flag: 'wx', mode: 0o600}).pipe(
     Effect.catchIf(
@@ -88,5 +92,4 @@ export const ensureUserManifestRuntimeConfig = Effect.fn('runtime.ensureUserMani
       () => Effect.void,
     ),
   );
-  return {...config, manifestPath, manifestSource: 'user' as const};
 });

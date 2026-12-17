@@ -1,6 +1,5 @@
 import {Array as EffectArray} from 'effect';
 import {Effect, FileSystem, Path} from 'effect';
-import {USER_MANIFEST_NAME} from '@threadnote/workspace/constants';
 import type {ProjectManifest} from '@threadnote/workspace/config';
 import {codeGraphSnapshotAdmissionCurrentForIdentity} from '../admission_freshness.js';
 import {codeGraphSnapshotExtractorSetCurrent} from './snapshot_runtime.js';
@@ -9,7 +8,7 @@ import {codeGraphIndexScopeMembershipDigest, type ResolvedCodeGraphIndexScope} f
 import type {CodeGraphLanguagePackRegistryShape} from '../languages/registry.js';
 import type {CodeGraphLayout} from '../layout.js';
 import type {CodeGraphAnalysisResult} from '../analysis.js';
-import {resolveCodeGraphScopeRoute, type CodeGraphScopeRoute} from '../scope/routing.js';
+import {codeGraphManifest, resolveCodeGraphScopeRoute, type CodeGraphScopeRoute} from '../scope/routing.js';
 import {
   assessCodeGraphScopeApplicability,
   codeGraphScopeAdmissionEvidence,
@@ -148,11 +147,10 @@ export const observeCodeGraphQueryScope = Effect.fn('codeGraph.observeQueryScope
       boolean | Effect.Effect<boolean | undefined, unknown, FileSystem.FileSystem | Path.Path>;
   },
 ) {
-  const path = yield* Path.Path;
   const route =
     options.route ??
     (yield* resolveCodeGraphScopeRoute(
-      options.manifestPath ?? path.join(threadnoteHome, USER_MANIFEST_NAME),
+      yield* codeGraphManifest(threadnoteHome, options.manifestPath),
       cwd,
       options.project,
     ));
