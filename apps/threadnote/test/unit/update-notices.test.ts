@@ -29,6 +29,7 @@ const fixture = Effect.gen(function* () {
   };
   const notifications: string[] = [];
   let delivered = true;
+  let terminal = false;
   const record = path.join(home, 'data', 'local', 'user', 'tester', 'memories', 'durable', 'projects', 'demo');
   const output = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     captureConsole(effect).pipe(
@@ -40,7 +41,7 @@ const fixture = Effect.gen(function* () {
           environment: () => ({...system.environment(), THREADNOTE_INSTALL_ROOT: installRoot}),
           homeDirectory: root,
           platform: 'darwin',
-          stdoutIsTTY: false,
+          stdoutIsTTY: terminal,
         }),
       ),
       Effect.provideService(
@@ -82,15 +83,21 @@ const fixture = Effect.gen(function* () {
     index: () => fs.writeFileString(path.join(index, 'graph-v3.sqlite'), ''),
     notifications,
     setDelivered: (value: boolean) => void (delivered = value),
+    setTerminal: (value: boolean) => void (terminal = value),
   };
 });
 
-it.effect('tells one time that the graph is off, and only for a home with a graph index', () =>
+it.effect('tells a person in a terminal one time, and only for a home with a graph index', () =>
   Effect.gen(function* () {
     const f = yield* fixture;
+    f.setTerminal(true);
     expect(yield* f.show()).toBe('');
     yield* f.index();
     expect(yield* f.show({codeGraph: undefined})).toBe('');
+    // Output that is no terminal can go to an agent, so it gets no notice and the notice stays due.
+    f.setTerminal(false);
+    expect(yield* f.show()).toBe('');
+    f.setTerminal(true);
     expect(yield* f.show()).toContain('threadnote graph enable');
     expect(yield* f.show()).toBe('');
     expect(f.notifications).toEqual([]);

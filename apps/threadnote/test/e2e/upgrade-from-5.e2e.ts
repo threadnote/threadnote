@@ -17,6 +17,7 @@ const OLD_ARCHIVE_SHA256 = '88e8265537443b438d65c77f0b2f98b1e013e28de7a28f53c377
 const ARTIFACT = 'threadnote-darwin-arm64.tar.gz';
 const NOTE = 'The demo service keeps its cache for ten minutes.';
 const RECORD = 'workflow-demo-source.md';
+const TEST_TIMEOUT = 1_500_000;
 
 describe.skipIf(oldArchive === undefined)('update from the published Threadnote 5', () => {
   let root: string;
@@ -32,6 +33,8 @@ describe.skipIf(oldArchive === undefined)('update from the published Threadnote 
     THREADNOTE_ALLOW_UNTRUSTED_RELEASE_SOURCE: '1',
     THREADNOTE_INSTALL_ROOT: installRoot(),
     THREADNOTE_MODEL_SETUP: 'off',
+    THREADNOTE_NO_UPDATE_CHECK: '1',
+    THREADNOTE_TELEMETRY: 'off',
     THREADNOTE_USER: 'tester',
     THREADNOTE_RELEASE_SOURCE: `http://127.0.0.1:${server.port}/releases`,
     TMPDIR: join(root, 'tmp'),
@@ -79,9 +82,7 @@ describe.skipIf(oldArchive === undefined)('update from the published Threadnote 
 
   beforeAll(async () => {
     root = await realpath(await mkdtemp(join(tmpdir(), 'threadnote-upgrade-5-')));
-    home = join(root, 'home');
     await mkdir(join(root, 'tmp'), {recursive: true});
-    await mkdir(join(home, '.cursor'), {recursive: true});
     expect(bytesSha256(await readFile(oldArchive!))).toBe(OLD_ARCHIVE_SHA256);
     const metadata = await execute('/usr/bin/tar', ['-xOzf', candidateArchive, './release.json']);
     version = JSON.parse(metadata.stdout).version;
@@ -122,11 +123,15 @@ describe.skipIf(oldArchive === undefined)('update from the published Threadnote 
     await rm(root, {force: true, recursive: true});
   });
 
-  it('keeps notes, updates the agent, moves workflow records, and goes back', async () => {
+  /** A new home with 5.5.2, one note, one workflow record and one Cursor connection. */
+  const installFive = async (name: string) => {
+    home = join(root, name);
+    await mkdir(join(home, '.cursor'), {recursive: true});
     const old = await unpack(oldArchive!, OLD_VERSION);
     await run(old, 'install', '--no-model-setup');
     await threadnote('remember', '--project', 'demo', '--topic', 'cache', '--text', NOTE);
     await threadnote('mcp-install', 'cursor', '--toolset', 'core', '--apply');
+    await mkdir(join(recordPath('memories'), '..'), {recursive: true});
     await writeFile(
       recordPath('memories'),
       EffectArray.join(
@@ -136,10 +141,8 @@ describe.skipIf(oldArchive === undefined)('update from the published Threadnote 
           'status: active',
           'project: demo',
           'topic: workflow-demo-source',
-          'memory_id: tn_11111111111111111111',
           `source_session_id: native-v1-task-${EffectString.repeat(48)('a')}`,
           'source_agent_client: threadnote',
-          'timestamp: 2026-01-01T00:00:00.000Z',
           '',
           'Body of a record.',
           '',
@@ -147,23 +150,37 @@ describe.skipIf(oldArchive === undefined)('update from the published Threadnote 
         '\n',
       ),
     );
+  };
 
-    expect(await threadnote('update', '--beta', '--yes')).toContain('Update complete.');
-    expect(await activeVersion()).toBe(version);
-    expect(existsSync(recordPath('workflow-records'))).toBe(true);
-    expect(existsSync(recordPath('memories'))).toBe(false);
-    await expectCurrentAgent();
+  it(
+    'updates the agent when the installer runs over 5.5.2',
+    async () => {
+      await installFive('installer');
+      // The installer scripts unpack the release and run its `install`.
+      await run(await unpack(candidateArchive, version), 'install');
+      expect(await activeVersion()).toBe(version);
+      await expectCurrentAgent();
+    },
+    TEST_TIMEOUT,
+  );
 
-    // Only a prerelease can go back with `update --stable`.
-    if (!EffectString.includes('-')(version)) return;
-    expect(await threadnote('update', '--stable', '--yes')).toContain('workflow record(s) back into memories');
-    expect(await activeVersion()).toBe(OLD_VERSION);
-    expect(existsSync(recordPath('memories'))).toBe(true);
-    expect(await threadnote('read', noteUri)).toContain(NOTE);
+  it(
+    'keeps notes, updates the agent and moves workflow records with update',
+    async () => {
+      await installFive('update');
+      expect(await threadnote('update', '--beta', '--yes')).toContain('Update complete.');
+      expect(await activeVersion()).toBe(version);
+      expect(existsSync(recordPath('workflow-records'))).toBe(true);
+      expect(existsSync(recordPath('memories'))).toBe(false);
+      await expectCurrentAgent();
 
-    // The installer runs `install` of the new release over the old installation.
-    await run(await unpack(candidateArchive, version), 'install');
-    expect(await activeVersion()).toBe(version);
-    await expectCurrentAgent();
-  });
+      // Only a prerelease can go back with `update --stable`.
+      if (!EffectString.includes('-')(version)) return;
+      expect(await threadnote('update', '--stable', '--yes')).toContain('workflow record(s) back into memories');
+      expect(await activeVersion()).toBe(OLD_VERSION);
+      expect(existsSync(recordPath('memories'))).toBe(true);
+      expect(await threadnote('read', noteUri)).toContain(NOTE);
+    },
+    TEST_TIMEOUT,
+  );
 });

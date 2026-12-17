@@ -59,7 +59,7 @@ threadnote doctor`,
     },
     {
       type: 'paragraph',
-      text: 'Development workflows saved internal records next to your memories. The update offers to move them into their own folder, so that recall and health checks read only your notes. It deletes nothing, and the `threadnote://` addresses stay the same. `threadnote update --yes` and an automatic background update move the records without a question.',
+      text: 'Development workflows saved internal records next to your memories. The update offers to move them into their own folder, so that recall and health checks read only your notes. It deletes nothing, and the `threadnote://` addresses stay the same. `threadnote update --yes` moves them without a question. An automatic background update does not move them, because agents can still use them; it sends a notification instead.',
     },
     {
       type: 'paragraph',

@@ -71,6 +71,9 @@ export function codeGraphRetainedBaseReservationLockPath(path: Path.Path, thread
   return path.join(threadnoteHome, 'locks', 'indexes', 'code-graph', 'retained-base-reservations.lock');
 }
 
+/** The database file of a repository, of any schema version. */
+export const CODE_GRAPH_DATABASE_FILE = /^graph-v\d+\.sqlite$/u;
+
 export function codeGraphRepositoriesRoot(path: Path.Path, threadnoteHome: string): string {
   return path.join(threadnoteHome, 'indexes', 'code-graph', 'repositories');
 }

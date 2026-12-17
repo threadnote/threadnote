@@ -52,7 +52,7 @@ import {readTelemetryConsentRenewal} from '../telemetry/config.js';
 import type {JsonObject} from '@threadnote/platform/json';
 import type {PostUpdateOptions, UpdateOptions} from '../types.js';
 import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
-import {codeGraphRepositoriesRoot} from '@threadnote/graph/layout';
+import {CODE_GRAPH_DATABASE_FILE, codeGraphRepositoriesRoot} from '@threadnote/graph/layout';
 import {isAutomaticUpdateRunning} from './auto_update.js';
 import {selectUpdateChannel, type UpdateChannel} from './channel.js';
 import {isDevelopmentBuildVersion} from './version/compare.js';
@@ -844,8 +844,8 @@ export const runPostUpdate = Effect.fn('runPostUpdate')(function* (config: Runti
 });
 
 /**
- * Tells a person one time that the graph from an earlier version is off. An automatic update has no terminal, so it
- * sends a notification. A failure never fails the command, and the next update or installation tries again.
+ * Tells a person one time that the graph from an earlier version is off. It prints only to a terminal. An automatic
+ * update has no terminal, so it sends a notification. A failure never fails the command, and the next update or installation tries again.
  */
 export const showCodeGraphOffNotice = Effect.fn('update.codeGraphOffNotice')(
   function* (config: RuntimeConfig) {
@@ -854,7 +854,7 @@ export const showCodeGraphOffNotice = Effect.fn('update.codeGraphOffNotice')(
     const path = yield* Path.Path;
     yield* withExclusiveFileLock(
       fs,
-      path.join(config.agentContextHome, 'locks', 'post-update-migrations.lock'),
+      postUpdateLockPath(path, config),
       POST_UPDATE_LOCK_OPTIONS,
       Effect.gen(function* () {
         const {handledMigrationIds} = yield* readPostUpdateState(config);
@@ -865,6 +865,8 @@ export const showCodeGraphOffNotice = Effect.fn('update.codeGraphOffNotice')(
           const sent = yield* sendSystemNotification({body: notice, title: 'Threadnote code graph is off'});
           if (sent !== 'sent') return;
         } else {
+          // An agent reads output that is no terminal, and agents get no graph wording while the graph is off.
+          if (!(yield* SystemInfo).stdoutIsTTY) return;
           yield* Console.log('');
           yield* Console.log(notice);
         }
@@ -877,6 +879,9 @@ export const showCodeGraphOffNotice = Effect.fn('update.codeGraphOffNotice')(
   effect => Effect.ignore(effect),
 );
 
+const postUpdateLockPath = (path: Path.Path, config: RuntimeConfig) =>
+  path.join(config.agentContextHome, 'locks', 'post-update-migrations.lock');
+
 const hasCodeGraphIndex = Effect.fn('update.hasCodeGraphIndex')(function* (config: RuntimeConfig) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -884,7 +889,7 @@ const hasCodeGraphIndex = Effect.fn('update.hasCodeGraphIndex')(function* (confi
   if (!(yield* fs.exists(root))) return false;
   for (const repository of yield* fs.readDirectory(root)) {
     const files = yield* fs.readDirectory(path.join(root, repository)).pipe(Effect.orElseSucceed(() => []));
-    if (EffectArray.some(files, file => /^graph-v\d+\.sqlite$/.test(file))) return true;
+    if (EffectArray.some(files, file => CODE_GRAPH_DATABASE_FILE.test(file))) return true;
   }
   return false;
 });
@@ -1188,12 +1193,7 @@ const runApplicablePostUpdateMigrations = Effect.fn('update.runApplicableMigrati
   if (options.dryRun) return yield* run;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  return yield* withExclusiveFileLock(
-    fs,
-    path.join(config.agentContextHome, 'locks', 'post-update-migrations.lock'),
-    POST_UPDATE_LOCK_OPTIONS,
-    run,
-  );
+  return yield* withExclusiveFileLock(fs, postUpdateLockPath(path, config), POST_UPDATE_LOCK_OPTIONS, run);
 });
 
 const runApplicablePostUpdateMigrationsUnlocked = Effect.fn('update.runApplicableMigrationsUnlocked')(function* (
