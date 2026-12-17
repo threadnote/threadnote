@@ -1,0 +1,88 @@
+diff --git a/packages/runtime-core/__tests__/components/Suspense.spec.ts b/packages/runtime-core/__tests__/components/Suspense.spec.ts
+index 0a5c18c..410a62c 100644
+--- a/packages/runtime-core/__tests__/components/Suspense.spec.ts
++++ b/packages/runtime-core/__tests__/components/Suspense.spec.ts
+@@ -6030,6 +6030,54 @@ describe('Suspense', () => {
+     })
+   })
+ 
++  test('out-in boundary resolving inside a pending out-in ancestor runs mounted once, in the document', async () => {
++    const layout = ref('a')
++    const root = nodeOps.createElement('div')
++    const inDoc: boolean[] = []
++    const leaves: (() => void)[] = []
++    const Page = {
++      async setup() {
++        const el = ref<any>(null)
++        onMounted(() => inDoc.push(el.value.parentNode === root))
++        await Promise.resolve()
++        return () => h('p', { ref: el }, 'page')
++      },
++    }
++    const wrap = (key: string, child: any, fallback?: any) =>
++      h(
++        BaseTransition,
++        {
++          mode: 'out-in',
++          onLeave: (_: any, done: () => void) => {
++            leaves.push(done)
++          },
++        },
++        () =>
++          h(Suspense, { key, suspensible: true }, { default: child, fallback }),
++      )
++    const LayoutA = { render: () => h('i', 'a') }
++    const LayoutB = { render: () => wrap('inner', h(Page)) }
++    const App = {
++      render: () =>
++        wrap(layout.value, h(layout.value === 'a' ? LayoutA : LayoutB), () =>
++          h('span', 'loading'),
++        ),
++    }
++    render(h(App), root)
++    layout.value = 'b'
++    await new Promise(r => setTimeout(r, 20))
++    for (let i = 0; i < 5; i++) {
++      leaves.shift()?.()
++      await new Promise(r => setTimeout(r, 20))
++    }
++    await new Promise(r => setTimeout(r))
++    expect(serializeInner(root)).toContain('<p>page</p>')
++    expect(inDoc).toEqual([true])
++    expect(
++      'Component inside <Transition> renders non-element root node',
++    ).toHaveBeenWarned()
++  })
++
+   describe('keyed boundary as the child of a transition', () => {
+     const A = { render: () => h('i', 'a') }
+     const B = { render: () => h('b', 'b') }
+diff --git a/packages/runtime-core/src/components/Suspense.ts b/packages/runtime-core/src/components/Suspense.ts
+index 808bbfe..cd2d2d6 100644
+--- a/packages/runtime-core/src/components/Suspense.ts
++++ b/packages/runtime-core/src/components/Suspense.ts
+@@ -628,6 +628,13 @@ function createSuspenseBoundary(
+         isInFallback,
+       } = suspense
+ 
++      // a pending ancestor takes the buffered effects (see below) and flushes
++      // them when it resolves: a delayed enter must not flush them as well
++      let pendingAncestor = suspense.parent
++      while (pendingAncestor && !pendingAncestor.pendingBranch) {
++        pendingAncestor = pendingAncestor.parent
++      }
++
+       // if there's a transition happening we need to wait it to finish.
+       let delayEnter: boolean | null = false
+       if (suspense.isHydrating) {
+@@ -652,7 +659,9 @@ function createSuspenseBoundary(
+                   : anchor,
+                 MoveType.ENTER,
+               )
+-              queuePostFlushCb(effects)
++              if (!pendingAncestor) {
++                queuePostFlushCb(effects)
++              }
+               // clear el reference from fallback vnode to allow GC after transition
+               if (isInFallback && vnode.ssFallback) {
+                 vnode.ssFallback.el = null

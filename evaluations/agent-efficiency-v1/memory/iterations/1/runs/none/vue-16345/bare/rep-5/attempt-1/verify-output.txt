@@ -1,0 +1,35 @@
+### git apply
+
+### fail-to-pass test: npx vitest run packages/runtime-core/__tests__/components/Suspense.spec.ts
+
+ RUN  v4.1.11 <workspace>/verify/vue-16345
+
+ ❯ |unit| packages/runtime-core/__tests__/components/Suspense.spec.ts (136 tests | 1 failed) 845ms
+     × out-in: mounted hooks run once the page is in when the ancestor is revealed during the leave 9ms
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 135 passed (136)
+   Start at  10:58:23
+   Duration  2.13s (transform 494ms, setup 16ms, import 606ms, tests 845ms, environment 570ms)
+
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  |unit| packages/runtime-core/__tests__/components/Suspense.spec.ts > Suspense > out-in: mounted hooks run once the page is in when the ancestor is revealed during the leave
+AssertionError: expected 'mounted in <div><i>loading</i></div>' to be 'mounted in <div><p>page</p></div>' // Object.is equality
+
+Expected: "mounted in <div><p>page</p></div>"
+Received: "mounted in <div><i>loading</i></div>"
+
+ ❯ packages/runtime-core/__tests__/components/Suspense.spec.ts:6602:33
+    6600|     await nextTick()
+    6601|     expect(serializeInner(root)).toBe('<div><p>page</p></div>')
+    6602|     expect(log[log.length - 1]).toBe('mounted in <div><p>page</p></div…
+       |                                 ^
+    6603|   })
+    6604| })
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+### exit 1

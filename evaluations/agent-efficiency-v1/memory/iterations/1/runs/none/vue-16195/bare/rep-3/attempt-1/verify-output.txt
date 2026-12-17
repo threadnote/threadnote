@@ -1,0 +1,53 @@
+### git apply
+
+### fail-to-pass test: npx vitest run packages/compiler-sfc/__tests__/compileScript/definePropsDestructure.spec.ts
+
+ RUN  v4.1.11 <workspace>/verify/vue-16195
+
+ ❯ |unit| packages/compiler-sfc/__tests__/compileScript/definePropsDestructure.spec.ts (48 tests | 1 failed) 71ms
+     × named class expression decorators use the outer scope 6ms
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 47 passed (48)
+   Start at  10:36:19
+   Duration  717ms (transform 372ms, setup 15ms, import 534ms, tests 71ms, environment 0ms)
+
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  |unit| packages/compiler-sfc/__tests__/compileScript/definePropsDestructure.spec.ts > sfc reactive props destructure > named class expression decorators use the outer scope
+AssertionError: expected '\nconst _sfc_ = {\n  props: [\'items\…' to match 'const C = @__props.items class items'
+
+- Expected
++ Received
+
+- const C = @__props.items class items
++
++ const _sfc_ = {
++   props: ['items'],
++   setup(__props, { expose: __expose }) {
++   __expose();
++
++       
++       const C = @items class items {
++         static self() { return items }
++       }
++       const outer = () => __props.items
++       
++ return { C, outer }
++ }
++
++ }
+
+ ❯ packages/compiler-sfc/__tests__/compileScript/definePropsDestructure.spec.ts:1002:21
+    1000|       },
+    1001|     )
+    1002|     expect(content).toMatch(`const C = @__props.items class items`)
+       |                     ^
+    1003|     expect(content).toMatch(`static self() { return items }`)
+    1004|     expect(content).toMatch(`() => __props.items`)
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+### exit 1

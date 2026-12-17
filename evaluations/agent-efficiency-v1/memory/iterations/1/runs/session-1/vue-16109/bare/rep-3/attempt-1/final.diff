@@ -1,0 +1,14 @@
+diff --git a/packages/runtime-core/src/components/KeepAlive.ts b/packages/runtime-core/src/components/KeepAlive.ts
+index d2adae8..14e48b0 100644
+--- a/packages/runtime-core/src/components/KeepAlive.ts
++++ b/packages/runtime-core/src/components/KeepAlive.ts
+@@ -281,6 +281,9 @@ const KeepAliveImpl: ComponentOptions = {
+         if (cached.type === vnode.type && cached.key === vnode.key) {
+           // current instance will be unmounted as part of keep-alive's unmount
+           resetShapeFlag(vnode)
++          // the cached vnode may differ from the current one (e.g. the mounted
++          // branch under a Suspense whose re-render was skipped)
++          resetShapeFlag(cached)
+           // but invoke its deactivated hook here
+           const da = vnode.component!.da
+           da && queuePostRenderEffect(da, suspense)

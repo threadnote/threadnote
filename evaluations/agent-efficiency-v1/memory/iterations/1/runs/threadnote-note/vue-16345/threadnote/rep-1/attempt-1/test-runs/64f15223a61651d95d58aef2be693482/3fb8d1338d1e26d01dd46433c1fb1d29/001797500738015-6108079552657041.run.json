@@ -1,0 +1,1 @@
+{"runner":"vitest","targets":["packages/runtime-core","packages/vue"],"wholeSuite":false,"inexact":true,"exitStatus":"unknown","observedAt":"2026-12-17T09:45:38.015Z"}

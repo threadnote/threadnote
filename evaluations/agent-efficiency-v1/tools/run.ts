@@ -40,6 +40,7 @@ import {
   type Arm,
 } from './lib/common.ts';
 import {sanitizeIssueText} from './lib/tasks.ts';
+import {NOTE_STORES, promptWithNote, storeNote, type NoteStore} from './lib/note.ts';
 import {taskPaths} from './lib/workspace.ts';
 
 const USAGE = `Usage: bun tools/run.ts --task ID --arm ARM --repetition N [options]
@@ -49,6 +50,9 @@ const USAGE = `Usage: bun tools/run.ts --task ID --arm ARM --repetition N [optio
   --claude PATH      Claude Code executable (default: claude on PATH)
   --model ID         Override the model of study.json (for smoke tests only)
   --token-budget N  A lower token budget than study.json (for a spend cap)
+  --note FILE        A note of an earlier session to put into the home before the run (memory study)
+  --note-store NAME  Where the note goes: ${NOTE_STORES.join(' or ')}
+  --note-paths LIST  The files that the earlier session changed, with commas between them
   --credentials-file PATH  A file with ANTHROPIC_API_KEY=... or CLAUDE_CODE_OAUTH_TOKEN=... for the agent`;
 
 const {values, studyDir} = cli(
@@ -62,6 +66,9 @@ const {values, studyDir} = cli(
     model: {type: 'string'},
     'credentials-file': {type: 'string'},
     'token-budget': {type: 'string'},
+    note: {type: 'string'},
+    'note-store': {type: 'string'},
+    'note-paths': {type: 'string'},
   },
   USAGE,
 );
@@ -98,11 +105,17 @@ if (earlier.length >= 2) {
   process.exit(0);
 }
 
-const prompt = taskPrompt(study, repo, sanitizeIssueText(task.issue.title), sanitizeIssueText(task.issue.body));
+const basePrompt = taskPrompt(study, repo, sanitizeIssueText(task.issue.title), sanitizeIssueText(task.issue.body));
 const agent = await agentIdentity(values.claude);
 const identity = await toolIdentity(studyDir);
 const slot = slotPaths(workspace);
 const credentials = readCredentials(values['credentials-file']);
+const noteStore = values['note-store'] as NoteStore | undefined;
+if ((values.note === undefined) !== (noteStore === undefined)) fail('--note and --note-store belong together');
+if (noteStore !== undefined && !NOTE_STORES.includes(noteStore)) fail(`--note-store: ${NOTE_STORES.join(' or ')}`);
+if (noteStore === 'threadnote' && !isThreadnoteArm(arm)) fail('the bare arm has no Threadnote store');
+const prompt =
+  noteStore === 'prompt' && values.note !== undefined ? promptWithNote(basePrompt, resolve(values.note)) : basePrompt;
 const tokenBudget = Math.min(study.budgets.tokens, Number(values['token-budget'] ?? study.budgets.tokens));
 
 for (let attempt = earlier.length + 1; attempt <= 2; attempt += 1) {
@@ -111,6 +124,14 @@ for (let attempt = earlier.length + 1; attempt <= 2; attempt += 1) {
   writeFileSync(join(outDir, 'input.md'), prompt);
   await fillSlot(slot, arm, paths);
   const env = {...agentEnvironment(study, repo, slot, workspace), ...credentials};
+  if (values.note !== undefined && noteStore !== undefined && noteStore !== 'prompt')
+    await storeNote(
+      noteStore,
+      resolve(values.note),
+      (values['note-paths'] ?? '').split(',').filter(Boolean),
+      slot,
+      env,
+    );
   const args = agentArguments(study, slot, prompt, study.budgets.steps, model);
   console.error(`${task.id} ${arm} rep ${repetition} attempt ${attempt}: running`);
   // Host load (1, 5 and 15 minute averages): other work on the machine can slow the run.
@@ -170,6 +191,9 @@ for (let attempt = earlier.length + 1; attempt <= 2; attempt += 1) {
     arm,
     repetition,
     attempt,
+    ...(values.note === undefined
+      ? {}
+      : {note: {store: noteStore, sha256: sha256Hex(new Uint8Array(await Bun.file(values.note).arrayBuffer()))}}),
     model,
     agent,
     credential: credentialKind(credentials),

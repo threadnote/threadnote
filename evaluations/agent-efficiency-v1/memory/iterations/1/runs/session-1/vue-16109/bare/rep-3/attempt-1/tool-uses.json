@@ -1,0 +1,45 @@
+[
+  {
+    "turn": 1,
+    "name": "Bash",
+    "input": {
+      "command": "grep -n \"onBeforeUnmount\" -A 30 packages/runtime-core/src/components/KeepAlive.ts | head -60"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 2,
+    "name": "Bash",
+    "input": {
+      "command": "sed -i '283s/.*/          resetShapeFlag(vnode)\\n          resetShapeFlag(cached)/' packages/runtime-core/src/components/KeepAlive.ts && sed -n 278,292p packages/runtime-core/src/components/KeepAlive.ts; grep -n \"resetShapeFlag\" -B2 -A12 packages/runtime-core/src/components/KeepAlive.ts | tail -25"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 3,
+    "name": "Edit",
+    "input": {
+      "replace_all": false,
+      "file_path": "<slot>/repo/packages/runtime-core/src/components/KeepAlive.ts",
+      "old_string": "          resetShapeFlag(vnode)\n          // but invoke",
+      "new_string": "          resetShapeFlag(vnode)\n          // the cached vnode may differ from the current one (e.g. the mounted\n          // branch under a Suspense whose re-render was skipped)\n          resetShapeFlag(cached)\n          // but invoke"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 3,
+    "name": "Bash",
+    "input": {
+      "command": "npx vitest run packages/runtime-core/__tests__/components/KeepAlive.spec.ts 2>&1 | tail -8"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 4,
+    "name": "Bash",
+    "input": {
+      "command": "npx vitest run packages/runtime-core/__tests__/components/KeepAlive.spec.ts 2>&1 | grep -E \"Tests|passed|failed\""
+    },
+    "subagent": false
+  }
+]

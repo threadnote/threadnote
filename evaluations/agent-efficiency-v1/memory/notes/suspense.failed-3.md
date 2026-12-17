@@ -1,0 +1,9 @@
+KeepAlive cache entries can diverge from what is actually mounted
+
+KeepAlive tracks a cached vnode per key, and `getInnerChild` unwraps a Suspense vnode to its `ssContent`. The cached vnode and the mounted one are not always the same object. When an inner `<Suspense>` re-renders while an ancestor Suspense is pending, `SuspenseImpl.process` takes its early return (`parentSuspense.deps > 0`). It adopts the new vnode but never patches it. `instance.subTree` then points at a Suspense vnode whose `ssContent` was never mounted, while `suspense.activeBranch` is still the mounted vnode. Any KeepAlive code that assumes `getInnerChild(subTree)` is the mounted vnode can act on the wrong one. Two flags matter: `COMPONENT_SHOULD_KEEP_ALIVE` and `COMPONENT_KEPT_ALIVE`. `resetShapeFlag` clears both, and the mounted vnode must be cleared before unmount. Otherwise unmount calls `deactivate` instead of truly unmounting. The result is a leaked instance: `isUnmounted` stays false, its effect scope stays active, and `onUnmounted` never fires. `pruneCacheEntry` has the same class of problem (#15710/#15711), and the `onBeforeUnmount` path is the one I fixed.
+
+Reproduction (from the issue, which I did not run): a root Suspense switches from Shell to an async-setup page. While it is pending, change a prop so the KeepAlive inside Shell re-renders. Then let the async page resolve. The symptom is "deactivated" logged twice and never "unmounted".
+
+Not done: I did not write a regression test. Any test needs the nested-Suspense setup with async setup and a delayed resolve, plus lifecycle logging. I also did not try the alternative of resetting `suspense.activeBranch`, which the issue says works too.
+
+Tests: `npx vitest run packages/runtime-core/__tests__/components/KeepAlive.spec.ts`. Also run the Suspense spec if you touch Suspense behavior. The KeepAlive spec had 33 passing tests after my change.

@@ -1,0 +1,101 @@
+diff --git a/packages/runtime-core/__tests__/components/Suspense.spec.ts b/packages/runtime-core/__tests__/components/Suspense.spec.ts
+index 0a5c18c..b1ffb63 100644
+--- a/packages/runtime-core/__tests__/components/Suspense.spec.ts
++++ b/packages/runtime-core/__tests__/components/Suspense.spec.ts
+@@ -5726,6 +5726,67 @@ describe('Suspense', () => {
+     ])
+   })
+ 
++  test('runs mounted hooks once when an out-in boundary resolves inside a pending out-in ancestor', async () => {
++    const mounted: boolean[] = []
++    const settles: (() => void)[] = []
++    const Page = {
++      async setup() {
++        const instance = getCurrentInstance()!
++        onMounted(() =>
++          mounted.push(!!instance.vnode.el!.parentNode?.parentNode),
++        )
++        await new Promise<void>(r => settles.push(r))
++        return () => h('p')
++      },
++    }
++    let slow!: () => void
++    const Slow = {
++      async setup() {
++        await new Promise<void>(r => (slow = r))
++        return () => h('span')
++      },
++    }
++    const Wrapped = {
++      render: () =>
++        h(BaseTransition, { mode: 'out-in' }, () =>
++          h(
++            Suspense,
++            { suspensible: true },
++            {
++              default: h(Page),
++            },
++          ),
++        ),
++    }
++    const layout = shallowRef<'a' | 'b'>('a')
++    const App = {
++      render: () =>
++        h(BaseTransition, { mode: 'out-in' }, () =>
++          h(
++            Suspense,
++            { key: layout.value, suspensible: true },
++            {
++              default: h(
++                'div',
++                layout.value === 'a' ? 'A' : [h(Wrapped), h(Slow)],
++              ),
++            },
++          ),
++        ),
++    }
++    const root = nodeOps.createElement('div')
++    render(h(App), root)
++    layout.value = 'b'
++    await nextTick()
++    for (let i = 0; i < 5; i++) {
++      settles.splice(0).forEach(r => r())
++      await new Promise(r => setTimeout(r))
++    }
++    slow()
++    await new Promise(r => setTimeout(r))
++    expect(mounted).toEqual([true])
++  })
++
+   test('enters a nested transition when an out-in leave reveals the pending branch', async () => {
+     const calls: string[] = []
+     let settle: () => void
+diff --git a/packages/runtime-core/src/components/Suspense.ts b/packages/runtime-core/src/components/Suspense.ts
+index 808bbfe..cd2d2d6 100644
+--- a/packages/runtime-core/src/components/Suspense.ts
++++ b/packages/runtime-core/src/components/Suspense.ts
+@@ -628,6 +628,13 @@ function createSuspenseBoundary(
+         isInFallback,
+       } = suspense
+ 
++      // a pending ancestor takes the buffered effects (see below) and flushes
++      // them when it resolves: a delayed enter must not flush them as well
++      let pendingAncestor = suspense.parent
++      while (pendingAncestor && !pendingAncestor.pendingBranch) {
++        pendingAncestor = pendingAncestor.parent
++      }
++
+       // if there's a transition happening we need to wait it to finish.
+       let delayEnter: boolean | null = false
+       if (suspense.isHydrating) {
+@@ -652,7 +659,9 @@ function createSuspenseBoundary(
+                   : anchor,
+                 MoveType.ENTER,
+               )
+-              queuePostFlushCb(effects)
++              if (!pendingAncestor) {
++                queuePostFlushCb(effects)
++              }
+               // clear el reference from fallback vnode to allow GC after transition
+               if (isInFallback && vnode.ssFallback) {
+                 vnode.ssFallback.el = null

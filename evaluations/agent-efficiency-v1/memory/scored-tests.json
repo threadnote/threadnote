@@ -1,0 +1,13 @@
+{
+  "leftOut": {
+    "vue#16345": {
+      "out-in: mounted hooks run once the page is in when the ancestor is revealed during the leave": "The issue does not describe an ancestor that is revealed during the leave. No run passed this test."
+    },
+    "vue#16195": {
+      "named class expression decorators use the outer scope": "The issue does not mention decorators. No run passed this test."
+    },
+    "vue#16101": {
+      "class static block tests (4)": "The issue does not mention class static blocks. No run passed these tests."
+    }
+  }
+}

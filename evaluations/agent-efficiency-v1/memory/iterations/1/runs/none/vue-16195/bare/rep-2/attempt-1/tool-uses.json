@@ -1,0 +1,69 @@
+[
+  {
+    "turn": 1,
+    "name": "Bash",
+    "input": {
+      "command": "grep -n \"isFunctionType\\|ClassExpression\\|ClassDeclaration\\|pushScope\\|registerLocalBinding\" packages/compiler-sfc/src/script/definePropsDestructure.ts"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 2,
+    "name": "Bash",
+    "input": {
+      "command": "sed -n 325,430p packages/compiler-sfc/src/script/definePropsDestructure.ts"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 3,
+    "name": "bash",
+    "input": {
+      "command": "cd packages/compiler-sfc/src/script && python3 - <<'E'\np='definePropsDestructure.ts'\ns=open(p).read()\ns=s.replace(\"\"\"        walkFunctionParams(node, registerLocalBinding)\n        if (node.body\"\"\",\"\"\"        if (node.type === 'FunctionExpression' && node.id) {\n          registerLocalBinding(node.id)\n        }\n        walkFunctionParams(node, registerLocalBinding)\n        if (node.body\"\"\",1)\ns=s.replace(\"\"\"      // Class static blocks have\"\"\",\"\"\"      // named class expression: name is bound inside the class body\n      if (node.type === 'ClassExpression' && node.id) {\n        pushScope()\n        registerLocalBinding(node.id)\n        return\n      }\n\n      // Class static blocks have\"\"\",1)\ns=s.replace(\"\"\"      } else if (node.type === 'BlockStatement' && !isFunctionType(parent!)) {\n        popScope()\n      } else if (\n        node.type === 'CatchClause' ||\"\"\",\"\"\"      } else if (node.type === 'BlockStatement' && !isFunctionType(parent!)) {\n        popScope()\n      } else if (\n        (node.type === 'ClassExpression' && node.id) ||\n        node.type === 'CatchClause' ||\"\"\",1)\nopen(p,'w').write(s)\nE\ncd ../../../..\ncat >> /tmp/t.spec.ts <<'E'\nE\nnpx vitest run packages/compiler-sfc/__tests__/compileScript/definePropsDestructure.spec.ts 2>&1 | tail -8"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 4,
+    "name": "Bash",
+    "input": {
+      "command": "cd packages/compiler-sfc/src/script && python3 - <<'E'\np='definePropsDestructure.ts'\ns=open(p).read()\ns=s.replace(\"\"\"        walkFunctionParams(node, registerLocalBinding)\n        if (node.body\"\"\",\"\"\"        if (node.type === 'FunctionExpression' && node.id) {\n          registerLocalBinding(node.id)\n        }\n        walkFunctionParams(node, registerLocalBinding)\n        if (node.body\"\"\",1)\ns=s.replace(\"\"\"      // Class static blocks have\"\"\",\"\"\"      // named class expression: name is bound inside the class body\n      if (node.type === 'ClassExpression' && node.id) {\n        pushScope()\n        registerLocalBinding(node.id)\n        return\n      }\n\n      // Class static blocks have\"\"\",1)\ns=s.replace(\"\"\"      } else if (node.type === 'BlockStatement' && !isFunctionType(parent!)) {\n        popScope()\n      } else if (\n        node.type === 'CatchClause' ||\"\"\",\"\"\"      } else if (node.type === 'BlockStatement' && !isFunctionType(parent!)) {\n        popScope()\n      } else if (\n        (node.type === 'ClassExpression' && node.id) ||\n        node.type === 'CatchClause' ||\"\"\",1)\nopen(p,'w').write(s)\nE\ncd ../../../..\ncat > /tmp/r.js <<'E'\nE\ngit diff --stat; npx vitest run packages/compiler-sfc/__tests__/compileScript/definePropsDestructure.spec.ts 2>&1 | tail -8"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 5,
+    "name": "Bash",
+    "input": {
+      "command": "cd packages/compiler-sfc/__tests__/compileScript && grep -n \"^describe\\|^  test(\" definePropsDestructure.spec.ts | head -5; tail -5 definePropsDestructure.spec.ts"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 6,
+    "name": "Bash",
+    "input": {
+      "command": "cd <slot>/repo && sed -n 1,12p packages/compiler-sfc/__tests__/compileScript/definePropsDestructure.spec.ts"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 7,
+    "name": "Edit",
+    "input": {
+      "replace_all": false,
+      "file_path": "<slot>/repo/packages/compiler-sfc/__tests__/compileScript/definePropsDestructure.spec.ts",
+      "old_string": "  test('basic usage', () => {",
+      "new_string": "  test('named function/class expression name shadows prop', () => {\n    const { content } = compile(`\n      <script setup>\n      const { items = [] } = defineProps({ items: Array })\n      const count = function items(n) { return n <= 0 ? 0 : 1 + items(n - 1) }\n      const K = class items { static self() { return typeof items } }\n      console.log(items)\n      </script>\n    `)\n    expect(content).toMatch(`1 + items(n - 1)`)\n    expect(content).toMatch(`typeof items`)\n    expect(content).toMatch(`console.log(__props.items)`)\n  })\n\n  test('basic usage', () => {"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 7,
+    "name": "Bash",
+    "input": {
+      "command": "npx vitest run packages/compiler-sfc/__tests__/compileScript/definePropsDestructure.spec.ts 2>&1 | grep -E \"Tests|FAIL|✗|×\""
+    },
+    "subagent": false
+  }
+]

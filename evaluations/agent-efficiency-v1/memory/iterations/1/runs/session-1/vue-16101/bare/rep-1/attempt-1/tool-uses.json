@@ -1,0 +1,66 @@
+[
+  {
+    "turn": 1,
+    "name": "Bash",
+    "input": {
+      "command": "cd packages/compiler-sfc/src/script && grep -n \"CatchClause\\|SwitchStatement\\|SwitchCase\\|isFunctionType\\|BlockStatement\\|walkScope\\|walkBlockDeclarations\" ../../../compiler-core/src/babelUtils.ts propsDestructure.ts | head -50"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 2,
+    "name": "Bash",
+    "input": {
+      "command": "cd ../../../compiler-core/src && sed -n 40,135p babelUtils.ts; sed -n 200,290p babelUtils.ts"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 3,
+    "name": "Bash",
+    "input": {
+      "command": "cd ../../compiler-sfc/src/script && grep -n \"CatchClause\\|SwitchStatement\\|BlockStatement\\|walkBlockDeclarations\\|pushScope\\|isFunctionType\" definePropsDestructure.ts"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 4,
+    "name": "Bash",
+    "input": {
+      "command": "sed -n 120,215p definePropsDestructure.ts; sed -n 320,405p definePropsDestructure.ts"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 5,
+    "name": "bash",
+    "input": {
+      "command": "python3 - <<'E'\np='definePropsDestructure.ts'\ns=open(p).read()\ns=s.replace(\"\"\"  function walkScope(node: Program | BlockStatement, isRoot = false) {\n    for (const stmt of node.body) {\"\"\",\"\"\"  function walkScope(\n    node: Program | BlockStatement | SwitchStatement,\n    isRoot = false,\n  ) {\n    const body =\n      node.type === 'SwitchStatement'\n        ? node.cases.flatMap(c => c.consequent)\n        : node.body\n    for (const stmt of body) {\"\"\")\ns=s.replace(\"\"\"        if (node.param && node.param.type === 'Identifier') {\n          registerLocalBinding(node.param)\n        }\n        walkScope(node.body)\n        return\"\"\",\"\"\"        if (node.param) {\n          // the catch body is a separate block scope, handled on its own\n          for (const id of extractIdentifiers(node.param)) {\n            registerLocalBinding(id)\n          }\n        }\n        return\n      }\n\n      // switch cases share one lexical scope (discriminant is outside)\n      if (node.type === 'SwitchStatement') {\n        pushScope()\n        return\n      }\n      if (\n        node.type === 'SwitchCase' &&\n        parent!.type === 'SwitchStatement' &&\n        parent.cases[0] === node\n      ) {\n        walkScope(parent)\n        return\"\"\")\ns=s.replace(\"\"\"      } else if (\n        node.type === 'CatchClause' ||\"\"\",\"\"\"      } else if (\n        node.type === 'CatchClause' ||\n        node.type === 'SwitchStatement' ||\"\"\")\nopen(p,'w').write(s)\nE\ngrep -n \"SwitchStatement\\|^import\\|^} from\" definePropsDestructure.ts | head -20; sed -n 1,12p definePropsDestructure.ts"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 6,
+    "name": "Bash",
+    "input": {
+      "command": "python3 - <<'E'\np='definePropsDestructure.ts'\ns=open(p).read()\ns=s.replace(\"\"\"  function walkScope(node: Program | BlockStatement, isRoot = false) {\n    for (const stmt of node.body) {\"\"\",\"\"\"  function walkScope(\n    node: Program | BlockStatement | SwitchStatement,\n    isRoot = false,\n  ) {\n    const body =\n      node.type === 'SwitchStatement'\n        ? node.cases.flatMap(c => c.consequent)\n        : node.body\n    for (const stmt of body) {\"\"\")\ns=s.replace(\"\"\"        if (node.param && node.param.type === 'Identifier') {\n          registerLocalBinding(node.param)\n        }\n        walkScope(node.body)\n        return\"\"\",\"\"\"        if (node.param) {\n          // the catch body is a separate block scope, handled on its own\n          for (const id of extractIdentifiers(node.param)) {\n            registerLocalBinding(id)\n          }\n        }\n        return\n      }\n\n      // switch cases share one lexical scope (discriminant is outside)\n      if (node.type === 'SwitchStatement') {\n        pushScope()\n        return\n      }\n      if (\n        node.type === 'SwitchCase' &&\n        parent!.type === 'SwitchStatement' &&\n        parent.cases[0] === node\n      ) {\n        walkScope(parent)\n        return\"\"\")\ns=s.replace(\"\"\"      } else if (\n        node.type === 'CatchClause' ||\"\"\",\"\"\"      } else if (\n        node.type === 'CatchClause' ||\n        node.type === 'SwitchStatement' ||\"\"\")\ns=s.replace(\"  BlockStatement,\\n\",\"  BlockStatement,\\n  SwitchStatement,\\n\",1)\nopen(p,'w').write(s)\nE\ncat >> /tmp/t.spec.ts <<'E'\nE\ngrep -n \"catch\" ../../__tests__/compileScript/definePropsDestructure.spec.ts | head -5; tail -5 ../../__tests__/compileScript/definePropsDestructure.spec.ts"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 7,
+    "name": "Bash",
+    "input": {
+      "command": "cd ../../__tests__/compileScript && python3 - <<'E'\np='definePropsDestructure.spec.ts'\ns=open(p).read()\ni=s.rstrip().rfind(\"})\")\nt=\"\"\"\n  test('shadowed catch and switch bindings', () => {\n    const { content } = compile(`\n      <script setup>\n      const { message } = defineProps(['message'])\n      try { throw 1 } catch (message) { console.log(message) }\n      try { throw 1 } catch { const message = 1; console.log(message) }\n      try { throw 1 } catch ({ a = message }) { const message = 1; console.log(a, message) }\n      switch (1) {\n        case 0:\n          console.log(message)\n        case 1: {\n          break\n        }\n        default:\n          const message = 'case'\n          console.log(message)\n      }\n      </script>\n    `)\n    expect(content).not.toMatch(/console\\\\.log\\\\(__props\\\\.message\\\\)\\\\s*\\\\n\\\\s*case 1/.source ? /^$/ : /x/)\n    expect(content).toMatch('a = __props.message')\n    expect(content.match(/__props\\\\.message/g)!.length).toBe(1)\n  })\n\"\"\"\ns=s[:i]+t.replace(\"\"\"    expect(content).not.toMatch(/console\\\\.log\\\\(__props\\\\.message\\\\)\\\\s*\\\\n\\\\s*case 1/.source ? /^$/ : /x/)\n\"\"\",\"\")+s[i:]\nopen(p,'w').write(s)\nE\ncd ../.. && npx vitest run __tests__/compileScript/definePropsDestructure.spec.ts 2>&1 | tail -30"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 8,
+    "name": "Bash",
+    "input": {
+      "command": "cd ../.. && npx vitest run packages/compiler-sfc/__tests__/compileScript/definePropsDestructure.spec.ts 2>&1 | tail -30; git status --short"
+    },
+    "subagent": false
+  }
+]

@@ -1,0 +1,41 @@
+{
+  "schema": 1,
+  "taskId": "vue#16345",
+  "verified": false,
+  "reason": "fail-to-pass tests fail",
+  "steps": [
+    {
+      "name": "fail-to-pass test",
+      "command": "npx vitest run packages/runtime-core/__tests__/components/Suspense.spec.ts",
+      "exitCode": 1,
+      "durationMs": 4496,
+      "timedOut": false
+    }
+  ],
+  "failToPass": [
+    "packages/runtime-core/__tests__/components/Suspense.spec.ts"
+  ],
+  "passToPass": [
+    "packages/runtime-core/__tests__/apiAsyncComponent.spec.ts",
+    "packages/runtime-core/__tests__/apiCreateApp.spec.ts",
+    "packages/runtime-core/__tests__/apiExpose.spec.ts",
+    "packages/runtime-core/__tests__/apiInject.spec.ts",
+    "packages/runtime-core/__tests__/apiLifecycle.spec.ts",
+    "packages/runtime-core/__tests__/apiOptions.spec.ts",
+    "packages/runtime-core/__tests__/apiSetupContext.spec.ts",
+    "packages/runtime-core/__tests__/apiSetupHelpers.spec.ts",
+    "packages/runtime-core/__tests__/apiWatch.spec.ts",
+    "packages/runtime-core/__tests__/component.spec.ts"
+  ],
+  "isolation": "sandbox-exec",
+  "machine": {
+    "platform": "darwin",
+    "arch": "arm64",
+    "release": "27.3.0",
+    "cpus": 10,
+    "cpuModel": "Apple M1 Max",
+    "memoryBytes": 68719476736
+  },
+  "verifiedAt": "2026-12-17T09:56:00.776Z",
+  "toolCommit": "3d957e6f94a4a5b524fdbaa8f247cb68ca56047c"
+}

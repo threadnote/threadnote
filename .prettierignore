@@ -20,6 +20,10 @@ evaluations/agent-efficiency-v1/pilot-2/runs/
 evaluations/agent-efficiency-v1/pilot-2/results/
 evaluations/agent-efficiency-v1/pilot-2/iterations/
 evaluations/agent-efficiency-v1/pilot-2/tasks/
+evaluations/agent-efficiency-v1/memory/iterations/
+evaluations/agent-efficiency-v1/memory/results/
+evaluations/agent-efficiency-v1/memory/runs/
+evaluations/agent-efficiency-v1/memory/tasks/
 evaluations/agent-efficiency-v1/runs/
 evaluations/agent-efficiency-v1/results/
 evaluations/agent-efficiency-v1/tasks/

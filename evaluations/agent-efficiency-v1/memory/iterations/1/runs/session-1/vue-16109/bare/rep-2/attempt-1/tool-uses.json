@@ -1,0 +1,53 @@
+[
+  {
+    "turn": 1,
+    "name": "Bash",
+    "input": {
+      "command": "grep -n \"onBeforeUnmount\" -B3 -A25 packages/runtime-core/src/components/KeepAlive.ts | sed -n 1,80p"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 2,
+    "name": "Bash",
+    "input": {
+      "command": "sed -i '283s/.*/          resetShapeFlag(vnode)\\n          resetShapeFlag(cached)/' packages/runtime-core/src/components/KeepAlive.ts && sed -n 278,290p packages/runtime-core/src/components/KeepAlive.ts && npx vitest run packages/runtime-core/__tests__/components/KeepAlive.spec.ts 2>&1 | tail -8"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 3,
+    "name": "Edit",
+    "input": {
+      "replace_all": false,
+      "file_path": "<slot>/repo/packages/runtime-core/src/components/KeepAlive.ts",
+      "old_string": "          resetShapeFlag(vnode)\n          // but invoke",
+      "new_string": "          resetShapeFlag(vnode)\n          // the cached vnode may differ from the mounted one (e.g. a Suspense\n          // patched while an ancestor suspense is pending)\n          resetShapeFlag(cached)\n          // but invoke"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 3,
+    "name": "Bash",
+    "input": {
+      "command": "npx vitest run packages/runtime-core/__tests__/components/KeepAlive.spec.ts 2>&1 | tail -8"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 4,
+    "name": "Bash",
+    "input": {
+      "command": "cd packages/runtime-core/__tests__/components; sed -n 1,40p KeepAlive.spec.ts; tail -5 KeepAlive.spec.ts; npx vitest run KeepAlive.spec.ts 2>&1 | grep -E \"Tests|passed|failed\""
+    },
+    "subagent": false
+  },
+  {
+    "turn": 5,
+    "name": "Bash",
+    "input": {
+      "command": "cd <slot>/repo && python3 -I - <<'E'\np='packages/runtime-core/__tests__/components/KeepAlive.spec.ts'\ns=open(p).read()\ns=s.replace(\"  shallowRef,\\n} from '@vue/runtime-test'\",\"  shallowRef,\\n  Suspense,\\n} from '@vue/runtime-test'\",1)\nt='''\n  test('unmounts current child when re-rendered under a pending ancestor suspense', async () => {\n    const calls: string[] = []\n    const count = ref(0)\n    const page = ref('shell')\n    const Tab = {\n      props: ['count'],\n      setup() {\n        onUnmounted(() => calls.push('unmounted'))\n        onDeactivated(() => calls.push('deactivated'))\n        return () => h('div', 'tab')\n      },\n    }\n    const Shell = {\n      setup() {\n        return () =>\n          h(KeepAlive, null, {\n            default: () =>\n              h(Suspense, null, {\n                default: () => h(Tab, { count: count.value }),\n              }),\n          })\n      },\n    }\n    const NextPage = {\n      async setup() {\n        await timeout(50)\n        return () => h('p', 'next')\n      },\n    }\n    const App = {\n      setup() {\n        return () =>\n          h(Suspense, null, {\n            default: () =>\n              page.value === 'shell' ? h(Shell) : h(NextPage),\n          })\n      },\n    }\n    render(h(App), root)\n    await nextTick()\n    page.value = 'next'\n    await nextTick()\n    count.value++\n    await nextTick()\n    await timeout(100)\n    expect(calls).toContain('unmounted')\n  })\n})\n'''\ni=s.rstrip().rfind('})')\ns=s[:i].rstrip('\\n')+'\\n'+t\nopen(p,'w').write(s)\nE\nnpx vitest run packages/runtime-core/__tests__/components/KeepAlive.spec.ts 2>&1 | grep -E \"Tests|FAIL|Error\"\ngit stash push packages/runtime-core/src -q; npx vitest run packages/runtime-core/__tests__/components/KeepAlive.spec.ts 2>&1 | grep -E \"Tests|FAIL\"; git stash pop -q; git status --short"
+    },
+    "subagent": false
+  }
+]

@@ -1,0 +1,133 @@
+diff --git a/packages/compiler-sfc/__tests__/compileScript/__snapshots__/definePropsDestructure.spec.ts.snap b/packages/compiler-sfc/__tests__/compileScript/__snapshots__/definePropsDestructure.spec.ts.snap
+index 5e04c48..6323018 100644
+--- a/packages/compiler-sfc/__tests__/compileScript/__snapshots__/definePropsDestructure.spec.ts.snap
++++ b/packages/compiler-sfc/__tests__/compileScript/__snapshots__/definePropsDestructure.spec.ts.snap
+@@ -39,6 +39,44 @@ return (_ctx, _cache) => {
+ }"
+ `;
+ 
++exports[`sfc reactive props destructure > catch param and switch case declarations shadow props 1`] = `
++"import { defineComponent as _defineComponent } from 'vue'
++
++export default /*@__PURE__*/_defineComponent({
++  props: {
++    message: { type: String, required: true }
++  },
++  setup(__props: any) {
++
++      
++      try { throw 1 } catch (message) { console.log('C', message) }
++      switch (1) { case 1: { } default: let message = 'x'; console.log('S', message) }
++      console.log('AFTER', __props.message)
++      
++return () => {}
++}
++
++})"
++`;
++
++exports[`sfc reactive props destructure > catch param default is not shadowed by catch body binding 1`] = `
++"import { defineComponent as _defineComponent } from 'vue'
++
++export default /*@__PURE__*/_defineComponent({
++  props: {
++    message: { type: String, required: true }
++  },
++  setup(__props: any) {
++
++      
++      try { throw {} } catch ({ a = __props.message }) { const message = 1; console.log(a, message) }
++      
++return () => {}
++}
++
++})"
++`;
++
+ exports[`sfc reactive props destructure > computed static key 1`] = `
+ "import { toDisplayString as _toDisplayString } from "vue"
+ 
+diff --git a/packages/compiler-sfc/__tests__/compileScript/definePropsDestructure.spec.ts b/packages/compiler-sfc/__tests__/compileScript/definePropsDestructure.spec.ts
+index 70797e4..63e00fc 100644
+--- a/packages/compiler-sfc/__tests__/compileScript/definePropsDestructure.spec.ts
++++ b/packages/compiler-sfc/__tests__/compileScript/definePropsDestructure.spec.ts
+@@ -90,6 +90,32 @@ describe('sfc reactive props destructure', () => {
+     assertCode(content)
+   })
+ 
++  test('catch param and switch case declarations shadow props', () => {
++    const { content } = compile(`
++      <script setup lang="ts">
++      const { message } = defineProps<{ message: string }>()
++      try { throw 1 } catch (message) { console.log('C', message) }
++      switch (1) { case 1: { } default: let message = 'x'; console.log('S', message) }
++      console.log('AFTER', message)
++      </script>
++    `)
++    expect(content).toMatch(`console.log('C', message)`)
++    expect(content).toMatch(`console.log('S', message)`)
++    expect(content).toMatch(`console.log('AFTER', __props.message)`)
++    assertCode(content)
++  })
++
++  test('catch param default is not shadowed by catch body binding', () => {
++    const { content } = compile(`
++      <script setup lang="ts">
++      const { message } = defineProps<{ message: string }>()
++      try { throw {} } catch ({ a = message }) { const message = 1; console.log(a, message) }
++      </script>
++    `)
++    expect(content).toMatch(`a = __props.message`)
++    assertCode(content)
++  })
++
+   test('regular for loop variable shadowing', () => {
+     const { content } = compile(`
+       <script setup lang="ts">
+diff --git a/packages/compiler-sfc/src/script/definePropsDestructure.ts b/packages/compiler-sfc/src/script/definePropsDestructure.ts
+index 1ba7f12..b6b1736 100644
+--- a/packages/compiler-sfc/src/script/definePropsDestructure.ts
++++ b/packages/compiler-sfc/src/script/definePropsDestructure.ts
+@@ -337,10 +337,31 @@ export function transformDestructuredProps(
+       // catch param
+       if (node.type === 'CatchClause') {
+         pushScope()
+-        if (node.param && node.param.type === 'Identifier') {
+-          registerLocalBinding(node.param)
++        if (node.param) {
++          for (const id of extractIdentifiers(node.param)) {
++            registerLocalBinding(id)
++          }
++        }
++        return
++      }
++
++      // switch: all cases share one block scope
++      if (node.type === 'SwitchStatement') {
++        pushScope()
++        for (const c of node.cases) {
++          for (const stmt of c.consequent) {
++            if (stmt.type === 'VariableDeclaration') {
++              walkVariableDeclaration(stmt)
++            } else if (
++              (stmt.type === 'FunctionDeclaration' ||
++                stmt.type === 'ClassDeclaration') &&
++              stmt.id &&
++              !stmt.declare
++            ) {
++              registerLocalBinding(stmt.id)
++            }
++          }
+         }
+-        walkScope(node.body)
+         return
+       }
+ 
+@@ -390,6 +411,7 @@ export function transformDestructuredProps(
+         popScope()
+       } else if (
+         node.type === 'CatchClause' ||
++        node.type === 'SwitchStatement' ||
+         node.type === 'ForOfStatement' ||
+         node.type === 'ForInStatement' ||
+         node.type === 'ForStatement'

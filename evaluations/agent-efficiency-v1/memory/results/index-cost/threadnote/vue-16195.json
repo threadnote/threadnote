@@ -1,0 +1,85 @@
+{
+  "schema": 1,
+  "arm": "threadnote",
+  "taskId": "vue#16195",
+  "repository": "vue",
+  "baseCommit": "c8a9af5ff7cca1908ccaa19ad31f4779750b4405",
+  "threadnoteVersion": "threadnote v6.0.0-beta.4",
+  "seededFrom": null,
+  "indexWallMs": 54401,
+  "loadAverage": {
+    "start": [
+      38.7685546875,
+      57.046875,
+      56.49951171875
+    ],
+    "end": [
+      32.2763671875,
+      52.0361328125,
+      54.65966796875
+    ]
+  },
+  "structureReadyMs": 15782,
+  "indexCpuMs": 153432.913,
+  "cpuNote": "CPU time of the graph index command. In the arm with vectors it waits for them (--wait-vectors). structureReadyMs is the time from the command start until the structure is ready for queries.",
+  "diskBytes": 218521600,
+  "steps": [
+    {
+      "name": "version",
+      "exitCode": 0,
+      "wallMs": 1986,
+      "cpuMs": 240.757
+    },
+    {
+      "name": "install",
+      "exitCode": 0,
+      "wallMs": 5248,
+      "cpuMs": 2528.737
+    },
+    {
+      "name": "model-install",
+      "exitCode": 0,
+      "wallMs": 211,
+      "cpuMs": 358.48
+    },
+    {
+      "name": "model-select",
+      "exitCode": 0,
+      "wallMs": 208,
+      "cpuMs": 348.033
+    },
+    {
+      "name": "mcp-install",
+      "exitCode": 0,
+      "wallMs": 1026,
+      "cpuMs": 1176.191
+    },
+    {
+      "name": "install-hooks",
+      "exitCode": 0,
+      "wallMs": 151,
+      "cpuMs": 250.268
+    },
+    {
+      "name": "graph-index",
+      "exitCode": 0,
+      "wallMs": 53835,
+      "cpuMs": 153432.913
+    },
+    {
+      "name": "semantic-setup",
+      "exitCode": 0,
+      "wallMs": 323,
+      "cpuMs": 554.103
+    }
+  ],
+  "machine": {
+    "platform": "darwin",
+    "arch": "arm64",
+    "release": "27.3.0",
+    "cpus": 10,
+    "cpuModel": "Apple M1 Max",
+    "memoryBytes": 68719476736
+  },
+  "toolCommit": "3d957e6f94a4a5b524fdbaa8f247cb68ca56047c"
+}

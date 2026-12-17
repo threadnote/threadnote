@@ -1,0 +1,1 @@
+{"runner":"vitest","targets":["packages/runtime-core/__tests__/components/Suspense.spec.ts"],"wholeSuite":false,"inexact":true,"exitStatus":"unknown","observedAt":"2026-12-17T09:39:14.165Z"}

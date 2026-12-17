@@ -1,0 +1,102 @@
+{
+  "schema": 1,
+  "taskId": "vue#16345",
+  "repository": "vue",
+  "category": "local",
+  "arm": "bare",
+  "repetition": 2,
+  "attempt": 1,
+  "note": {
+    "store": "prompt",
+    "sha256": "b3f7a2cbf95a322c752be0737ee575aeaa21ade93cc59f9fd09ff99b9131b133"
+  },
+  "model": "claude-sonnet-5-5",
+  "agent": {
+    "version": "2.1.327 (Claude Code)",
+    "sha256": "76d48205c926c8a6978cfc2171b631bcd01e20bbadd085638bb2ec57bea91c5b"
+  },
+  "credential": "oauth-token-file",
+  "snapshotCommit": "93c3da7bdc49ec808e1da4245ea9caf25b3b970e",
+  "budgets": {
+    "steps": 150,
+    "tokens": 5000000,
+    "wallTimeMinutes": 45,
+    "verifierMinutes": 10
+  },
+  "startedAt": "2026-12-17T09:53:23.662Z",
+  "endedAt": "2026-12-17T09:55:39.024Z",
+  "wallMs": 135362,
+  "loadAverage": {
+    "start": [
+      33.9697265625,
+      45.44287109375,
+      45.49462890625
+    ],
+    "end": [
+      78.623046875,
+      62.474609375,
+      52.56396484375
+    ]
+  },
+  "exitCode": 0,
+  "signal": null,
+  "termination": "completed",
+  "infrastructureFailure": false,
+  "threadnoteConnected": false,
+  "strayProcessesEnded": 0,
+  "diffBytes": 3404,
+  "diffSha256": "1b04a6124be2d10ce08d65f7b7a6267e043dd2630a2133f2519224984085c7c5",
+  "stream": {
+    "sessionId": "e175a39a-9009-4d00-958a-d3f3bf143a11",
+    "model": "claude-sonnet-5-5",
+    "cliVersion": "2.1.327",
+    "mcpServers": [],
+    "turns": 20,
+    "assistantMessages": 20,
+    "toolCalls": 19,
+    "toolCallsByName": {
+      "Bash": 17,
+      "Read": 2
+    },
+    "assistantUsage": {
+      "input": 40,
+      "cacheWrite": 18543,
+      "cacheRead": 546980,
+      "output": 944
+    },
+    "result": {
+      "subtype": "success",
+      "isError": false,
+      "numTurns": 20,
+      "durationMs": 134720,
+      "durationApiMs": 56591,
+      "totalCostUsd": 0.20950999999999997,
+      "modelUsage": {
+        "claude-sonnet-5-5": {
+          "input": 40,
+          "cacheWrite": 18543,
+          "cacheRead": 546980,
+          "output": 8056
+        }
+      }
+    },
+    "usage": {
+      "input": 40,
+      "cacheWrite": 18543,
+      "cacheRead": 546980,
+      "output": 8056
+    },
+    "usageByModel": {
+      "claude-sonnet-5-5": {
+        "input": 40,
+        "cacheWrite": 18543,
+        "cacheRead": 546980,
+        "output": 8056
+      }
+    },
+    "usageSource": "result",
+    "invalidLines": 0
+  },
+  "toolCommit": "3d957e6f94a4a5b524fdbaa8f247cb68ca56047c",
+  "toolTreeDirty": true
+}

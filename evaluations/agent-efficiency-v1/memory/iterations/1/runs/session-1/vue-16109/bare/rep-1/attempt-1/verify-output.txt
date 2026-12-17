@@ -1,0 +1,69 @@
+### git apply
+
+### fail-to-pass test: npx vitest run packages/runtime-core/__tests__/components/Suspense.spec.ts
+
+ RUN  v4.1.11 <workspace>/verify/vue-16109
+
+ ❯ |unit| packages/runtime-core/__tests__/components/Suspense.spec.ts (100 tests | 3 failed) 664ms
+     × patches a same-root update of a nested Suspense in retained content 7ms
+     × patches a root replacement in retained content once the parent is no longer pending 1ms
+     × patches a nested Suspense mounted into retained content while the parent is pending 1ms
+
+ Test Files  1 failed (1)
+      Tests  3 failed | 97 passed (100)
+   Start at  10:19:17
+   Duration  2.23s (transform 675ms, setup 20ms, import 825ms, tests 664ms, environment 622ms)
+
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 3 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  |unit| packages/runtime-core/__tests__/components/Suspense.spec.ts > Suspense > patches a same-root update of a nested Suspense in retained content
+AssertionError: expected '<div>tab 0</div>' to be '<div>tab 1</div>' // Object.is equality
+
+Expected: "<div>tab 1</div>"
+Received: "<div>tab 0</div>"
+
+ ❯ packages/runtime-core/__tests__/components/Suspense.spec.ts:4872:34
+    4870|     count.value++
+    4871|     await nextTick()
+    4872|     expect(serializeInner(root)).toBe('<div>tab 1</div>')
+       |                                  ^
+    4873|
+    4874|     await Promise.all(deps)
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/3]⎯
+
+ FAIL  |unit| packages/runtime-core/__tests__/components/Suspense.spec.ts > Suspense > patches a root replacement in retained content once the parent is no longer pending
+AssertionError: expected '<div><i>a</i><!----></div>' to be '<div><i>b</i><!----></div>' // Object.is equality
+
+Expected: "<div><i>b</i><!----></div>"
+Received: "<div><i>a</i><!----></div>"
+
+ ❯ packages/runtime-core/__tests__/components/Suspense.spec.ts:4929:34
+    4927|     await nextTick()
+    4928|     await nextTick()
+    4929|     expect(serializeInner(root)).toBe('<div><i>b</i><!----></div>')
+       |                                  ^
+    4930|   })
+    4931|
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/3]⎯
+
+ FAIL  |unit| packages/runtime-core/__tests__/components/Suspense.spec.ts > Suspense > patches a nested Suspense mounted into retained content while the parent is pending
+AssertionError: expected '<div>a<i>tab 0</i></div>' to be '<div>a<i>tab 1</i></div>' // Object.is equality
+
+Expected: "<div>a<i>tab 1</i></div>"
+Received: "<div>a<i>tab 0</i></div>"
+
+ ❯ packages/runtime-core/__tests__/components/Suspense.spec.ts:4971:34
+    4969|     count.value++
+    4970|     await nextTick()
+    4971|     expect(serializeInner(root)).toBe('<div>a<i>tab 1</i></div>')
+       |                                  ^
+    4972|   })
+    4973|
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/3]⎯
+
+
+### exit 1

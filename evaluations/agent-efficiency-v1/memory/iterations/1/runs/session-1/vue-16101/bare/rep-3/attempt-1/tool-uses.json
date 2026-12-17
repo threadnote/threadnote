@@ -1,0 +1,90 @@
+[
+  {
+    "turn": 1,
+    "name": "Bash",
+    "input": {
+      "command": "cd packages/compiler-sfc/src/script && grep -n \"CatchClause\\|SwitchStatement\\|SwitchCase\\|isFunctionType\\|walkScope\\|BlockStatement\\|isForStatement\" definePropsDestructure.ts | head -50"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 2,
+    "name": "Bash",
+    "input": {
+      "command": "sed -n 150,260p definePropsDestructure.ts; sed -n 310,410p definePropsDestructure.ts"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 3,
+    "name": "Bash",
+    "input": {
+      "command": "python3 - <<'E'\np='definePropsDestructure.ts'\ns=open(p).read()\ns=s.replace(\"\"\"  function walkScope(node: Program | BlockStatement, isRoot = false) {\n    for (const stmt of node.body) {\"\"\",\"\"\"  function walkScope(\n    node: Program | BlockStatement | SwitchStatement,\n    isRoot = false,\n  ) {\n    const body =\n      node.type === 'SwitchStatement'\n        ? node.cases.flatMap(c => c.consequent)\n        : node.body\n    for (const stmt of body) {\"\"\")\ns=s.replace(\"\"\"        if (node.param && node.param.type === 'Identifier') {\n          registerLocalBinding(node.param)\n        }\n        walkScope(node.body)\n        return\"\"\",\"\"\"        if (node.param) {\n          for (const id of extractIdentifiers(node.param)) {\n            registerLocalBinding(id)\n          }\n        }\n        return\"\"\")\ns=s.replace(\"\"\"      // for loops: loop\"\"\",\"\"\"      // switch: all cases share one block scope (discriminant is outside)\n      if (node.type === 'SwitchCase' && (parent as SwitchStatement).cases[0] === node) {\n        pushScope()\n        walkScope(parent as SwitchStatement)\n      }\n\n      // for loops: loop\"\"\",1)\ns=s.replace(\"\"\"      if (isFunctionType(node)) {\n        popScope(true)\n      } else if\"\"\",\"\"\"      if (isFunctionType(node)) {\n        popScope(true)\n      } else if (\n        node.type === 'SwitchCase' &&\n        (() => {\n          const cases = (parent as SwitchStatement).cases\n          return cases[cases.length - 1] === node\n        })()\n      ) {\n        popScope()\n      } else if\"\"\",1)\ns=s.replace(\"  BlockStatement,\\n\",\"  BlockStatement,\\n  SwitchStatement,\\n\",1)\nopen(p,'w').write(s)\nE\ncd ../..; npx prettier --write src/script/definePropsDestructure.ts; npx tsc --noEmit -p ../../tsconfig.json 2>&1 | grep definePropsD\ncat > /tmp/t.spec.ts <<'E'\nE\ncat > __tests__/tmpx.spec.ts <<'E'\nimport { compileSFCScript as compile } from './utils'\ntest('x',()=>{\n const {content}=compile(`<script setup>\n const {message}=defineProps(['message'])\n try{}catch({message}){ console.log(message) }\n try{}catch({a=message}){ const message=1 }\n switch(message){ case 1: const message=2; console.log(message) }\n console.log(message)\n </script>`,{propsDestructure:true} as any)\n console.log(content)\n})\nE\nnpx vitest run __tests__/tmpx.spec.ts 2>&1 | grep -n \"message\" "
+    },
+    "subagent": false
+  },
+  {
+    "turn": 4,
+    "name": "Bash",
+    "input": {
+      "command": "npx vitest run __tests__/tmpx.spec.ts 2>&1 | head -60"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 5,
+    "name": "Bash",
+    "input": {
+      "command": "cd <slot>/repo; git status --short; npx vitest run packages/compiler-sfc/__tests__/tmpx.spec.ts 2>&1 | grep -E \"message|Error|fail\""
+    },
+    "subagent": false
+  },
+  {
+    "turn": 6,
+    "name": "Bash",
+    "input": {
+      "command": "npx vitest run packages/compiler-sfc/__tests__/tmpx.spec.ts 2>&1 | head -50"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 7,
+    "name": "Bash",
+    "input": {
+      "command": "pwd; ls vitest* ; ls packages/compiler-sfc/__tests__ | head -30"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 8,
+    "name": "Bash",
+    "input": {
+      "command": "cd <slot>/repo && npx vitest run packages/compiler-sfc/__tests__/tmpx.spec.ts 2>&1 | grep -vE \"^\\s*$\" | head -50"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 9,
+    "name": "Bash",
+    "input": {
+      "command": "rm packages/compiler-sfc/__tests__/tmpx.spec.ts && grep -n \"shadow\\|^import\\|^describe\\|^})\" packages/compiler-sfc/__tests__/compileScript/definePropsDestructure.spec.ts | head -20"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 10,
+    "name": "Bash",
+    "input": {
+      "command": "python3 - <<'E'\np='packages/compiler-sfc/__tests__/compileScript/definePropsDestructure.spec.ts'\ns=open(p).read()\nt=\"\"\"  test('catch and switch shadowing', () => {\n    const { content } = compile(`\n      <script setup>\n      const { message } = defineProps(['message'])\n      try {} catch ({ message }) { console.log(message) }\n      try {} catch ({ a = message }) { const message = 1 }\n      switch (message) { case 1: const message = 2; console.log(message) }\n      console.log(message)\n      </script>\n    `)\n    expect(content).toMatch('catch ({ message }) { console.log(message) }')\n    expect(content).toMatch('a = __props.message }) { const message = 1 }')\n    expect(content).toMatch('switch (__props.message) { case 1: const message = 2; console.log(message) }')\n    expect(content).toMatch('console.log(__props.message)')\n    assertCode(content)\n  })\n\n\"\"\"\ns=s.replace(\"  test('for-of loop variable shadowing'\",t+\"  test('for-of loop variable shadowing'\",1)\nopen(p,'w').write(s)\nE\nnpx prettier --write packages/compiler-sfc/__tests__/compileScript/definePropsDestructure.spec.ts >/dev/null; npx vitest run packages/compiler-sfc 2>&1 | tail -30"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 11,
+    "name": "Bash",
+    "input": {
+      "command": "git status --short"
+    },
+    "subagent": false
+  }
+]

@@ -1,0 +1,188 @@
+{
+  "schema": 1,
+  "taskId": "vue#16195",
+  "status": "qualified",
+  "baseCommit": "c8a9af5ff7cca1908ccaa19ad31f4779750b4405",
+  "snapshotCommit": "092200b7d6640a824be3dca6af6fb247599259aa",
+  "referenceTestFiles": ["packages/compiler-sfc/__tests__/compileScript/definePropsDestructure.spec.ts"],
+  "failToPass": ["packages/compiler-sfc/__tests__/compileScript/definePropsDestructure.spec.ts"],
+  "passToPass": [
+    "packages/compiler-sfc/__tests__/compileScript.spec.ts",
+    "packages/compiler-sfc/__tests__/compileScript/defineEmits.spec.ts",
+    "packages/compiler-sfc/__tests__/compileScript/defineExpose.spec.ts",
+    "packages/compiler-sfc/__tests__/compileScript/defineModel.spec.ts",
+    "packages/compiler-sfc/__tests__/compileScript/defineOptions.spec.ts",
+    "packages/compiler-sfc/__tests__/compileScript/defineProps.spec.ts",
+    "packages/compiler-sfc/__tests__/compileScript/defineSlots.spec.ts",
+    "packages/compiler-sfc/__tests__/compileScript/hoistStatic.spec.ts",
+    "packages/compiler-sfc/__tests__/compileScript/importUsageCheck.spec.ts",
+    "packages/compiler-sfc/__tests__/compileScript/resolveType.spec.ts"
+  ],
+  "verifierMs": 20825,
+  "isolation": "sandbox-exec",
+  "steps": [
+    {
+      "name": "merge fail-to-pass test",
+      "command": "npx vitest run packages/compiler-sfc/__tests__/compileScript/definePropsDestructure.spec.ts",
+      "exitCode": 0,
+      "durationMs": 2618,
+      "timedOut": false
+    },
+    {
+      "name": "merge pass-to-pass packages/compiler-sfc/__tests__/compileScript.spec.ts test",
+      "command": "npx vitest run packages/compiler-sfc/__tests__/compileScript.spec.ts",
+      "exitCode": 0,
+      "durationMs": 2052,
+      "timedOut": false
+    },
+    {
+      "name": "merge pass-to-pass packages/compiler-sfc/__tests__/compileScript/defineEmits.spec.ts test",
+      "command": "npx vitest run packages/compiler-sfc/__tests__/compileScript/defineEmits.spec.ts",
+      "exitCode": 0,
+      "durationMs": 2132,
+      "timedOut": false
+    },
+    {
+      "name": "merge pass-to-pass packages/compiler-sfc/__tests__/compileScript/defineExpose.spec.ts test",
+      "command": "npx vitest run packages/compiler-sfc/__tests__/compileScript/defineExpose.spec.ts",
+      "exitCode": 0,
+      "durationMs": 1519,
+      "timedOut": false
+    },
+    {
+      "name": "merge pass-to-pass packages/compiler-sfc/__tests__/compileScript/defineModel.spec.ts test",
+      "command": "npx vitest run packages/compiler-sfc/__tests__/compileScript/defineModel.spec.ts",
+      "exitCode": 0,
+      "durationMs": 1942,
+      "timedOut": false
+    },
+    {
+      "name": "merge pass-to-pass packages/compiler-sfc/__tests__/compileScript/defineOptions.spec.ts test",
+      "command": "npx vitest run packages/compiler-sfc/__tests__/compileScript/defineOptions.spec.ts",
+      "exitCode": 0,
+      "durationMs": 1431,
+      "timedOut": false
+    },
+    {
+      "name": "merge pass-to-pass packages/compiler-sfc/__tests__/compileScript/defineProps.spec.ts test",
+      "command": "npx vitest run packages/compiler-sfc/__tests__/compileScript/defineProps.spec.ts",
+      "exitCode": 0,
+      "durationMs": 1312,
+      "timedOut": false
+    },
+    {
+      "name": "merge pass-to-pass packages/compiler-sfc/__tests__/compileScript/defineSlots.spec.ts test",
+      "command": "npx vitest run packages/compiler-sfc/__tests__/compileScript/defineSlots.spec.ts",
+      "exitCode": 0,
+      "durationMs": 2718,
+      "timedOut": false
+    },
+    {
+      "name": "merge pass-to-pass packages/compiler-sfc/__tests__/compileScript/hoistStatic.spec.ts test",
+      "command": "npx vitest run packages/compiler-sfc/__tests__/compileScript/hoistStatic.spec.ts",
+      "exitCode": 0,
+      "durationMs": 2599,
+      "timedOut": false
+    },
+    {
+      "name": "merge pass-to-pass packages/compiler-sfc/__tests__/compileScript/importUsageCheck.spec.ts test",
+      "command": "npx vitest run packages/compiler-sfc/__tests__/compileScript/importUsageCheck.spec.ts",
+      "exitCode": 0,
+      "durationMs": 1139,
+      "timedOut": false
+    },
+    {
+      "name": "merge pass-to-pass packages/compiler-sfc/__tests__/compileScript/resolveType.spec.ts test",
+      "command": "npx vitest run packages/compiler-sfc/__tests__/compileScript/resolveType.spec.ts",
+      "exitCode": 0,
+      "durationMs": 1363,
+      "timedOut": false
+    },
+    {
+      "name": "parent pass-to-pass packages/compiler-sfc/__tests__/compileScript.spec.ts test",
+      "command": "npx vitest run packages/compiler-sfc/__tests__/compileScript.spec.ts",
+      "exitCode": 0,
+      "durationMs": 1669,
+      "timedOut": false
+    },
+    {
+      "name": "parent pass-to-pass packages/compiler-sfc/__tests__/compileScript/defineEmits.spec.ts test",
+      "command": "npx vitest run packages/compiler-sfc/__tests__/compileScript/defineEmits.spec.ts",
+      "exitCode": 0,
+      "durationMs": 1131,
+      "timedOut": false
+    },
+    {
+      "name": "parent pass-to-pass packages/compiler-sfc/__tests__/compileScript/defineExpose.spec.ts test",
+      "command": "npx vitest run packages/compiler-sfc/__tests__/compileScript/defineExpose.spec.ts",
+      "exitCode": 0,
+      "durationMs": 1085,
+      "timedOut": false
+    },
+    {
+      "name": "parent pass-to-pass packages/compiler-sfc/__tests__/compileScript/defineModel.spec.ts test",
+      "command": "npx vitest run packages/compiler-sfc/__tests__/compileScript/defineModel.spec.ts",
+      "exitCode": 0,
+      "durationMs": 1083,
+      "timedOut": false
+    },
+    {
+      "name": "parent pass-to-pass packages/compiler-sfc/__tests__/compileScript/defineOptions.spec.ts test",
+      "command": "npx vitest run packages/compiler-sfc/__tests__/compileScript/defineOptions.spec.ts",
+      "exitCode": 0,
+      "durationMs": 1078,
+      "timedOut": false
+    },
+    {
+      "name": "parent pass-to-pass packages/compiler-sfc/__tests__/compileScript/defineProps.spec.ts test",
+      "command": "npx vitest run packages/compiler-sfc/__tests__/compileScript/defineProps.spec.ts",
+      "exitCode": 0,
+      "durationMs": 1112,
+      "timedOut": false
+    },
+    {
+      "name": "parent pass-to-pass packages/compiler-sfc/__tests__/compileScript/defineSlots.spec.ts test",
+      "command": "npx vitest run packages/compiler-sfc/__tests__/compileScript/defineSlots.spec.ts",
+      "exitCode": 0,
+      "durationMs": 3862,
+      "timedOut": false
+    },
+    {
+      "name": "parent pass-to-pass packages/compiler-sfc/__tests__/compileScript/hoistStatic.spec.ts test",
+      "command": "npx vitest run packages/compiler-sfc/__tests__/compileScript/hoistStatic.spec.ts",
+      "exitCode": 0,
+      "durationMs": 1367,
+      "timedOut": false
+    },
+    {
+      "name": "parent pass-to-pass packages/compiler-sfc/__tests__/compileScript/importUsageCheck.spec.ts test",
+      "command": "npx vitest run packages/compiler-sfc/__tests__/compileScript/importUsageCheck.spec.ts",
+      "exitCode": 0,
+      "durationMs": 1226,
+      "timedOut": false
+    },
+    {
+      "name": "parent pass-to-pass packages/compiler-sfc/__tests__/compileScript/resolveType.spec.ts test",
+      "command": "npx vitest run packages/compiler-sfc/__tests__/compileScript/resolveType.spec.ts",
+      "exitCode": 0,
+      "durationMs": 1360,
+      "timedOut": false
+    },
+    {
+      "name": "parent fail-to-pass test",
+      "command": "npx vitest run packages/compiler-sfc/__tests__/compileScript/definePropsDestructure.spec.ts",
+      "exitCode": 1,
+      "durationMs": 1171,
+      "timedOut": false
+    }
+  ],
+  "machine": {
+    "platform": "darwin",
+    "arch": "arm64",
+    "release": "27.3.0",
+    "cpus": 10,
+    "cpuModel": "Apple M1 Max",
+    "memoryBytes": 68719476736
+  },
+  "toolCommit": "3d957e6f94a4a5b524fdbaa8f247cb68ca56047c"
+}

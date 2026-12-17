@@ -1,0 +1,127 @@
+### git apply
+
+### fail-to-pass test: npx vitest run packages/compiler-sfc/__tests__/compileScript/definePropsDestructure.spec.ts
+
+ RUN  v4.1.11 <workspace>/verify/vue-16101
+
+ ❯ |unit| packages/compiler-sfc/__tests__/compileScript/definePropsDestructure.spec.ts (44 tests | 4 failed) 81ms
+     × reactive props stay outside switch var bindings in class static blocks 4ms
+     × reactive props respect catch defaults and var scope in class static blocks 3ms
+     × reactive props keep nested and sibling class static block scopes separate 1ms
+     × reactive props preserve var hoisting and lexical TDZ in class static blocks 1ms
+
+  Snapshots  1 obsolete
+             ↳ packages/compiler-sfc/__tests__/compileScript/definePropsDestructure.spec.ts
+               · sfc reactive props destructure > catch and switch shadowing 1
+
+ Test Files  1 failed (1)
+      Tests  4 failed | 40 passed (44)
+   Start at  10:25:14
+   Duration  885ms (transform 480ms, setup 16ms, import 671ms, tests 81ms, environment 0ms)
+
+
+⎯⎯⎯⎯⎯⎯ Failed Suites 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  |unit| packages/compiler-sfc/__tests__/compileScript/definePropsDestructure.spec.ts [ packages/compiler-sfc/__tests__/compileScript/definePropsDestructure.spec.ts ]
+Error: Obsolete snapshots found when no snapshot update is expected.
+· sfc reactive props destructure > catch and switch shadowing 1
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/5]⎯
+
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 4 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  |unit| packages/compiler-sfc/__tests__/compileScript/definePropsDestructure.spec.ts > sfc reactive props destructure > reactive props stay outside switch var bindings in class static blocks
+ReferenceError: message is not defined
+ ❯ Object.inspect packages/compiler-sfc/__tests__/compileScript/definePropsDestructure.spec.ts:801:23
+    799|       { inlineTemplate: false, genDefaultAs: '_sfc_' },
+    800|     )
+    801|     const component = new Function(`${content}; return _sfc_`)()
+       |                       ^
+    802|     const props = { message: 'prop' }
+    803|     const bindings = component.setup(props, { expose: () => {} })
+ ❯ packages/compiler-sfc/__tests__/compileScript/definePropsDestructure.spec.ts:804:21
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/5]⎯
+
+ FAIL  |unit| packages/compiler-sfc/__tests__/compileScript/definePropsDestructure.spec.ts > sfc reactive props destructure > reactive props respect catch defaults and var scope in class static blocks
+AssertionError: expected [ 'prop', 'local' ] to deeply equal [ undefined, 'local' ]
+
+- Expected
++ Received
+
+  [
+-   undefined,
++   "prop",
+    "local",
+  ]
+
+ ❯ packages/compiler-sfc/__tests__/compileScript/definePropsDestructure.spec.ts:840:32
+    838|     const component = new Function(`${content}; return _sfc_`)()
+    839|     const bindings = component.setup({ message: 'prop' }, { expose: ()…
+    840|     expect(bindings.inspect()).toEqual(expected[0])
+       |                                ^
+    841|     expect(bindings.readProp()).toBe(expected[1])
+    842|   })
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/5]⎯
+
+ FAIL  |unit| packages/compiler-sfc/__tests__/compileScript/definePropsDestructure.spec.ts > sfc reactive props destructure > reactive props keep nested and sibling class static block scopes separate
+AssertionError: expected [ 'prop', 'prop', 'prop', …(3) ] to deeply equal [ 'prop', 'inner', 'prop', …(3) ]
+
+- Expected
++ Received
+
+  [
+    "prop",
+-   "inner",
++   "prop",
+    "prop",
+    "function",
+    "prop",
+    "prop",
+  ]
+
+ ❯ packages/compiler-sfc/__tests__/compileScript/definePropsDestructure.spec.ts:878:32
+    876|     const component = new Function(`${content}; return _sfc_`)()
+    877|     const bindings = component.setup({ message: 'prop' }, { expose: ()…
+    878|     expect(bindings.inspect()).toEqual(native('prop'))
+       |                                ^
+    879|   })
+    880|
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[4/5]⎯
+
+ FAIL  |unit| packages/compiler-sfc/__tests__/compileScript/definePropsDestructure.spec.ts > sfc reactive props destructure > reactive props preserve var hoisting and lexical TDZ in class static blocks
+AssertionError: expected [ [ 'prop', 'default', …(2) ], …(2) ] to deeply equal [ [ undefined, 'tdz', …(2) ], …(2) ]
+
+- Expected
++ Received
+
+  [
+    [
+-     undefined,
+-     "tdz",
+-     "local",
+-     "lexical",
++     "prop",
++     "default",
++     "prop",
++     "default",
+    ],
+    "prop",
+    "default",
+  ]
+
+ ❯ packages/compiler-sfc/__tests__/compileScript/definePropsDestructure.spec.ts:922:32
+    920|       { expose: () => {} },
+    921|     )
+    922|     expect(bindings.inspect()).toEqual(expected)
+       |                                ^
+    923|   })
+    924| })
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[5/5]⎯
+
+
+### exit 1

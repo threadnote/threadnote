@@ -1,0 +1,79 @@
+diff --git a/packages/runtime-core/__tests__/components/KeepAlive.spec.ts b/packages/runtime-core/__tests__/components/KeepAlive.spec.ts
+index 0dcd29a..66eab26 100644
+--- a/packages/runtime-core/__tests__/components/KeepAlive.spec.ts
++++ b/packages/runtime-core/__tests__/components/KeepAlive.spec.ts
+@@ -24,6 +24,7 @@ import {
+   render,
+   serializeInner,
+   shallowRef,
++  Suspense,
+ } from '@vue/runtime-test'
+ import type { KeepAliveProps } from '../../src/components/KeepAlive'
+ 
+@@ -1250,4 +1251,52 @@ describe('KeepAlive', () => {
+     await nextTick()
+     expect(serializeInner(root)).toBe('<p>1</p>')
+   })
++
++  test('unmounts current child when re-rendered under a pending ancestor suspense', async () => {
++    const calls: string[] = []
++    const count = ref(0)
++    const page = ref('shell')
++    const Tab = {
++      props: ['count'],
++      setup() {
++        onUnmounted(() => calls.push('unmounted'))
++        onDeactivated(() => calls.push('deactivated'))
++        return () => h('div', 'tab')
++      },
++    }
++    const Shell = {
++      setup() {
++        return () =>
++          h(KeepAlive, null, {
++            default: () =>
++              h(Suspense, null, {
++                default: () => h(Tab, { count: count.value }),
++              }),
++          })
++      },
++    }
++    const NextPage = {
++      async setup() {
++        await timeout(50)
++        return () => h('p', 'next')
++      },
++    }
++    const App = {
++      setup() {
++        return () =>
++          h(Suspense, null, {
++            default: () =>
++              page.value === 'shell' ? h(Shell) : h(NextPage),
++          })
++      },
++    }
++    render(h(App), root)
++    await nextTick()
++    page.value = 'next'
++    await nextTick()
++    count.value++
++    await nextTick()
++    await timeout(100)
++    expect(calls).toContain('unmounted')
++  })
+ })
+diff --git a/packages/runtime-core/src/components/KeepAlive.ts b/packages/runtime-core/src/components/KeepAlive.ts
+index d2adae8..1f4179f 100644
+--- a/packages/runtime-core/src/components/KeepAlive.ts
++++ b/packages/runtime-core/src/components/KeepAlive.ts
+@@ -281,6 +281,9 @@ const KeepAliveImpl: ComponentOptions = {
+         if (cached.type === vnode.type && cached.key === vnode.key) {
+           // current instance will be unmounted as part of keep-alive's unmount
+           resetShapeFlag(vnode)
++          // the cached vnode may differ from the mounted one (e.g. a Suspense
++          // patched while an ancestor suspense is pending)
++          resetShapeFlag(cached)
+           // but invoke its deactivated hook here
+           const da = vnode.component!.da
+           da && queuePostRenderEffect(da, suspense)

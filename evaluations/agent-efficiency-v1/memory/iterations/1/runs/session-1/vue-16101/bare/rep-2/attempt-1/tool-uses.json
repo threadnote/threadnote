@@ -1,0 +1,74 @@
+[
+  {
+    "turn": 1,
+    "name": "Bash",
+    "input": {
+      "command": "cd packages/compiler-sfc/src/script && grep -n \"Catch\\|SwitchCase\\|SwitchStatement\\|isFunctionType\\|BlockStatement\\|walkScope\\|walkBlockDeclarations\" definePropsDestructure.ts | head -50; grep -n \"walkBlockDeclarations\" -r ../../../ --include=*.ts -l | grep -v node_modules"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 2,
+    "name": "Bash",
+    "input": {
+      "command": "cd packages/compiler-sfc/src/script && sed -n 150,215p definePropsDestructure.ts; sed -n 315,410p definePropsDestructure.ts"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 3,
+    "name": "Bash",
+    "input": {
+      "command": "cd packages/compiler-sfc/src/script && sed -n 105,150p definePropsDestructure.ts; sed -n 215,240p definePropsDestructure.ts"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 4,
+    "name": "bash",
+    "input": {
+      "command": "python3 - <<'E'\np='definePropsDestructure.ts'\ns=open(p).read()\ns=s.replace(\"\"\"        if (node.param && node.param.type === 'Identifier') {\n          registerLocalBinding(node.param)\n        }\n        walkScope(node.body)\n        return\n      }\n\"\"\",\"\"\"        if (node.param) {\n          for (const id of extractIdentifiers(node.param)) {\n            registerLocalBinding(id)\n          }\n        }\n        return\n      }\n\n      // switch: all cases share one block scope\n      if (node.type === 'SwitchStatement') {\n        pushScope()\n        for (const c of node.cases) {\n          for (const stmt of c.consequent) {\n            if (stmt.type === 'VariableDeclaration') {\n              walkVariableDeclaration(stmt)\n            } else if (\n              (stmt.type === 'FunctionDeclaration' ||\n                stmt.type === 'ClassDeclaration') &&\n              stmt.id &&\n              !stmt.declare\n            ) {\n              registerLocalBinding(stmt.id)\n            }\n          }\n        }\n        return\n      }\n\"\"\")\ns=s.replace(\"\"\"        node.type === 'CatchClause' ||\n        node.type === 'ForOfStatement'\"\"\",\"\"\"        node.type === 'CatchClause' ||\n        node.type === 'SwitchStatement' ||\n        node.type === 'ForOfStatement'\"\"\")\nopen(p,'w').write(s)\nE\ngrep -n \"extractIdentifiers\" definePropsDestructure.ts | head -3; cd ../..; grep -n \"catch\" __tests__/compileScript.spec.ts | head"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 5,
+    "name": "Bash",
+    "input": {
+      "command": "python3 - <<'E'\np='definePropsDestructure.ts'\ns=open(p).read()\ns=s.replace(\"\"\"        if (node.param && node.param.type === 'Identifier') {\n          registerLocalBinding(node.param)\n        }\n        walkScope(node.body)\n        return\n      }\n\"\"\",\"\"\"        if (node.param) {\n          for (const id of extractIdentifiers(node.param)) {\n            registerLocalBinding(id)\n          }\n        }\n        return\n      }\n\n      // switch: all cases share one block scope\n      if (node.type === 'SwitchStatement') {\n        pushScope()\n        for (const c of node.cases) {\n          for (const stmt of c.consequent) {\n            if (stmt.type === 'VariableDeclaration') {\n              walkVariableDeclaration(stmt)\n            } else if (\n              (stmt.type === 'FunctionDeclaration' ||\n                stmt.type === 'ClassDeclaration') &&\n              stmt.id &&\n              !stmt.declare\n            ) {\n              registerLocalBinding(stmt.id)\n            }\n          }\n        }\n        return\n      }\n\"\"\")\ns=s.replace(\"\"\"        node.type === 'CatchClause' ||\n        node.type === 'ForOfStatement'\"\"\",\"\"\"        node.type === 'CatchClause' ||\n        node.type === 'SwitchStatement' ||\n        node.type === 'ForOfStatement'\"\"\")\nopen(p,'w').write(s)\nE\ngrep -n \"extractIdentifiers\" definePropsDestructure.ts | head -3; cd ../..; grep -n \"catch\" __tests__/compileScript.spec.ts __tests__/*.spec.ts | head"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 6,
+    "name": "Bash",
+    "input": {
+      "command": "grep -n \"shadow\\|^  describe\\|^describe\" __tests__/compileScript/definePropsDestructure.spec.ts | head -20; tail -5 __tests__/compileScript/definePropsDestructure.spec.ts"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 7,
+    "name": "Bash",
+    "input": {
+      "command": "sed -n 1,12p __tests__/compileScript/definePropsDestructure.spec.ts; sed -n 93,110p __tests__/compileScript/definePropsDestructure.spec.ts"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 8,
+    "name": "Bash",
+    "input": {
+      "command": "python3 - <<'E'\np='__tests__/compileScript/definePropsDestructure.spec.ts'\ns=open(p).read()\nt=\"\"\"  test('catch param and switch case declarations shadow props', () => {\n    const { content } = compile(`\n      <script setup lang=\"ts\">\n      const { message } = defineProps<{ message: string }>()\n      try { throw 1 } catch (message) { console.log('C', message) }\n      switch (1) { case 1: { } default: let message = 'x'; console.log('S', message) }\n      console.log('AFTER', message)\n      </script>\n    `)\n    expect(content).toMatch(`console.log('C', message)`)\n    expect(content).toMatch(`console.log('S', message)`)\n    expect(content).toMatch(`console.log('AFTER', __props.message)`)\n    assertCode(content)\n  })\n\n  test('catch param default is not shadowed by catch body binding', () => {\n    const { content } = compile(`\n      <script setup lang=\"ts\">\n      const { message } = defineProps<{ message: string }>()\n      try { throw {} } catch ({ a = message }) { const message = 1; console.log(a, message) }\n      </script>\n    `)\n    expect(content).toMatch(`a = __props.message`)\n    assertCode(content)\n  })\n\n\"\"\"\nm=\"  test('regular for loop variable shadowing'\"\ns=s.replace(m,t+m,1)\nopen(p,'w').write(s)\nE\nnpx vitest run __tests__/compileScript/definePropsDestructure.spec.ts 2>&1 | tail -15"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 9,
+    "name": "Bash",
+    "input": {
+      "command": "cd ../.. && npx vitest run packages/compiler-sfc/__tests__/compileScript/definePropsDestructure.spec.ts 2>&1 | tail -15"
+    },
+    "subagent": false
+  }
+]

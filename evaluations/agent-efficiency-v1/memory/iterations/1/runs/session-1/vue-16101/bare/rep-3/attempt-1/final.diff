@@ -1,0 +1,130 @@
+diff --git a/packages/compiler-sfc/__tests__/compileScript/__snapshots__/definePropsDestructure.spec.ts.snap b/packages/compiler-sfc/__tests__/compileScript/__snapshots__/definePropsDestructure.spec.ts.snap
+index 5e04c48..e7d3820 100644
+--- a/packages/compiler-sfc/__tests__/compileScript/__snapshots__/definePropsDestructure.spec.ts.snap
++++ b/packages/compiler-sfc/__tests__/compileScript/__snapshots__/definePropsDestructure.spec.ts.snap
+@@ -39,6 +39,24 @@ return (_ctx, _cache) => {
+ }"
+ `;
+ 
++exports[`sfc reactive props destructure > catch and switch shadowing 1`] = `
++"
++export default {
++  props: ['message'],
++  setup(__props) {
++
++      
++      try {} catch ({ message }) { console.log(message) }
++      try {} catch ({ a = __props.message }) { const message = 1 }
++      switch (__props.message) { case 1: const message = 2; console.log(message) }
++      console.log(__props.message)
++      
++return () => {}
++}
++
++}"
++`;
++
+ exports[`sfc reactive props destructure > computed static key 1`] = `
+ "import { toDisplayString as _toDisplayString } from "vue"
+ 
+diff --git a/packages/compiler-sfc/__tests__/compileScript/definePropsDestructure.spec.ts b/packages/compiler-sfc/__tests__/compileScript/definePropsDestructure.spec.ts
+index 70797e4..8372d91 100644
+--- a/packages/compiler-sfc/__tests__/compileScript/definePropsDestructure.spec.ts
++++ b/packages/compiler-sfc/__tests__/compileScript/definePropsDestructure.spec.ts
+@@ -68,6 +68,25 @@ describe('sfc reactive props destructure', () => {
+     })
+   })
+ 
++  test('catch and switch shadowing', () => {
++    const { content } = compile(`
++      <script setup>
++      const { message } = defineProps(['message'])
++      try {} catch ({ message }) { console.log(message) }
++      try {} catch ({ a = message }) { const message = 1 }
++      switch (message) { case 1: const message = 2; console.log(message) }
++      console.log(message)
++      </script>
++    `)
++    expect(content).toMatch('catch ({ message }) { console.log(message) }')
++    expect(content).toMatch('a = __props.message }) { const message = 1 }')
++    expect(content).toMatch(
++      'switch (__props.message) { case 1: const message = 2; console.log(message) }',
++    )
++    expect(content).toMatch('console.log(__props.message)')
++    assertCode(content)
++  })
++
+   test('for-of loop variable shadowing', () => {
+     const { content } = compile(`
+       <script setup lang="ts">
+diff --git a/packages/compiler-sfc/src/script/definePropsDestructure.ts b/packages/compiler-sfc/src/script/definePropsDestructure.ts
+index 1ba7f12..788ab97 100644
+--- a/packages/compiler-sfc/src/script/definePropsDestructure.ts
++++ b/packages/compiler-sfc/src/script/definePropsDestructure.ts
+@@ -1,5 +1,6 @@
+ import type {
+   BlockStatement,
++  SwitchStatement,
+   Expression,
+   Identifier,
+   Node,
+@@ -154,8 +155,15 @@ export function transformDestructuredProps(
+     }
+   }
+ 
+-  function walkScope(node: Program | BlockStatement, isRoot = false) {
+-    for (const stmt of node.body) {
++  function walkScope(
++    node: Program | BlockStatement | SwitchStatement,
++    isRoot = false,
++  ) {
++    const body =
++      node.type === 'SwitchStatement'
++        ? node.cases.flatMap(c => c.consequent)
++        : node.body
++    for (const stmt of body) {
+       if (stmt.type === 'VariableDeclaration') {
+         walkVariableDeclaration(stmt, isRoot)
+       } else if (
+@@ -337,13 +345,23 @@ export function transformDestructuredProps(
+       // catch param
+       if (node.type === 'CatchClause') {
+         pushScope()
+-        if (node.param && node.param.type === 'Identifier') {
+-          registerLocalBinding(node.param)
++        if (node.param) {
++          for (const id of extractIdentifiers(node.param)) {
++            registerLocalBinding(id)
++          }
+         }
+-        walkScope(node.body)
+         return
+       }
+ 
++      // switch: all cases share one block scope (discriminant is outside)
++      if (
++        node.type === 'SwitchCase' &&
++        (parent as SwitchStatement).cases[0] === node
++      ) {
++        pushScope()
++        walkScope(parent as SwitchStatement)
++      }
++
+       // for loops: loop variable should be scoped to the loop
+       if (
+         node.type === 'ForOfStatement' ||
+@@ -386,6 +404,14 @@ export function transformDestructuredProps(
+       }
+       if (isFunctionType(node)) {
+         popScope(true)
++      } else if (
++        node.type === 'SwitchCase' &&
++        (() => {
++          const cases = (parent as SwitchStatement).cases
++          return cases[cases.length - 1] === node
++        })()
++      ) {
++        popScope()
+       } else if (node.type === 'BlockStatement' && !isFunctionType(parent!)) {
+         popScope()
+       } else if (

@@ -1,0 +1,41 @@
+{
+  "schema": 1,
+  "taskId": "vue#16195",
+  "verified": false,
+  "reason": "fail-to-pass tests fail",
+  "steps": [
+    {
+      "name": "fail-to-pass test",
+      "command": "npx vitest run packages/compiler-sfc/__tests__/compileScript/definePropsDestructure.spec.ts",
+      "exitCode": 1,
+      "durationMs": 1603,
+      "timedOut": false
+    }
+  ],
+  "failToPass": [
+    "packages/compiler-sfc/__tests__/compileScript/definePropsDestructure.spec.ts"
+  ],
+  "passToPass": [
+    "packages/compiler-sfc/__tests__/compileScript.spec.ts",
+    "packages/compiler-sfc/__tests__/compileScript/defineEmits.spec.ts",
+    "packages/compiler-sfc/__tests__/compileScript/defineExpose.spec.ts",
+    "packages/compiler-sfc/__tests__/compileScript/defineModel.spec.ts",
+    "packages/compiler-sfc/__tests__/compileScript/defineOptions.spec.ts",
+    "packages/compiler-sfc/__tests__/compileScript/defineProps.spec.ts",
+    "packages/compiler-sfc/__tests__/compileScript/defineSlots.spec.ts",
+    "packages/compiler-sfc/__tests__/compileScript/hoistStatic.spec.ts",
+    "packages/compiler-sfc/__tests__/compileScript/importUsageCheck.spec.ts",
+    "packages/compiler-sfc/__tests__/compileScript/resolveType.spec.ts"
+  ],
+  "isolation": "sandbox-exec",
+  "machine": {
+    "platform": "darwin",
+    "arch": "arm64",
+    "release": "27.3.0",
+    "cpus": 10,
+    "cpuModel": "Apple M1 Max",
+    "memoryBytes": 68719476736
+  },
+  "verifiedAt": "2026-12-17T09:35:38.717Z",
+  "toolCommit": "3d957e6f94a4a5b524fdbaa8f247cb68ca56047c"
+}

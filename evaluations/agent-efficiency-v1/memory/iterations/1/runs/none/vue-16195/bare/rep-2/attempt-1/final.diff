@@ -1,0 +1,61 @@
+diff --git a/packages/compiler-sfc/__tests__/compileScript/definePropsDestructure.spec.ts b/packages/compiler-sfc/__tests__/compileScript/definePropsDestructure.spec.ts
+index bbd6c6e..dd972da 100644
+--- a/packages/compiler-sfc/__tests__/compileScript/definePropsDestructure.spec.ts
++++ b/packages/compiler-sfc/__tests__/compileScript/definePropsDestructure.spec.ts
+@@ -10,6 +10,20 @@ describe('sfc reactive props destructure', () => {
+     })
+   }
+ 
++  test('named function/class expression name shadows prop', () => {
++    const { content } = compile(`
++      <script setup>
++      const { items = [] } = defineProps({ items: Array })
++      const count = function items(n) { return n <= 0 ? 0 : 1 + items(n - 1) }
++      const K = class items { static self() { return typeof items } }
++      console.log(items)
++      </script>
++    `)
++    expect(content).toMatch(`1 + items(n - 1)`)
++    expect(content).toMatch(`typeof items`)
++    expect(content).toMatch(`console.log(__props.items)`)
++  })
++
+   test('basic usage', () => {
+     const { content, bindings } = compile(`
+       <script setup>
+diff --git a/packages/compiler-sfc/src/script/definePropsDestructure.ts b/packages/compiler-sfc/src/script/definePropsDestructure.ts
+index 8a9007b..62c1108 100644
+--- a/packages/compiler-sfc/src/script/definePropsDestructure.ts
++++ b/packages/compiler-sfc/src/script/definePropsDestructure.ts
+@@ -332,6 +332,9 @@ export function transformDestructuredProps(
+       // function scopes
+       if (isFunctionType(node)) {
+         pushScope(true)
++        if (node.type === 'FunctionExpression' && node.id) {
++          registerLocalBinding(node.id)
++        }
+         walkFunctionParams(node, registerLocalBinding)
+         if (node.body.type === 'BlockStatement') {
+           walkFunctionScopeVarDeclarations(node.body)
+@@ -340,6 +343,13 @@ export function transformDestructuredProps(
+         return
+       }
+ 
++      // named class expression: name is bound inside the class body
++      if (node.type === 'ClassExpression' && node.id) {
++        pushScope()
++        registerLocalBinding(node.id)
++        return
++      }
++
+       // Class static blocks have their own var scope.
+       if (node.type === 'StaticBlock') {
+         pushScope(true)
+@@ -404,6 +414,7 @@ export function transformDestructuredProps(
+       } else if (node.type === 'BlockStatement' && !isFunctionType(parent!)) {
+         popScope()
+       } else if (
++        (node.type === 'ClassExpression' && node.id) ||
+         node.type === 'CatchClause' ||
+         node.type === 'SwitchStatement' ||
+         node.type === 'ForOfStatement' ||
