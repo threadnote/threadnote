@@ -4,9 +4,9 @@ import {Clock, DateTime, Deferred, Effect, FileSystem, Path, Schema, Stream} fro
 import {TestClock} from 'effect/testing';
 import {describe, expect, vi} from 'vitest';
 import {withExclusiveFileLock} from '@threadnote/platform/file/lock';
+import {runCommandEffect} from '@threadnote/platform/command';
 import {resourceAccountMutationLockPath, resourceAccountMutationLockPolicy} from '@threadnote/store/resource/lock';
 import {advanceCanonicalMutationGeneration} from '@threadnote/store/resource/mutation_generation';
-import {runCommandEffect} from '@threadnote/platform/command';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {ApplicationLayer} from '../../src/effect/runtime.js';
 import {provideTestLayer} from '../helpers/effect-layer.js';

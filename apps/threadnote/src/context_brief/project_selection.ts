@@ -2,7 +2,8 @@ import {Array as EffectArray, Clock, Effect, FileSystem, Path, Schema} from 'eff
 import * as EffectString from 'effect/String';
 import {extendContextBriefDeadlines, type ContextBriefDeadlines} from '@threadnote/context/compiler';
 import {contextBriefTaskPaths, readContextBriefLexicalEvidence} from '@threadnote/context/lexical_evidence';
-import type {ContextBriefLexicalEvidenceV1, ContextBriefScopeV1} from '@threadnote/context/types';
+import {retrieveContextBriefGraphEvidence, type ContextBriefGraphReadBudget} from '@threadnote/context/graph/evidence';
+import type {ContextBriefLexicalEvidenceV1, ContextBriefPlanV1, ContextBriefScopeV1} from '@threadnote/context/types';
 import {
   selectCodeGraphScopeProject,
   type CodeGraphScopeEvidence,
@@ -108,6 +109,17 @@ export const contextBriefGraphScope = Effect.fn('contextBrief.graphScope')(funct
 ) {
   const project = yield* graphProjectOfMemoryName(config.manifestPath, name);
   return project === undefined ? scope : {...scope, project};
+});
+
+/** The graph read of a brief, in this process and in the native worker. A failed scope check fails only this read. */
+export const readContextBriefGraphEvidence = Effect.fn('contextBrief.readGraphEvidence')(function* <R = never>(
+  config: RuntimeConfig,
+  plan: ContextBriefPlanV1['graph'],
+  sourceEvidence?: Parameters<typeof retrieveContextBriefGraphEvidence<R>>[2],
+  readBudget?: ContextBriefGraphReadBudget,
+) {
+  const scope = plan.scope.kind === 'repository' ? yield* contextBriefGraphScope(config, plan.scope) : plan.scope;
+  return yield* retrieveContextBriefGraphEvidence(config, {...plan, scope}, sourceEvidence, readBudget);
 });
 
 /**

@@ -213,12 +213,12 @@ describe('code graph CLI project selection', () => {
       expect(String(unknown.stderr)).toContain('threadnote project create --path ');
       expect(String(unknown.stderr)).toContain('omit project/--project to infer scope from callerCwd/--cwd');
 
-      // Without a project list, no surface reads or indexes the full repository for a project name.
+      // Without a project list, graph commands refuse a project name. A brief also uses it to select memories, so there
+      // it is only a label.
       const noList = ['--home', join(root, '.empty-home'), '--manifest', join(home, 'absent.yaml'), '--cwd', root];
       for (const args of [
         ['graph', 'index', ...noList, '--no-vectors'],
         ['graph', 'analyze', ...noList],
-        ['context', 'brief', ...noList, '--task', 'find a'],
         ['context', 'prefinish', ...noList],
       ]) {
         const refused = await runCli([...args, '--project', 'a']).catch(asProcessError);
@@ -227,6 +227,8 @@ describe('code graph CLI project selection', () => {
           'Graph project "a" cannot be used: no project list',
         );
       }
+      const labelled = await runCli(['context', 'brief', ...noList, '--task', 'find a', '--project', 'a']);
+      expect(labelled.stdout).toContain('THREADNOTE BRIEF');
       expect((await runCli(['graph', 'status', ...noList])).stdout).toContain('Ready snapshot: none');
     } finally {
       await rm(root, {force: true, recursive: true});

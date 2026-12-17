@@ -8,7 +8,7 @@ import {
 } from '@threadnote/platform/command';
 import {makeReadDeadline, ReadDeadlineExceeded, readDeadlineRemaining} from '@threadnote/platform/read_deadline';
 import {CodeGraphScopeRoutingError} from '@threadnote/graph/scope/routing';
-import {retrieveContextBriefGraphEvidence, type ContextBriefGraphReadBudget} from '@threadnote/context/graph/evidence';
+import type {ContextBriefGraphReadBudget} from '@threadnote/context/graph/evidence';
 import {retrieveContextBriefSourceEvidence} from '@threadnote/context/graph/source_evidence';
 import {
   retrieveSemanticContextSourceEvidence,
@@ -21,6 +21,7 @@ import {
 } from '@threadnote/context/memory-evidence';
 import {validateContextBriefMemoryCitations} from '@threadnote/context/citation_validation';
 import {readNavigationEvidenceWithMemory} from './navigation_memory.js';
+import {readContextBriefGraphEvidence} from './project_selection.js';
 import {
   selectVerifiedProcedureEvidence,
   type VerifiedProcedureCoverageGap,
@@ -153,7 +154,7 @@ export const serveContextBriefNativeRead = Effect.fn('contextBrief.serveNativeRe
           repositoryIdentityKind: null,
           selection: {nodeId: null, gap: 'semantic-symbol-target-unavailable'},
         };
-        const value = yield* retrieveContextBriefGraphEvidence(
+        const value = yield* readContextBriefGraphEvidence(
           request.config,
           request.plan,
           sourceRequest => {

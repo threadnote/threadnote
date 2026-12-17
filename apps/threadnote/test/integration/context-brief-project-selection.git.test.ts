@@ -154,10 +154,16 @@ describe('graph project of a context brief at a monorepo root', () => {
           const direct = yield* query.inspect({...read, project: label}).pipe(Effect.flip);
           expect(String(direct)).toContain('no project list exists');
 
-          const navigate = (project?: string) =>
-            compileContextBriefNavigation(config, {...request(project), mode: 'navigate'});
-          expect((yield* navigate(label)).text).toBe((yield* navigate()).text);
+          const navigate = yield* compileContextBriefNavigation(config, {...request(label), mode: 'navigate'});
+          expect(navigate.text).toContain('implementation: supported');
         }
+
+        // A list that cannot be checked fails only the graph read.
+        const loop = path.join(home, 'loop.yaml');
+        yield* fs.symlink(loop, loop);
+        const {structuredContent, text} = yield* compileContextBrief({...base, manifestPath: loop}, request(label));
+        expect(structuredContent.coverage.gaps).toContain('graph-repository-read-failed');
+        expect(text).toContain('"path":"a.ts"');
       }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
     120_000,
   );
