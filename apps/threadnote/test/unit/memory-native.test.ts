@@ -7,11 +7,16 @@ import {describe} from 'vitest';
 import {TestClock} from 'effect/testing';
 import {isolatedLocalModelRuntimeLayer} from '@threadnote/threadnote/effect/ai/isolated-local-model-runtime';
 import {LocalModelRuntime} from '@threadnote/inference/engine/local-model-runtime';
+import {CliOutput} from '@threadnote/threadnote/effect/cli/output';
 import {captureConsole} from '@threadnote/threadnote/effect/console';
 import {withMemoryUriLocks} from '@threadnote/memory/lock';
 import {ResourceStore} from '@threadnote/store/resource-store';
 import {sha256Hex} from '@threadnote/platform/digest';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
+import {
+  ReadyRecallReadWorkerAdmission,
+  RECALL_READY_READ_MILLISECONDS,
+} from '@threadnote/threadnote/recall/ready_read_boundary';
 import {
   runArchive,
   runCompact,
@@ -126,6 +131,51 @@ describe('native memory workflow', () => {
         expect(remembered.output).toContain('Local AI memory enrichment skipped:');
         expect(remembered.output).toContain('Stored memory:');
         expect(fatalWorker.spawnCount()).toBe(2);
+      }),
+    ).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
+  it.effect('delivers a memory to a reader that is slower than the read deadline', () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const home = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-slow-reader-'});
+        const manifestPath = path.join(home, 'seed-manifest.yaml');
+        yield* fs.writeFileString(manifestPath, 'version: 1\nprojects: []\n');
+        const config: RuntimeConfig = {
+          account: 'local',
+          agentContextHome: home,
+          agentId: 'threadnote',
+          manifestPath,
+          user: 'tester',
+        };
+        yield* runRemember(config, {
+          kind: 'durable',
+          project: 'threadnote',
+          text: 'A slow reader still receives this memory.',
+          topic: 'slow-reader',
+        });
+        let written = '';
+        const output = yield* CliOutput;
+        yield* runRead(config, 'threadnote://user/tester/memories/durable/projects/threadnote/slow-reader.md', {}).pipe(
+          Effect.provideService(
+            CliOutput,
+            CliOutput.of({
+              ...output,
+              writeFinal: content =>
+                TestClock.adjust(RECALL_READY_READ_MILLISECONDS * 2).pipe(
+                  Effect.andThen(
+                    Effect.sync(() => {
+                      written = content;
+                    }),
+                  ),
+                ),
+            }),
+          ),
+          Effect.provideService(ReadyRecallReadWorkerAdmission, {enabled: true}),
+        );
+        expect(written).toContain('A slow reader still receives this memory.');
       }),
     ).pipe(provideTestLayer(ApplicationLayer)),
   );
