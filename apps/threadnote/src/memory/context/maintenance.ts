@@ -1348,7 +1348,7 @@ const repairRelations = Effect.fn('contextMaintenance.repairRelations')(function
         Effect.gen(function* () {
           const subject = (yield* readMemoryRecordsByUri(config, [current.uri]))[0];
           if (subject?.content !== current.content) return yield* fail('Relation repair CAS conflicted.');
-          const closingCorpus = yield* readMaintenanceMemoryRecords(config, {requireReadable: true});
+          const closingCorpus = yield* readRelationCorpus(config, subject, [], true);
           for (const {relation, policy} of changes) {
             if (
               !maintenanceRelationPolicyMatches(
@@ -1437,7 +1437,7 @@ export const undoContextMaintenance = Effect.fn('contextMaintenance.undo')(funct
             }
             if (archive === undefined || contentHash(archive.content) !== journal.postHash)
               return {status: 'conflict' as const, receiptId, reason: 'archive-changed'};
-            const corpus = yield* readMaintenanceMemoryRecords(config, {requireReadable: true});
+            const corpus = yield* readRelationCorpus(config, original, [], true);
             if (
               EffectArray.some(
                 original.metadata.relations ?? [],
@@ -1469,7 +1469,7 @@ export const undoContextMaintenance = Effect.fn('contextMaintenance.undo')(funct
           const current = (yield* readMemoryRecordsByUri(config, [journal.subjectUri]))[0];
           if (current === undefined || contentHash(current.content) !== journal.postHash)
             return {status: 'conflict' as const, receiptId, reason: 'memory-changed'};
-          const corpus = yield* readMaintenanceMemoryRecords(config, {requireReadable: true});
+          const corpus = yield* readRelationCorpus(config, {metadata: {relations: journal.removed}}, [], true);
           if (EffectArray.some(journal.removed, item => resolveRelationTarget(corpus, item.uri).state !== 'active'))
             return {status: 'conflict' as const, receiptId, reason: 'restored-target-not-active'};
           const result = yield* writeMemoryFileChecked(
@@ -1482,7 +1482,7 @@ export const undoContextMaintenance = Effect.fn('contextMaintenance.undo')(funct
             Effect.gen(function* () {
               const subject = (yield* readMemoryRecordsByUri(config, [current.uri]))[0];
               if (subject?.content !== current.content) return yield* fail('The relation subject changed.');
-              const closing = yield* readMaintenanceMemoryRecords(config, {requireReadable: true});
+              const closing = yield* readRelationCorpus(config, {metadata: {relations: journal.removed}}, [], true);
               if (
                 EffectArray.some(journal.removed, item => resolveRelationTarget(closing, item.uri).state !== 'active')
               )
@@ -1942,7 +1942,7 @@ const recoverReceiptJournals = Effect.fn('contextMaintenance.recoverReceipts')(f
         yield* atomicJson(path.join(directory, name), {...journal, state: 'applied'});
         recovered.push(receiptProjection({...journal, state: 'applied'}));
       } else if (current !== undefined && contentHash(current.content) === contentHash(journal.before)) {
-        const corpus = yield* readMaintenanceMemoryRecords(config, {requireReadable: true});
+        const corpus = yield* readRelationCorpus(config, current, [], true);
         const changes = EffectArray.map(journal.removed, relation => ({
           relation,
           policy: resolveMaintenanceRelationPolicy(current, relation, corpus),

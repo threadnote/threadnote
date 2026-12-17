@@ -238,7 +238,7 @@ export const readMaintenanceMemoryRecords = Effect.fn('memory.readMaintenanceRec
 /** The memories that a record can link to. A complete inventory is read again, so that an absence is current. */
 export const readRelationCorpus = Effect.fn('memory.readRelationCorpus')(function* (
   config: RuntimeConfig,
-  record: MemoryRecord,
+  record: {readonly metadata: Pick<MemoryRecord['metadata'], 'relations'>},
   inventory: readonly MemoryRecord[],
   complete: boolean,
 ) {
