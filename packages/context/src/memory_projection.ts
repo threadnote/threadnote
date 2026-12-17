@@ -49,8 +49,8 @@ export function contextBriefResumeFocusUri(logical: ContextBriefLogicalResultV1)
 }
 
 /**
- * Where a coverage gap stands when the output is bounded. A read that stopped early comes first, because a retry can
- * help. Then come the gaps that say why evidence is missing or weak: a spent budget, no project memory, no ready graph
+ * Where a coverage gap stands when the output is bounded. A read that stopped early or failed comes first. Then
+ * come the gaps that say why evidence is missing or weak: a spent budget, no project memory, no ready graph
  * (the other graph gaps follow from it), weak leads, a ref outside the scope. The rest keep their own order.
  */
 export function contextBriefCoverageGapRank(gap: string, rank: number, count: number): number {

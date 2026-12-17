@@ -15,13 +15,11 @@ import {
   renderSessionStartOutput,
   renderSessionStartRecallQueue,
   renderSessionStartUpdateBanner,
-  repairCodexAndCursorHooks,
   runHooksInstall,
   threadnoteHooksAreCurrent,
   withThreadnoteHooks,
 } from '@threadnote/threadnote/hooks';
 import {codexHooksAreCurrent, withCodexHooks} from '@threadnote/threadnote/codex/hooks';
-import {cursorHooksAreCurrent, withCursorHooks} from '@threadnote/threadnote/cursor/hooks';
 import {isJsonObject, type JsonObject} from '@threadnote/platform/json';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
@@ -340,68 +338,6 @@ effectIt.layer(Layer.mergeAll(BunFileSystem.layer, BunPath.layer, TestSystemInfo
         yield* install(true);
         expect(yield* read).toEqual(original);
       }),
-  );
-
-  it.effect('repairs only existing Codex and Cursor installs, and a refused file does not stop the other', () =>
-    EffectCore.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const home = yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-repair-hooks-'});
-      const system = SystemInfo.of({...(yield* SystemInfo), homeDirectory: home, environment: () => ({})});
-      const config: RuntimeConfig = {
-        account: 'local',
-        agentContextHome: path.join(home, '.threadnote'),
-        agentId: 'threadnote',
-        manifestPath: path.join(home, 'manifest.yaml'),
-        user: 'tester',
-      };
-      const codexPath = path.join(home, '.codex', 'hooks.json');
-      const cursorPath = path.join(home, '.cursor', 'hooks.json');
-      const repair = (dryRun = false) =>
-        captureConsole(repairCodexAndCursorHooks(config, dryRun).pipe(EffectCore.provideService(SystemInfo, system)));
-      const read = (file: string) => EffectCore.map(fs.readFileString(file), (raw): JsonObject => JSON.parse(raw));
-
-      yield* repair();
-      expect(yield* fs.exists(codexPath)).toBe(false);
-      expect(yield* fs.exists(cursorPath)).toBe(false);
-
-      // The entries of an install from before the pre-finish check.
-      const {Stop: _stop, ...codexHooks} = hooksOf(withCodexHooks({}));
-      const {beforeSubmitPrompt: _baseline, stop: _check, ...cursorHooks} = hooksOf(withCursorHooks({}, 'desktop'));
-      const ownHook = {hooks: [{type: 'command', command: 'own-hook'}]};
-      const promptHooks = codexHooks.UserPromptSubmit;
-      if (!EffectArray.isArray(promptHooks)) throw new Error('Expected prompt hooks.');
-      const oldCodex = JSON.stringify({hooks: {UserPromptSubmit: [...promptHooks, ownHook], Stop: [ownHook]}});
-      const target = path.join(home, 'linked.json');
-      yield* fs.makeDirectory(path.dirname(codexPath));
-      yield* fs.makeDirectory(path.dirname(cursorPath));
-      yield* fs.writeFileString(target, oldCodex);
-      yield* fs.symlink(target, codexPath);
-      yield* fs.writeFileString(cursorPath, JSON.stringify({version: 1, hooks: cursorHooks}));
-      yield* repair(true);
-      expect(cursorHooksAreCurrent(yield* read(cursorPath), 'desktop')).toBe(false);
-      yield* repair();
-      expect(yield* fs.readFileString(target)).toBe(oldCodex);
-      expect(cursorHooksAreCurrent(yield* read(cursorPath), 'desktop')).toBe(true);
-
-      yield* fs.remove(codexPath);
-      yield* fs.writeFileString(codexPath, oldCodex);
-      yield* fs.chmod(codexPath, 0o444);
-      yield* fs.writeFileString(cursorPath, JSON.stringify({version: 1, hooks: cursorHooks}));
-      expect((yield* repair()).output).toMatch(/codex hooks were not repaired: .*without owner write permission/u);
-      expect(yield* fs.readFileString(codexPath)).toBe(oldCodex);
-      expect(cursorHooksAreCurrent(yield* read(cursorPath), 'desktop')).toBe(true);
-      yield* fs.chmod(codexPath, 0o644);
-      const repaired = yield* repair();
-      expect(codexHooksAreCurrent(yield* read(codexPath))).toBe(true);
-      expect(yield* read(codexPath)).toMatchObject({
-        hooks: {UserPromptSubmit: [...promptHooks, ownHook], Stop: [ownHook, {}]},
-      });
-      expect(repaired.output).toContain('/hooks');
-      const once = yield* fs.readFileString(codexPath);
-      expect((yield* repair()).output).toContain('Codex hooks already managed');
-      expect(yield* fs.readFileString(codexPath)).toBe(once);
-    }),
   );
 });
 

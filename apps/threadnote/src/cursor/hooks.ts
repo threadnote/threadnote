@@ -1,6 +1,7 @@
 import {Array as EffectArray} from 'effect';
 import {Console, Effect, FileSystem, Path, Schema} from 'effect';
 import {
+  CURSOR_HOOKS_PATH,
   HOOK_CURSOR_BASELINE_COMMAND,
   HOOK_CURSOR_PREFINISH_COMMAND,
   HOOK_CURSOR_TEST_RUN_COMMAND,
@@ -86,7 +87,7 @@ export const runCursorHooksInstall = Effect.fn('hooks.installCursor')(function* 
   }
   const configPath = options.project
     ? path.resolve(yield* getInvocationCwd(), options.project, '.cursor/hooks.json')
-    : yield* expandPath('~/.cursor/hooks.json');
+    : yield* expandPath(CURSOR_HOOKS_PATH);
   const file = yield* openHookConfigFile(
     'Cursor',
     configPath,
@@ -141,7 +142,7 @@ export const runCursorHooksInstall = Effect.fn('hooks.installCursor')(function* 
 
 export const hasManagedCursorHooks = Effect.fn('hooks.hasManagedCursorHooks')(function* () {
   const fs = yield* FileSystem.FileSystem;
-  const path = yield* expandPath('~/.cursor/hooks.json');
+  const path = yield* expandPath(CURSOR_HOOKS_PATH);
   if (!(yield* fs.exists(path))) return false;
   const parsed = parseJsonConfigObject(yield* fs.readFileString(path));
   return (
@@ -156,7 +157,7 @@ export const hasManagedCursorHooks = Effect.fn('hooks.hasManagedCursorHooks')(fu
 
 export const hasCurrentCursorHooks = Effect.fn('hooks.hasCurrentCursorHooks')(function* () {
   const fs = yield* FileSystem.FileSystem;
-  const path = yield* expandPath('~/.cursor/hooks.json');
+  const path = yield* expandPath(CURSOR_HOOKS_PATH);
   if (!(yield* fs.exists(path))) return false;
   const parsed = parseJsonConfigObject(yield* fs.readFileString(path));
   return parsed !== undefined && cursorHooksAreCurrent(parsed, 'desktop');

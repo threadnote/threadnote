@@ -3,14 +3,21 @@ import {it as effectIt} from '@effect/vitest';
 import {Effect, Stdio, Stream} from 'effect';
 import {expect} from 'vitest';
 import {readHookPayload} from '@threadnote/threadnote/hooks';
+import {CommandExecutor} from '@threadnote/platform/command';
 import {SystemInfo} from '@threadnote/platform/system';
 import {provideTestLayer} from '../helpers/effect-layer.js';
+
+const noConfiguredGitHooks = CommandExecutor.of({
+  execute: () => Effect.succeed({exitCode: 1, stderr: '', stdout: ''}),
+  executeStreaming: () => Effect.die('unexpected command'),
+});
 
 const read = (raw: string) =>
   Effect.gen(function* () {
     const system = yield* SystemInfo;
     return yield* readHookPayload().pipe(
-      Effect.provideService(SystemInfo, {...system, stdinIsTTY: false}),
+      Effect.provideService(CommandExecutor, noConfiguredGitHooks),
+      Effect.provideService(SystemInfo, {...system, setEnvironmentVariable: () => undefined, stdinIsTTY: false}),
       provideTestLayer(Stdio.layerTest({stdin: Stream.make(new TextEncoder().encode(raw))})),
     );
   }).pipe(provideTestLayer(TestSystemInfoLayer));

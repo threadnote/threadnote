@@ -10,6 +10,7 @@ import {isAgentSetupCompletion} from '../agent_integration/registry.js';
 import {AgentSurfaceError} from '../agent_integration/surfaces.js';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import type {CliRuntimeRunner} from './cli.js';
+import {applyHookDefaults} from '../hook_defaults.js';
 import {recordSetupCompletionValueEvent} from '../value_report/events.js';
 import {agentToolsetFlag, boolean, devSkillsFlag, optionalChoice} from './cli/flags.js';
 import {verifyMcpLauncherForInstall} from '../mcp/install.js';
@@ -133,6 +134,12 @@ export function makeAgentsCommand(withRuntime: CliRuntimeRunner) {
                   '--scope is supported only by managed surface installation; repair and removal use the receipt.',
               });
             yield* runAgentCliAction(config, adapter, action, apply, {scope, devSkills, noDevSkills, toolset});
+            if (action === 'install' && adapter.legacyClient)
+              yield* applyHookDefaults(config, {
+                agent: adapter.legacyClient,
+                dryRun: !apply,
+                reportOptOut: true,
+              });
           }),
         ),
     ),

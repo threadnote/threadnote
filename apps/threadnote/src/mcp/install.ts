@@ -201,7 +201,7 @@ export const verifyMcpLauncherForInstall = Effect.fn('mcp.verifyLauncherForInsta
   });
 });
 
-/** The public `mcp-install` command: verify the launcher, then install. */
+/** Verify the launcher, then install. */
 export const runVerifiedMcpInstall = (config: RuntimeConfig, agent: AgentClient, options: McpInstallOptions) =>
   Effect.andThen(verifyMcpLauncherForInstall(agent, options), runMcpInstall(config, agent, options));
 
@@ -815,6 +815,29 @@ const claudeCliMcpConfigurationMatches = Effect.fn('mcp.claudeCliConfigurationMa
   return claudeMcpConfigurationMatches(result.value.stdout, command, environment, options.scope ?? 'user');
 });
 
+const claudeMcpField = (lines: readonly string[], name: string) =>
+  EffectArray.findFirst(lines, EffectString.startsWith(`  ${name}:`)).pipe(
+    EffectOption.map(line => EffectString.trim(EffectString.slice(name.length + 3)(line))),
+    EffectOption.getOrUndefined,
+  );
+
+/** Whether Claude Code has the Threadnote server in its user scope. From the home directory no other project is found. */
+export const hasUserScopeClaudeMcp = Effect.fn('mcp.hasUserScopeClaude')(
+  function* () {
+    const executable = yield* findMcpAgentExecutable('claude');
+    if (!executable) return false;
+    const result = yield* runCommandEffect(executable, ['mcp', 'get', THREADNOTE_MCP_NAME], {
+      allowFailure: true,
+      cwd: (yield* SystemInfo).homeDirectory,
+      maxOutputBytes: 64 * 1024,
+      timeoutMs: 5_000,
+    });
+    const scope = claudeMcpField(EffectString.split(result.stdout, /\r?\n/), 'Scope');
+    return result.exitCode === 0 && scope !== undefined && EffectString.startsWith('User config')(scope);
+  },
+  Effect.orElseSucceed(() => false),
+);
+
 function claudeMcpConfigurationMatches(
   output: string,
   command: readonly string[],
@@ -822,22 +845,7 @@ function claudeMcpConfigurationMatches(
   scope: ClaudeMcpScope,
 ): boolean {
   const lines = Effect2.pipe(output, EffectString.split(/\r?\n/));
-  const field = (name: string) =>
-    Effect2.pipe(
-      EffectOption.getOrUndefined(
-        EffectArray.findFirst(
-          lines,
-          __effectArrayValue =>
-            !!(line => Effect2.pipe(line, EffectString.startsWith(`  ${name}:`)))(__effectArrayValue),
-        ),
-      ),
-      effectOptionalString =>
-        effectOptionalString == null
-          ? undefined
-          : Effect2.pipe(effectOptionalString, EffectString.slice(name.length + 3)),
-      effectOptionalString =>
-        effectOptionalString == null ? undefined : Effect2.pipe(effectOptionalString, EffectString.trim),
-    );
+  const field = (name: string) => claudeMcpField(lines, name);
   const environmentStart = EffectOption.getOrElse(
     EffectArray.findFirstIndex(lines, line => Effect2.pipe(line, EffectString.trim) === 'Environment:'),
     () => -1,

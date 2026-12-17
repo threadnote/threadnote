@@ -90,6 +90,11 @@ const fixture = Effect.gen(function* () {
     homeDirectory: user,
     environment: () => ({
       ...system.environment(),
+      // Repair asks each agent command about its configuration. A test must not find the agents of this machine.
+      HOME: user,
+      PATH: '/usr/bin:/bin',
+      CLAUDE_CONFIG_DIR: undefined,
+      CODEX_HOME: undefined,
       THREADNOTE_INSTALL_ROOT: installRoot,
       THREADNOTE_BIN_DIR: path.join(root, 'bin'),
       NVM_DIR: undefined,
@@ -844,6 +849,50 @@ describe('development installer repair isolation', () => {
       expect(yield* f.fs.readFileString(codex.file)).toBe(
         EffectString.replace(previousVersion, version)(codex.content),
       );
+    }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
+  );
+
+  effectIt.effect('adds missing hooks in an ordinary repair for any MCP selection, and not in other repairs', () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      yield* writeAgentIntegrationPayload(f.fs, f.path, f.releaseRoot);
+      const registry = JSON.parse(f.registryContent);
+      yield* f.fs.writeFileString(
+        f.registry,
+        JSON.stringify({...registry, hosts: {cursor: {...registry.hosts.copilot, artifacts: {}}}}),
+      );
+      const hooks = f.path.join(f.user, '.cursor', 'hooks.json');
+      const repair = (options: Parameters<typeof runRepair>[1]) =>
+        captureConsole(f.provide(runRepair(f.config, {mcp: 'none', postUpdate: false, ...options})));
+      yield* repair({coreOnly: true});
+      yield* f.provide(runDevelopmentInstallRepair(f.config, version));
+      expect(yield* f.fs.exists(hooks)).toBe(false);
+      expect((yield* repair({})).output).toContain('threadnote install-hooks cursor --remove --apply');
+      expect(yield* f.fs.exists(hooks)).toBe(true);
+    }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
+  );
+
+  effectIt.effect('adds hooks once to an agent that was connected before the registry existed', () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      yield* writeAgentIntegrationPayload(f.fs, f.path, f.releaseRoot);
+      yield* f.fs.remove(f.registry);
+      const cursor = f.path.join(f.user, '.cursor');
+      yield* f.fs.makeDirectory(cursor, {recursive: true});
+      yield* f.fs.writeFileString(
+        f.path.join(cursor, 'mcp.json'),
+        JSON.stringify({mcpServers: {threadnote: {command: 'threadnote-mcp-server', args: []}}}),
+      );
+      // The updater of an earlier version passes these options.
+      const repair = captureConsole(f.provide(runRepair(f.config, {mcp: 'none', postUpdate: false})));
+      const removal = 'threadnote install-hooks cursor --remove --apply';
+      const count = (output: string) =>
+        EffectArray.filter(Effect2.pipe(output, EffectString.split('\n')), EffectString.startsWith('Added')).length;
+      const first = (yield* repair).output;
+      expect(first).toContain(removal);
+      expect(count(first)).toBe(1);
+      expect(yield* f.fs.exists(f.path.join(cursor, 'hooks.json'))).toBe(true);
+      expect(count((yield* repair).output)).toBe(0);
     }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
   );
 

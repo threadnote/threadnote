@@ -2,7 +2,7 @@ import {loadRecallIndexData} from '@threadnote/recall/index';
 import {runEffect} from '../helpers/effect-runtime.js';
 import {Array as EffectArray} from 'effect';
 import {execFile} from '@threadnote/testing/node-child-process';
-import {chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile} from '@threadnote/testing/node-fs-promises';
+import {chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile} from '@threadnote/testing/node-fs-promises';
 import {tmpdir} from '@threadnote/testing/node-os';
 import {delimiter, join} from '@threadnote/testing/node-path';
 import {promisify} from '@threadnote/testing/node-util';
@@ -144,4 +144,50 @@ it.skipIf(process.platform === 'win32')(
       await rm(root, {recursive: true, force: true});
     }
   },
+);
+
+it.skipIf(process.platform === 'win32')(
+  'adds the hooks of an installed agent, and not for a preview, a project or an opt-out',
+  async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'threadnote-cursor-default-hooks-')));
+    try {
+      const user = join(root, 'user');
+      const bin = join(root, 'bin');
+      const project = join(root, 'project');
+      const hooks = join(user, '.cursor', 'hooks.json');
+      await Promise.all([mkdir(user), mkdir(bin), mkdir(project)]);
+      const launcher = join(bin, 'threadnote-mcp-server');
+      await writeFile(launcher, '#!/bin/sh\necho "Threadnote MCP stdio server"\n');
+      await chmod(launcher, 0o755);
+      const env = {
+        ...process.env,
+        HOME: user,
+        NO_COLOR: '1',
+        THREADNOTE_AUTO_UPDATE: '0',
+        THREADNOTE_BIN_DIR: bin,
+        THREADNOTE_HOME: join(user, '.threadnote'),
+        THREADNOTE_INSTALL_ROOT: join(root, 'install'),
+      };
+      const install = async (...args: string[]) =>
+        (
+          await execute(process.execPath, [entry, 'mcp-install', 'cursor', ...args], {
+            cwd: project,
+            env,
+            timeout: 20_000,
+          })
+        ).stdout;
+      expect(await install()).toContain('Would add Threadnote hooks for cursor');
+      await install('--project', project, '--apply');
+      expect(await install('--no-hooks', '--apply')).toContain('threadnote install-hooks cursor --apply');
+      await expect(readFile(hooks)).rejects.toMatchObject({code: 'ENOENT'});
+      await rm(join(user, '.threadnote', 'integrations', 'hooks.json'));
+      await install('--apply');
+      expect(JSON.parse(await readFile(hooks, 'utf8'))).toEqual(withCursorHooks({}, 'desktop'));
+      const status = await execute(process.execPath, [entry, 'update', '--status'], {env, timeout: 20_000});
+      expect(status.stdout).toContain('threadnote install-hooks cursor --remove --apply');
+    } finally {
+      await rm(root, {recursive: true, force: true});
+    }
+  },
+  90_000,
 );

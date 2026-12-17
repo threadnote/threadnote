@@ -44,15 +44,20 @@ describe('stop message', () => {
       changed: long,
       qualifiedName: long,
       path,
-      line: 49,
-      places: EffectArray.makeBy(9, line => ({path, line})),
+      line: 999_999,
+      places: EffectArray.makeBy(9, () => ({path, line: 999_999})),
       more: false,
     };
     const message = renderStopMessage([hostile, hostile]) ?? '';
     expect(new TextEncoder().encode(message).byteLength).toBeLessThanOrEqual(1_000);
     expect(message).not.toContain('\u2028');
     expect(message).toContain('- and 8 more');
-    expect(EffectString.endsWith('why they need no change.')(message)).toBe(true);
+    // The closing text is the last line, and it is whole.
+    const closing = (text: string) => EffectArray.lastNonEmpty(EffectString.split('\n')(text));
+    const short = renderStopMessage([
+      {...hostile, literal: 'a', changed: 'b', qualifiedName: 'c', path: 'd.ts', places: [{path: 'e.ts', line: 1}]},
+    ]);
+    expect(closing(message)).toBe(closing(short ?? ''));
     // The evidence can count one place twice, so a number is given only when it is exact.
     expect(renderStopMessage([{...hostile, more: true}])).toContain('\n- and more\n');
   });
