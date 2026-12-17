@@ -1105,13 +1105,9 @@ function timestampIsKnown(timestamp: string | undefined): boolean {
   return timestamp !== undefined && Number.isFinite(Date.parse(timestamp));
 }
 
-/** Without a model score the words must carry its weight, or a clear word match stays below every threshold. */
+/** Without a semantic score the words must carry its weight, or a clear word match stays below every threshold. */
 function bm25Weight(signals: RecallSignals): number {
-  return (
-    SIGNAL_WEIGHTS.bm25 +
-    (signals.semantic <= SIGNAL_ABSENCE_MAXIMUM ? SIGNAL_WEIGHTS.semantic : 0) +
-    (signals.reranker <= SIGNAL_ABSENCE_MAXIMUM ? SIGNAL_WEIGHTS.reranker : 0)
-  );
+  return SIGNAL_WEIGHTS.bm25 + (signals.semantic <= SIGNAL_ABSENCE_MAXIMUM ? SIGNAL_WEIGHTS.semantic : 0);
 }
 
 function weightedScore(signals: RecallSignals): number {

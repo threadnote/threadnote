@@ -202,7 +202,7 @@ describe('closing recall order', () => {
     ]);
     const native = rankRecallCandidates(query, candidates);
 
-    expect(native.confidence.level).toBe('high');
+    expect(native.confidence.level).toBe('medium');
     expect(rankRecallCandidates(query, [weak]).confidence.level).toBe('low');
     expect(rankRecallCandidates(query, candidates, {closingDenseScores})).toEqual(native);
   });

@@ -1637,7 +1637,7 @@ describe('Threadnote MCP toolsets', () => {
           },
           nextAction: {tool: 'read_context', uris: expect.any(Array)},
           output: {budgetTokens: 1500, explain: false, returnedResults: expect.any(Number)},
-          rankerVersion: 'hybrid-v8',
+          rankerVersion: 'hybrid-v10',
           results: expect.any(Array),
         });
         const compact = decodeJsonObject(result.structuredContent);
