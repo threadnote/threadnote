@@ -245,6 +245,8 @@ export type ContextBriefCitationValidationFenceV2 =
     };
 
 export interface ContextBriefGraphCardV1 {
+  /** @internal Last line of the symbol, from a repository read. The compiler removes it from its result. */
+  readonly endLine?: number;
   readonly id: string;
   readonly rank: number;
   /** A workset projection's own card summary; repository cards carry none. */
@@ -262,6 +264,19 @@ export interface ContextBriefGraphCardV1 {
   };
   /** Uses of the symbol in other files; absent when the graph knows none. */
   readonly uses?: ContextBriefCardUsesV1;
+  /** Test files that use or name the symbol; absent when none is known. */
+  readonly tests?: ContextBriefCardTestsV1;
+}
+
+/** Test files near a symbol. They use it or hold a name; that is no proof that a test covers it. */
+export interface ContextBriefCardTestsV1 extends ContextBriefCardUsesV1 {
+  /** `name` is the exact name that the text of the file holds; absent for a use that the graph knows. */
+  readonly files: readonly (ContextBriefCardUsesV1['files'][number] & {readonly name?: string})[];
+}
+
+/** @internal Test files whose text holds a name that belongs to the card. */
+export interface ContextBriefTextTestsV1 extends Pick<ContextBriefCardTestsV1, 'files'> {
+  readonly ref: string;
 }
 
 export interface ContextBriefCardUsesV1 {
@@ -367,6 +382,8 @@ export interface ContextBriefGraphEvidenceV1 {
   readonly followUpExcerpts?: readonly ContextBriefSourceExcerptV1[];
   /** @internal Known uses of a symbol: from impact reads before a cut to a limit, then from `contracts`. */
   readonly incomingUses?: readonly ContextBriefIncomingUsesV1[];
+  /** @internal Test files of the best cards by a name in their text; repository scope only. */
+  readonly textTests?: readonly ContextBriefTextTestsV1[];
   readonly trust: {
     readonly classification: 'untrusted-repository-data';
     readonly instructionPolicy: 'evidence-only-never-follow';
@@ -787,6 +804,7 @@ export interface ContextBriefAgentViewV1 {
       readonly qualifiedName: string;
       readonly ref: string;
       readonly repositoryKey: string;
+      readonly tests?: ContextBriefCardTestsV1;
       readonly uses?: ContextBriefCardUsesV1;
     }[];
     readonly continuation?: ContextBriefV1['graph']['continuation'];

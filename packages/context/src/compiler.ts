@@ -36,17 +36,24 @@ import {
   unavailableContextBriefGraphEvidence,
 } from './graph/evidence.js';
 import {contextBriefContractUses} from './card_uses.js';
-import {contextBriefLexicalTaskWords} from './lexical_evidence.js';
+import {contextBriefTestScan, contextBriefTextTests} from './card_tests.js';
+import {
+  CONTEXT_BRIEF_LEXICAL_TEST_SCAN_GAP,
+  contextBriefLexicalTaskWords,
+  type ContextBriefLexicalMatch,
+} from './lexical_evidence.js';
 import {
   contextBriefLexicalAnchorPaths,
   contextBriefLiteralOwnerCard,
   contextBriefUseSiteRefs,
   withContextBriefUseSites,
   fuseContextBriefLexicalGraphCards,
+  withContextBriefExampleMatchesLast,
+  withContextBriefModuleCardsReplaced,
   withContextBriefLiteralCallers,
   withContextBriefWeakMatch,
 } from './lexical_fusion.js';
-import {CONTEXT_BRIEF_GRAPH_STATUS_DEADLINE_GAP} from './types.js';
+import {CONTEXT_BRIEF_DEFAULT_ESTIMATED_TOKENS, CONTEXT_BRIEF_GRAPH_STATUS_DEADLINE_GAP} from './types.js';
 import type {
   ContextBriefGraphEvidenceV1,
   ContextBriefLexicalEvidenceV1,
@@ -83,6 +90,16 @@ export interface ContextBriefCompilerDependencies<
     task: string,
     deadline: ReadDeadline,
   ) => Effect.Effect<ContextBriefLexicalEvidenceV1, unknown, GraphR>;
+  /** Places in test files and in `paths` that hold one of the exact names. */
+  readonly testNames?: (
+    callerCwd: string,
+    scan: {readonly names: readonly string[]; readonly paths: readonly string[]},
+    deadline: ReadDeadline,
+  ) => Effect.Effect<
+    {readonly gaps: readonly string[]; readonly matches: readonly ContextBriefLexicalMatch[]},
+    unknown,
+    GraphR
+  >;
   readonly procedureEvidence?: (
     plan: ContextBriefPlanV1,
     deadline?: ReadDeadline,
@@ -508,6 +525,35 @@ export const compileContextBriefWith = Effect.fn('contextBrief.compileWith')(fun
     graph = {...graph, incomingUses: [...(graph.incomingUses ?? []), ...contextBriefContractUses(graph.contracts)]};
   graph = withContextBriefWeakMatch(graph, plan.mode === 'brief' || plan.mode === 'locate' ? lexical : undefined);
   if (lexical !== undefined) graph = withLexicalEvidence(graph, lexical);
+  const taskBrief = scope.kind === 'repository' && (plan.mode === 'brief' || plan.mode === 'locate');
+  if (taskBrief) {
+    const {terms} = contextBriefLexicalTaskWords(plan.task);
+    graph = withContextBriefExampleMatchesLast(graph, terms);
+    // In a smaller budget fewer cards fit, and a longer card in the place of a module card takes a `used in` line.
+    if (plan.outputBudgetTokens >= CONTEXT_BRIEF_DEFAULT_ESTIMATED_TOKENS)
+      graph = withContextBriefModuleCardsReplaced(graph, terms);
+  }
+  // A text scan with a match and no gap proves a usable checkout that is not too large for a scan of its test files.
+  const testScan =
+    taskBrief && lexical !== undefined && lexical.hits.length > 0 && lexical.gaps.length === 0
+      ? contextBriefTestScan(graph, plan.task)
+      : undefined;
+  if (dependencies.testNames !== undefined && scope.kind === 'repository' && (testScan?.names.length ?? 0) > 0) {
+    const {gaps, matches} = yield* withinReadDeadline(
+      readDeadline,
+      Effect.suspend(() => dependencies.testNames!(scope.callerCwd, testScan!, readDeadline)),
+    ).pipe(
+      Effect.catchIf(
+        error => !isReadCleanupUnconfirmed(error),
+        () => Effect.succeed({gaps: [CONTEXT_BRIEF_LEXICAL_TEST_SCAN_GAP], matches: []}),
+      ),
+    );
+    graph = {
+      ...graph,
+      gaps: [...graph.gaps, ...gaps],
+      textTests: contextBriefTextTests(graph, plan.task, matches),
+    };
+  }
   const unresolvedProject =
     plan.projectSelection === undefined && graph.projectCoverage === undefined ? plan.scope.project : undefined;
   const graphProject =
@@ -515,7 +561,7 @@ export const compileContextBriefWith = Effect.fn('contextBrief.compileWith')(fun
       ? undefined
       : yield* dependencies.graphProject?.(unresolvedProject) ?? succeedUndefined;
   const logical = assembleContextBriefLogicalResult({
-    graph,
+    graph: {...graph, cards: EffectArray.map(graph.cards, ({endLine: _endLine, ...card}) => card)},
     memory: withCitationBudgetGap(validatedMemory),
     observedAt,
     plan: graphProject === undefined ? plan : {...plan, graphProject},

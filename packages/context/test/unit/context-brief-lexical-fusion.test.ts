@@ -10,6 +10,8 @@ import {
   contextBriefLexicalAnchorPaths,
   contextBriefUseSiteRefs,
   fuseContextBriefLexicalGraphCards,
+  withContextBriefExampleMatchesLast,
+  withContextBriefModuleCardsReplaced,
   withContextBriefUseSites,
   withContextBriefWeakMatch,
 } from '../../src/lexical_fusion.js';
@@ -497,6 +499,31 @@ describe('Context Brief lexical fusion', () => {
       ).toEqual(['src/build.ts:24', expect.stringMatching(/^src\/caller\.ts:\d+\+$/u)]);
     }),
   );
+
+  it('puts an example match that nobody asked for last, and drops none', () => {
+    const order = (hits: readonly ContextBriefLexicalHitV1[], terms: readonly string[] = []) =>
+      EffectArray.map(
+        withContextBriefExampleMatchesLast({...evidence([owner]), lexicalHits: hits}, terms).lexicalHits ?? [],
+        ({path, rank}) => `${rank} ${path}`,
+      );
+    const hits = [hit('playground/index.html', 0), hit('src/build.ts', 1), hit('src/legacy.ts', 2)];
+    expect(order(hits)).toEqual(['0 src/build.ts', '1 src/legacy.ts', '2 playground/index.html']);
+    expect(order(hits, ['playground'])[0]).toBe('0 playground/index.html');
+    expect(order([hit('playground/index.html', 0)])).toEqual(['0 playground/index.html']);
+  });
+
+  it('replaces the card of a module whose file a shown text match names, only by a product symbol', () => {
+    const module = card('mo', 'src/config.ts', 'module');
+    const unseen = card('un', 'src/unseen.ts', 'module');
+    const order = (cards: readonly ContextBriefGraphCardV1[]) =>
+      EffectArray.map(
+        withContextBriefModuleCardsReplaced({...evidence(cards), lexicalHits: [hit('src/config.ts', 0)]}, []).cards,
+        value => value.id,
+      );
+    const cards = [module, owner, unseen, caller, card('ex', 'playground/a.ts'), ...others];
+    expect(order(cards)).toEqual(['aa', 'un', 'bb', 'c', 'mo', 'ex', 'd', 'e']);
+    expect(order([module, owner])).toEqual(['mo', 'aa']);
+  });
 
   it('takes use sites only from product source that holds a named identifier', () => {
     // The card shares the matched word `filename` with the file, but it is not the named symbol.

@@ -10,6 +10,10 @@ type LexicalProjectionItem = {
   readonly priority: number;
 };
 
+/** Graph cards (each with its exact source span) and text matches that an agent brief shows at most. */
+export const CONTEXT_BRIEF_AGENT_CARDS = 4;
+export const CONTEXT_BRIEF_AGENT_TEXT_MATCHES = 2;
+
 /** Lexical gaps describe a supplementary text scan. They never make graph or memory evidence partial. */
 export function isContextBriefLexicalGap(gap: string): boolean {
   return EffectString.startsWith('lexical-')(gap);

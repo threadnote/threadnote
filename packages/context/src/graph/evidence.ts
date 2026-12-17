@@ -778,6 +778,7 @@ export function fromWorksetProjection(result: CodeGraphWorksetEvidenceProjection
 export function fromRepositoryQuery(result: CodeGraphQueryResult): ContextBriefGraphEvidenceV1 {
   const repositoryKey = compactText(result.repository.displayName, 160);
   const cards = EffectArray.map(result.nodes, (node, rank): ContextBriefGraphCardV1 => ({
+    endLine: node.span.endLine,
     id: `cbgc_${Effect2.pipe(sha256HexSync(`${result.repository.repositoryId}\u0000${node.id}`), EffectString.slice(0, 24))}`,
     rank,
     ref: node.id,
