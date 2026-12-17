@@ -103,8 +103,9 @@ describe('graph project of a context brief at a monorepo root', () => {
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
+        // A long path pushes the follow-ups out of the brief, so do not use the temporary folder of a Bazel sandbox.
         const temporary = fs
-          .makeTempDirectoryScoped({prefix: 'threadnote-brief-label-'})
+          .makeTempDirectoryScoped({directory: '/tmp', prefix: 'tn-brief-label-'})
           .pipe(Effect.flatMap(folder => fs.realPath(folder)));
         const repo = yield* temporary;
         const home = yield* temporary;

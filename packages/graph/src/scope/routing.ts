@@ -143,8 +143,10 @@ export const resolveCodeGraphScopeRoute = Effect.fn('codeGraph.resolveScopeRoute
   )
     return yield* manifestRevisionChanged();
   if (named && !(yield* codeGraphProjectListExists(manifestPath))) {
-    const example = Predicate.isString(selected) ? undefined : path.join(selected.agentContextHome, USER_MANIFEST_NAME);
-    return yield* projectWithoutManifest(cwd, explicitProject, present ? example : manifestPath);
+    // No command may write to the packaged example, also when that file is missing.
+    const packaged = yield* isPackagedExampleManifest(manifestPath);
+    const own = Predicate.isString(selected) ? undefined : path.join(selected.agentContextHome, USER_MANIFEST_NAME);
+    return yield* projectWithoutManifest(cwd, explicitProject, packaged ? own : manifestPath);
   }
   if (!present) return {state: 'full'} as const satisfies CodeGraphScopeRoute;
   const raw = yield* fs
