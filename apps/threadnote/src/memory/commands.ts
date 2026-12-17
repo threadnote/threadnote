@@ -1363,7 +1363,9 @@ export const runExportPack = Effect.fn('runExportPack')(function* (config: Runti
     mode: 0o600,
   });
   yield* fs.rename(temporary, outputPath);
-  yield* Console.log(`Exported ${resources.length} resource(s) to ${outputPath}.`);
+  yield* Console.log(
+    `Exported ${resources.length} resource(s) to ${outputPath}. Records of workflow runs are not part of a pack.`,
+  );
 });
 
 export const runImportPack = Effect.fn('runImportPack')(function* (config: RuntimeConfig, options: PackOptions) {

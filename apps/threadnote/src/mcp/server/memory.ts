@@ -647,7 +647,6 @@ export function writeDurableMemory(config: RuntimeConfig, inputParams: WriteDura
         const refresh = yield* refreshRecallDerivedIndexesAfterCanonicalMutation(
           config,
           invalidatedUris,
-          undefined,
           observer?.stage,
         );
         // The canonical commit succeeded, so this is a warning on a success, never a tool error.

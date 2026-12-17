@@ -116,3 +116,16 @@ effectIt.effect('a checked batch archives a record and leaves an unmigrated file
     }),
   ),
 );
+
+effectIt.effect('a removal leaves no second copy of the same address', () =>
+  withStore(({file, location, store}) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      yield* store.write(location, URI, 'old copy', {mode: 'create', workflowRecord: true});
+      yield* store.makeDirectory(location, `${MEMORIES}/durable/projects/demo`);
+      yield* fs.writeFileString(file('memories'), 'current copy');
+      yield* store.remove(location, URI);
+      expect((yield* store.read(location, URI).pipe(Effect.flip))._tag).toBe('ResourceNotFound');
+    }),
+  ),
+);

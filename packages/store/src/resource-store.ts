@@ -10,11 +10,7 @@ import {
   withCanonicalMutationLock,
   type CanonicalMutationGenerationTransition,
 } from './resource/mutation_generation.js';
-import {
-  CurrentResourceRecallInvalidationObserver,
-  ResourceRecallInvalidation,
-  type ResourceRecallInvalidationShape,
-} from './resource/recall-invalidation.js';
+import {ResourceRecallInvalidation, type ResourceRecallInvalidationShape} from './resource/recall-invalidation.js';
 import {SystemInfo} from '@threadnote/platform/system';
 import {
   canonicalResourceUri,
@@ -325,56 +321,26 @@ function createResourceStoreOperations(
     invalidatedUris: readonly string[],
     canonicalMutationGeneration: CanonicalMutationGenerationTransition,
   ) =>
-    Effect.gen(function* () {
-      // Read the request reference at operation time, before invalidator service
-      // provision. The prebuilt-store test proves propagation through the
-      // enclosing lock provision, even when the store predates the request.
-      const observer = yield* CurrentResourceRecallInvalidationObserver;
-      yield* Effect.forEach(
-        [false, true],
-        includeInactive =>
-          Effect.suspend(() => {
-            let complete: ((succeeded: boolean) => void) | undefined;
-            try {
-              complete = observer?.begin(location, invalidatedUris, canonicalMutationGeneration, includeInactive);
-            } catch {
-              // Observation is optional; bookkeeping must not change write semantics.
-            }
-            const acknowledge = (succeeded: boolean) =>
-              Effect.sync(() => {
-                try {
-                  complete?.(succeeded);
-                } catch {
-                  // Observation is optional; bookkeeping must not change write semantics.
-                }
-              });
-            return invalidateRecall(location, includeInactive, invalidatedUris, canonicalMutationGeneration).pipe(
-              Effect.retry(Schedule.recurs(2)),
-              Effect.tap(() => acknowledge(true)),
-              Effect.catchCause(cause => {
-                const event = {
-                  account: location.account,
-                  cause,
-                  home: location.home,
-                  includeInactive,
-                  invalidatedUriCount: invalidatedUris.length,
-                } satisfies ResourceRecallInvalidationFailureEvent;
-                return acknowledge(false).pipe(
-                  Effect.andThen(
-                    Effect.logWarning(
-                      `Recall index per-URI invalidation failed after a canonical mutation attempt (${includeInactive ? 'with-inactive' : 'active'} scope); the durable canonical generation will force recovery on the next read.`,
-                    ).pipe(
-                      Effect.andThen(layerOptions.onRecallInvalidationFailed?.(event) ?? Effect.void),
-                      Effect.ignoreCause,
-                    ),
-                  ),
-                );
-              }),
-            );
+    Effect.forEach(
+      [false, true],
+      includeInactive =>
+        invalidateRecall(location, includeInactive, invalidatedUris, canonicalMutationGeneration).pipe(
+          Effect.retry(Schedule.recurs(2)),
+          Effect.catchCause(cause => {
+            const event = {
+              account: location.account,
+              cause,
+              home: location.home,
+              includeInactive,
+              invalidatedUriCount: invalidatedUris.length,
+            } satisfies ResourceRecallInvalidationFailureEvent;
+            return Effect.logWarning(
+              `Recall index per-URI invalidation failed after a canonical mutation attempt (${includeInactive ? 'with-inactive' : 'active'} scope); the durable canonical generation will force recovery on the next read.`,
+            ).pipe(Effect.andThen(layerOptions.onRecallInvalidationFailed?.(event) ?? Effect.void), Effect.ignoreCause);
           }),
-        {concurrency: 2, discard: true},
-      );
-    }).pipe(Effect.uninterruptible);
+        ),
+      {concurrency: 2, discard: true},
+    ).pipe(Effect.uninterruptible);
   const withLock = <A, E, R>(location: ResourceStoreLocation, id: ResourceId, effect: Effect.Effect<A, E, R>) => {
     const lockPath = resourceAccountMutationLockPath(path, location.home, location.account);
     const event = {account: location.account, lockPath, uri: id.canonicalUri};
@@ -444,8 +410,17 @@ function createResourceStoreOperations(
         yield* verifyExistingPath(fs, path, resolved);
         stage = 'fingerprint';
         yield* verifyFingerprint(resolved, options?.expectedFingerprint);
-        const remove = Effect.suspend(() => fs.remove(resolved.path, {recursive: options?.recursive === true})).pipe(
-          Effect.andThen(syncDirectory(fs, path.dirname(resolved.path))),
+        // One address can have a file in both places. Remove both, or the other copy would become readable.
+        const {recordPath} = resolved;
+        const hasOtherCopy = recordPath !== undefined && resolved.path !== recordPath && (yield* fs.exists(recordPath));
+        if (hasOtherCopy) yield* verifyExistingPath(fs, path, {...resolved, path: recordPath});
+        const remove = Effect.forEach(
+          hasOtherCopy ? [recordPath, resolved.path] : [resolved.path],
+          target =>
+            Effect.suspend(() => fs.remove(target, {recursive: options?.recursive === true})).pipe(
+              Effect.andThen(syncDirectory(fs, path.dirname(target))),
+            ),
+          {discard: true},
         );
         if (resolved.path === resolved.recordPath) {
           stage = 'remove';
@@ -672,6 +647,7 @@ function createResourceStoreOperations(
           }),
     mutateChecked: (location, mutations, check) => mutateResourceChecked(location, mutations, check),
     read: (location, uri, options) =>
+      // A migration can move the file between the lookup and the read, so look once more before reporting it missing.
       Effect.gen(function* () {
         const resolved = yield* resolve(location, uri, options);
         yield* assertExternalAccess(location, resolved.id.canonicalUri);
@@ -679,7 +655,7 @@ function createResourceStoreOperations(
         const content = yield* fs.readFileString(resolved.path);
         yield* assertExternalAccess(location, resolved.id.canonicalUri, content);
         return content;
-      }).pipe(mapIoError('read', uri)),
+      }).pipe(mapIoError('read', uri), Effect.retry({times: 1, while: error => error._tag === 'ResourceNotFound'})),
     readBounded: (location, uri, maximumBytes) =>
       Effect.gen(function* () {
         const resolved = yield* resolve(location, uri);

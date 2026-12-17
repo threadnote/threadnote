@@ -5,7 +5,12 @@ import {formatMemoryDocument, type MemoryMetadata} from '@threadnote/memory/docu
 import {resolveMemoryIdentityAliases} from '@threadnote/recall/memory/identity';
 import {loadRecallIndex} from '@threadnote/recall/index';
 import {ResourceStore} from '@threadnote/store/resource-store';
-import {findWorkflowRecordIdentities} from '@threadnote/memory/workflow-record';
+import {writeDurableMemory} from '@threadnote/threadnote/mcp/server/memory';
+import {
+  findWorkflowRecordIdentities,
+  linkedWorkflowRecordUris,
+  withLinkedWorkflowRecords,
+} from '@threadnote/memory/workflow-record';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import {hasUnmigratedWorkflowRecords, migrateWorkflowRecords} from '@threadnote/threadnote/migration/workflow_records';
 import {provideTestLayer} from '../helpers/effect-layer.js';
@@ -207,11 +212,57 @@ it.effect('finds a record by its memory identity, also when it is new or the cac
       document({memoryId: id('9'), sourceSessionId: RUN, topic: 'workflow-demo-plan'}),
     );
     expect(yield* find(id('9'))).toEqual([`${MEMORIES}/durable/projects/demo/workflow-demo-plan.md`]);
+    // A later run can use the same file name again.
+    yield* f.put(
+      'workflow-records',
+      'durable/projects/demo/workflow-demo-plan.md',
+      document({memoryId: id('a'), sourceSessionId: RUN, topic: 'workflow-demo-plan-again'}),
+    );
+    expect(yield* find(id('a'))).toHaveLength(1);
+    expect(yield* find(id('9'))).toEqual([]);
 
     const root = path.join(f.location.home, 'data', 'local', 'user', 'tester', 'workflow-records');
     yield* fs.writeFileString(path.join(root, '.identities.json'), '{broken');
     expect(yield* find(id('1'))).toHaveLength(1);
     yield* fs.remove(path.join(root, 'durable/projects/demo/workflow-demo-source.md'));
     expect(yield* find(id('1'))).toEqual([]);
+  }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
+);
+
+it.effect('a memory can still link to a moved record, and health sees the link as good', () =>
+  Effect.gen(function* () {
+    const f = yield* fixture;
+    const config = {...f.config, agentId: 'tester', manifestPath: `${f.location.home}/seed-manifest.yaml`};
+    yield* migrateWorkflowRecords(config, {apply: true});
+    const uri = `${MEMORIES}/durable/projects/demo/workflow-demo-source.md`;
+    const relations = [{type: 'references' as const, uri: `threadnote://memory/${id('1')}`}];
+    const result = yield* writeDurableMemory(config, {
+      bodyText: 'This note links to a plan.',
+      deferRecallIndexRefresh: true,
+      expectedSourceContent: [
+        {
+          allowedUriScopes: [MEMORIES],
+          content: records['durable/projects/demo/workflow-demo-source.md'],
+          memoryId: id('1'),
+          uri,
+        },
+      ],
+      metadata: {
+        kind: 'durable',
+        memoryId: id('c'),
+        project: 'demo',
+        relations,
+        sourceAgentClient: 'codex',
+        status: 'active',
+        timestamp: '2026-01-02T00:00:00.000Z',
+        topic: 'links-to-a-plan',
+      },
+    });
+    expect(result.isError, JSON.stringify(result.content)).not.toBe(true);
+
+    const linked = yield* withLinkedWorkflowRecords(config, [], [{metadata: {relations}}]);
+    expect(EffectArray.map(linked, record => record.uri)).toEqual([uri]);
+    const summaries = [{relations, status: 'active'}];
+    expect([...(yield* linkedWorkflowRecordUris(config, summaries, new Map()))]).toEqual([uri, relations[0].uri]);
   }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
 );

@@ -88,7 +88,7 @@ import {memoryIdentityLockKey, memoryIdFromIdentityAlias} from '@threadnote/memo
 import {contextHealthCaseIdV2, contextHealthCitationCaseSlotV2} from '@threadnote/context/health_maintenance';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {CONTEXT_HEALTH_SEMANTIC_ANALYZER_VERSION} from '@threadnote/context/health_semantic';
-import {readMaintenanceMemoryRecords} from '../maintenance/records.js';
+import {readMaintenanceMemoryRecords, readRelationCorpus} from '../maintenance/records.js';
 import {
   contextMaintenanceInventoryPreparation,
   prepareContextMaintenanceInventory,
@@ -593,10 +593,7 @@ export const runContextMaintenance = Effect.fn('contextMaintenance.run')(functio
           sourceRevisions.set(task.project, source.epoch);
           recordSourceRevisions.set(record.uri, source.revision);
         }
-        const relationCorpus =
-          snapshot.success.complete && (record.metadata.relations?.length ?? 0) > 0
-            ? yield* readMaintenanceMemoryRecords(config, {requireReadable: true})
-            : completeCorpus;
+        const relationCorpus = yield* readRelationCorpus(config, record, completeCorpus, snapshot.success.complete);
         task.revision = maintenanceRecordRevision(
           record,
           relationCorpus,
@@ -693,7 +690,7 @@ export const runContextMaintenance = Effect.fn('contextMaintenance.run')(functio
           if (isSharedMemoryUri(record.uri)) {
             for (const relation of record.metadata.relations ?? []) {
               if (isAgentArtifactUri(relation.uri)) continue;
-              const target = resolveRelationTarget(completeCorpus, relation.uri);
+              const target = resolveRelationTarget(relationCorpus, relation.uri);
               if (target.state !== 'missing') continue;
               const item = upsertCase(
                 caseMap,

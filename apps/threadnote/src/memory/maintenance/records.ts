@@ -1,3 +1,4 @@
+import {withLinkedWorkflowRecords} from '@threadnote/memory/workflow-record';
 import {Array as EffectArray} from 'effect';
 import {Effect, FileSystem, Path, PlatformError, Result, Schema} from 'effect';
 import {
@@ -232,6 +233,20 @@ export const readMaintenanceMemoryRecords = Effect.fn('memory.readMaintenanceRec
   return EffectArray.filter(records, (record): record is MemoryRecord => record !== undefined).sort((left, right) =>
     Effect2.pipe(left.uri, EffectString.localeCompare(right.uri)),
   );
+});
+
+/** The memories that a record can link to. A complete inventory is read again, so that an absence is current. */
+export const readRelationCorpus = Effect.fn('memory.readRelationCorpus')(function* (
+  config: RuntimeConfig,
+  record: MemoryRecord,
+  inventory: readonly MemoryRecord[],
+  complete: boolean,
+) {
+  const corpus =
+    complete && (record.metadata.relations?.length ?? 0) > 0
+      ? yield* readMaintenanceMemoryRecords(config, {requireReadable: true})
+      : inventory;
+  return yield* withLinkedWorkflowRecords(config, corpus, [record]);
 });
 
 interface PersonalProjectLocation {

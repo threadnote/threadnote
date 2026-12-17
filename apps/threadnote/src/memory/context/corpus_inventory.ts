@@ -1,3 +1,4 @@
+import {linkedWorkflowRecordUris} from '@threadnote/memory/workflow-record';
 import {Array as EffectArray, DateTime, Effect, FileSystem, Option, Path, Schema} from 'effect';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
@@ -1473,10 +1474,11 @@ const relationCases = Effect.fn('corpus.relationCases')(function* (
       byIdentity.set(alias, group);
     }
   }
+  const workflowRecords = yield* linkedWorkflowRecordUris(config, all, byIdentity);
   for (const record of all) {
     if (record.status !== 'active' || record.protected) continue;
     for (const relation of record.relations ?? []) {
-      if (isAgentArtifactUri(relation.uri)) continue;
+      if (isAgentArtifactUri(relation.uri) || workflowRecords.has(relation.uri)) continue;
       const identity = memoryIdFromIdentityAlias(relation.uri);
       const key = identity ?? relation.uri;
       let candidates = byIdentity.get(key) ?? [];

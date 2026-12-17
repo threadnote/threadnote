@@ -1,5 +1,8 @@
 import {Array as EffectArray, Effect, FileSystem, Option, Path, Record as EffectRecord, Schema} from 'effect';
 import * as EffectString from 'effect/String';
+import type {MemoryRecord} from './document.js';
+import {memoryIdentityAlias, memoryIdFromIdentityAlias} from './identity-alias.js';
+import {readLocalMemoryRecordsByUri} from './local-path.js';
 import {replaceFileWithReaders} from '@threadnote/platform/file/replace';
 import {threadnoteStorageLayout} from '@threadnote/store/layout';
 import {canonicalResourceUri, resourceIdIsWithin} from '@threadnote/store/resource-id';
@@ -13,7 +16,8 @@ interface WorkflowRecordMark {
 
 const NATIVE_RUN_SESSION = /^native-v1-/u;
 const LEGACY_RUN_SESSION = /^[0-9a-f]{32}$/u;
-const ARCHITECTURE_TOPIC = /^workflow-.+-architecture$/u;
+const ARCHITECTURE_TOPIC = /^workflow-.+-architecture(?:-v\d+)?$/u;
+const RUN_TOPIC = /^workflow-/u;
 const LINEAGE_TOPIC = /^workflow-.+-lineage-v\d+$/u;
 
 /**
@@ -23,9 +27,10 @@ const LINEAGE_TOPIC = /^workflow-.+-lineage-v\d+$/u;
  */
 export const isWorkflowRunArtifact = (metadata: WorkflowRecordMark): boolean => {
   if (metadata.sourceAgentClient === 'threadnote-portable-plan') return true;
-  if (metadata.sourceAgentClient !== 'threadnote') return false;
+  if (metadata.sourceAgentClient !== 'threadnote' || metadata.topic === undefined) return false;
+  if (!RUN_TOPIC.test(metadata.topic)) return false;
   return metadata.sourceSessionId === undefined
-    ? metadata.topic !== undefined && LINEAGE_TOPIC.test(metadata.topic)
+    ? LINEAGE_TOPIC.test(metadata.topic)
     : NATIVE_RUN_SESSION.test(metadata.sourceSessionId) || LEGACY_RUN_SESSION.test(metadata.sourceSessionId);
 };
 
@@ -68,13 +73,21 @@ export const readMemoryFileHeader = Effect.fn('memory.readFileHeader')(function*
   };
 });
 
-const decodeIdentityCache = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(Schema.Record(Schema.String, Schema.String)),
+const IdentityCache = Schema.Record(
+  Schema.String,
+  Schema.Struct({
+    memoryId: Schema.optionalKey(Schema.String),
+    modified: Schema.Finite,
+    size: Schema.Finite,
+    status: Schema.optionalKey(Schema.String),
+  }),
 );
+type IdentityCache = typeof IdentityCache.Type;
+const decodeIdentityCache = Schema.decodeUnknownEffect(Schema.fromJsonString(IdentityCache));
 
 /**
- * List the memory identity of each workflow record by its file name. A small cache file keeps the answer, so a call
- * reads only the headers of records that are new since the last one. A lost or damaged cache is built again.
+ * List the identity of each workflow record by its file name. A small cache file keeps the headers, and an entry counts
+ * only while the size and the time of its file are the same. A lost or damaged cache is built again.
  */
 export const readWorkflowRecordIdentities = Effect.fn('memory.readWorkflowRecordIdentities')(function* (root: string) {
   const fs = yield* FileSystem.FileSystem;
@@ -88,40 +101,51 @@ export const readWorkflowRecordIdentities = Effect.fn('memory.readWorkflowRecord
     EffectRecord.toEntries(
       yield* fs.readFileString(cacheFile).pipe(
         Effect.flatMap(decodeIdentityCache),
-        Effect.orElseSucceed((): Record<string, string> => ({})),
+        Effect.orElseSucceed((): IdentityCache => ({})),
       ),
     ),
   );
-  const added = yield* Effect.forEach(
-    EffectArray.filter(names, name => !cached.has(name)),
+  let changed = cached.size !== names.length;
+  const entries = yield* Effect.forEach(
+    names,
     name =>
-      readMemoryFileHeader(path.join(root, name)).pipe(
-        Effect.map(({memoryId}) => (memoryId === undefined ? [] : [[name, memoryId] as const])),
-        Effect.orElseSucceed(() => []),
-      ),
+      Effect.gen(function* () {
+        const file = path.join(root, name);
+        const info = yield* fs.stat(file);
+        const size = Number(info.size);
+        const modified = Option.match(info.mtime, {onNone: () => 0, onSome: time => time.getTime()});
+        const known = cached.get(name);
+        if (known !== undefined && known.size === size && known.modified === modified) return [[name, known] as const];
+        changed = true;
+        const {memoryId, status} = yield* readMemoryFileHeader(file);
+        return [
+          [
+            name,
+            {
+              modified,
+              size,
+              ...(memoryId === undefined ? {} : {memoryId}),
+              ...(status === undefined ? {} : {status}),
+            },
+          ] as const,
+        ];
+      }).pipe(Effect.orElseSucceed(() => [])),
     {concurrency: 32},
-  );
-  const identities = new Map([
-    ...EffectArray.flatMap(names, name => {
-      const memoryId = cached.get(name);
-      return memoryId === undefined ? [] : [[name, memoryId] as const];
-    }),
-    ...EffectArray.flatten(added),
-  ]);
-  if (EffectArray.flatten(added).length > 0)
+  ).pipe(Effect.map(EffectArray.flatten));
+  if (changed)
     yield* Effect.scoped(
       Effect.gen(function* () {
         const temporary = yield* fs.makeTempFileScoped({directory: root, prefix: IDENTITY_CACHE_FILE});
-        yield* fs.writeFileString(temporary, JSON.stringify(EffectRecord.fromEntries(identities)), {mode: 0o600});
+        yield* fs.writeFileString(temporary, JSON.stringify(EffectRecord.fromEntries(entries)), {mode: 0o600});
         yield* replaceFileWithReaders(temporary, cacheFile);
       }),
     ).pipe(Effect.ignore);
-  return identities;
+  return entries;
 });
 
 /**
- * Find workflow records by memory identity, for an identity that the recall index does not know. The header of each
- * match is read again, and a caller verifies the complete live bytes after it.
+ * Find workflow records by memory identity, for an identity that the recall index does not know. A caller verifies the
+ * complete live bytes after it.
  */
 export const findWorkflowRecordIdentities = Effect.fn('memory.findWorkflowRecordIdentities')(function* (
   config: WorkflowRecordRuntime,
@@ -137,22 +161,76 @@ export const findWorkflowRecordIdentities = Effect.fn('memory.findWorkflowRecord
     userSegment,
   ).userWorkflowRecordsRoot;
   const wanted = new Set(memoryIds);
-  const matches = EffectArray.filter([...(yield* readWorkflowRecordIdentities(root))], ([, memoryId]) =>
-    wanted.has(memoryId),
+  return EffectArray.flatMap(yield* readWorkflowRecordIdentities(root), ([name, {memoryId, status}]) => {
+    if (memoryId === undefined || !wanted.has(memoryId)) return [];
+    const uri = canonicalResourceUri('user', [
+      userSegment,
+      'memories',
+      ...EffectArray.map(EffectString.split(path.sep)(name), EffectString.normalize('NFC')),
+    ]);
+    return EffectArray.some(allowedUriScopes, scope => resourceIdIsWithin(uri, scope)) ? [{memoryId, status, uri}] : [];
+  });
+});
+
+/**
+ * Add the workflow records that the memories in `sources` link to. A corpus holds memories only, so without this a
+ * health check would report a good link to a record as a missing target.
+ */
+export const withLinkedWorkflowRecords = Effect.fn('memory.withLinkedWorkflowRecords')(function* (
+  config: WorkflowRecordRuntime,
+  corpus: readonly MemoryRecord[],
+  sources: readonly {readonly metadata: Pick<MemoryRecord['metadata'], 'relations'>}[],
+) {
+  const known = new Set(
+    EffectArray.flatMap(corpus, record => [record.uri, record.metadata.archivedFrom, record.metadata.memoryId]),
   );
-  const candidates = yield* Effect.forEach(matches, ([name, memoryId]) =>
-    Effect.gen(function* () {
-      const header = yield* readMemoryFileHeader(path.join(root, name)).pipe(Effect.option);
-      if (Option.isNone(header) || header.value.memoryId !== memoryId) return Option.none();
-      const uri = canonicalResourceUri('user', [
-        userSegment,
-        'memories',
-        ...EffectArray.map(EffectString.split(path.sep)(name), EffectString.normalize('NFC')),
-      ]);
-      return EffectArray.some(allowedUriScopes, scope => resourceIdIsWithin(uri, scope))
-        ? Option.some({memoryId, status: header.value.status, uri})
-        : Option.none();
-    }),
+  const targets = EffectArray.dedupe(
+    EffectArray.flatMap(sources, source => EffectArray.map(source.metadata.relations ?? [], relation => relation.uri)),
   );
-  return EffectArray.getSomes(candidates);
+  const unknownIds: string[] = [];
+  const unknownUris: string[] = [];
+  for (const uri of targets) {
+    const memoryId = memoryIdFromIdentityAlias(uri);
+    if (known.has(memoryId ?? uri)) continue;
+    if (memoryId === undefined) unknownUris.push(uri);
+    else unknownIds.push(memoryId);
+  }
+  if (unknownIds.length === 0 && unknownUris.length === 0) return corpus;
+  const scope = `threadnote://user/${uriSegment(config.user)}/memories`;
+  const found = unknownIds.length === 0 ? [] : yield* findWorkflowRecordIdentities(config, unknownIds, [scope]);
+  const records = yield* readLocalMemoryRecordsByUri(
+    config,
+    EffectArray.dedupe([...unknownUris, ...EffectArray.map(found, record => record.uri)]),
+  );
+  return [...corpus, ...records];
+});
+
+/** Both address forms of the workflow records that active summaries link to and that `known` does not hold. */
+export const linkedWorkflowRecordUris = Effect.fn('memory.linkedWorkflowRecordUris')(function* (
+  config: WorkflowRecordRuntime,
+  summaries: readonly {readonly relations?: MemoryRecord['metadata']['relations']; readonly status: string}[],
+  known: ReadonlyMap<string, unknown>,
+) {
+  const sources = EffectArray.flatMap(summaries, ({relations, status}) =>
+    status === 'active' && relations !== undefined
+      ? [
+          {
+            metadata: {
+              relations: EffectArray.filter(
+                relations,
+                relation => !known.has(memoryIdFromIdentityAlias(relation.uri) ?? relation.uri),
+              ),
+            },
+          },
+        ]
+      : [],
+  );
+  const records = yield* withLinkedWorkflowRecords(config, [], sources);
+  return new Set(
+    EffectArray.flatMap(records, record =>
+      record.metadata.memoryId === undefined
+        ? [record.uri]
+        : [record.uri, memoryIdentityAlias(record.metadata.memoryId)],
+    ),
+  );
 });

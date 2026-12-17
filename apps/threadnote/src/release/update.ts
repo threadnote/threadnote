@@ -1238,6 +1238,7 @@ const runApplicablePostUpdateMigrationsUnlocked = Effect.fn('update.runApplicabl
     }
     yield* runStreamingSubcommand(options.dryRun, threadnoteCommand, migration.commandArgs);
     if (!options.dryRun) {
+      // A workflow that runs during the move can add a record, so only the home migrations must leave nothing behind.
       if (hasAuthoritativeHomeRequirements(migration) && (yield* migrationRequirementsSatisfied(config, migration))) {
         return yield* applicationError(
           'verify post-update migration',
@@ -1323,15 +1324,15 @@ const migrationRequirementsSatisfied = Effect.fn('update.migrationRequirementsSa
 });
 
 function hasAuthoritativeRequirements(migration: PostUpdateMigration): boolean {
-  return hasAuthoritativeHomeRequirements(migration) || migration.requiresTelemetryConsentRenewal === true;
+  return (
+    hasAuthoritativeHomeRequirements(migration) ||
+    migration.requiresTelemetryConsentRenewal === true ||
+    migration.requiresUnmigratedWorkflowRecords === true
+  );
 }
 
 function hasAuthoritativeHomeRequirements(migration: PostUpdateMigration): boolean {
-  return (
-    migration.requiresLegacyHomeMigration === true ||
-    migration.requiresPendingHomeMigration === true ||
-    migration.requiresUnmigratedWorkflowRecords === true
-  );
+  return migration.requiresLegacyHomeMigration === true || migration.requiresPendingHomeMigration === true;
 }
 
 const readPostUpdateMigrations = Effect.fn('update.readPostUpdateMigrations')(function* () {

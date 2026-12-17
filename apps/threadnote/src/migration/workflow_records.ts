@@ -154,6 +154,8 @@ export const runMigrateWorkflowRecords = Effect.fn('runMigrateWorkflowRecords')(
   yield* Console.log(
     `${apply ? 'Moved' : 'Would move'} ${result.moved} workflow record(s) into ${destination}. Their threadnote:// addresses do not change.`,
   );
+  if (apply && !undo && result.moved > 0)
+    yield* Console.log('Move them back with: threadnote migrate-workflow-records --undo --apply');
   if (result.conflicts > 0)
     yield* Console.log(`${result.conflicts} file(s) stay: the other folder already has the same address.`);
   if (!apply && result.moved > 0)
