@@ -10,7 +10,6 @@ import {uriSegment} from '@threadnote/store/resource-segment';
 
 interface WorkflowRecordMark {
   readonly kind?: string | undefined;
-  readonly project?: string | undefined;
   readonly sourceAgentClient?: string | undefined;
   readonly sourceSessionId?: string | undefined;
   readonly topic?: string | undefined;
@@ -22,28 +21,26 @@ const ARCHITECTURE_TOPIC = /^workflow-.+-architecture(?:-v\d+)?$/u;
 const RUN_TOPIC = /^workflow-/u;
 const LINEAGE_TOPIC = /^workflow-.+-lineage-v\d+$/u;
 
-const SkillDraftIdentity = Schema.Struct({
-  kind: Schema.String,
-  memoryKind: Schema.String,
-  project: Schema.String,
-  schemaVersion: Schema.Literal(1),
-});
+const RunId = Schema.String.check(Schema.isPattern(/^[0-9a-f]{12}$/u));
 const decodePlanDraft = Schema.decodeUnknownOption(
   Schema.fromJsonString(
     Schema.Struct({
-      ...SkillDraftIdentity.fields,
-      kind: Schema.Literals(['current', 'phase', 'root', 'target']),
+      kind: Schema.Literals(['current', 'index', 'phase', 'root', 'target']),
+      memoryKind: Schema.String,
       planId: Schema.NonEmptyString,
-      runId: Schema.String.check(Schema.isPattern(/^[0-9a-f]{12}$/u)),
+      runId: RunId,
+      schemaVersion: Schema.Literal(1),
     }),
   ),
 );
 const decodeSpecDraft = Schema.decodeUnknownOption(
   Schema.fromJsonString(
     Schema.Struct({
-      ...SkillDraftIdentity.fields,
+      data: Schema.Struct({runId: RunId}),
       featureId: Schema.NonEmptyString,
       kind: Schema.Literals(['contract', 'domain', 'root', 'workflow']),
+      memoryKind: Schema.String,
+      schemaVersion: Schema.Literal(1),
     }),
   ),
 );
@@ -51,39 +48,26 @@ const SKILL_DRAFT_TRAILER = /\n<!-- dev-(plan|spec):v1 (\{[^\n]*\}) -->$/u;
 
 /**
  * The first dev-plan and dev-spec skills saved each draft with the client of the agent. The last line of such a draft is
- * a machine payload, and its identity must agree with the header, so a note that only quotes a draft never matches. An
- * `implemented` plan and a `verified` specification tell what was built, so they are not drafts.
+ * a machine payload. Its memory kind and its run must agree with the header, so a note that only quotes a draft never
+ * matches. The project is not compared, because a project rename changes only the header. An `implemented` plan and a
+ * `verified` specification tell what was built, so they are not drafts.
  */
-const isSkillDraft = (metadata: WorkflowRecordMark, text: string): boolean => {
+const isSkillDraft = ({kind, topic}: WorkflowRecordMark, text: string): boolean => {
   const [, skill, payload] = SKILL_DRAFT_TRAILER.exec(EffectString.trimEnd(text)) ?? [];
-  if (payload === undefined || metadata.topic === undefined) return false;
-  const sameHeader = (draft: typeof SkillDraftIdentity.Type) =>
-    draft.memoryKind === metadata.kind && draft.project === metadata.project;
-  const topic = metadata.topic;
+  if (payload === undefined || topic === undefined) return false;
+  const matches = (memoryKind: string, id: string, runId: string) =>
+    memoryKind === kind && EffectString.startsWith(`${id}-${runId}-`)(topic);
   return skill === 'plan'
-    ? Option.exists(
-        decodePlanDraft(payload),
-        draft => sameHeader(draft) && EffectString.startsWith(`${draft.planId}-${draft.runId}-`)(topic),
-      )
-    : Option.exists(
-        decodeSpecDraft(payload),
-        draft =>
-          sameHeader(draft) &&
-          EffectString.startsWith(`${draft.featureId}-`)(topic) &&
-          /^[0-9a-f]{12}-/u.test(EffectString.slice(draft.featureId.length + 1)(topic)),
-      );
+    ? Option.exists(decodePlanDraft(payload), draft => matches(draft.memoryKind, draft.planId, draft.runId))
+    : Option.exists(decodeSpecDraft(payload), draft => matches(draft.memoryKind, draft.featureId, draft.data.runId));
 };
 
 /**
  * Tell a file that a workflow run owns from a memory that an agent or a person wrote. The mark is the client and the
  * session that the workflow writers set, so a note with a similar name never matches. A lineage record has no session;
- * it needs the client and its own topic form. A draft of the first skills has its mark at the end of `text`, which is
- * the body or the complete document.
+ * it needs the client and its own topic form.
  */
-export const isWorkflowRunArtifact = (metadata: WorkflowRecordMark, text: string): boolean =>
-  hasRunWriterMark(metadata) || isSkillDraft(metadata, text);
-
-const hasRunWriterMark = (metadata: WorkflowRecordMark): boolean => {
+export const isWorkflowRunArtifact = (metadata: WorkflowRecordMark): boolean => {
   if (metadata.sourceAgentClient === 'threadnote-portable-plan') return true;
   if (metadata.sourceAgentClient !== 'threadnote' || metadata.topic === undefined) return false;
   if (!RUN_TOPIC.test(metadata.topic)) return false;
@@ -92,9 +76,13 @@ const hasRunWriterMark = (metadata: WorkflowRecordMark): boolean => {
     : NATIVE_RUN_SESSION.test(metadata.sourceSessionId) || LEGACY_RUN_SESSION.test(metadata.sourceSessionId);
 };
 
-/** A run file that is only state. The architecture closeout tells what was built, so it stays a normal memory. */
+/**
+ * A run file that is only state. The architecture closeout tells what was built, so it stays a normal memory. `text` is
+ * the body or the complete document: a draft of the first skills has its mark in the last line.
+ */
 export const isWorkflowRunRecord = (metadata: WorkflowRecordMark, text: string): boolean =>
-  isWorkflowRunArtifact(metadata, text) && !(metadata.topic !== undefined && ARCHITECTURE_TOPIC.test(metadata.topic));
+  (isWorkflowRunArtifact(metadata) && !(metadata.topic !== undefined && ARCHITECTURE_TOPIC.test(metadata.topic))) ||
+  isSkillDraft(metadata, text);
 
 interface WorkflowRecordRuntime {
   readonly account: string;
@@ -129,7 +117,6 @@ const memoryHeaderMark = (text: string) => {
   return {
     kind: fields.get('kind'),
     memoryId: fields.get('memory_id'),
-    project: fields.get('project'),
     sourceAgentClient: fields.get('source_agent_client'),
     sourceSessionId: fields.get('source_session_id'),
     status: fields.get('status'),

@@ -44,7 +44,9 @@ const document = (
 /** The last line that the first dev-plan and dev-spec skills gave each draft. */
 const draft = (skill: 'plan' | 'spec', kind: string, memoryKind: 'durable' | 'handoff') =>
   `# Draft\n\nText of the draft.\n\n<!-- dev-${skill}:v1 ${JSON.stringify({
-    ...(skill === 'plan' ? {planId: 'demo-export', runId: '0123456789ab'} : {featureId: 'demo-export'}),
+    ...(skill === 'plan'
+      ? {planId: 'demo-export', runId: '0123456789ab'}
+      : {data: {runId: '0123456789ab'}, featureId: 'demo-export'}),
     kind,
     memoryKind,
     project: 'demo',
@@ -83,8 +85,8 @@ const records = {
     },
     draft('plan', 'phase', 'handoff'),
   ),
-  'handoffs/active/demo/demo-export-ba9876543210-root-00bb.md': document(
-    {kind: 'handoff', memoryId: id('d'), sourceAgentClient: 'codex', topic: 'demo-export-ba9876543210-root-00bb'},
+  'handoffs/active/demo/demo-export-0123456789ab-root-00bb.md': document(
+    {kind: 'handoff', memoryId: id('d'), sourceAgentClient: 'codex', topic: 'demo-export-0123456789ab-root-00bb'},
     draft('spec', 'root', 'handoff'),
   ),
 };
@@ -93,10 +95,14 @@ const notes = {
     {memoryId: id('e'), sourceAgentClient: 'codex', topic: 'demo-export-0123456789ab-implemented-architecture'},
     draft('plan', 'implemented', 'durable'),
   ),
-  // The name of a draft without its last line, and a note that ends with a copied last line.
+  // A draft with text after its last line, and notes of another memory kind or topic that end with a copied line.
   'handoffs/active/demo/demo-export-0123456789ab-phase-review.md': document(
     {kind: 'handoff', memoryId: id('f'), sourceAgentClient: 'codex', topic: 'demo-export-0123456789ab-phase-review'},
     `${draft('plan', 'phase', 'handoff')}\n\nI checked this phase.`,
+  ),
+  'durable/projects/demo/demo-export-0123456789ab-lessons.md': document(
+    {memoryId: id('b'), sourceAgentClient: 'codex', topic: 'demo-export-0123456789ab-lessons'},
+    draft('plan', 'phase', 'handoff'),
   ),
   'handoffs/active/demo/export-findings.md': document(
     {kind: 'handoff', memoryId: id('0'), sourceAgentClient: 'codex', topic: 'export-findings'},

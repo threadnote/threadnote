@@ -25,7 +25,7 @@ export function sharePublishEligibilityError(
     return `Refusing to publish ${sourceUri}: enrolled topics require the reviewed existing-target Git proposal path; generic publication cannot project their provenance.`;
   if (record !== undefined && hasAuthoringTrailer(record.body))
     return `Refusing to publish ${sourceUri}: it is a workflow authoring artifact, and moving it breaks its run. Share the approved plan with workflow_task_author command: share.`;
-  if (record !== undefined && isWorkflowRunArtifact(record.metadata, record.body))
+  if (record !== undefined && isWorkflowRunArtifact(record.metadata))
     return `Refusing to publish ${sourceUri}: a workflow run owns this artifact, and moving it breaks the run. Use the run's own workflow tools.`;
   if (
     resource.anchor === undefined &&
