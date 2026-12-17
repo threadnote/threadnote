@@ -7,6 +7,7 @@ import {
   compileContextBriefWith,
   CONTEXT_BRIEF_CITATION_VALIDATION_RESERVE_MILLISECONDS,
   CONTEXT_BRIEF_MAXIMUM_READ_MILLISECONDS,
+  CONTEXT_BRIEF_MEMORY_EXTRA_MILLISECONDS,
   CONTEXT_BRIEF_READ_MILLISECONDS,
   type ContextBriefCompilerDependencies,
 } from '../../src/compiler.js';
@@ -22,6 +23,8 @@ import type {
   ContextBriefMemoryCandidateV1,
   ContextBriefMemoryRetrievalV1,
 } from '../../src/types.js';
+
+const MEMORY_CUT_MILLISECONDS = CONTEXT_BRIEF_READ_MILLISECONDS + CONTEXT_BRIEF_MEMORY_EXTRA_MILLISECONDS;
 
 const candidate: ContextBriefMemoryCandidateV1 = {
   kind: 'durable',
@@ -694,13 +697,13 @@ describe('Context Brief shared elapsed budgets', () => {
     }),
   );
 
-  effectIt.effect('memory recall finishing before its reserved cut keeps its evidence', () =>
+  effectIt.effect('memory recall finishing after the shared deadline but before its own cut keeps its evidence', () =>
     Effect.gen(function* () {
       let logical: ContextBriefLogicalResultV1 | undefined;
       const fiber = yield* compileContextBriefWith(
         {
           graphEvidence: () => Effect.succeed(unavailableContextBriefGraphEvidence('graph-ready-snapshot-missing', 1)),
-          memoryEvidence: () => Effect.sleep(2500).pipe(Effect.as(memory())),
+          memoryEvidence: () => Effect.sleep(CONTEXT_BRIEF_READ_MILLISECONDS + 1000).pipe(Effect.as(memory())),
           projection: (value, budget, format) =>
             Effect.sync(() => {
               logical = value;
@@ -709,7 +712,7 @@ describe('Context Brief shared elapsed budgets', () => {
         },
         request,
       ).pipe(Effect.forkScoped);
-      yield* TestClock.adjust(2500);
+      yield* TestClock.adjust(CONTEXT_BRIEF_READ_MILLISECONDS + 1000);
       yield* Fiber.join(fiber);
       expect(logical?.durableDecisions[0]?.uri).toBe(candidate.uri);
       expect(logical?.coverage.gaps).not.toContain('memory-recall-budget-exhausted');
@@ -717,7 +720,7 @@ describe('Context Brief shared elapsed budgets', () => {
   );
 
   effectIt.effect(
-    'memory recall cut before the shared deadline does not cancel earlier graph evidence or gain a new window',
+    'memory recall cut at its own deadline does not cancel earlier graph evidence or gain a new window',
     () =>
       Effect.gen(function* () {
         let completed = false;
@@ -729,7 +732,7 @@ describe('Context Brief shared elapsed budgets', () => {
                 Effect.as(unavailableContextBriefGraphEvidence('graph-ready-snapshot-missing', 1)),
               ),
             memoryEvidence: () =>
-              Effect.sleep(6000).pipe(
+              Effect.sleep(MEMORY_CUT_MILLISECONDS + 1000).pipe(
                 Effect.tap(() =>
                   Effect.sync(() => {
                     completed = true;
@@ -745,7 +748,7 @@ describe('Context Brief shared elapsed budgets', () => {
           },
           request,
         ).pipe(Effect.forkScoped);
-        yield* TestClock.adjust(5000);
+        yield* TestClock.adjust(MEMORY_CUT_MILLISECONDS);
         yield* Fiber.join(fiber);
         expect(completed).toBe(false);
         expect(logical?.coverage.gaps).toContain('graph-ready-snapshot-missing');
@@ -754,7 +757,7 @@ describe('Context Brief shared elapsed budgets', () => {
       }),
   );
 
-  effectIt.effect('memory recall expiry leaves the citation validation reserve on the shared deadline', () =>
+  effectIt.effect('memory recall expiry leaves the citation validation reserve', () =>
     Effect.gen(function* () {
       let recallCutAt: number | undefined;
       let validationRemaining: number | undefined;
@@ -788,12 +791,10 @@ describe('Context Brief shared elapsed budgets', () => {
         request,
       ).pipe(Effect.forkScoped);
       const start = yield* Clock.currentTimeMillis;
-      yield* TestClock.adjust(CONTEXT_BRIEF_READ_MILLISECONDS);
+      yield* TestClock.adjust(MEMORY_CUT_MILLISECONDS);
       yield* Fiber.join(fiber);
       expect(logical?.coverage.gaps).toContain('memory-recall-budget-exhausted');
-      expect(recallCutAt).toBe(
-        start + CONTEXT_BRIEF_READ_MILLISECONDS - CONTEXT_BRIEF_CITATION_VALIDATION_RESERVE_MILLISECONDS,
-      );
+      expect(recallCutAt).toBe(start + MEMORY_CUT_MILLISECONDS);
       expect(validationRemaining).toBeGreaterThanOrEqual(CONTEXT_BRIEF_CITATION_VALIDATION_RESERVE_MILLISECONDS);
     }),
   );

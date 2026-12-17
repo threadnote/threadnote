@@ -484,6 +484,12 @@ export interface ContextBriefMemoryEvidenceV1 extends Omit<
 }
 
 /** @internal Complete current relations retained only for ambiguity-safe projection decisions. */
+/** A relevant memory that the brief names without its evidence. */
+export interface ContextBriefMemoryTitleV1 {
+  readonly title: string;
+  readonly uri: string;
+}
+
 export interface ContextBriefLogicalMemoryEvidenceV1 extends ContextBriefMemoryEvidenceV1 {
   readonly cohortCodeRelations?: readonly ContextBriefCodeRelationV3[];
 }
@@ -684,6 +690,7 @@ export interface ContextBriefV1 {
     };
   };
   readonly durableDecisions: readonly ContextBriefMemoryEvidenceV1[];
+  readonly moreDecisions?: readonly ContextBriefMemoryTitleV1[];
   readonly evidenceState: ContextBriefEvidenceState;
   readonly recommendedFollowUps: readonly ContextBriefFollowUpV1[];
   readonly graph: {
@@ -800,6 +807,7 @@ export interface ContextBriefAgentViewV1 {
     readonly gaps?: readonly string[];
   };
   readonly durableDecisions?: readonly ContextBriefAgentViewMemoryV1[];
+  readonly moreDecisions?: readonly ContextBriefMemoryTitleV1[];
   readonly evidenceState: ContextBriefEvidenceState;
   readonly graph?: {
     readonly cards?: readonly {

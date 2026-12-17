@@ -67,6 +67,7 @@ import {
   withAdjustedContextBriefSourceExcerpt,
 } from './source_projection.js';
 import {withContextBriefCardEvidence} from './card_tests.js';
+import {withContextBriefMemoryTitles} from './more_memories.js';
 import {jsonStringPrefix} from './projection_text.js';
 import {
   CONTEXT_BRIEF_AGENT_CARDS,
@@ -149,6 +150,7 @@ const ROOT_KEYS = new Set([
   'evidenceState',
   'graph',
   'mode',
+  'moreDecisions',
   'output',
   'recommendedFollowUps',
   'scope',
@@ -167,10 +169,12 @@ export function projectContextBrief(
 ): ProjectedContextBriefV1 {
   const projected = projectContextBriefEvidence(logical, maximumEstimatedTokens, responseFormat);
   const {maximumBytes, structuredContent} = projected;
+  const fits = (candidate: ContextBriefV1) =>
+    measureContextBriefResponse(candidate, responseFormat).totalBytes <= maximumBytes;
   const brief = withContextBriefCardEvidence(
-    structuredContent,
+    withContextBriefMemoryTitles(structuredContent, logical, fits),
     logical,
-    candidate => measureContextBriefResponse(candidate, responseFormat).totalBytes <= maximumBytes,
+    fits,
   );
   return brief === structuredContent ? projected : projectedContextBrief(brief, maximumBytes, responseFormat);
 }
@@ -433,6 +437,7 @@ export function parseContextBriefJsonText(text: string): ContextBriefAgentViewV1
     'evidenceState',
     'graph',
     'mode',
+    'moreDecisions',
     'output',
     'recommendedFollowUps',
     'scope',
