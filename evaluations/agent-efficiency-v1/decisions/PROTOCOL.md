@@ -71,3 +71,9 @@ The limits are for 18 runs. With fewer tasks they scale with the number of runs.
 All six tasks stay: `told` follows the decision in 6 of 6 runs, `none` in 0 of 6. The trial runs of `file`, `native` and
 `threadnote` follow it in 6, 5 and 6 of 6. Two checks read an empty diff at first (a wrong path pattern in `run.ts`);
 the four runs of these tasks were repeated. Nothing changes in the notes, tasks and checks after this point.
+
+## Iteration 2 (written before the runs)
+
+Only `threadnote` runs again, with a build of `main` that has the ranking fix (PR 1598): the same six tasks, three runs
+each. The results of `none`, `file` and `native` stay from iteration 1, and the same rules apply. `cache` runs too, so
+that the totals are comparable. The result is also given without it, because it shows nothing.
