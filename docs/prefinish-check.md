@@ -48,8 +48,24 @@ The check reads each changed file at the base commit and in the worktree, and ta
 extractor that the index uses. A declaration is a changed symbol when the full source lines of its span differ between
 the two. Kind and qualified name connect the two sides. A declaration that only the current file has is changed too. A
 declaration that only the base has is listed with the word `removed` and its base line. A declaration that moved with
-equal text is not changed, and neither is one that differs only in line endings or a byte-order mark. A file whose
+equal text is not changed, and neither is one that differs only in line endings or a byte-order mark. In TypeScript and
+JavaScript, a declaration that differs only in its [formatting](#formatting) is not changed either. A file whose
 worktree text equals the base gives no changed symbols, also after `git rm --cached`.
+
+### Formatting
+
+In a TypeScript or JavaScript file, these differences are only formatting: white space and line breaks, the quotes of a
+string, optional semicolons, trailing commas, a leading `|` or `&` of a type, and the parentheses around the parameters
+of an arrow function. The text of a string, a template, a regular expression and JSX stays exact, and a comment counts
+with its place and the line breaks around it, but not its indentation. Every other difference counts as a change, also
+when a formatter made it: for example other added or removed parentheses, quotes around a property name, or declarations
+that shared a line and now have their own. In other languages white space can have a meaning, so there each difference
+counts. When a side does not parse or reaches a limit of the extractor, the source lines decide.
+
+When a whole file differs only in its formatting, the note about text outside the declarations is absent too. When the
+file also has a real change, formatted text outside the declarations gives the note.
+
+### Rules and limits
 
 The graph does not decide what changed, so the age of the index does not change the list. The graph gives only the
 callers and users of these symbols. A changed symbol that the graph does not have is listed without users, and a note
@@ -323,9 +339,15 @@ The hook uses it to find the changes:
 - A file that was dirty at the start is never a source of changed symbols, also when the session edits it again. It is
   also never named as an unchanged place. The same is true for a file that differs from the start commit or from the
   merge base with the default branch.
+- Git finds the changed files by their size and the second of their modification time, so a copied checkout that keeps
+  the times needs no read of all files. An edited or replaced file with the same size and the same second stays unseen.
 - Without a baseline the hook is silent. This is so in a worktree where the session did not start, with more than 2,000
   dirty paths at the start, after a Git timeout at the start, and when the baseline needs more than 3 seconds. Threadnote
   does not try again in that session.
+- In Claude Code and Codex, the [production log](troubleshooting.md) has the phase `hook.session-baseline` for each try.
+  The outcome is `success` for a stored baseline, `timed-out` for one of the time limits, and `unavailable` for another
+  reason, such as too many dirty paths or no commit yet, and `interrupted` when the host stopped the try. The Cursor
+  hook command writes no production log.
 - The message leaves out a path that is not plain, because a file name can hold instructions for the agent. A plain path
   has only letters and digits of any script and the characters `/ . _ - @ + ~ $ ( ) [ ] # = ,`, but not `$(`. A path with
   a space is left out too. A name or a shared text with an invisible character, or with one that looks like a space, is

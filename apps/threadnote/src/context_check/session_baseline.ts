@@ -2,6 +2,7 @@ import {Array as EffectArray, Cause, Clock, Effect, Option, Predicate} from 'eff
 import * as EffectString from 'effect/String';
 import {CommandExecutor} from '@threadnote/platform/command';
 import {SystemInfo} from '@threadnote/platform/system';
+import {withProductionPhaseTiming} from '../effect/production_log.js';
 import {resolveHookSession} from '../test_runs/hook.js';
 import {openTestRunSessionFiles, type TestRunSessionFiles} from '../test_runs/store.js';
 import {readChangedPaths} from './commands.js';
@@ -23,7 +24,21 @@ const BASELINE_TIMEOUT = '3 seconds';
 const DIRTY_PATH_LIMIT = 2_000;
 const GIT_OUTPUT_BYTES = 1_048_576;
 const GIT_TIMEOUT_MILLISECONDS = 2_000;
-const SAFE_CONFIGURATION = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null'];
+/**
+ * The last two settings make Git compare only the size of a file and the second of its modification time. In a copied
+ * checkout the inode and the change time of each file differ from the index, and Git would read all files. An edited or
+ * replaced file with the same size and the same second stays unseen.
+ */
+const SAFE_CONFIGURATION = [
+  '-c',
+  'core.fsmonitor=false',
+  '-c',
+  'core.hooksPath=/dev/null',
+  '-c',
+  'core.checkStat=minimal',
+  '-c',
+  'core.trustctime=false',
+];
 /** Paths of one text search, so that the argument list stays short on every system. */
 const GREP_PATHS = 200;
 /** Prints `path\0name` for each match, whatever the configuration asks for, also in a tracked file that is ignored. */
@@ -40,8 +55,8 @@ type TimeoutMark = ReturnType<TestRunSessionFiles['write']> | Effect.Effect<void
 /**
  * Git for a hook, which runs without a user request and beside the agent: no file system monitor command, no Git hook of
  * the repository, no fetch of a missing object, and a short limit. A diff still refreshes the index, because without it
- * each file of a copied checkout counts as changed. At the limit the whole hook ends with a defect, so that no caller
- * takes the missing answer for an empty one.
+ * a file with only a new modification time counts as changed. At the limit the whole hook ends with a defect, so that no
+ * caller takes the missing answer for an empty one.
  */
 export const makeHookGit = (root: string, onTimeout: TimeoutMark) =>
   Effect.fn('sessionBaseline.git')(function* (args: readonly string[]) {
@@ -61,8 +76,9 @@ export const makeHookGit = (root: string, onTimeout: TimeoutMark) =>
 
 export type HookGit = ReturnType<typeof makeHookGit>;
 
-export const endHook = (onTimeout: TimeoutMark) =>
-  Effect.andThen(Effect.ignore(onTimeout), Effect.die('hook-too-slow'));
+const TOO_SLOW = 'hook-too-slow';
+
+export const endHook = (onTimeout: TimeoutMark) => Effect.andThen(Effect.ignore(onTimeout), Effect.die(TOO_SLOW));
 
 const headCommit = Effect.fn('sessionBaseline.head')(function* (git: HookGit) {
   const head = EffectString.trim(yield* git(['rev-parse', '--verify', 'HEAD^{commit}']));
@@ -77,7 +93,8 @@ const changedPathsSince = (git: HookGit, commit: string) =>
  * Store the baseline of a session once. Codex and Cursor call this at every prompt, so it is tried once: a later
  * baseline would count the edits of the session as old work, and slow Git would delay each prompt. After a failure the
  * session stays silent, also at the total time limit. An interruption from outside is no failure: the next prompt tries
- * again. A later prompt keeps the files of the session from expiring.
+ * again. A later prompt keeps the files of the session from expiring. The production log of the hook gets the outcome of
+ * each try, because the host sees no reason when the session stays silent.
  */
 const storeSessionBaseline = Effect.fn('sessionBaseline.store')(function* (
   home: string,
@@ -89,11 +106,11 @@ const storeSessionBaseline = Effect.fn('sessionBaseline.store')(function* (
   for (const file of ['baseline', 'silent'] as const)
     if (yield* files.has(file)) return yield* Effect.ignore(files.refresh(file));
   const git = makeHookGit(session.worktreeRoot, Effect.void);
-  yield* Effect.gen(function* () {
+  const store = Effect.gen(function* () {
     const startedAt = yield* Clock.currentTimeMillis;
     // A new repository has no commit yet. That read is cheap, so the next prompt tries again.
     const head = yield* Effect.option(headCommit(git));
-    if (Option.isNone(head)) return;
+    if (Option.isNone(head)) return 'unavailable' as const;
     const dirty = yield* changedPathsSince(git, head.value);
     if (dirty.length > DIRTY_PATH_LIMIT) return yield* Effect.fail('too-many-dirty-paths');
     yield* files.write('baseline', {
@@ -101,10 +118,17 @@ const storeSessionBaseline = Effect.fn('sessionBaseline.store')(function* (
       startedAt,
       dirty: EffectArray.map(dirty, path => files.digest('path', path)),
     });
+    return 'success' as const;
   }).pipe(
-    Effect.timeoutOrElse({duration: BASELINE_TIMEOUT, orElse: () => Effect.fail('baseline-too-slow')}),
-    Effect.onErrorIf(Predicate.not(Cause.hasInterruptsOnly), () => Effect.ignore(files.write('silent', {}))),
+    Effect.timeoutOrElse({duration: BASELINE_TIMEOUT, orElse: () => endHook(Effect.void)}),
+    Effect.catchCauseIf(Predicate.not(Cause.hasInterruptsOnly), cause =>
+      Effect.ignore(files.write('silent', {})).pipe(
+        Effect.as(Cause.squash(cause) === TOO_SLOW ? ('timed-out' as const) : ('unavailable' as const)),
+        Effect.uninterruptible,
+      ),
+    ),
   );
+  yield* withProductionPhaseTiming('hook.session-baseline', store, outcome => outcome);
 });
 
 /** The step at the session start or at a prompt: its Git work is bounded, it prints nothing and never fails. */

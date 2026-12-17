@@ -10,6 +10,7 @@ import {SystemInfo} from '@threadnote/platform/system';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {markSessionBaseline} from '../../src/context_check/session_baseline.js';
 import {readSessionStopMessage} from '../../src/context_check/stop_check.js';
+import {withProductionLogging} from '../../src/effect/production_log.js';
 import {ApplicationLayer} from '../../src/effect/runtime.js';
 import {openTestRunSessionFiles} from '../../src/test_runs/store.js';
 import {provideTestLayer} from '../helpers/effect-layer.js';
@@ -196,18 +197,30 @@ describe('stop check over a real Git worktree and graph', () => {
   );
 
   it.effect.each([
-    ['a Git timeout', CommandTimedOut.make({args: [], executable: 'git', message: 'timed out', timeoutMs: 2_000})],
-    ['the total time limit', Effect.never],
-    ['too many dirty paths', Effect.succeed({exitCode: 0, stderr: '', stdout: manyPaths})],
+    [
+      'a Git timeout',
+      'timed-out',
+      CommandTimedOut.make({args: [], executable: 'git', message: 'timed out', timeoutMs: 2_000}),
+    ],
+    ['the total time limit', 'timed-out', Effect.never],
+    ['too many dirty paths', 'unavailable', Effect.succeed({exitCode: 0, stderr: '', stdout: manyPaths})],
+    ['a clean worktree', 'success', Effect.succeed({exitCode: 0, stderr: '', stdout: ''})],
   ] as const)(
-    'runs Git for a baseline only once: %s',
-    ([, answer]) =>
+    'runs Git for a baseline only once, and logs its outcome once: %s',
+    ([, outcome, answer]) =>
       Effect.gen(function* () {
-        const {commit, start, stop} = yield* fixtureRepository('src');
+        const {commit, fs, home, path, start, stop} = yield* fixtureRepository('src');
         yield* commit;
+        yield* fs.writeFileString(path.join(home, 'layout.json'), '{"createdBy":"threadnote","version":2}\n', {
+          mode: 0o600,
+        });
         const executor = yield* CommandExecutor;
         const commands: string[] = [];
-        const prompt = start('session').pipe(
+        const prompt = withProductionLogging(
+          home,
+          {component: 'cli', operation: 'session-start-hook'},
+          start('session'),
+        ).pipe(
           Effect.provideService(CommandExecutor, {
             ...executor,
             execute: (executable, args, options) => {
@@ -222,6 +235,52 @@ describe('stop check over a real Git worktree and graph', () => {
         yield* prompt;
         expect(commands).toHaveLength(first);
         expect(yield* stop('session')).toBeUndefined();
+
+        const log = EffectString.split('\n')(
+          EffectString.trim(yield* fs.readFileString(path.join(home, 'logs', 'threadnote.log'))),
+        );
+        const timings = EffectArray.flatMap(log, line => {
+          const entry: {readonly phaseTimings?: readonly unknown[]} = JSON.parse(line);
+          return entry.phaseTimings ?? [];
+        });
+        expect(timings).toEqual([expect.objectContaining({outcome, phase: 'hook.session-baseline'})]);
+      }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
+    30_000,
+  );
+
+  it.effect(
+    'reads no file of a copied checkout that keeps the size and the modification time',
+    () =>
+      Effect.gen(function* () {
+        const {commit, fs, path, repo, start, write} = yield* fixtureRepository('src');
+        const old = (file: string) => fs.utimes(path.join(repo, file), 1_000, 1_000);
+        for (const file of ['src/asset.ts', 'src/css.ts']) yield* old(file);
+        yield* commit;
+        // A new inode and change time, as in a copy. The other text shows whether Git reads the file.
+        for (const [file, content] of [
+          ['src/asset.ts', EffectString.replace('return', 'RETURN')(asset(''))],
+          ['src/css.ts', user('css', '// longer\n')],
+        ] as const) {
+          yield* fs.remove(path.join(repo, file));
+          yield* write(file, content);
+          yield* old(file);
+        }
+        const executor = yield* CommandExecutor;
+        const listed: string[] = [];
+        yield* start('session').pipe(
+          Effect.provideService(CommandExecutor, {
+            ...executor,
+            execute: (executable, args, options) =>
+              executor
+                .execute(executable, args, options)
+                .pipe(
+                  Effect.tap(({stdout}) =>
+                    Effect.sync(() => args.includes('diff') && listed.push(...EffectString.split('\0')(stdout))),
+                  ),
+                ),
+          }),
+        );
+        expect(EffectArray.filter(listed, EffectString.isNonEmpty)).toEqual(['src/css.ts']);
       }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
     30_000,
   );

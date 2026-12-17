@@ -12,7 +12,7 @@ import {CallToolResultSchema, McpError, type CallToolResult} from '@modelcontext
 import {Schema} from 'effect';
 import {isReadonlyArray} from '@threadnote/platform/readonly-array';
 import fc from 'fast-check';
-import {describe, expect, it} from 'vitest';
+import {describe, expect, it, onTestFinished} from 'vitest';
 import {AGENT_RESPONSE_ESTIMATED_BYTES_PER_TOKEN} from '@threadnote/protocol/agent-response';
 import {renderSessionStartRecallQueue} from '@threadnote/threadnote/hooks';
 import {
@@ -346,26 +346,12 @@ async function withMcpClient<T>(
   options: McpClientOptions = {},
 ): Promise<T> {
   const root = await mkdtemp(join(tmpdir(), 'threadnote-mcp-native-'));
+  // Unlike a finally block, these hooks also run after a timeout. The client closes before the folder is removed.
+  onTestFinished(() => rm(root, {force: true, recursive: true}));
   const home = join(root, 'home');
   await mkdir(home, {recursive: true});
   const fixture = {home, root};
-  try {
-    return await withMcpClientForFixture(fixture, fn, options);
-  } finally {
-    await rm(root, {force: true, recursive: true});
-  }
-}
-async function withMcpClientForFixture<T>(
-  fixture: McpFixture,
-  fn: (client: NativeToolClient, fixture: McpFixture) => Promise<T>,
-  options: McpClientOptions = {},
-): Promise<T> {
-  const client = await connectMcpClient(fixture, options);
-  try {
-    return await fn(client, fixture);
-  } finally {
-    await client.close().catch(() => undefined);
-  }
+  return fn(await connectMcpClient(fixture, options), fixture);
 }
 async function connectMcpClient(fixture: McpFixture, options: McpClientOptions = {}): Promise<NativeToolClient> {
   const repoRoot = process.cwd();
@@ -392,13 +378,9 @@ async function connectMcpClient(fixture: McpFixture, options: McpClientOptions =
     stderr: 'pipe',
   });
   const client = new NativeToolClient({name: 'threadnote-test', version: '0.0.0'});
-  try {
-    await client.connect(transport);
-    return client;
-  } catch (error) {
-    await client.close().catch(() => undefined);
-    throw error;
-  }
+  onTestFinished(() => client.close().catch(() => undefined));
+  await client.connect(transport);
+  return client;
 }
 async function callCodeGraphUntilReady(client: NativeToolClient, arguments_: Readonly<Record<string, unknown>>) {
   const deadline = Date.now() + 90000;
@@ -1238,17 +1220,14 @@ describe('Threadnote MCP toolsets', () => {
 
   it('initializes legacy stdio tools without an available temporary directory', async () => {
     const root = await mkdtemp(join(tmpdir(), 'threadnote-mcp-missing-tmp-'));
-    try {
-      await withMcpClient(
-        async client => {
-          const tools = await client.listTools();
-          expect(EffectArray.some(tools.tools, tool => tool.name === 'recall_context')).toBe(true);
-        },
-        {environment: {TMPDIR: join(root, 'missing')}, toolset: 'core'},
-      );
-    } finally {
-      await rm(root, {force: true, recursive: true});
-    }
+    onTestFinished(() => rm(root, {force: true, recursive: true}));
+    await withMcpClient(
+      async client => {
+        const tools = await client.listTools();
+        expect(EffectArray.some(tools.tools, tool => tool.name === 'recall_context')).toBe(true);
+      },
+      {environment: {TMPDIR: join(root, 'missing')}, toolset: 'core'},
+    );
   });
 
   it('advertises bounded Threadnote resource discovery without enumerating private memories', async () => {

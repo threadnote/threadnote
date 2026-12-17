@@ -516,6 +516,19 @@ describe('process diagnostics', () => {
     }).pipe(provideTestLayer(TestSystemInfoLayer), provideTestLayer(BunServices.layer), Effect.scoped),
   );
 
+  it.effect.each(['graph-embedding', 'recall-embedding', 'mcp-server'])(
+    'creates a private missing home only for a process that is not a detached worker (%s)',
+    operation =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const home = join(yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-missing-home-'}), 'home');
+        yield* withThreadnoteProcessRegistration(home, 'cli', Effect.void, operation);
+        const created = yield* fs.exists(home);
+        expect(created).toBe(operation === 'mcp-server');
+        if (created && process.platform !== 'win32') expect((yield* fs.stat(home)).mode & 0o777).toBe(0o700);
+      }).pipe(provideTestLayer(TestSystemInfoLayer), provideTestLayer(BunServices.layer), Effect.scoped),
+  );
+
   it.effect('preserves a foreign registration during idle repair, activity changes, and cleanup', () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
