@@ -17,7 +17,12 @@ import {
   withLinkedWorkflowRecords,
 } from '@threadnote/memory/workflow-record';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
-import {hasUnmigratedWorkflowRecords, migrateWorkflowRecords} from '@threadnote/threadnote/migration/workflow_records';
+import {captureConsole} from '@threadnote/threadnote/effect/console';
+import {
+  hasUnmigratedWorkflowRecords,
+  migrateWorkflowRecords,
+  returnWorkflowRecords,
+} from '@threadnote/threadnote/migration/workflow_records';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 
 const MEMORIES = 'threadnote://user/tester/memories';
@@ -325,4 +330,29 @@ it.effect('a memory can still link to a moved record, and health sees the link a
     const summaries = [{relations, status: 'active'}];
     expect([...(yield* linkedWorkflowRecordUris(config, summaries, new Map()))]).toEqual([uri, relations[0].uri]);
   }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
+);
+
+it.effect(
+  'moves the records back before an older version starts, and stops before it moves a record with two copies',
+  () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const before = yield* f.snapshot('memories');
+      const target = {dryRun: false, version: '5.5.2'};
+
+      const unmoved = yield* captureConsole(returnWorkflowRecords(f.config, target));
+      expect(unmoved.output).toBe('');
+
+      yield* migrateWorkflowRecords(f.config, {apply: true});
+      const returned = yield* captureConsole(returnWorkflowRecords(f.config, target));
+      expect(returned.output).toContain('Moved 6 workflow record(s) back');
+      expect(yield* f.snapshot('memories')).toEqual(before);
+
+      yield* migrateWorkflowRecords(f.config, {apply: true});
+      const moved = yield* f.snapshot('workflow-records');
+      yield* f.put('memories', 'durable/projects/demo/workflow-demo-source.md', 'another copy');
+      const error = yield* returnWorkflowRecords(f.config, target).pipe(Effect.flip);
+      expect(error.message).toContain('1 workflow record(s) are in both');
+      expect(yield* f.snapshot('workflow-records')).toEqual(moved);
+    }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
 );
