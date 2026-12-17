@@ -856,10 +856,11 @@ const applyChangesToCanonicalStore = Effect.fn('share.applyChangesToCanonicalSto
           [uri, ...identityLockPlan.lockKeys],
           Effect.gen(function* () {
             // Under the URI lock: a worktree file that appeared or went away since the change was listed fails the
-            // change, and the caller lists it again.
+            // change, and the caller lists it again. This is the same test as in that list, where a directory is there
+            // too; the read below refuses what is no file of the share.
             if (
               options.verifyPresence === true &&
-              (yield* isShareFile(team.worktree, normalizedChange.path)) !== (normalizedChange.status !== 'removed')
+              (yield* fs.exists(normalizedChange.path)) !== (normalizedChange.status !== 'removed')
             )
               return yield* ShareOperationError.make({message: `${uri} changed in the worktree during the apply.`});
             if (normalizedChange.status === 'removed') {
