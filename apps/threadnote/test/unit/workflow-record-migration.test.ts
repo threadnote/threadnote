@@ -1,5 +1,8 @@
 import {readRelationCorpus} from '@threadnote/threadnote/memory/maintenance/records';
-import {resolveLocalMemoryReplacementTarget} from '@threadnote/threadnote/memory/replacement_target';
+import {
+  resolveAuthoredReplacementTarget,
+  resolveLocalMemoryReplacementTarget,
+} from '@threadnote/threadnote/memory/replacement_target';
 import {expect, it} from '@effect/vitest';
 import {Array as EffectArray, Effect, FileSystem, Path, Record as EffectRecord, String as EffectString} from 'effect';
 import {TestClock} from 'effect/testing';
@@ -263,8 +266,11 @@ it.effect('a memory can still link to a moved record, and health sees the link a
     expect(result.isError, JSON.stringify(result.content)).not.toBe(true);
 
     // A note in the place of a record would not show in any list, so that replacement is refused.
-    const replaced = yield* resolveLocalMemoryReplacementTarget(config, uri).pipe(Effect.flip);
+    const replaced = yield* resolveAuthoredReplacementTarget(config, uri).pipe(Effect.flip);
     expect(replaced).toMatchObject({message: expect.stringContaining('record of a workflow run')});
+
+    // The workflow writers still replace their own records.
+    expect((yield* resolveLocalMemoryReplacementTarget(config, uri)).canonicalUri).toBe(uri);
 
     const corpus = yield* readRelationCorpus(config, {metadata: {relations}}, [], true);
     expect(EffectArray.map(corpus, record => record.uri)).toContain(uri);
