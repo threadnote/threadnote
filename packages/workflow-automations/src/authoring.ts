@@ -289,6 +289,10 @@ export const NativeAuthoringMetadataKeys = [
   'source',
   'sourceFreeReason',
 ] as const;
+/** Spec business JSON: the spec fields a caller supplies. Decode it with `onExcessProperty: 'error'`. */
+export const NativeSpecBusinessContentSchema = Schema.Struct(
+  Struct.omit(nativeSpecSchema.fields, [...NativeAuthoringMetadataKeys, 'kind']),
+);
 const planBusinessFields = Struct.omit(nativePlanSchema.fields, [
   ...NativeAuthoringMetadataKeys,
   'kind',
@@ -543,20 +547,41 @@ export const nativeAuthoringSchemaDetail = (
   }
 };
 
+const issueDiagnostic = (issue: SchemaIssue.Issue, path: readonly PropertyKey[] = []) =>
+  alternativesDiagnostic(issue, path) ??
+  combinedPhasePathsDiagnostic(issue, path) ??
+  pathDiagnostic(issue, path) ??
+  schemaIssueDiagnostic(issue, path);
+
 /** Bounded caller-facing diagnostic for a native authoring schema rejection, or undefined when none is safe. */
 export const nativeAuthoringSchemaDiagnostic = (error: unknown): string | undefined => {
   if (!Predicate.isObject(error) || !SchemaIssue.isIssue(error.issue)) return undefined;
-  const issue = error.issue;
   try {
-    return (
-      alternativesDiagnostic(issue) ??
-      combinedPhasePathsDiagnostic(issue) ??
-      pathDiagnostic(issue) ??
-      schemaIssueDiagnostic(issue)
-    );
+    return issueDiagnostic(error.issue);
   } catch {
     // Optional diagnostics must preserve the original rejection if projection fails.
     return undefined;
+  }
+};
+
+const maximumSchemaDiagnostics = 32;
+/** One bounded diagnostic for each failing field of a decode with `errors: 'all'`; never a rejected value. */
+export const nativeAuthoringSchemaDiagnostics = (error: unknown): readonly string[] => {
+  if (!Predicate.isObject(error) || !SchemaIssue.isIssue(error.issue)) return [];
+  const collect = (issue: SchemaIssue.Issue, path: readonly PropertyKey[]): readonly string[] => {
+    if (issue._tag === 'Pointer') return collect(issue.issue, [...path, ...issue.path]);
+    if (issue._tag === 'Encoding') return collect(issue.issue, path);
+    if (issue._tag === 'Composite') return EffectArray.flatMap(issue.issues, child => collect(child, path));
+    const diagnostic = issueDiagnostic(issue, path);
+    return diagnostic === undefined ? [] : [diagnostic];
+  };
+  try {
+    const all = EffectArray.dedupe(collect(error.issue, []));
+    return all.length > maximumSchemaDiagnostics
+      ? [...all.slice(0, maximumSchemaDiagnostics), `and ${all.length - maximumSchemaDiagnostics} more`]
+      : all;
+  } catch {
+    return [];
   }
 };
 

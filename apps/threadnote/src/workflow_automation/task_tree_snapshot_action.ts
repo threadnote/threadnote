@@ -1,9 +1,16 @@
-import {Array as EffectArray, Effect} from 'effect';
+import {Array as EffectArray, Effect, Option, Predicate} from 'effect';
+import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import {runCommandEffect} from '@threadnote/platform/command';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
-import {nativeNext, nativeNextForTaskAction, nativeRefusal} from '@threadnote/workflow-automations/gates';
+import {
+  nativeNext,
+  nativeNextCommand,
+  nativeNextForTaskAction,
+  nativeRefusal,
+} from '@threadnote/workflow-automations/gates';
 import {sha256HexSync} from '../workflow_memory/native_digest.js';
+import {gitValue} from '../utils.js';
 import {readNativeWorkflowState} from './store.js';
 import {readNativeTaskView} from './task.js';
 import {runWorkflowAutomation} from './index.js';
@@ -35,6 +42,88 @@ const cleanHeadTree = (checkout: string) =>
     const tree = yield* git(['rev-parse', '--verify', 'HEAD^{tree}']);
     return tree.exitCode === 0 ? EffectString.trim(tree.stdout) : undefined;
   }).pipe(Effect.orElseSucceed(() => undefined));
+
+/** Undelivered phases that share the moved branch or stack on it move with it, so the plan keeps its shape. */
+export const reboundPhases = (
+  cycle: {
+    readonly plan: {
+      readonly phases: readonly {readonly id: string; readonly branch: string; readonly baseBranch: string}[];
+    };
+    readonly phases: Readonly<Record<string, {readonly delivery?: unknown}>>;
+  },
+  phaseId: string,
+  branch: string,
+) => {
+  const moved = Option.getOrUndefined(EffectArray.findFirst(cycle.plan.phases, phase => phase.id === phaseId));
+  const move = (name: string) => (name === moved?.branch ? branch : name);
+  return EffectRecord.fromEntries(
+    EffectArray.map(cycle.plan.phases, phase => [
+      phase.id,
+      cycle.phases[phase.id]?.delivery
+        ? {branch: phase.branch, baseBranch: phase.baseBranch}
+        : {
+            branch: move(phase.branch),
+            // Work that started on its own base branch leaves that base where it is.
+            baseBranch: moved?.baseBranch === moved?.branch ? phase.baseBranch : move(phase.baseBranch),
+          },
+    ]),
+  );
+};
+
+/**
+ * Refuses a snapshot on another branch than the bound one. A compact plan can bind its phase to the checked-out
+ * branch, because its confirmation holds the bindings: next does that, and the working tree stays as it is.
+ */
+const refuseCompactBranchDrift = (
+  scope: {readonly runId: string; readonly callerCwd: string},
+  cycle: NativeTaskCycleRuntime['state'],
+  phaseId: string,
+  authoring: unknown,
+) =>
+  Effect.gen(function* () {
+    const bound = Option.getOrUndefined(
+      EffectArray.findFirst(cycle.plan.phases, phase => phase.id === phaseId),
+    )?.branch;
+    const branch = yield* gitValue(['branch', '--show-current'], scope.callerCwd);
+    if (
+      !branch ||
+      branch === bound ||
+      !Predicate.isObject(authoring) ||
+      typeof authoring.intentHash !== 'string' ||
+      !Predicate.isObject(authoring.confirmation) ||
+      authoring.confirmation.bindings === undefined
+    )
+      return;
+    // A branch that the plan already uses as a branch or base cannot take this phase without changing the phase order.
+    if (EffectArray.some(cycle.plan.phases, phase => phase.branch === branch || phase.baseBranch === branch))
+      return yield* nativeRefusal(
+        'branch-drift',
+        `Phase ${phaseId} is bound to branch ${bound}, but this checkout is on ${branch}, which the plan already uses. To keep your changes, run git switch -c <new branch>, then call next. Otherwise run git switch ${bound}.`,
+        {next: nativeNext.snapshot(scope)},
+      );
+    const bindings = reboundPhases(cycle, phaseId, branch);
+    const reconcileReason = `The work of phase ${phaseId} is on branch ${branch}.`;
+    return yield* nativeRefusal(
+      'branch-drift',
+      `Phase ${phaseId} is bound to branch ${bound}, but this checkout is on ${branch}. To keep the work on ${branch}, call next, then record the snapshot again; your changes stay as they are. Otherwise run git switch ${bound}.`,
+      {
+        next: nativeNextCommand(
+          'workflow_task_compact_confirm',
+          'compact-confirm',
+          {
+            command: 'task-action compact-confirm',
+            flags: {
+              ...scope,
+              intentHash: authoring.intentHash,
+              reconcileReason,
+              bindings: JSON.stringify(bindings),
+            },
+          },
+          {...scope, presentedIntentHash: authoring.intentHash, reconcileReason, bindings},
+        ),
+      },
+    );
+  });
 
 /** Standard profile: record the current tree for the phase on the task card, with no packet precondition. */
 export const recordNativeTaskTreeSnapshot = (
@@ -75,6 +164,7 @@ export const recordNativeTaskTreeSnapshot = (
         `The current task card asks for ${view.next.action}, not a new source snapshot.`,
         {next: nativeNextForTaskAction(view.next.action, request.runId, checkout, view.delivery)},
       );
+    yield* refuseCompactBranchDrift(scope, runtime.state, phaseId, 'authoring' in view ? view.authoring : undefined);
     const before = EffectArray.filter(runtime.snapshots, entry => entry.snapshot.phaseId === phaseId).at(-1);
     yield* inCheckout(
       runWorkflowAutomation(

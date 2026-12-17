@@ -4,6 +4,7 @@
   "type": "module",
   "exports": {
     "./authoring": "./src/authoring.ts",
+    "./authoring-example": "./src/authoring_example.ts",
     "./contracts": "./src/contracts.ts",
     "./documents": "./src/documents.ts",
     "./gates": "./src/gates.ts",

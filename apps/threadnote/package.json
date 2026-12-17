@@ -274,6 +274,7 @@
     "./memory/closeout": "./src/memory/closeout.ts",
     "./memory/code/citation_messages": "./src/memory/code/citation_messages.ts",
     "./memory/commands": "./src/memory/commands.ts",
+    "./memory/handoff_retirement": "./src/memory/handoff_retirement.ts",
     "./memory/context/health_aggregate_commands": "./src/memory/context/health_aggregate_commands.ts",
     "./memory/context/health_commands": "./src/memory/context/health_commands.ts",
     "./memory/context/health_repair": "./src/memory/context/health_repair.ts",

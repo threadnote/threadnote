@@ -128,7 +128,12 @@ describe('busy finish', () => {
           Effect.provideService(CurrentNativeJobAutoLaunch, false),
         ),
       );
-      expect(prepared).toMatchObject({status: 'pending', stage: 'prepare'});
+      expect(prepared).toMatchObject({
+        status: 'pending',
+        stage: 'prepare',
+        retryAfterMilliseconds: 5_000,
+        next: {tool: 'workflow_task_finish'},
+      });
       // Once the preparation is admitted, the same refused proposal continues it by its prepareRef at once.
       const admitted = yield* runNativeTaskActionCore(f.config, input).pipe(unready, Effect.flip);
       if (!Schema.is(WorkflowAutomationError)(admitted)) throw new Error('Expected a workflow refusal.');

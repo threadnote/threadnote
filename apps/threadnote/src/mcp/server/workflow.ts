@@ -41,7 +41,7 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
         featureName: McpInput.string('Start feature name'),
         kind: Schema.optionalKey(Schema.Literals(['spec', 'plan'])),
         contentFile: McpInput.string(
-          'Business JSON file; omit format/id/project/source/spec/compactOrigin; evidenceRefs may be URIs',
+          'Business JSON file, absolute or from the checkout root; start without it returns an example',
         ),
         saveMode: Schema.optionalKey(Schema.Literal('background')),
         installationTarget: McpInput.string('Required for start; installed target for authoring job resume'),
@@ -242,7 +242,7 @@ export function registerWorkflowTaskTool(server: EffectMcpServerAdapter, config:
         validationRef: result.phase?.validationRef,
       });
       const response =
-        next.tool === 'workflow_task_view' || 'tool' in result.next
+        'closeout' in result || next.tool === 'workflow_task_view' || 'tool' in result.next
           ? result
           : {...result, next: {...result.next, tool: next.tool, arguments: next.arguments}};
       const text = JSON.stringify(response);

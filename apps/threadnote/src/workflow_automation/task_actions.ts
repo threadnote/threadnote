@@ -90,6 +90,7 @@ import {
   missingCompactBaseBranch,
   phaseBindingsInput,
   nativeCompactAwaitingReview,
+  compactDraftNext,
 } from './task_start_support.js';
 import {resumeReopenedNativeTaskPhase} from './task_reopen.js';
 import {nativeRunNotFoundMessage, readNativeTaskView, verifyNativeTaskReopen} from './task.js';
@@ -101,6 +102,7 @@ import {
   watchRecovery,
 } from './task_pr_watch.js';
 import {
+  authoringRequest,
   cycleRequest,
   currentNativeTaskRef,
   runNativeTaskSameLabelIntegration,
@@ -111,6 +113,8 @@ import {
   inCheckout,
   isCurrentTaskTargetForRequalification,
   nativeTaskBindingsCanReconcile,
+  refuseDeliveredRebind,
+  refuseMalformedReference,
   reviewAttemptRef,
   reviewRecoveryDecision,
   reviewReplayAuthorityMatches,
@@ -661,20 +665,6 @@ const runNativeTaskStartOnce = (config: RuntimeConfig, input: unknown) =>
     Effect.catchDefect(error => Effect.fail(nativeWorkflowError(error))),
     Effect.mapError(nativeWorkflowError),
   );
-const authoringRequest = (
-  stored: NonNullable<Effect.Success<ReturnType<typeof readNativeWorkflowState>>>,
-  command: string,
-  fields: object,
-) => ({
-  protocolVersion: 1,
-  executorVersion: 1,
-  action: 'authoring',
-  command,
-  runId: stored.state.runId,
-  generation: stored.state.generation,
-  ...fields,
-});
-
 const requireEffectValue = <A>(value: A | undefined, message: string): A => {
   if (value === undefined) throw fail('invalid-state', message);
   return value;
@@ -744,6 +734,8 @@ const runNativeTaskActionCore = (config: RuntimeConfig, input: unknown) =>
         fail('invalid-request', `Invalid task-action input: ${EffectString.slice(0, 768)(error.message)}`),
       ),
     );
+    // A PR watch selects its route first and reports its own references.
+    if (request.command !== 'watch-pr') yield* refuseMalformedReference(request);
     if (request.command === 'integrate-same-label-base-snapshot')
       return yield* runNativeTaskSameLabelIntegration(config, request);
     const path = yield* Path.Path;
@@ -905,7 +897,7 @@ const runNativeTaskActionCore = (config: RuntimeConfig, input: unknown) =>
           documentHash: saved.documentHash,
           intentHash: saved.intentHash,
           readiness: saved.readiness,
-          next: 'Present the complete packet and collect a real user response for its exact intentHash.',
+          next: compactDraftNext(yield* gitValue(['branch', '--show-current'], checkout)),
         };
       }
 
@@ -1052,36 +1044,50 @@ const runNativeTaskActionCore = (config: RuntimeConfig, input: unknown) =>
           missingDecision: `Provide the user’s actual response and an explicit approve/reject/defer decision for the displayed compact-intent packet with ${delivery} delivery.`,
           actorIdentity: 'caller-asserted; not independently verified by this local command boundary',
         };
-      const confirmationResult = yield* authoring('confirm', {
-        document: current.document,
-        presentedIntentHash: request.presentedIntentHash,
-        userResponse,
-        userDecision,
-      });
-      if (!Predicate.isObject(confirmationResult.confirmation))
-        return {
-          status: userDecision,
-          intentHash,
-          response: userResponse,
-          actorIdentity: 'caller-asserted; not independently verified by this local command boundary',
-        };
+      // New bindings do not change the approved root, whose source the phase edits by now.
+      const rebinding =
+        request.bindings !== undefined &&
+        userDecision === 'approve' &&
+        existingCycle?.plan.source.root.revision === current.revision;
+      let confirmedRoot: unknown = existingCycle?.plan.source.root;
+      if (rebinding) yield* refuseDeliveredRebind(existingCycle, bindings);
+      else {
+        const confirmationResult = yield* authoring('confirm', {
+          document: current.document,
+          presentedIntentHash: request.presentedIntentHash,
+          userResponse,
+          userDecision,
+        });
+        if (!Predicate.isObject(confirmationResult.confirmation))
+          return {
+            status: userDecision,
+            intentHash,
+            response: userResponse,
+            actorIdentity: 'caller-asserted; not independently verified by this local command boundary',
+          };
 
-      const confirmation = {...confirmationResult.confirmation, ...(delivery === 'local' ? {} : {delivery}), bindings};
-      const saved = yield* authoring('save', {
-        document: current.document,
-        ready: true,
-        uri: current.uri,
-        expectedRevision: current.revision,
-        confirmation,
-        ...(request.review ? {review: request.review} : {}),
-      });
-      if (saved.readiness !== 'ready')
-        return nativeCompactAwaitingReview(
-          {runId: request.runId, callerCwd: checkout},
-          intentHash,
-          saved,
+        const confirmation = {
+          ...confirmationResult.confirmation,
+          ...(delivery === 'local' ? {} : {delivery}),
+          bindings,
+        };
+        const saved = yield* authoring('save', {
+          document: current.document,
+          ready: true,
+          uri: current.uri,
+          expectedRevision: current.revision,
           confirmation,
-        );
+          ...(request.review ? {review: request.review} : {}),
+        });
+        if (saved.readiness !== 'ready')
+          return nativeCompactAwaitingReview(
+            {runId: request.runId, callerCwd: checkout},
+            intentHash,
+            saved,
+            confirmation,
+          );
+        confirmedRoot = saved.root;
+      }
       const exportPacket = yield* authoring('export-dev-cycle', {
         uri: current.uri,
         delivery,
@@ -1109,7 +1115,7 @@ const runNativeTaskActionCore = (config: RuntimeConfig, input: unknown) =>
       return {
         status: 'admitted',
         intentHash,
-        root: saved.root,
+        root: confirmedRoot,
         cycle,
         task,
         taskReadiness: task.status,
@@ -1598,11 +1604,10 @@ const runNativeTaskActionCore = (config: RuntimeConfig, input: unknown) =>
           item.snapshot.tree === ref.sourceTree,
       );
       const entry = matches[0];
-      if (matches.length !== 1 || !entry)
-        return yield* fail(
-          'snapshot-ambiguous',
-          'Recovery requires one unique canonical snapshot for this validation.',
-        );
+      if (!entry)
+        return yield* fail('invalid-snapshot-ref', 'The snapshotRef names no recorded snapshot. Copy the current one.');
+      if (matches.length !== 1)
+        return yield* fail('snapshot-ambiguous', 'Validation needs one unique canonical snapshot.');
       // The phase's latest snapshot decides coverage, as on the task card and at delivery.
       const latestSource = nativeCycleLatestSnapshot(runtime, ref.phaseId, ref.phaseHash) ?? entry;
       if (latestSource.snapshot.tree !== entry.snapshot.tree)

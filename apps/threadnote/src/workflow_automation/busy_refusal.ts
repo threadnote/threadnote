@@ -158,6 +158,29 @@ export const finishRetryNext = (input: Readonly<Record<string, unknown>>): Workf
   };
 };
 
+/**
+ * A finish job runs in the background, so a pending finish names its wait and the poll. A job that only contention
+ * blocked resumes at most once for each poll, so contention that persists never spins.
+ */
+export const withPendingFinishRetry = <
+  A extends {readonly status: string; readonly prepareRef?: string; readonly finishRef?: string},
+>(
+  request: {readonly runId: string; readonly callerCwd: string},
+  result: A,
+) =>
+  result.status !== 'pending'
+    ? result
+    : {
+        ...result,
+        retryAfterMilliseconds: defaultBusyRetryMilliseconds,
+        next: finishRetryNext({
+          runId: request.runId,
+          callerCwd: request.callerCwd,
+          finishRef: result.finishRef,
+          prepareRef: result.prepareRef,
+        }),
+      };
+
 /** A finish refusal that already names an opaque reference keeps it: that reference continues the request. */
 const referencedFinishNext = (error: WorkflowAutomationError) =>
   error.next?.tool === 'workflow_task_finish' &&

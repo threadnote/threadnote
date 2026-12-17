@@ -41,6 +41,7 @@ import {
   type CursorCloudShareScope,
 } from '../../cursor/cloud.js';
 import {resourceIdIsWithin} from '@threadnote/store/resource-id';
+import {handoffBranchMetadata, startHandoffRetirement} from '../../memory/handoff_retirement.js';
 import {resolveWorkspaceComponentContext} from '../../utils.js';
 import {resolveMemoryProject} from '../../memory/project_default.js';
 import {withCodeAnchorFinalizationAnonymousTelemetry} from '../../telemetry/code_anchor_finalization.js';
@@ -243,7 +244,9 @@ export function registerStoreTool(
         compiledHandoffSaveIdentity() &&
         eligibleOwnedHandoff(ownedArgs, config.user)
       )
-        return yield* launchOwnedHandoffSave(config, ownedArgs);
+        return yield* launchOwnedHandoffSave(config, ownedArgs).pipe(
+          Effect.tap(result => startHandoffRetirement(config, result, {callerCwd, project})),
+        );
       const memoryScope = yield* resolveMemoryScope(scopeSource, kind === 'handoff');
       const checkedText = requiredText(text, name, 'text', {text: 'Durable engineering note...'});
       if (!checkedText.ok) {
@@ -366,6 +369,9 @@ export function registerStoreTool(
         status: status ?? 'active',
         timestamp: DateTime.formatIso(yield* DateTime.now),
         topic: normalizeOptionalMetadata(topic),
+        ...(memoryKind === 'handoff' && localCallerCwd !== undefined
+          ? yield* handoffBranchMetadata(localCallerCwd)
+          : {}),
       };
       return yield* Effect.gen(function* () {
         const requestedCodeRefs = stringList(codeRefs);
@@ -607,7 +613,17 @@ export function registerStoreTool(
           pendingCodeRefCount: deferredCodeAnchor?.codeRefs.length ?? 0,
           status: metadata.status,
         });
-      }).pipe(Effect.flatMap(withStaleVersionNotice));
+      }).pipe(
+        Effect.tap(result =>
+          memoryKind === 'handoff' && scopeSource === undefined && context.requestContext.liveTransport
+            ? startHandoffRetirement(config, result, {
+                callerCwd,
+                project: metadata.project,
+              })
+            : Effect.void,
+        ),
+        Effect.flatMap(withStaleVersionNotice),
+      );
     }),
   );
 }
