@@ -1,7 +1,7 @@
 import {Array as EffectArray, Console, Effect, FileSystem, Option, Path, String as EffectString} from 'effect';
 import {sha256HexSync} from '@threadnote/platform/sha256';
-import {runCommand} from '../utils.js';
-import {DEFAULT_GIT_REMOTE_NAME, ShareOperationError} from './core.js';
+import {runCommand, shellQuote} from '../utils.js';
+import {DEFAULT_GIT_REMOTE_NAME, ShareOperationError, shownPath} from './core.js';
 import {gitRequired} from './git.js';
 
 const TRACKING = `refs/remotes/${DEFAULT_GIT_REMOTE_NAME}/`;
@@ -13,8 +13,13 @@ const TRACKING = `refs/remotes/${DEFAULT_GIT_REMOTE_NAME}/`;
 const REMOTE_HASH = 'threadnote.shareremotehash';
 /** The old remote can be gone, so it does not get more time than this. */
 const OLD_REMOTE_TIMEOUT_MILLISECONDS = 30_000;
-/** Git reads `.gitmodules` for a fetch otherwise, and a damaged one, which anyone can push, stops every later fetch. */
-export const FETCH_NO_SUBMODULES = '--no-recurse-submodules';
+/**
+ * A fetch of the share remote:
+ * - Git reads `.gitmodules` otherwise, and a damaged one, which anyone can push, stops every later fetch.
+ * - To prune the branch of a remote that was created again would also remove the known positions.
+ * - Git prints the names of new branches as the remote sends them.
+ */
+export const SHARE_FETCH = ['fetch', '--quiet', '--no-prune', '--no-recurse-submodules', DEFAULT_GIT_REMOTE_NAME];
 
 /** The clone of a share, with its Git directory. One command finds that directory for a whole sync. */
 export interface ShareClone {
@@ -109,7 +114,7 @@ export const notContained = (worktree: string, commit: string, others: readonly 
         EffectArray.filter(lines(text), line => line !== commit),
       );
 
-const urlHash = (url: string) => sha256HexSync(EffectString.trim(url));
+const urlHash = (url: string) => sha256HexSync(url);
 
 const readShareRemote = Effect.fn('share.readRemote')(function* (worktree: string) {
   const entries = lines(
@@ -169,7 +174,7 @@ const fetchTip = Effect.fn('share.fetchTip')(function* (
     EffectArray.findFirst(EffectArray.map(lines(listed.stdout), EffectString.split('\t')), ([, name]) => name === ref),
   )?.[0];
   if (tip === undefined) return undefined;
-  const flags = ['--quiet', '--no-tags', '--no-auto-gc', '--no-write-fetch-head', FETCH_NO_SUBMODULES];
+  const flags = ['--quiet', '--no-tags', '--no-auto-gc', '--no-write-fetch-head', '--no-recurse-submodules'];
   yield* runCommand('git', [...git, 'fetch', ...flags, '--', url, ref], options);
   return tip;
 });
@@ -201,71 +206,139 @@ const assertContinues = Effect.fn('share.assertContinues')(function* (
       : yield* fetchTip(worktree, comparison, remote.oldUrl, remoteBranch, {
           timeoutMs: OLD_REMOTE_TIMEOUT_MILLISECONDS,
         }).pipe(Effect.orElseSucceed(() => undefined));
-  const known =
-    old !== undefined
-      ? [old]
-      : ref === undefined || tip === undefined
-        ? []
-        : remote.outside
-          ? [tip, ...lines(yield* gitRequired(worktree, ['reflog', 'show', '--format=%H', ref, '--']))]
-          : [tip];
+  const known = [
+    ...new Set(
+      old !== undefined
+        ? [old]
+        : ref === undefined || tip === undefined
+          ? []
+          : remote.outside
+            ? [tip, ...lines(yield* gitRequired(worktree, ['reflog', 'show', '--format=%H', ref, '--']))]
+            : [tip],
+    ),
+  ];
   const silent =
     old === undefined && known.length > 0
       ? `The old remote of shared team "${name}" did not answer with the share branch, so Threadnote compared the new one with the last position that this clone knows.`
       : undefined;
   const next = yield* fetchTip(worktree, comparison, remote.newUrl, remoteBranch);
-  if (
-    known.length > 0 &&
-    (next === undefined || (yield* notContained(comparison, next, [...new Set(known)])).length > 0)
-  )
-    return yield* ShareOperationError.make({
-      message: EffectArray.join(
-        [
-          `Threadnote did not accept the new remote address of shared team "${name}" and changed nothing. ${next === undefined ? `The remote there has no branch ${remoteBranch}.` : `The branch ${remoteBranch} there does not continue the history of the old remote: it is another or an older copy, or somebody rewrote it.`} A sync could lose memories or bring purged ones back.`,
-          ...(silent === undefined ? [] : [silent]),
-          `To move the share, copy the complete old repository into an empty one: \`git clone --mirror <old address> share.git\`, then \`git -C share.git push --mirror <new address>\`, which replaces everything there. Then run \`threadnote share set-url <new address> --team ${name}\`.`,
-          `To use the new remote as it is, initialize the team again: \`threadnote share remove --team ${name}\`, then \`threadnote share init <new address> --team ${name}\`. First copy the files that only this clone has out of ${worktree}.`,
-          ...(remote.outside
+  if (known.length === 0 || (next !== undefined && (yield* notContained(comparison, next, known)).length === 0)) {
+    if (silent !== undefined) yield* Console.warn(silent);
+    return;
+  }
+  // The printed push has no force, so the new branch must be a part of what it sends.
+  const source = old ?? tip;
+  const canCopy =
+    source !== undefined &&
+    (yield* notContained(comparison, source, next === undefined ? known : [...known, next])).length === 0;
+  const target = shellQuote(`refs/heads/${remoteBranch}`);
+  const clone = shellQuote(worktree);
+  return yield* ShareOperationError.make({
+    message: EffectArray.join(
+      [
+        `Threadnote did not accept the new remote address of shared team "${name}" and changed nothing. ${next === undefined ? `The remote there has no branch ${shownPath(remoteBranch)}.` : `The branch ${shownPath(remoteBranch)} there does not continue the history of the old remote: ${canCopy ? 'it is an older copy' : 'it has other commits'}.`} A sync could lose memories or bring purged ones back.`,
+        ...(silent === undefined ? [] : [silent]),
+        ...(!canCopy
+          ? []
+          : old === undefined
             ? [
-                `The address in this clone was changed without \`threadnote share set-url\`. To keep the old one, run that command with it.`,
+                `To move the share, copy the share branch from this clone: \`git -C ${clone} push <new address> ${shellQuote(`${ref}:refs/heads/${remoteBranch}`)}\`. This clone can have text that was purged on the old remote since its last sync.`,
               ]
-            : []),
-        ],
-        ' ',
-      ),
-    });
-  if (silent !== undefined) yield* Console.warn(silent);
+            : [
+                `To move the share, copy the share branch: \`git clone --bare --single-branch --no-tags --branch ${shellQuote(remoteBranch)} <old address> share.git\`, then \`git -C share.git push <new address> ${target}\`.`,
+              ]),
+        ...(canCopy ? [`Then run \`threadnote share set-url <new address> --team ${name}\`.`] : []),
+        `To use the new remote as it is, initialize the team again: \`threadnote share remove --team ${name}\`, then \`threadnote share init <new address> --team ${name}\`. First copy the files that only this clone has out of ${worktree}.`,
+        ...(remote.outside
+          ? [
+              `The address in this clone was changed without \`threadnote share set-url\`. To keep the old one, run that command with it.`,
+            ]
+          : []),
+      ],
+      ' ',
+    ),
+  });
 }, Effect.scoped);
 
 /**
+ * The recorded URL of a clone. The record of an older Threadnote does not exist, and then it is the one of the team
+ * settings: Git can have another one already.
+ */
+const knownShareRemote = Effect.fn('share.knownRemote')(function* (worktree: string, teamUrl: string | undefined) {
+  const {recorded, url} = yield* readShareRemote(worktree);
+  const known = recorded ?? (teamUrl === undefined ? undefined : urlHash(teamUrl));
+  const unchanged = known === undefined || known === urlHash(url);
+  if (recorded === undefined && known !== undefined && unchanged) yield* recordUrl(worktree, url);
+  return {known, unchanged, url};
+});
+
+/**
  * Before a sync or a shared write: the remote URL must be the one that the known positions belong to, or continue it.
- * A clone of an older Threadnote has no record, so its present URL becomes the known one. `oldUrl` is the URL in the
- * team settings. A shared write does not know it, so it asks only the new remote and leaves the record to the sync.
+ * `teamUrl` is the URL in the team settings.
  */
 export const assertShareRemote = Effect.fn('share.assertRemote')(function* (
   team: {readonly name: string; readonly worktree: string},
-  oldUrl?: string,
+  teamUrl: string | undefined,
 ) {
-  const {recorded, url} = yield* readShareRemote(team.worktree);
-  if (recorded === undefined) yield* recordUrl(team.worktree, url);
-  else if (recorded !== urlHash(url)) {
-    const known = oldUrl !== undefined && urlHash(oldUrl) === recorded ? oldUrl : undefined;
-    yield* assertContinues(team, {newUrl: url, oldUrl: known, outside: true});
-    if (oldUrl !== undefined) yield* recordUrl(team.worktree, url);
-  }
+  const {known, unchanged, url} = yield* knownShareRemote(team.worktree, teamUrl);
+  if (unchanged) return;
+  const oldUrl = teamUrl !== undefined && urlHash(teamUrl) === known ? teamUrl : undefined;
+  yield* assertContinues(team, {newUrl: url, oldUrl, outside: true});
+  if (teamUrl !== undefined) yield* recordUrl(team.worktree, url);
 });
 
 /** For the automatic sync, which does not decide about a new remote. */
-export const assertShareRemoteUnchanged = Effect.fn('share.assertRemoteUnchanged')(function* (team: {
-  readonly name: string;
-  readonly worktree: string;
-}) {
-  const {recorded, url} = yield* readShareRemote(team.worktree);
-  if (recorded === undefined) yield* recordUrl(team.worktree, url);
-  else if (recorded !== urlHash(url))
+export const assertShareRemoteUnchanged = Effect.fn('share.assertRemoteUnchanged')(function* (
+  team: {readonly name: string; readonly worktree: string},
+  teamUrl: string,
+) {
+  if (!(yield* knownShareRemote(team.worktree, teamUrl)).unchanged)
     return yield* ShareOperationError.make({
       message: `The remote address of shared team "${team.name}" was changed without \`threadnote share set-url\`. Run \`threadnote share sync --team ${team.name}\` to check it.`,
     });
+});
+
+/**
+ * A push of `source` that only continues `tip`, the last known position of the remote branch. Without the lease, Git
+ * also accepts it on a remote that went back or is empty, and that brings back what somebody removed there. `source`
+ * must contain `tip`: then the push can never replace a commit of somebody else.
+ */
+export const leasedPush = (remoteBranch: string, tip: string, source = 'HEAD') => [
+  'push',
+  `--force-with-lease=refs/heads/${remoteBranch}:${tip}`,
+  DEFAULT_GIT_REMOTE_NAME,
+  `${source}:refs/heads/${remoteBranch}`,
+];
+
+/** The push of a shared write. Without a known position it is the first push to an empty remote. */
+export const sharePushArguments = Effect.fn('share.pushArguments')(function* (worktree: string, source?: string) {
+  const {branch, ref, remoteBranch, tip} = yield* shareBranches({worktree});
+  if (ref === undefined || remoteBranch === undefined || tip === undefined)
+    return ['push', DEFAULT_GIT_REMOTE_NAME, ...(source === undefined ? [] : [`${source}:${branch ?? 'HEAD'}`])];
+  // The newest position of the remote that HEAD contains, also of those that the remote does not have any more.
+  const shared = yield* gitRequired(worktree, ['merge-base', '--fork-point', ref, 'HEAD'], {accepted: [1]});
+  if (EffectString.trim(shared) !== tip)
+    return yield* ShareOperationError.make({
+      message: `git push failed: the remote has commits that this clone did not take yet, or somebody rewrote its history. ${keptWork(worktree)}`,
+    });
+  return leasedPush(remoteBranch, tip, source);
+});
+
+export const keptWork = (worktree: string) =>
+  `Your change stays in the local commits of ${worktree}. Run \`threadnote share sync\`: it follows the remote, then pushes your change.`;
+
+/** Stops a sync whose fetch found no share branch, because Git keeps the last known position then. */
+export const assertRemoteBranch = Effect.fn('share.assertRemoteBranch')(function* (
+  clone: ShareClone,
+  name: string,
+  {ref, remoteBranch, tip}: Effect.Success<ReturnType<typeof shareBranches>>,
+) {
+  if (ref === undefined || remoteBranch === undefined || tip === undefined) return;
+  const fetched = yield* readGitFile(clone, 'FETCH_HEAD');
+  if (EffectArray.some(fetched, EffectString.includes(`\tbranch '${remoteBranch}' of `))) return;
+  return yield* ShareOperationError.make({
+    message: `The remote of shared team "${name}" has no branch ${shownPath(remoteBranch)} any more: somebody removed it or created the repository again. Threadnote pushed nothing and changed no memory. Restore the branch there, or fill it from this clone with \`git -C ${shellQuote(clone.worktree)} push ${DEFAULT_GIT_REMOTE_NAME} ${shellQuote(`${ref}:refs/heads/${remoteBranch}`)}\`. This clone can have text that was purged there.`,
+  });
 });
 
 /** Moves a clone to another remote URL. `teamUrl` is the URL in the team settings, and `save` writes the new one there. */
@@ -277,7 +350,7 @@ export const moveShareRemote = Effect.fn('share.moveRemote')(function* <E, R>(
 ) {
   const {worktree} = team;
   const {recorded, url} = yield* readShareRemote(worktree);
-  const known = recorded ?? urlHash(url);
+  const known = recorded ?? urlHash(teamUrl);
   if (urlHash(newUrl) !== known)
     yield* assertContinues(team, {
       newUrl,
@@ -290,5 +363,5 @@ export const moveShareRemote = Effect.fn('share.moveRemote')(function* <E, R>(
   // Before the settings: as long as the record names the old URL, they must have it too, so a new try can ask there.
   yield* recordUrl(worktree, newUrl);
   yield* save;
-  yield* runCommand('git', ['-C', worktree, 'fetch', FETCH_NO_SUBMODULES, DEFAULT_GIT_REMOTE_NAME]);
+  yield* runCommand('git', ['-C', worktree, ...SHARE_FETCH]);
 });

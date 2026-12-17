@@ -153,6 +153,18 @@ async function makeFakeBin(root: string, options: {readonly mutateSourceOnCommit
     join(bin, 'git'),
     `#! /usr/bin/env node
 const args = process.argv.slice(2);
+if (args.includes('--get-regexp')) {
+  process.stdout.write('remote.origin.url git@example.com:team/memories.git\\n');
+  process.exit(0);
+}
+if (args.includes('for-each-ref')) {
+  process.stdout.write('*def456 refs/heads/main refs/remotes/origin/main\\n abc123 refs/remotes/origin/main \\n');
+  process.exit(0);
+}
+if (args.includes('merge-base')) {
+  process.stdout.write('abc123\\n');
+  process.exit(0);
+}
 if (args.includes('config') || args.includes('fetch') || args.includes('add') || args.includes('ls-files') || args.includes('status')) {
   process.exit(0);
 }

@@ -20,6 +20,7 @@ import type {
   ShareRuntime,
 } from '../types.js';
 
+import {runBinaryCommandEffect} from '@threadnote/platform/command';
 import {expandPath} from '@threadnote/platform/paths';
 import {portablePath, requiredExecutable, safeTimestamp} from '../utils.js';
 
@@ -68,6 +69,8 @@ import {
   gitFileContent,
   gitOutput,
   assertShareRemoteForWrite,
+  parseCatFileBatch,
+  SHARE_GIT_MAX_BLOB_BYTES,
   GIT_LOG_CONFIG,
   gitRequired,
   isShareGitOperationInProgress,
@@ -325,10 +328,11 @@ const BLOBS_OF_CHANGE = /^:+(?:\d{6} )+((?:[0-9a-f]+ )+)/gmu;
  */
 const isEarlierVersion = Effect.fn('share.isEarlierVersion')(function* (
   {config: {worktree}}: ResolvedTeam,
-  {localContent, relativePath, sharedContent, status, uri}: InspectedShareConflict,
+  {identityConflict, localContent, relativePath, sharedContent, status, uri}: InspectedShareConflict,
 ) {
-  // A shared file that cannot be read has no text to compare with, and the local copy can repair it.
-  if (localContent === undefined || (sharedContent === undefined && status !== 'removed')) return false;
+  // No sync takes a shared file that cannot be read or has another identity, and the local copy can repair it.
+  if (localContent === undefined || identityConflict !== undefined) return false;
+  if (sharedContent === undefined && status !== 'removed') return false;
   if (sharedContent !== undefined && sharedMemoryContentsEquivalent(localContent, sharedContent)) return false;
   const log = yield* gitRequired(worktree, [
     ...GIT_LOG_CONFIG,
@@ -341,18 +345,29 @@ const isEarlierVersion = Effect.fn('share.isEarlierVersion')(function* (
     '--no-abbrev',
     '--no-ext-diff',
     'HEAD',
+    // Also an own version that a rebase merged with the shared one.
+    '--reflog',
     '--',
     `:(top,literal)${relativePath}`,
   ]);
-  const blobs = new Set(
-    EffectArray.flatMap([...EffectString.matchAll(BLOBS_OF_CHANGE)(log)], ([, ids = '']) =>
-      EffectArray.filter(EffectString.split(' ')(ids), id => /[1-9a-f]/u.test(id)),
+  const blobs = [
+    ...new Set(
+      EffectArray.flatMap([...EffectString.matchAll(BLOBS_OF_CHANGE)(log)], ([, ids = '']) =>
+        EffectArray.filter(EffectString.split(' ')(ids), id => /[1-9a-f]/u.test(id)),
+      ),
     ),
-  );
-  for (const blob of blobs) {
-    const version = yield* Effect.option(
-      prepareSharedInboundContentEffect(uri, yield* gitRequired(worktree, ['cat-file', 'blob', blob])),
-    );
+  ];
+  if (blobs.length === 0) return false;
+  const {stdout} = yield* runBinaryCommandEffect('git', ['-C', worktree, 'cat-file', '--batch'], {
+    input: new TextEncoder().encode(`${EffectArray.join(blobs, '\n')}\n`),
+    maxOutputBytes: SHARE_GIT_MAX_BLOB_BYTES,
+  });
+  const contents = parseCatFileBatch(stdout, blobs);
+  if (contents === undefined)
+    return yield* ShareOperationError.make({message: `Git could not read the versions of ${shownPath(relativePath)}.`});
+  const decoder = new TextDecoder();
+  for (const content of contents.values()) {
+    const version = yield* Effect.option(prepareSharedInboundContentEffect(uri, decoder.decode(content)));
     if (EffectOption.isSome(version) && sharedMemoryContentsEquivalent(localContent, version.value)) return true;
   }
   return false;

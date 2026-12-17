@@ -323,6 +323,8 @@ describe('share administration', () => {
         '-C',
         join(config.agentContextHome, 'share', 'worktrees', 'default'),
         'fetch',
+        '--quiet',
+        '--no-prune',
         '--no-recurse-submodules',
         'origin',
       ],

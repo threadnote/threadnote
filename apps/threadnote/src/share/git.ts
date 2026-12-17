@@ -12,7 +12,7 @@ import {sha256HexSync} from '@threadnote/platform/sha256';
 import {exists, formatShellCommand, isDirectory, isFile, maybeRun, requiredExecutable, runCommand} from '../utils.js';
 
 import type {ChangedFile} from './core.js';
-import {assertShareRemote} from './remote_positions.js';
+import {assertShareRemote, keptWork, sharePushArguments} from './remote_positions.js';
 
 import {
   DEFAULT_GIT_REMOTE_NAME,
@@ -27,9 +27,11 @@ import {
   pathJoin,
   pathRelative,
   pathSeparator,
+  readTeamsFile,
   readdir,
   rm,
 } from './core.js';
+import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
 
@@ -149,32 +151,49 @@ const existingShareablePathspecs = Effect.fn('share.existingShareablePathspecs')
   git: string,
   worktree: string,
 ) {
-  const rootFiles = yield* Effect.forEach(
-    SHAREABLE_ROOT_FILES,
-    Effect.fn('share.callback')(function* (file) {
-      return (yield* hasWorktreeOrTrackedPath(git, worktree, file)) ? `:(top)${file}` : undefined;
-    }),
+  const names = [...SHAREABLE_ROOT_FILES, ...SHAREABLE_TOP_LEVEL_DIRS];
+  const missing = yield* Effect.filter(names, name =>
+    Effect.map(Effect.flatMap(pathJoin(worktree, name), exists), present => !present),
   );
-  const topLevelDirs = yield* Effect.forEach(
-    SHAREABLE_TOP_LEVEL_DIRS,
-    Effect.fn('share.callback')(function* (dir) {
-      return (yield* hasWorktreeOrTrackedPath(git, worktree, dir)) ? `:(top)${dir}` : undefined;
-    }),
+  const listed =
+    missing.length === 0
+      ? undefined
+      : yield* runCommand(git, ['-C', worktree, 'ls-files', '-z', '--', ...missing], {allowFailure: true});
+  const tracked = listed?.exitCode === 0 ? EffectString.split('\0')(listed.stdout) : [];
+  return EffectArray.flatMap(names, name =>
+    !missing.includes(name) ||
+    EffectArray.some(tracked, file => file === name || EffectString.startsWith(`${name}/`)(file))
+      ? [`:(top)${name}`]
+      : [],
   );
-  return EffectArray.filter([...rootFiles, ...topLevelDirs], (pathspec): pathspec is string => pathspec !== undefined);
 });
 
-const hasWorktreeOrTrackedPath = Effect.fn('share.hasWorktreeOrTrackedPath')(function* (
-  git: string,
-  worktree: string,
-  relativePath: string,
-) {
-  if (yield* exists(yield* pathJoin(worktree, relativePath))) {
-    return true;
+/**
+ * Parses `git cat-file --batch` output, as bytes, for the requested objects in order: the content of each blob, or
+ * `undefined` for a missing object. Returns `undefined` when the output does not have the expected form.
+ */
+export function parseCatFileBatch(bytes: Uint8Array, specs: readonly string[]) {
+  const decoder = new TextDecoder();
+  const result = new Map<string, Uint8Array | undefined>();
+  let offset = 0;
+  for (const spec of specs) {
+    const end = bytes.indexOf(0x0a, offset);
+    if (end < 0) return undefined;
+    const header = decoder.decode(bytes.subarray(offset, end));
+    if (EffectString.endsWith(' missing')(header)) {
+      result.set(spec, undefined);
+      offset = end + 1;
+      continue;
+    }
+    const match = /^[0-9a-f]{40,64} (?<type>[a-z]+) (?<size>\d+)$/u.exec(header);
+    if (match?.groups === undefined) return undefined;
+    const size = Number(match.groups.size);
+    if (end + 1 + size >= bytes.length || bytes[end + 1 + size] !== 0x0a) return undefined;
+    result.set(spec, match.groups.type === 'blob' ? bytes.subarray(end + 1, end + 1 + size) : undefined);
+    offset = end + 1 + size + 1;
   }
-  const result = yield* runCommand(git, ['-C', worktree, 'ls-files', '--', relativePath], {allowFailure: true});
-  return result.exitCode === 0 && Effect2.pipe(result.stdout, EffectString.trim).length > 0;
-});
+  return result;
+}
 
 /**
  * Git config of server-mode share commands: Git fsyncs its objects, references and index before a command returns,
@@ -189,7 +208,12 @@ export const SHARE_GIT_NO_ATTRIBUTES = '* -text !eol !filter !ident !working-tre
 export const assertShareRemoteForWrite = Effect.fn('share.assertRemoteForWrite')(function* (worktree: string) {
   if (yield* ShareWorktreeRefuseMissingTracked) return;
   const path = yield* Path.Path;
-  yield* assertShareRemote({name: path.basename(worktree), worktree});
+  // <home>/share/worktrees/<team>; the settings have the address that an older clone has no record of.
+  const {teams} = yield* readTeamsFile({agentContextHome: path.resolve(worktree, '..', '..', '..')});
+  const team = Option.getOrUndefined(
+    EffectArray.findFirst(EffectRecord.values(teams), entry => path.resolve(entry.worktree) === path.resolve(worktree)),
+  );
+  yield* assertShareRemote({name: team?.name ?? path.basename(worktree), worktree}, team?.remote);
 });
 
 export const publishShareGitChange = Effect.fn('share.publishShareGitChange')(function* (
@@ -278,12 +302,17 @@ export const publishShareGitChange = Effect.fn('share.publishShareGitChange')(fu
     messages.push('git push skipped (push=false)');
     return messages;
   }
+  const pushArguments = dryRun ? ['push', DEFAULT_GIT_REMOTE_NAME] : yield* sharePushArguments(worktree);
   const pushResult = yield* runGitCommand(
     dryRun,
     git,
-    ['-C', worktree, 'push', DEFAULT_GIT_REMOTE_NAME],
+    ['-C', worktree, ...pushArguments],
     'git push failed',
     commandOptions,
+  ).pipe(
+    Effect.catchTag('ShareOperationError', error =>
+      ShareOperationError.make({message: `${error.message}\n${keptWork(worktree)}`}),
+    ),
   );
   if (pushResult) {
     messages.push(

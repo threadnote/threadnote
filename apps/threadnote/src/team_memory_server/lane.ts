@@ -18,6 +18,7 @@ import {SystemInfo} from '@threadnote/platform/system';
 import type {ResourceStore} from '@threadnote/store/resource-store';
 import type {ShareWriteLock} from '../effect/share/lock.js';
 import {
+  parseCatFileBatch,
   publishShareGitChange,
   SHARE_GIT_FSYNC_CONFIG,
   SHARE_GIT_NO_ATTRIBUTES,
@@ -109,33 +110,6 @@ export const PURGE_TOO_LARGE_REASON = `a version over ${MAX_BLOB_BYTES / 1024 / 
 const BLOB_HEADER_BYTES = 128;
 /** The output limit of a list of every file of a share. */
 const MAX_FILE_LIST_BYTES = 1024 * 1024 * 1024;
-
-/**
- * Parses `git cat-file --batch` output, as bytes, for the requested objects in order: the content of each blob, or
- * `undefined` for a missing object. Returns `undefined` when the output does not have the expected form.
- */
-export function parseCatFileBatch(bytes: Uint8Array, specs: readonly string[]) {
-  const decoder = new TextDecoder();
-  const result = new Map<string, Uint8Array | undefined>();
-  let offset = 0;
-  for (const spec of specs) {
-    const end = bytes.indexOf(0x0a, offset);
-    if (end < 0) return undefined;
-    const header = decoder.decode(bytes.subarray(offset, end));
-    if (EffectString.endsWith(' missing')(header)) {
-      result.set(spec, undefined);
-      offset = end + 1;
-      continue;
-    }
-    const match = /^[0-9a-f]{40,64} (?<type>[a-z]+) (?<size>\d+)$/u.exec(header);
-    if (match?.groups === undefined) return undefined;
-    const size = Number(match.groups.size);
-    if (end + 1 + size >= bytes.length || bytes[end + 1 + size] !== 0x0a) return undefined;
-    result.set(spec, match.groups.type === 'blob' ? bytes.subarray(end + 1, end + 1 + size) : undefined);
-    offset = end + 1 + size + 1;
-  }
-  return result;
-}
 
 /**
  * Reads blobs one after the other and gives each content to `use`. Git tells the sizes first, so one process reads

@@ -91,10 +91,13 @@ import {
 import type {SharePurgeTombstone} from './purge_tombstone.js';
 import {removePurgedLeftovers} from './purged_leftovers.js';
 import {
+  assertRemoteBranch,
   assertShareRemote,
   assertShareRemoteUnchanged,
-  FETCH_NO_SUBMODULES,
+  keptWork,
+  leasedPush,
   openShareClone,
+  SHARE_FETCH,
   type ShareClone,
   shareBranches,
 } from './remote_positions.js';
@@ -264,9 +267,9 @@ const fetchShareUpdateStatuses = Effect.fn('share.fetchShareUpdateStatuses')(fun
       continue;
     }
     git ??= yield* requiredExecutable('git');
-    const fetchArguments = ['-C', team.worktree, 'fetch', FETCH_NO_SUBMODULES, DEFAULT_GIT_REMOTE_NAME];
+    const fetchArguments = ['-C', team.worktree, ...SHARE_FETCH];
     const gitPath = git;
-    const fetchResult = yield* assertShareRemoteUnchanged({name, worktree: team.worktree}).pipe(
+    const fetchResult = yield* assertShareRemoteUnchanged({name, worktree: team.worktree}, team.remote).pipe(
       Effect.andThen(
         runCommand(gitPath, fetchArguments, {allowFailure: true, timeoutMs: AUTO_SHARE_GIT_TIMEOUT_MILLISECONDS}),
       ),
@@ -489,7 +492,7 @@ const runShareSyncForTeam = Effect.fn('share.runShareSyncForTeam')(function* (
   if (!dryRun && !readOnly) {
     // Don't push here — sync's final push step (below) will deliver any
     // .gitignore housekeeping commit, avoiding a double-push round trip.
-    yield* ensureSharedGitignore(worktree, git, false);
+    yield* ensureSharedGitignore(worktree, git);
   }
 
   if (yield* hasUncommittedChanges(worktree)) {
@@ -537,13 +540,14 @@ const runShareSyncForTeam = Effect.fn('share.runShareSyncForTeam')(function* (
     }
   }
 
-  const fetch = maybeRun(dryRun, git, ['-C', worktree, 'fetch', FETCH_NO_SUBMODULES, DEFAULT_GIT_REMOTE_NAME]);
+  const fetch = maybeRun(dryRun, git, ['-C', worktree, ...SHARE_FETCH]);
   const state = autoShareState(config);
   const prepare = Effect.gen(function* () {
     const clone = yield* openShareClone(worktree);
-    const {tip} = yield* shareBranches(clone);
+    const before = yield* shareBranches(clone);
     yield* fetch;
-    const history = yield* inspectShareHistory(clone, tip);
+    yield* assertRemoteBranch(clone, team.name, before);
+    const history = yield* inspectShareHistory(clone, before.tip);
     if (history === undefined) {
       return yield* ShareOperationError.make({
         message: `Shared team "${team.name}" has no upstream branch in ${worktree}, so it cannot sync. Finish any Git operation there, or set the upstream branch, then re-run \`threadnote share sync\`.`,
@@ -554,15 +558,16 @@ const runShareSyncForTeam = Effect.fn('share.runShareSyncForTeam')(function* (
         message: `Shared team "${team.name}" is read-only but has local commits ahead of upstream. Copy the changes that you made to a writable clone before syncing. Do not push the commits of this clone: they can hold a memory that was purged.`,
       });
     }
-    return yield* prepareShareSync(config, team, clone, state, history, {
+    const replay = yield* prepareShareSync(config, team, clone, state, history, {
       beforeRev,
       report: line => Console.warn(`share sync: ${line}`),
       ...(options.message === undefined ? {} : {message: options.message}),
     });
+    return {...replay, history};
   });
   const prepared = dryRun ? yield* Effect.as(fetch, undefined) : yield* prepare;
   const pullResult =
-    prepared === undefined
+    prepared === undefined || prepared.history.head === prepared.history.upstream
       ? undefined
       : yield* runCommand(git, ['-C', worktree, 'rebase', ...prepared.rebase], {allowFailure: true});
   if (dryRun) {
@@ -608,14 +613,20 @@ const runShareSyncForTeam = Effect.fn('share.runShareSyncForTeam')(function* (
   if (readOnly) {
     yield* Console.log(`Read-only shared team "${team.name}": push disabled.`);
   } else if (options.push !== false) {
-    const pushResult = dryRun
-      ? undefined
-      : yield* runCommand(git, ['-C', worktree, 'push', DEFAULT_GIT_REMOTE_NAME], {allowFailure: true});
+    // After the rebase, HEAD contains the remote position, and without unpushed commits it is that position.
+    const pushResult =
+      prepared === undefined || (prepared.history.unpushed === 0 && !prepared.history.rewritten)
+        ? undefined
+        : yield* runCommand(
+            git,
+            ['-C', worktree, ...leasedPush(prepared.history.remoteBranch, prepared.history.upstream)],
+            {allowFailure: true},
+          );
     if (dryRun) {
       yield* Console.log(`Would run: ${formatShellCommand(git, ['-C', worktree, 'push', DEFAULT_GIT_REMOTE_NAME])}`);
     } else if (pushResult && pushResult.exitCode !== 0) {
       throw ShareOperationError.make({
-        message: `git push failed in ${worktree}: ${Effect2.pipe(pushResult.stderr, EffectString.trim) || Effect2.pipe(pushResult.stdout, EffectString.trim) || 'unknown error'}`,
+        message: `git push failed in ${worktree}: ${Effect2.pipe(pushResult.stderr, EffectString.trim) || Effect2.pipe(pushResult.stdout, EffectString.trim) || 'unknown error'}\n${keptWork(worktree)}`,
       });
     } else yield* notifySharePublished(team.name);
   }
@@ -703,7 +714,7 @@ const runShareSyncQuiet = Effect.fn('share.runShareSyncQuiet')(function* (
     };
   }
 
-  yield* assertShareRemoteUnchanged({name: team.name, worktree});
+  yield* assertShareRemoteUnchanged({name: team.name, worktree}, team.config.remote);
   const clone = yield* openShareClone(worktree);
   const history = yield* inspectShareHistory(clone);
   if (history === undefined) {

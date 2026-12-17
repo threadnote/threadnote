@@ -41,7 +41,6 @@ import {
   OWNED_MEMORY_PATH,
   type PendingCommit,
   type PushFailureClass,
-  parseCatFileBatch,
   parseGitCount,
   parseGitSha,
   sameContent,
@@ -49,6 +48,7 @@ import {
   type UnresolvedRemoteReason,
   writeJsonFileDurably,
 } from './lane.js';
+import {parseCatFileBatch} from '../share/git.js';
 
 /** Why an operator retry failed, as a bounded code. */
 export type TeamMemoryRetryFailureCause = 'git-unavailable' | 'journal-unavailable';

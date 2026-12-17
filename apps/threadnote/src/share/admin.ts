@@ -74,8 +74,9 @@ import {
 } from './core.js';
 
 import {assertShareRemoteForWrite, gitOutput, publishShareGitChange, SHARE_GIT_NO_ATTRIBUTES} from './git.js';
-import {FETCH_NO_SUBMODULES, moveShareRemote, recordShareRemote} from './remote_positions.js';
+import {moveShareRemote, recordShareRemote, SHARE_FETCH, sharePushArguments} from './remote_positions.js';
 import {ingestSharedWorktree} from './sync.js';
+import {redactCredentialText} from '@threadnote/platform/scrubber';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
@@ -162,7 +163,7 @@ export const runShareInit = Effect.fn('share.runShareInit')(function* (
           `Configured shared team "${teamName}" (${shareTeamAccess(newConfig)}) -> ${yield* portablePath(worktree)}`,
         );
         if (shareTeamAccess(newConfig) === 'read-write') {
-          yield* ensureSharedGitignore(worktree, git, options.push !== false);
+          yield* pushSharedGitignore(worktree, git, options.push !== false);
         }
         const ingested = yield* ingestSharedWorktree(config, newConfig, options.refuseIngest);
         yield* Console.log(`Ingested ${ingested} shared file(s) into native canonical store.`);
@@ -261,12 +262,20 @@ export const recoverShareInit = Effect.fn('share.recoverShareInit')(function* (
     Effect.gen(function* () {
       yield* recordShareRemote(worktree);
       yield* registerTeam(config, newConfig, options);
-      yield* ensureSharedGitignore(worktree, git, options.push !== false);
+      yield* pushSharedGitignore(worktree, git, options.push !== false);
       const ingested = yield* ingestSharedWorktree(config, newConfig, options.refuseIngest);
       yield* Console.log(`Recovered shared team "${teamName}" and ingested ${ingested} shared file(s).`);
     }),
   );
   return true;
+});
+
+const pushSharedGitignore = Effect.fnUntraced(function* (worktree: string, git: string, push: boolean) {
+  if (!(yield* ensureSharedGitignore(worktree, git)) || !push) return;
+  // The next sync pushes it otherwise.
+  yield* Effect.flatMap(sharePushArguments(worktree), args =>
+    maybeRun(false, git, ['-C', worktree, ...args], {allowFailure: true}),
+  ).pipe(Effect.ignore);
 });
 
 /** Runs the local registration of a cloned team under the registry lock, when there is one. */
@@ -308,7 +317,7 @@ export const runShareStatus = Effect.fn('share.runShareStatus')(function* (
   yield* Console.log(`Worktree: ${yield* portablePath(team.config.worktree)}`);
   yield* Console.log(`Gitdir: ${yield* portablePath(team.config.gitdir)}`);
   yield* maybeRun(options.dryRun === true, git, ['-C', team.config.worktree, 'status', '--short', '--branch']);
-  yield* maybeRun(options.dryRun === true, git, ['-C', team.config.worktree, 'fetch', DEFAULT_GIT_REMOTE_NAME], {
+  yield* maybeRun(options.dryRun === true, git, ['-C', team.config.worktree, ...SHARE_FETCH], {
     allowFailure: true,
   });
   const ahead = yield* gitOutput(team.config.worktree, ['rev-list', '--count', '@{u}..HEAD'], options.dryRun === true);
@@ -648,10 +657,11 @@ export const runShareRename = Effect.fn('share.runShareRename')(function* (
 
 export const runShareSetUrl = Effect.fn('share.runShareSetUrl')(function* (
   config: ShareRuntime,
-  remoteUrl: string,
+  url: string,
   options: ShareSetUrlOptions,
 ) {
-  if (!Effect2.pipe(remoteUrl, EffectString.trim)) {
+  const remoteUrl = EffectString.trim(url);
+  if (!remoteUrl) {
     throw ShareOperationError.make({message: 'Provide a git remote URL.'});
   }
   const team = yield* resolveTeam(config, options.team);
@@ -664,9 +674,7 @@ export const runShareSetUrl = Effect.fn('share.runShareSetUrl')(function* (
     yield* Console.log(
       `Would run: ${formatShellCommand(git, ['-C', team.config.worktree, 'remote', 'set-url', DEFAULT_GIT_REMOTE_NAME, '--', remoteUrl])}`,
     );
-    yield* Console.log(
-      `Would run: ${formatShellCommand(git, ['-C', team.config.worktree, 'fetch', FETCH_NO_SUBMODULES, DEFAULT_GIT_REMOTE_NAME])}`,
-    );
+    yield* Console.log(`Would run: ${formatShellCommand(git, ['-C', team.config.worktree, ...SHARE_FETCH])}`);
     yield* Console.log(`Would write teams file: ${teamsFilePath(config)}`);
     return;
   }
@@ -682,7 +690,7 @@ export const runShareSetUrl = Effect.fn('share.runShareSetUrl')(function* (
       });
     }),
   );
-  yield* Console.log(`Updated shared team "${team.name}" remote: ${remoteUrl}`);
+  yield* Console.log(`Updated shared team "${team.name}" remote: ${redactCredentialText(remoteUrl)}`);
 });
 
 export const runShareSetAccess = Effect.fn('share.runShareSetAccess')(function* (

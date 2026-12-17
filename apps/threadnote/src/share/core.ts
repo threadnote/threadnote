@@ -446,11 +446,7 @@ const SHARED_GITIGNORE_PATTERNS = ['**/.abstract.md', '**/.overview.md'];
 
 const SHARED_GITIGNORE_HEADER = '# Threadnote: ignore native canonical store-generated directory summaries.';
 
-const ensureSharedGitignore = Effect.fn('share.ensureSharedGitignore')(function* (
-  worktree: string,
-  git: string,
-  push: boolean,
-) {
+const ensureSharedGitignore = Effect.fn('share.ensureSharedGitignore')(function* (worktree: string, git: string) {
   // Idempotently ensure the native canonical store-summary patterns are in the worktree's
   // .gitignore. There's no opt-out: these two patterns describe files that OV
   // writes into every shared directory on every mkdir, are not memories, and
@@ -463,7 +459,7 @@ const ensureSharedGitignore = Effect.fn('share.ensureSharedGitignore')(function*
   );
   const missingPatterns = EffectArray.filter(SHARED_GITIGNORE_PATTERNS, pattern => !lines.includes(pattern));
   if (missingPatterns.length === 0) {
-    return;
+    return false;
   }
   // Reuse the existing header if one is already in the file; only add a fresh
   // header on the first run so repeated calls don't accumulate duplicate
@@ -495,12 +491,10 @@ const ensureSharedGitignore = Effect.fn('share.ensureSharedGitignore')(function*
       yield* Console.warn(
         `.gitignore housekeeping commit was rejected (${detail || 'unknown'}); it will be retried on the next share sync.`,
       );
-      return;
+      return false;
     }
   }
-  if (push) {
-    yield* maybeRun(false, git, ['-C', worktree, 'push', DEFAULT_GIT_REMOTE_NAME], {allowFailure: true});
-  }
+  return true;
 });
 
 function autoShareState(config: ShareRuntime): AutoShareState {
@@ -611,19 +605,27 @@ function normalizeTeamName(input: string | undefined): string {
   return candidate;
 }
 
-const teamsFilePath = Effect.fn('share.teamsFilePath')(function* (config: ShareRuntime) {
+const teamsFilePath = Effect.fn('share.teamsFilePath')(function* (config: Pick<ShareRuntime, 'agentContextHome'>) {
   return yield* pathJoin(config.agentContextHome, 'share', 'teams.json');
 });
 
-const teamWorktreePath = Effect.fn('share.teamWorktreePath')(function* (config: ShareRuntime, team: string) {
+const teamWorktreePath = Effect.fn('share.teamWorktreePath')(function* (
+  config: Pick<ShareRuntime, 'agentContextHome'>,
+  team: string,
+) {
   return yield* pathJoin(config.agentContextHome, 'share', 'worktrees', team);
 });
 
-const teamGitdirPath = Effect.fn('share.teamGitdirPath')(function* (config: ShareRuntime, team: string) {
+const teamGitdirPath = Effect.fn('share.teamGitdirPath')(function* (
+  config: Pick<ShareRuntime, 'agentContextHome'>,
+  team: string,
+) {
   return yield* pathJoin(config.agentContextHome, 'share', 'teams', `${team}.gitdir`);
 });
 
-export const readTeamsFile = Effect.fn('share.readTeamsFile')(function* (config: ShareRuntime) {
+export const readTeamsFile = Effect.fn('share.readTeamsFile')(function* (
+  config: Pick<ShareRuntime, 'agentContextHome'>,
+) {
   const path = yield* teamsFilePath(config);
   const raw = yield* readFileIfExists(path);
   if (!raw) {
@@ -747,7 +749,7 @@ const walkMemoryFiles = Effect.fn('share.walkMemoryFiles')(function* (root: stri
       if (Result.isFailure(entriesResult)) {
         const err = entriesResult.failure;
         yield* Console.warn(
-          `Skipping ${path} during shared-tree walk: ${err instanceof Error ? err.message : String(err)}`,
+          `Skipping ${shownText(path)} during shared-tree walk: ${shownText(err instanceof Error ? err.message : String(err))}`,
         );
         return;
       }
@@ -909,12 +911,13 @@ const isAbsent = (error: unknown) => {
 const MAX_SHOWN_PATH_LENGTH = 300;
 
 /** A text with names from the remote, for a message: no control character and no change of the text direction. */
-const shownText = (text: string) => sanitizeCodeGraphPresentationText(text);
+const shownText = (text: string) =>
+  EffectString.replaceAll(/[\u061c\u200e\u200f\u2028\u2029]/gu, ' ')(sanitizeCodeGraphPresentationText(text));
 
 /** One path from the remote, or an ID with one, for a message. */
 const shownPath = (path: string) =>
   path.length > MAX_SHOWN_PATH_LENGTH
-    ? `${sanitizeCodeGraphPresentationText(path, MAX_SHOWN_PATH_LENGTH)}…`
+    ? `${shownText(sanitizeCodeGraphPresentationText(path, MAX_SHOWN_PATH_LENGTH))}…`
     : shownText(path);
 
 /**

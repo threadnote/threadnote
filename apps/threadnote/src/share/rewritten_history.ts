@@ -73,6 +73,8 @@ interface RawChange {
 export interface ShareHistory {
   readonly head: string;
   readonly upstream: string;
+  /** The name of the share branch on the remote. */
+  readonly remoteBranch: string;
   /** The last commit of `head` that the remote branch is known to have had. */
   readonly base?: string;
   /** False when no known position of the remote branch is the base, so it can be older than the real one. */
@@ -104,6 +106,13 @@ const rawChanges = (text: string) =>
     }),
   );
 
+/** Every change of the commits in a range, for a merge against each parent. */
+const rawLog = (worktree: string, range: readonly string[]) =>
+  Effect.map(
+    gitRequired(worktree, [...GIT_LOG_CONFIG, 'log', '-m', ...RAW_OPTIONS, '--format=', ...range]),
+    rawChanges,
+  );
+
 const isFileMode = (mode: string) => EffectString.startsWith('100')(mode);
 
 const mergeBases = (worktree: string, commit: string, others: readonly string[]) =>
@@ -120,8 +129,8 @@ export const inspectShareHistory = Effect.fn('share.inspectHistory')(function* (
   upstreamBefore?: string,
 ) {
   const {worktree} = clone;
-  const {head, ref, tip: upstream} = yield* shareBranches(clone);
-  if (head === undefined || ref === undefined || upstream === undefined) return undefined;
+  const {head, ref, remoteBranch, tip: upstream} = yield* shareBranches(clone);
+  if (head === undefined || ref === undefined || remoteBranch === undefined || upstream === undefined) return undefined;
   // The fork point also reads the value from before the first entry of the reflog, which is the one of the clone.
   const forkPoint = yield* gitRequired(worktree, ['merge-base', '--fork-point', ref, 'HEAD'], {accepted: [1]});
   const reflog = yield* gitRequired(worktree, [
@@ -145,6 +154,7 @@ export const inspectShareHistory = Effect.fn('share.inspectHistory')(function* (
       head,
       oldCommits: [],
       remoteBases: [head],
+      remoteBranch,
       rewritten: false,
       unpushed: 0,
       unpushedRange: [head, `^${head}`],
@@ -174,6 +184,7 @@ export const inspectShareHistory = Effect.fn('share.inspectHistory')(function* (
     head,
     oldCommits,
     remoteBases,
+    remoteBranch,
     rewritten: goneBases.length > 0,
     unpushed: Number(EffectString.trim(unpushed)),
     unpushedRange,
@@ -379,8 +390,9 @@ const commitKeptChanges = Effect.fn('share.commitKeptChanges')(function* (
 
 /**
  * What a normal rebase can change in the store: the unpushed commits, and every file that differs from the remote. It is
- * listed before the rebase, so a failed read stops the sync while the next one still sees the changes. The caller takes the status of each file from HEAD after the rebase: a local file is no deletion, and a colleague's
- * edit can end up in a file that a local commit renamed.
+ * listed before the rebase, so a failed read stops the sync while the next one still sees the changes. The caller takes
+ * the status of each file from HEAD after the rebase: a local file is no deletion, and a colleague's edit can end up in
+ * a file that a local commit renamed.
  */
 const normalChanges = Effect.fn('share.normalChanges')(function* (
   worktree: string,
@@ -447,9 +459,6 @@ export const changesAtHead = Effect.fn('share.changesAtHead')(function* (
   };
 });
 
-/** A file version in a list of changes. */
-const versionKey = (change: RawChange) => `${change.blob}\0${change.path}`;
-
 /**
  * Stops the sync when the history says that this clone cannot follow the remote safely, before anything changed:
  * - The remote has another history without a common commit and without a new purge. That is rather another remote, and
@@ -505,19 +514,7 @@ export const prepareShareReplay = Effect.fn('share.prepareReplay')(function* <E,
   const readable = yield* committedTombstones(worktree, upstream);
   yield* assertSafeToFollow(team, history, readable);
   const tombstones = readable ?? [];
-  const local =
-    history.unpushed === 0
-      ? []
-      : rawChanges(
-          yield* gitRequired(worktree, [
-            ...GIT_LOG_CONFIG,
-            'log',
-            '-m',
-            ...RAW_OPTIONS,
-            '--format=',
-            ...history.unpushedRange,
-          ]),
-        );
+  const local = history.unpushed === 0 ? [] : yield* rawLog(worktree, history.unpushedRange);
   if (readable === undefined) {
     yield* Console.warn(
       `share sync: the purge tombstone file of ${worktree} cannot be read. A local change of a purged memory can stop the sync with a conflict.`,
@@ -564,6 +561,7 @@ export const prepareShareReplay = Effect.fn('share.prepareReplay')(function* <E,
     return {changes, rebase: ['@{u}'], tombstones};
   }
 
+  const versionKey = (change: RawChange) => `${change.blob}\0${change.path}`;
   const {base} = history;
   if (base === undefined)
     return yield* ShareOperationError.make({
@@ -573,22 +571,7 @@ export const prepareShareReplay = Effect.fn('share.prepareReplay')(function* <E,
   // When the clone lost the position that it started from, the base is too old, and the difference also holds changes
   // of other people. The remote had those versions, so they are no local work.
   const remoteVersions = new Set(
-    history.baseKnown
-      ? []
-      : EffectArray.map(
-          rawChanges(
-            yield* gitRequired(worktree, [
-              ...GIT_LOG_CONFIG,
-              'log',
-              '-m',
-              ...RAW_OPTIONS,
-              '--format=',
-              upstream,
-              `^${base}`,
-            ]),
-          ),
-          versionKey,
-        ),
+    history.baseKnown ? [] : EffectArray.map(yield* rawLog(worktree, [upstream, `^${base}`]), versionKey),
   );
   const own = EffectArray.filter(net, change => !purged.has(change.path) && change.path !== SHARE_PURGE_TOMBSTONE_FILE);
   const kept = EffectArray.filter(own, change => !remoteVersions.has(versionKey(change)));
