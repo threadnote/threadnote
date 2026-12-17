@@ -387,6 +387,7 @@ const ApiSchema10576 = Schema.Struct({account: Schema.String, agentContextHome: 
 const ApiSchema6995 = Schema.Struct({
   agents: ApiSchema10568,
   autoUpdate: ApiSchema10569,
+  codeGraph: Schema.optionalKey(Schema.Boolean),
   config: ApiSchema10576,
   latestVersion: Schema.optionalKey(ApiSchema320),
   updateAvailable: Schema.Boolean,

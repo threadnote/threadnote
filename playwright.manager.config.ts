@@ -10,6 +10,8 @@ export default defineConfig({
   testDir: './apps/threadnote/test/e2e/manager',
   testMatch: '**/*.spec.ts',
   globalSetup: './apps/threadnote/test/e2e/manager/fixtures/global-setup.ts',
+  // Cases that need the code graph run only on request, as the other graph tests do.
+  ...(process.env.CODE_GRAPH_CI === 'true' ? {} : {testIgnore: '**/graph.spec.ts'}),
   fullyParallel: true,
   forbidOnly: ci,
   failOnFlakyTests: false,

@@ -76,6 +76,9 @@ verify passing, skipped, flaky and expected-failure outcomes without requiring b
 | S16–S18   | Live recovery/drafts/read ordering, restart authority, runtime operations and inert content                       |
 | S19–S20   | Native modal focus/Escape/return, narrow layout, 200% root page zoom, long Unicode, WebGL2 and runtime provenance |
 
+Cases outside `graph.spec.ts` run the Manager with the code graph off, as a new installation does. The cases in
+`graph.spec.ts` need the graph, so they run only with `CODE_GRAPH_CI=true`. CI passes the repository variable of the same name.
+
 The 200% case uses the engine's root CSS zoom and checks layout and keyboard
 reachability; it does not substitute a device scale factor. State-machine
 permutations remain in unit/property tests. For reliability qualification, run the

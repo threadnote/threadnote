@@ -448,6 +448,8 @@ jobs:
       - name: Build candidate and test Manager in Chromium
         run: bun run test:e2e:manager
         env:
+          # Browser cases that need the code graph run only when this repository variable is `true`.
+          CODE_GRAPH_CI: ${{ vars.CODE_GRAPH_CI }}
           # A compiled candidate reads only its own runtime/typescript, which this build stages from the payload.
           THREADNOTE_TYPESCRIPT_NATIVE_ASSET_DIR: ${{ steps.native-typescript.outputs.payload }}
       - name: Preserve browser reports and synthetic failure evidence

@@ -14,7 +14,7 @@ import {assertAutomaticMaintenanceAssessment} from './automatic-maintenance.js';
 import {assertApprovedSourceDescriptor} from './reviewed-support.js';
 import {isOneOf, isSafeInteger} from './validation.js';
 import {consolidationRevision, consolidationSections} from './consolidation.js';
-import {assertMemoryCodeCitation, type MemoryCodeCitationV1} from './code/citation.js';
+import {assertMemoryCodeCitation, hasRecoverableSource, type MemoryCodeCitationV1} from './code/citation.js';
 import type {MemoryObsidianEvidenceV1} from './document.js';
 import {
   MAX_TOPIC_MAINTENANCE_BYTES,
@@ -894,7 +894,7 @@ export function validateTopicMaintenanceReviewEvidence(
     } catch {
       fail('private review evidence has an invalid code citation.');
     }
-    if (citation.sourceDirty || citation.evidenceRetention !== 'capsule-retained')
+    if (citation.sourceDirty || !hasRecoverableSource(citation))
       fail('private review code citation is dirty or not retained.');
     const source = evidence.source;
     if (

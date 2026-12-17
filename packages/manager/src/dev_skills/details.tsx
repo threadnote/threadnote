@@ -6,10 +6,12 @@ import type {
   ManagerDevSkillsReadiness,
   ManagerDevSkillsTargetStatus,
 } from './contracts.js';
+import {useCodeGraph} from '../code_graph_setting.js';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
 
 export function WorkflowCards(): React.ReactElement {
+  const codeGraph = useCodeGraph();
   return (
     <section className="workspace-card" aria-label="Development workflow">
       <header>
@@ -17,8 +19,11 @@ export function WorkflowCards(): React.ReactElement {
       </header>
       <div className="workspace-pad">
         <p>
-          Threadnote context, the code graph and verified source inform linked, reviewed artifacts. Implementation
-          produces evidence; approved knowledge returns to Threadnote at closeout.
+          {codeGraph
+            ? 'Threadnote context, the code graph and verified source'
+            : 'Threadnote context and verified source'}{' '}
+          inform linked, reviewed artifacts. Implementation produces evidence; approved knowledge returns to Threadnote
+          at closeout.
         </p>
         <div className="worksets-member-grid">
           {EffectArray.map(

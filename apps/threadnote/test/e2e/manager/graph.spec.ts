@@ -1,3 +1,4 @@
+// These cases need the code graph. They run only with CODE_GRAPH_CI=true, and the manager fixture turns the graph on.
 import {
   completeDiagramSubject,
   describeCodeGraphDiagramQuestion,
@@ -8,7 +9,7 @@ import type {CodeGraphEdge, CodeGraphQueryNode} from '@threadnote/graph/types';
 import {Array as Arr, Option, Schema, String as Str} from 'effect';
 import {test, expect} from './fixtures/test.js';
 import {createRepository, indexRepository, largeDiagramStages, rememberCited} from './fixtures/repositories.js';
-import {readFile} from '@threadnote/testing/node-fs-promises';
+import {readFile, writeFile} from '@threadnote/testing/node-fs-promises';
 import {join} from '@threadnote/testing/node-path';
 
 test('S08 the real graph scene queries a symbol and opens indexed source and relationships', async ({
@@ -540,4 +541,157 @@ graphPairTest('S09 a delayed query from the old repository cannot replace the se
   } finally {
     release();
   }
+});
+
+test('S10 repository Context Brief reads real graph anchors and cited canonical memory', async ({page, manager}) => {
+  test.setTimeout(60_000);
+  const repository = await createRepository(manager);
+  await indexRepository(manager, repository);
+  const uri = await rememberCited(manager, repository);
+  await page
+    .getByRole('navigation', {name: 'Manager sections'})
+    .getByRole('button', {name: 'Context', exact: true})
+    .click();
+  await page
+    .getByRole('textbox', {name: 'Task', exact: true})
+    .fill('Explain alphaGreeting and the greeting-contract decision.');
+  await page.getByRole('combobox', {name: 'Repository', exact: true}).selectOption(repository.root);
+  await page.getByRole('combobox', {name: 'Mode', exact: true}).selectOption('explain');
+  await page.getByText('Evidence and budget', {exact: true}).click();
+  await page.getByRole('textbox', {name: /^Code anchors/u}).fill('src/entry.ts');
+  await page.getByRole('combobox', {name: 'Evidence detail', exact: true}).selectOption('source');
+  const response = page.waitForResponse(reply => new URL(reply.url()).pathname === '/api/context/brief');
+  await page.getByRole('button', {name: 'Build brief', exact: true}).click();
+  expect((await response).ok()).toBe(true);
+  const result = page.locator('.context-brief-result');
+  await expect(result).toContainText('src/entry.ts');
+  await expect(result).toContainText('Keep the alphaGreeting greeting contract stable.');
+  const memory = result
+    .locator('.context-memory-card')
+    .filter({hasText: 'Keep the alphaGreeting greeting contract stable.'});
+  await memory.getByRole('button', {name: 'Open memory', exact: true}).click();
+  const reader = page.getByRole('complementary', {name: 'Canonical context reader'});
+  await expect(reader).toContainText(uri);
+  await expect(reader.locator('pre')).toContainText('Keep the alphaGreeting greeting contract stable.');
+  expect(
+    await manager.cli([
+      'context',
+      'brief',
+      '--cwd',
+      repository.root,
+      '--project',
+      repository.name,
+      '--task',
+      'Explain alphaGreeting and the greeting-contract decision.',
+      '--code-ref',
+      'src/entry.ts',
+    ]),
+  ).toContain('src/entry.ts');
+});
+
+test('S10 an unprepared repository reports missing graph evidence without silently indexing it', async ({
+  page,
+  manager,
+}) => {
+  const repository = await createRepository(manager);
+  await page
+    .getByRole('navigation', {name: 'Manager sections'})
+    .getByRole('button', {name: 'Context', exact: true})
+    .click();
+  await page
+    .getByRole('textbox', {name: 'Task', exact: true})
+    .fill('Explain alphaGreeting in this unprepared repository.');
+  await page.getByRole('combobox', {name: 'Repository', exact: true}).selectOption(repository.root);
+  await page.getByRole('button', {name: 'Build brief', exact: true}).click();
+  await expect(page.locator('.context-brief-result')).toContainText('0/1 ready');
+  await expect(page.locator('.context-evidence-card')).toContainText(/missing|unavailable|not.ready/iu);
+  expect((await manager.api('/api/graphs')).repositories).toEqual([]);
+});
+
+test('S07 S09 workset preparation publishes real repositories and converges after source changes', async ({
+  page,
+  manager,
+}) => {
+  test.setTimeout(90_000);
+  const alpha = await createRepository(manager);
+  await createRepository(manager, 'beta');
+  await manager.cli(['workset', 'create', 'prepared-workset', '--project', 'alpha', '--project', 'beta']);
+  await page
+    .getByRole('navigation', {name: 'Manager sections'})
+    .getByRole('button', {name: 'Worksets', exact: true})
+    .click();
+  await page.getByRole('button', {name: 'Open workset', exact: true}).click();
+  await page.getByRole('button', {name: 'Prepare', exact: true}).click();
+  await expect(page.locator('.worksets-job > div > strong')).toHaveText('prepared-workset · completed', {
+    timeout: 60_000,
+  });
+  await expect(page.locator('.worksets-job-receipts').getByText('ready', {exact: true})).toHaveCount(2);
+  const status = JSON.parse(await manager.cli(['workset', 'status', 'prepared-workset', '--json']));
+  expect(status.coverage.current).toBe(2);
+  await page.getByRole('textbox', {name: 'Concept or symbol', exact: true}).fill('alphaGreeting');
+  await page.getByRole('button', {name: 'Search published workset', exact: true}).click();
+  await expect(page.locator('.worksets-evidence-list')).toContainText('alphaGreeting');
+  await expect(page.locator('.worksets-evidence-list')).not.toContainText('betaGreeting');
+  let release = () => {};
+  let entered = () => {};
+  let completed = () => {};
+  const gate = new Promise<void>(resolve => {
+    release = resolve;
+  });
+  const pending = new Promise<void>(resolve => {
+    entered = resolve;
+  });
+  const fulfilled = new Promise<void>(resolve => {
+    completed = resolve;
+  });
+  await page.route(
+    '**/api/worksets/query',
+    async route => {
+      try {
+        const response = await route.fetch();
+        entered();
+        await gate;
+        await route.fulfill({response});
+      } finally {
+        completed();
+      }
+    },
+    {times: 1},
+  );
+  try {
+    await page.getByRole('textbox', {name: 'Concept or symbol', exact: true}).fill('betaGreeting');
+    await page.getByRole('button', {name: 'Search published workset', exact: true}).click();
+    await pending;
+    await page.getByRole('button', {name: 'Cancel request', exact: true}).click();
+    release();
+    await fulfilled;
+    await expect(page.getByRole('button', {name: 'Cancel request', exact: true})).toHaveCount(0);
+    await expect(page.locator('.worksets-evidence-list article')).toHaveCount(0);
+  } finally {
+    release();
+  }
+  await writeFile(join(alpha.root, 'src/entry.ts'), alpha.source + '\nexport const addedAfterPrepare = 42;\n');
+  const stale = JSON.parse(await manager.cli(['workset', 'status', 'prepared-workset', '--json']));
+  expect(stale.coverage.current).toBeLessThan(2);
+  await page
+    .getByRole('region', {name: 'Workset readiness'})
+    .getByRole('button', {name: 'Refresh', exact: true})
+    .click();
+  await expect(page.locator('.worksets-member-grid')).toContainText(/stale|changed/iu);
+  await page.getByRole('button', {name: 'Prepare', exact: true}).click();
+  await expect
+    .poll(
+      async () => JSON.parse(await manager.cli(['workset', 'status', 'prepared-workset', '--json'])).coverage.current,
+      {timeout: 60_000},
+    )
+    .toBe(2);
+  await page.getByRole('textbox', {name: 'Concept or symbol', exact: true}).fill('addedAfterPrepare');
+  await page.getByRole('button', {name: 'Search published workset', exact: true}).click();
+  await expect(page.locator('.worksets-evidence-list')).toContainText('addedAfterPrepare');
+  await page.getByRole('tab', {name: 'Context brief', exact: true}).click();
+  await page
+    .getByRole('textbox', {name: 'Engineering task', exact: true})
+    .fill('Explain betaGreeting across this workset.');
+  await page.getByRole('button', {name: 'Compile context brief', exact: true}).click();
+  await expect(page.locator('#worksets-panel-brief')).toContainText(/betaGreeting|src\/entry.ts/u);
 });
