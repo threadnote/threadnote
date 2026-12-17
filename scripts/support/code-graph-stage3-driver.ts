@@ -1,3 +1,4 @@
+import './code-graph-on.js';
 import {Array as EffectArray} from 'effect';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';

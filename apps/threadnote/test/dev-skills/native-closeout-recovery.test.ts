@@ -160,8 +160,8 @@ describe('native closeout lifecycle', () => {
       expect(lost).toBe(true);
       // Output lexical freshness completes once before any owned draft is retired.
       expect(outputRefreshesBeforeArchive).toBe(1);
-      // The interrupted archive batch still makes its one bounded cleanup attempt.
-      expect(refreshes.snapshot().totals['recall.refreshDerivedLexicalIndex']?.started).toBe(2);
+      // Archived drafts are workflow records, which search does not hold.
+      expect(refreshes.snapshot().totals['recall.refreshDerivedLexicalIndex']?.started).toBe(1);
       const interruptedImage = yield* journalImage(f);
       expect(interruptedImage.status).toBe('archiving');
 
@@ -306,8 +306,8 @@ describe('native closeout lifecycle', () => {
         );
       expect(Result.isFailure(first)).toBe(true);
       expect(lost).toBe(true);
-      // A lost output receipt flushes committed output invalidations once during cleanup.
-      expect(refreshes.snapshot().totals['recall.refreshDerivedLexicalIndex']?.started).toBe(1);
+      // The interrupted attempt leaves the refresh to the retry.
+      expect(refreshes.snapshot().totals['recall.refreshDerivedLexicalIndex']).toBeUndefined();
       yield* assertOwnedState(f, loaded.owned, 'active');
       const interrupted = yield* journalImage(f);
       expect(interrupted.status).toBe('prepared');

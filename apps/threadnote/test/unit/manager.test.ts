@@ -3327,7 +3327,7 @@ describe('manager http API', () => {
         method: 'POST',
       });
       expect(purgePreview.status).toBe(200);
-      expect(await purgePreview.json()).toMatchObject({output: expect.stringContaining('Would remove derived')});
+      expect(await purgePreview.json()).toMatchObject({output: expect.stringContaining('Code graph data: ')});
 
       const refusedPurge = await testHttpFetch(`${server.url}/api/graphs/action`, {
         body: JSON.stringify({action: 'purge-all'}),

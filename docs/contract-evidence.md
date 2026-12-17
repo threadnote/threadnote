@@ -1,5 +1,7 @@
 # Contract evidence
 
+This evidence needs the code graph, which is off by default. To turn it on, run `threadnote graph enable`.
+
 Contract evidence shows how other code depends on a symbol or on the declarations of a file. Use it before you change a
 function signature, a constructor, or a file that other code calls.
 

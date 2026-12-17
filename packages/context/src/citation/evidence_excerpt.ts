@@ -29,6 +29,26 @@ export interface ContextHealthCitationSourceExcerptV1 {
   readonly truncated: boolean;
 }
 
+export function citationEvidenceSource(citation: MemoryCodeCitationV1): CodeGraphCitationEvidenceSourceV1 {
+  return {
+    extractorSet: citation.extractorSet,
+    fileContentHash: citation.fileContentHash.value,
+    path: citation.path,
+    repositoryId: citation.repositoryId,
+    sourceCommit: citation.sourceCommit,
+    sourceDirty: citation.sourceDirty,
+    sourceSnapshotId: citation.sourceSnapshotId,
+  };
+}
+
+export function lastCoveredSymbolLine(span: {
+  readonly line: number;
+  readonly endLine: number;
+  readonly endColumn: number;
+}) {
+  return span.endLine - (span.endColumn === 1 && span.endLine > span.line ? 1 : 0);
+}
+
 export function citationSourceExcerpt(
   bytes: Uint8Array,
   source: CodeGraphCitationEvidenceSourceV1,

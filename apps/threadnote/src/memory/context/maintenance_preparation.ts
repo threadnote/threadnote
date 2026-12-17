@@ -5,7 +5,7 @@ import {Effect, FileSystem, Option, Path, Result} from 'effect';
 import {readCanonicalMutationGeneration} from '@threadnote/store/resource/mutation_generation';
 import {resourceIdIsWithin} from '@threadnote/store/resource-id';
 import {sha256HexSync} from '@threadnote/platform/sha256';
-import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
 import {
   resolveAutomaticSharedMemorySource,
   authorizeAutomaticSharedMemorySource,
@@ -516,6 +516,7 @@ export const readAutomaticCodeEvidence = Effect.fn('automaticPreparation.readCod
   const ignoredRootIds = new Set<string>();
   const readOmissions = new Map<string, string[]>();
   if (
+    codeGraphEnabled(config) &&
     citations.length === 0 &&
     configuredRoot &&
     record.metadata.project &&

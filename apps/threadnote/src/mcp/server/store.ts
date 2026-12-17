@@ -1,3 +1,4 @@
+import {codeGraphEnabled} from '@threadnote/workspace/config';
 import {compiledHandoffSaveIdentity, eligibleOwnedHandoff} from '../../memory/handoff_save_contract.js';
 import {launchOwnedHandoffSave, inspectHandoffSaveOperation} from '../../memory/handoff_save_operation.js';
 import type {McpToolCallContext} from '../../effect/ai/mcp.js';
@@ -8,6 +9,7 @@ import {EffectMcpServerRegistry, EffectMcpServerAdapter, McpInput} from '../../e
 import {enrichMemoryMetadataWithConfiguredLocalAi} from '../../effect/ai/enrichment.js';
 import {isInSharedNamespace, sharedTeamNameForUri} from '../../share/index.js';
 import {
+  isCodeGraphSymbolRef,
   MemoryCodeCitationCaptureError,
   type MemoryCodeCitationOrigin,
   renderMemoryCodeCitationOrigin,
@@ -23,7 +25,7 @@ import {
   shouldEnrichForKeywordPlan,
   type MemoryKeywordPlan,
 } from '../../memory/keywords.js';
-import {resolveLocalMemoryReplacementTarget} from '../../memory/replacement_target.js';
+import {resolveAuthoredReplacementTarget} from '../../memory/replacement_target.js';
 import {resolveAuthoredMemoryRelations} from '../../memory/relations.js';
 import {
   DEFAULT_DEFERRED_CODE_ANCHOR_FINALIZE_LIMIT,
@@ -133,9 +135,10 @@ export function registerStoreTool(
       description: `${description}${handoffDescription} Never store secrets, credentials, customer data, or raw logs.`,
       inputSchema: {
         callerCwd: McpInput.string('Absolute cwd'),
-        codeRefs: McpInput.stringOrStrings(`Graph-indexed repo path/cgs_/cgr_; max ${MAX_MEMORY_CODE_CITATIONS}`, {
-          maximumItems: MAX_MEMORY_CODE_CITATIONS,
-        }),
+        codeRefs: McpInput.stringOrStrings(
+          `${codeGraphEnabled(config) ? 'Graph-indexed repo path/cgs_/cgr_' : 'Repo path'}; max ${MAX_MEMORY_CODE_CITATIONS}`,
+          {maximumItems: MAX_MEMORY_CODE_CITATIONS},
+        ),
         citationPolicy: McpInput.literals(
           ['require-current', 'defer'],
           'defer: nonempty codeRefs; status=active (default)',
@@ -377,7 +380,7 @@ export function registerStoreTool(
         }
         const replacement =
           memoryScope === undefined && checkedReplaceUri.value
-            ? yield* resolveLocalMemoryReplacementTarget(config, checkedReplaceUri.value, {prepare: true})
+            ? yield* resolveAuthoredReplacementTarget(config, checkedReplaceUri.value)
             : undefined;
         // On the server, a handoff written with status archived replaces the active handoff of its project and topic.
         const archivedServerHandoff =
@@ -396,7 +399,7 @@ export function registerStoreTool(
         const effectiveCitationPolicy =
           citationPolicy ??
           (requestedCodeRefs.length > 0 && !sharedTarget && metadata.status === 'active' ? 'defer' : 'require-current');
-        // Private defer cites the subset present in an exact-current graph, as deferred finalization does.
+        // Private defer cites the subset that resolves, as deferred finalization does.
         const citesPresentSubset = effectiveCitationPolicy === 'defer' && !sharedTarget;
         const captured = yield* captureMemoryCodeCitationsForMcp(
           config,
@@ -596,7 +599,7 @@ export function registerStoreTool(
                 ),
                 captured.ok ? captured : undefined,
               ),
-              citesPresentSubset ? uncitedCodePathCount(requestedCodeRefs, codeCitations) : 0,
+              citesPresentSubset ? uncitedCodePathCount(requestedCodeRefs, codeCitations, codeGraphEnabled(config)) : 0,
             );
         return withHandoffResumeReceipt(citationReceiptResult, {
           capturedCodeCitationCount: codeCitations.length,
@@ -726,10 +729,20 @@ function withCitationOriginReceipt(
   };
 }
 
-/** Symbol handles carry no requested path, so only path references are counted. */
-function uncitedCodePathCount(refs: readonly string[], citations: readonly {readonly path: string}[]): number {
+/**
+ * A symbol handle carries no requested path, so it is not counted while the graph can resolve it. With the graph off, no
+ * symbol handle is cited.
+ */
+function uncitedCodePathCount(
+  refs: readonly string[],
+  citations: readonly {readonly path: string}[],
+  codeGraph: boolean,
+): number {
   const cited = new Set(EffectArray.map(citations, citation => citation.path));
-  const paths = EffectArray.filter(EffectArray.map(refs, EffectString.trim), ref => !/^cg[rs]_/u.test(ref));
+  const paths = EffectArray.filter(
+    EffectArray.map(refs, EffectString.trim),
+    ref => !codeGraph || !isCodeGraphSymbolRef(ref),
+  );
   return new Set(EffectArray.filter(paths, path => !cited.has(path))).size;
 }
 
@@ -741,7 +754,7 @@ function withUncitedCodePathReceipt(result: CallToolResult, uncitedCodePaths: nu
       ...result.content,
       {
         type: 'text',
-        text: `${uncitedCodePaths} code path(s) are absent from the exact current graph and were not cited.`,
+        text: `${uncitedCodePaths} code reference(s) have no current source evidence and were not cited.`,
       },
     ],
     structuredContent: {...(result.structuredContent ?? {}), uncitedCodePaths},

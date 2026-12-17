@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import './support/code-graph-on.js';
 import {requireNativeTypeScriptAsset} from './support/native-typescript-preflight.js';
 import {Array as EffectArray} from 'effect';
 

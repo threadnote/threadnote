@@ -2,10 +2,6 @@ import {RECALL_INVENTORY_POLICY_CHANGED_REASON, RECALL_LOGICAL_SCOPE_CHANGED_REA
 import {loadRecallVectorAuthorizationKey} from '../vector/preparation-identity.js';
 import * as EffectString from 'effect/String';
 import {Cause, Clock, Effect, Option, Schema} from 'effect';
-import {
-  consumeResourceRecallInvalidationReceipt,
-  type ResourceRecallInvalidationReceipt,
-} from '@threadnote/store/resource/recall-invalidation';
 import {LocalModelCatalog, type LocalModelManifest} from '@threadnote/inference/models/catalog';
 import {readModelSelection, selectedEmbeddingModelId} from '@threadnote/inference/models/selection';
 import {LocalModelStore} from '@threadnote/inference/models/store';
@@ -123,17 +119,11 @@ export const refreshRecallDerivedIndexesFromSelection = Effect.fn('recall.refres
   function* (
     config: McpRecallRefreshConfig,
     invalidatedUris: readonly string[],
-    receipt?: ResourceRecallInvalidationReceipt,
     onStage?: (stage: 'lexical' | 'recall-demand') => Effect.Effect<void>,
   ) {
     const uris = [...new Set(invalidatedUris)];
     const forceRefresh =
-      uris.length === 0 ||
-      consumeResourceRecallInvalidationReceipt(
-        receipt,
-        {home: config.agentContextHome, account: config.account, user: config.user},
-        uris,
-      )
+      uris.length === 0
         ? false
         : yield* expireRecallIndexValidation(config.agentContextHome, false, uris).pipe(
             Effect.as(false),
@@ -197,39 +187,42 @@ export const refreshRecallDerivedIndexesFromSelection = Effect.fn('recall.refres
   },
 );
 
+/** Ask the background worker to bring the lexical index up to date, and tell if it has the request. */
+const queueLexicalRefresh = (config: McpRecallRefreshConfig) =>
+  requestRecallLexicalRefresh({...config, includeInactive: false}).pipe(
+    // The demand lock can wait up to 1 s behind other writers and the worker.
+    Effect.timeout('3 seconds'),
+    Effect.as(true),
+    Effect.catchCauseIf(
+      cause => !Cause.hasInterrupts(cause),
+      () => Effect.succeed(false),
+    ),
+  );
+
 /** Canonical memory commits are durable even when optional derived-index repair fails. */
 export const refreshRecallDerivedIndexesAfterCanonicalMutation = Effect.fn(
   'recall.refreshDerivedIndexesAfterCanonicalMutation',
 )(function* (
   config: McpRecallRefreshConfig,
   invalidatedUris: readonly string[],
-  receipt?: ResourceRecallInvalidationReceipt,
   onStage?: (stage: 'lexical' | 'recall-demand') => Effect.Effect<void>,
 ) {
-  const outcome = yield* refreshRecallDerivedIndexesFromSelection(config, invalidatedUris, receipt, onStage).pipe(
+  const outcome = yield* refreshRecallDerivedIndexesFromSelection(config, invalidatedUris, onStage).pipe(
     // Concurrent memory changes outlasted the retries. The commit is durable; queue durable lexical demand so the
     // background worker adds it. This is not a repair case.
     Effect.catchIf(
       error => Schema.is(RecallIndexSourceChanged)(error),
       () =>
-        requestRecallLexicalRefresh({...config, includeInactive: false}).pipe(
-          // The demand lock can wait up to 1 s behind other writers and the worker.
-          Effect.timeout('3 seconds'),
-          Effect.as({
+        queueLexicalRefresh(config).pipe(
+          Effect.map(queued => ({
             lexicalPending: true as const,
             state: 'deferred' as const,
-            repair: 'Recall indexes are catching up with concurrent memory changes; queued a background refresh.',
-          }),
-          Effect.catchCauseIf(
-            cause => !Cause.hasInterrupts(cause),
-            () =>
-              Effect.succeed({
-                lexicalPending: true as const,
-                state: 'deferred' as const,
-                repair:
-                  'Recall indexes are catching up with concurrent memory changes; the background refresh or the next memory write adds this memory.',
-              }),
-          ),
+            repair: `Recall indexes are catching up with concurrent memory changes; ${
+              queued
+                ? 'queued a background refresh.'
+                : 'the background refresh or the next memory write adds this memory.'
+            }`,
+          })),
         ),
     ),
     Effect.catchCauseIf(
@@ -241,6 +234,7 @@ export const refreshRecallDerivedIndexesAfterCanonicalMutation = Effect.fn(
           stage: 'mutation-hook',
           error: Cause.squash(cause),
         }).pipe(
+          Effect.andThen(queueLexicalRefresh(config)),
           Effect.as({
             repair: 'Canonical memory was committed, but lexical recall refresh failed; run `threadnote repair`.',
             state: 'blocked' as const,

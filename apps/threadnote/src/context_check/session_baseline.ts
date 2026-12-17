@@ -1,3 +1,4 @@
+import {isCodeGraphOn} from '../code_graph/setting.js';
 import {Array as EffectArray, Cause, Clock, Effect, Option, Predicate} from 'effect';
 import * as EffectString from 'effect/String';
 import {CommandExecutor} from '@threadnote/platform/command';
@@ -133,7 +134,11 @@ const storeSessionBaseline = Effect.fn('sessionBaseline.store')(function* (
 
 /** The step at the session start or at a prompt: its Git work is bounded, it prints nothing and never fails. */
 export const markSessionBaseline = (home: string, input: {readonly cwd?: unknown; readonly sessionId?: unknown}) =>
-  storeSessionBaseline(home, input).pipe(Effect.ignoreCause);
+  isCodeGraphOn(home).pipe(
+    // Only the finish check reads the baseline, and it is silent while the code graph is off.
+    Effect.flatMap(on => (on ? storeSessionBaseline(home, input) : Effect.void)),
+    Effect.ignoreCause,
+  );
 
 export const readSessionBaseline = Effect.fn('sessionBaseline.read')(function* (files: TestRunSessionFiles) {
   const value = yield* files.read('baseline');

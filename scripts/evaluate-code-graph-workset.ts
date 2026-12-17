@@ -1,3 +1,4 @@
+import './support/code-graph-on.js';
 import {requireNativeTypeScriptAsset} from './support/native-typescript-preflight.js';
 import {pipe as EffectArrayPipe} from 'effect';
 import {Array as EffectArray, Option as EffectOption} from 'effect';

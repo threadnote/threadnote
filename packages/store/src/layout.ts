@@ -6,6 +6,8 @@ export const LEGACY_OPENVIKING_HOME_DIRECTORY = '.openviking';
 export const THREADNOTE_STORAGE_LAYOUT_VERSION = 2 as const;
 export const LEGACY_THREADNOTE_STORAGE_LAYOUT_VERSION = 1 as const;
 export const LEGACY_THREADNOTE_DATA_DIRECTORY = 'viking';
+/** Sibling of `memories` that holds the records of workflow runs under the same relative paths. */
+export const WORKFLOW_RECORDS_DIRECTORY = 'workflow-records';
 
 export interface ThreadnoteStorageLayoutReceipt {
   readonly createdBy: 'threadnote';
@@ -35,6 +37,7 @@ export interface ThreadnoteStorageLayout {
   readonly sharesRoot: string;
   readonly temporaryRoot: string;
   readonly userMemoriesRoot: string;
+  readonly userWorkflowRecordsRoot: string;
   readonly version: typeof THREADNOTE_STORAGE_LAYOUT_VERSION;
 }
 
@@ -62,6 +65,7 @@ export function threadnoteStorageLayout(
     sharesRoot: path.join(home, 'share'),
     temporaryRoot: path.join(home, 'tmp'),
     userMemoriesRoot: path.join(accountRoot, 'user', userSegment, 'memories'),
+    userWorkflowRecordsRoot: path.join(accountRoot, 'user', userSegment, WORKFLOW_RECORDS_DIRECTORY),
     version: THREADNOTE_STORAGE_LAYOUT_VERSION,
   };
 }

@@ -48,6 +48,8 @@ export interface JsonAgentStrategy {
   readonly projectInstructionFile?: string;
   readonly instructionPrefix?: string;
   readonly instructionContent?: string;
+  /** Added to `instructionContent` only while the code graph is on. */
+  readonly codeGraphInstructionContent?: string;
   readonly projectInstructionPrefix?: string;
   readonly skillRoot: 'native' | 'shared' | 'none' | {readonly user: string; readonly project: string};
   readonly projectSkillRoot?: string;

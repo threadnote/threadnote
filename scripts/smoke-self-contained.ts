@@ -164,6 +164,7 @@ const smokeSelfContained = Effect.scoped(
         PATH: path.dirname(gitExecutable.value),
         THREADNOTE_BIN_DIR: path.join(temporaryRoot, 'bin'),
         THREADNOTE_CALLER_CWD: invocationDirectory,
+        THREADNOTE_CODE_GRAPH: 'on',
         THREADNOTE_HOME: threadnoteHome,
         THREADNOTE_USER: 'standalone-smoke',
         USER: 'standalone-smoke',

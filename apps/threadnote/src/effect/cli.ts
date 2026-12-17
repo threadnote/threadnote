@@ -1,3 +1,5 @@
+import {whenCodeGraphOn} from '../code_graph/setting.js';
+import {makeCodeGraphSettingCommands} from '../code_graph/setting_command.js';
 import {makeCodeGraphContractCommand} from '../code_graph/commands/contract.js';
 import {makeCodexCloudCommand} from './codex_cloud_cli.js';
 import {makeServeCommand} from '../team_memory_server/cli.js';
@@ -114,6 +116,7 @@ import {runManage} from '../manager/index.js';
 import {makeMemoryPreviewCommand} from '../preview/dispatch.js';
 import {applicationError} from '@threadnote/platform/errors';
 import {runHomeMigration} from '../migration/home.js';
+import {runMigrateWorkflowRecords} from '../migration/workflow_records.js';
 import {
   runModelInstall,
   runModelList,
@@ -229,6 +232,8 @@ const withRuntimeEffect = <E, R>(
       Effect.flatMap(effect),
     ),
   );
+const withGraphEffect = <E, R>(effect: (config: RuntimeConfig) => Effect.Effect<void, E, R>) =>
+  withRuntimeEffect(whenCodeGraphOn(effect));
 const withMutationRuntimeEffect = <E, R>(effect: (config: RuntimeConfig) => Effect.Effect<void, E, R>) =>
   withRuntimeEffect(config =>
     effect(config).pipe(Effect.tap(() => wakeContextMaintenance(config).pipe(Effect.ignore))),
@@ -612,7 +617,7 @@ const indexCommand = Command.make('index').pipe(
 );
 
 const graphStatus = Command.make('status', codeGraphStatusFlags, options =>
-  withRuntimeEffect(config => runCodeGraphStatus(config, options)),
+  withGraphEffect(config => runCodeGraphStatus(config, options)),
 ).pipe(Command.withDescription('Show native code graph snapshot and freshness state'));
 
 const graphInventory = Command.make(
@@ -622,7 +627,7 @@ const graphInventory = Command.make(
     json: graphBounds.json,
     project: graphBounds.project,
   },
-  options => withRuntimeEffect(config => runCodeGraphInventory(config, options)),
+  options => withGraphEffect(config => runCodeGraphInventory(config, options)),
 ).pipe(Command.withDescription('Preview aggregate graph eligibility by language, role, classifier, and policy reason'));
 
 const graphDiagnostics = Command.make(
@@ -660,7 +665,7 @@ const graphIndex = Command.make(
     backgroundVectors: boolean('background-vectors', 'Embed in the background without the vector question'),
     project: graphBounds.project,
   },
-  options => withMutationRuntimeEffect(config => runCodeGraphIndex(config, options)),
+  options => withMutationRuntimeEffect(whenCodeGraphOn(config => runCodeGraphIndex(config, options))),
 ).pipe(Command.withDescription('Build and atomically activate a current native code graph snapshot'));
 
 const withScopedRuntime = withManifestManagementRuntimeEffect;
@@ -694,7 +699,7 @@ const graphQuery = Command.make(
       'Query a published ready-snapshot catalog; run `threadnote workset prepare` for cold members',
     ),
   },
-  options => withRuntimeEffect(config => runCodeGraphInspect(config, {...options, operation: 'query'})),
+  options => withGraphEffect(config => runCodeGraphInspect(config, {...options, operation: 'query'})),
 ).pipe(Command.withDescription('Search symbols and inspect a bounded relationship neighborhood'));
 
 const graphNode = Command.make(
@@ -707,7 +712,7 @@ const graphNode = Command.make(
     project: graphBounds.project,
     readTimeoutMilliseconds: graphBounds.readTimeoutMilliseconds,
   },
-  options => withRuntimeEffect(config => runCodeGraphInspect(config, {...options, operation: 'node'})),
+  options => withGraphEffect(config => runCodeGraphInspect(config, {...options, operation: 'node'})),
 ).pipe(Command.withDescription('Read one code graph node by its exact stable ID'));
 
 const graphNeighbors = Command.make(
@@ -728,7 +733,7 @@ const graphNeighbors = Command.make(
       'Comma-separated relation types to traverse, for example implements,extends; default all',
     ),
   },
-  options => withRuntimeEffect(config => runCodeGraphInspect(config, {...options, operation: 'neighbors'})),
+  options => withGraphEffect(config => runCodeGraphInspect(config, {...options, operation: 'neighbors'})),
 ).pipe(Command.withDescription('Traverse a bounded neighborhood from one node ID or one unambiguous symbol'));
 
 const graphExplain = Command.make(
@@ -738,7 +743,7 @@ const graphExplain = Command.make(
     freshness: graphFreshness('ready'),
     symbol: requiredString('symbol', 'Symbol, qualified name, or source path selector'),
   },
-  options => withRuntimeEffect(config => runCodeGraphInspect(config, {...options, operation: 'explain'})),
+  options => withGraphEffect(config => runCodeGraphInspect(config, {...options, operation: 'explain'})),
 ).pipe(Command.withDescription('Explain one symbol with declaration and relationship evidence'));
 
 const graphPath = Command.make(
@@ -750,7 +755,7 @@ const graphPath = Command.make(
     to: requiredString('to', 'Local symbol/cgs_ selector, or cgr_ / repository:cgp_ endpoint with --workset'),
     workset: optionalString('workset', 'Traverse a prepared workset generation across authoritative bridges'),
   },
-  options => withRuntimeEffect(config => runCodeGraphInspect(config, {...options, operation: 'path'})),
+  options => withGraphEffect(config => runCodeGraphInspect(config, {...options, operation: 'path'})),
 ).pipe(Command.withDescription('Find a bounded authoritative path between two code concepts'));
 
 const graphImpact = Command.make(
@@ -769,7 +774,7 @@ const graphImpact = Command.make(
   },
   // `graph impact <symbol>` reads like the other graph commands; --query stays the explicit form.
   ({target, ...options}) =>
-    withRuntimeEffect(config => runCodeGraphImpact(config, {...options, query: options.query ?? target})),
+    withGraphEffect(config => runCodeGraphImpact(config, {...options, query: options.query ?? target})),
 ).pipe(Command.withDescription('Trace reverse impact from a symbol, path, or Git diff'));
 
 const graphTopology = Command.make(
@@ -780,7 +785,7 @@ const graphTopology = Command.make(
     nodeLimit: graphBounds.nodeLimit,
     workset: requiredString('workset', 'Prepared workset generation to summarize'),
   },
-  options => withRuntimeEffect(config => runCodeGraphWorksetTopology(config, options)),
+  options => withGraphEffect(config => runCodeGraphWorksetTopology(config, options)),
 ).pipe(Command.withDescription('Summarize generation-bound repository/component bridge topology'));
 
 const graphAnalysisBounds = {
@@ -818,7 +823,7 @@ const graphAnalyze = Command.make(
       'stats',
     ),
   },
-  options => withRuntimeEffect(config => runCodeGraphAnalysis(config, options)),
+  options => withGraphEffect(config => runCodeGraphAnalysis(config, options)),
 ).pipe(
   Command.withDescription(
     'Analyze whole-graph statistics, structural communities, hubs, surprising links, and relationship confidence',
@@ -826,11 +831,11 @@ const graphAnalyze = Command.make(
 );
 
 const graphStats = Command.make('stats', graphAnalysisBounds, options =>
-  withRuntimeEffect(config => runCodeGraphAnalysis(config, {...options, view: 'stats'})),
+  withGraphEffect(config => runCodeGraphAnalysis(config, {...options, view: 'stats'})),
 ).pipe(Command.withDescription('Show whole-graph structural statistics'));
 
 const graphCommunities = Command.make('communities', graphAnalysisBounds, options =>
-  withRuntimeEffect(config => runCodeGraphAnalysis(config, {...options, view: 'communities'})),
+  withGraphEffect(config => runCodeGraphAnalysis(config, {...options, view: 'communities'})),
 ).pipe(Command.withDescription('Find deterministic structural communities and their stable IDs'));
 
 const graphCommunity = Command.make(
@@ -840,23 +845,23 @@ const graphCommunity = Command.make(
     communityId: requiredString('community-id', 'Stable cgc_ identifier returned by graph communities'),
     memberLimit: graphCommunityMemberLimit,
   },
-  options => withRuntimeEffect(config => runCodeGraphAnalysis(config, {...options, view: 'community'})),
+  options => withGraphEffect(config => runCodeGraphAnalysis(config, {...options, view: 'community'})),
 ).pipe(Command.withDescription('Inspect bounded members of one stable structural community'));
 
 const graphHubs = Command.make('hubs', graphAnalysisBounds, options =>
-  withRuntimeEffect(config => runCodeGraphAnalysis(config, {...options, view: 'hubs'})),
+  withGraphEffect(config => runCodeGraphAnalysis(config, {...options, view: 'hubs'})),
 ).pipe(Command.withDescription('Rank hubs and graph-wide god nodes'));
 
 const graphGroups = Command.make('groups', graphAnalysisBounds, options =>
-  withRuntimeEffect(config => runCodeGraphAnalysis(config, {...options, view: 'groups'})),
+  withGraphEffect(config => runCodeGraphAnalysis(config, {...options, view: 'groups'})),
 ).pipe(Command.withDescription('Derive bounded high-degree fan-in and fan-out structural hyperedges'));
 
 const graphSurprises = Command.make('surprises', graphAnalysisBounds, options =>
-  withRuntimeEffect(config => runCodeGraphAnalysis(config, {...options, view: 'surprises'})),
+  withGraphEffect(config => runCodeGraphAnalysis(config, {...options, view: 'surprises'})),
 ).pipe(Command.withDescription('Rank unexpected cross-community relationships'));
 
 const graphConfidence = Command.make('confidence', graphAnalysisBounds, options =>
-  withRuntimeEffect(config => runCodeGraphAnalysis(config, {...options, view: 'confidence'})),
+  withGraphEffect(config => runCodeGraphAnalysis(config, {...options, view: 'confidence'})),
 ).pipe(Command.withDescription('Audit relationship confidence, provenance, and endpoint coverage'));
 
 const graphReport = Command.make(
@@ -868,11 +873,11 @@ const graphReport = Command.make(
     output: requiredString('output', 'New Markdown report path; existing files are never overwritten'),
     readTimeoutMilliseconds: graphBounds.readTimeoutMilliseconds,
   },
-  options => withRuntimeEffect(config => runCodeGraphReport(config, options)),
+  options => withGraphEffect(config => runCodeGraphReport(config, options)),
 ).pipe(Command.withDescription('Write a deterministic architecture report with suggested graph questions'));
 
 const graphWatch = Command.make('watch', {cwd: graphBounds.cwd, project: graphBounds.project}, options =>
-  withRuntimeEffect(config => runCodeGraphWatch(config, options)),
+  withGraphEffect(config => runCodeGraphWatch(config, options)),
 ).pipe(Command.withDescription('Keep one worktree graph current in the foreground'));
 
 const graphExport = Command.make(
@@ -888,7 +893,7 @@ const graphExport = Command.make(
     ),
     output: requiredString('output', 'New output file; existing files are never overwritten'),
   },
-  options => withRuntimeEffect(config => runCodeGraphExport(config, options)),
+  options => withGraphEffect(config => runCodeGraphExport(config, options)),
 ).pipe(Command.withDescription('Stream a portable JSON, GraphML, HTML, or SVG graph snapshot'));
 
 const graphCheckpointExport = Command.make(
@@ -948,8 +953,8 @@ const {graphAuth, graphContribute, graphPublisher, graphShare, graphWorker} =
 const graphPurge = Command.make(
   'purge',
   {
-    all: boolean('all', 'Remove every disposable native code graph index'),
-    apply: boolean('apply', 'Apply an exact selected-snapshot purge after preview approval'),
+    all: boolean('all', 'Show the size of all code graph data; add --apply to delete it'),
+    apply: boolean('apply', 'Delete after the preview: all data with --all, or one approved --snapshot-id'),
     approval: optionalString('approval', 'Exact sha256 approval digest emitted by a fresh snapshot preview'),
     checkoutId: optionalString('checkout-id', 'Target one inventoried checkout by its full 64-character identity'),
     cwd: graphBounds.cwd,
@@ -989,8 +994,9 @@ const graphCompact = Command.make(
 ).pipe(Command.withDescription('Safely reclaim free pages in the active code graph database'));
 
 const graphCommand = Command.make('graph').pipe(
-  Command.withDescription('Index and inspect the self-contained native code graph'),
+  Command.withDescription('Index and inspect the optional native code graph (off by default)'),
   Command.withSubcommands([
+    ...makeCodeGraphSettingCommands(withRuntimeEffect),
     graphStatus,
     graphInventory,
     graphDiagnostics,
@@ -1242,7 +1248,7 @@ const remember = Command.make(
     callerCwd: callerCwdFlag('Workspace for citations, component scope and the handoff project default'),
     codeRefs: repeatedString(
       'code-ref',
-      'Graph-indexed repository-relative path, cgs_ symbol, or cgr_ qualified ref to cite; repeat for multiple',
+      'Repository-relative path to cite, or a cgs_ or cgr_ ref while the code graph is on; repeat for multiple',
     ),
     deferCodeRefs: boolean(
       'defer-code-refs',
@@ -1268,7 +1274,7 @@ const remember = Command.make(
     ),
     requireCurrentCodeRefs: boolean(
       'require-current-code-refs',
-      'Fail before writing unless every code reference has exact-current graph evidence',
+      'Fail before writing unless every code reference has current source evidence',
     ),
     relations: repeatedString('relation', 'Typed memory relation as <type>=<threadnote://uri>; repeat for multiple'),
     replace: withValueAlias(
@@ -1342,6 +1348,15 @@ const migrateLifecycle = Command.make(
   },
   options => withMutationRuntimeEffect(config => runMigrateLifecycle(config, options)),
 ).pipe(Command.withDescription('Move clear legacy handoff memories into lifecycle-aware archive paths'));
+
+const migrateWorkflowRecords = Command.make(
+  'migrate-workflow-records',
+  {
+    apply: boolean('apply', 'Perform the migration; without this, prints a dry run'),
+    undo: boolean('undo', 'Move the records back into memories'),
+  },
+  options => withMutationRuntimeEffect(config => runMigrateWorkflowRecords(config, options)),
+).pipe(Command.withDescription('Move records of workflow runs out of memories; their addresses do not change'));
 
 const migrateProjectNamesFlags = {
   apply: boolean('apply', 'Perform the migration; without this, prints a dry run'),
@@ -1477,7 +1492,7 @@ const handoff = Command.make(
     clearKeywords: boolean('clear-keywords', 'Drop keywords preserved from the replaced memory'),
     codeRefs: repeatedString(
       'code-ref',
-      'Graph-indexed repository-relative path, cgs_ symbol, or cgr_ qualified ref to cite; repeat for multiple',
+      'Repository-relative path to cite, or a cgs_ or cgr_ ref while the code graph is on; repeat for multiple',
     ),
     deferCodeRefs: boolean(
       'defer-code-refs',
@@ -1501,7 +1516,7 @@ const handoff = Command.make(
     ),
     requireCurrentCodeRefs: boolean(
       'require-current-code-refs',
-      'Fail before writing unless every code reference has exact-current graph evidence',
+      'Fail before writing unless every code reference has current source evidence',
     ),
     sourceAgentClient: defaultString('source-agent-client', 'Originating agent client name', 'cli'),
     task: optionalString('task', 'Current task summary'),
@@ -1547,7 +1562,7 @@ const finalizeCodeRefs = Command.make(
     uris: repeatedString('uri', 'Pending personal memory URI to finalize; repeat for multiple'),
   },
   options => withMutationRuntimeEffect(config => runFinalizeCodeRefs(config, options)),
-).pipe(Command.withDescription('Finalize private pending memory code citations from exact-current ready graphs'));
+).pipe(Command.withDescription('Finalize private pending memory code citations from current source evidence'));
 
 const cursorCloudIdentityFlags = makeCursorCloudIdentityFlags(defaultString, optionalString);
 const cursorCloudBaseIdentityFlags = {
@@ -1860,12 +1875,14 @@ const registerTopLevelCommand = <const Name extends string, CommandType>(
   productionLog: metadata.productionLog ?? {},
 });
 
+const REQUIRES_APPLY = {productionLog: {mode: 'requires-apply'}} as const;
+
 const topLevelCommandRegistrations = [
   registerTopLevelCommand('setup', makeSetupCommand(withRuntimeEffect), setupCommandMetadata),
   registerTopLevelCommand('activate', makeActivationCommand(withScopedRuntime)),
   registerTopLevelCommand('guidance', makeGuidanceCommand(withScopedRuntime), guidanceCommandMetadata),
   registerTopLevelCommand('agents', makeAgentsCommand(withScopedRuntime), agentsCommandMetadata),
-  registerTopLevelCommand('semantic', makeSemanticCommand(withRuntimeEffect), {productionLog: {mode: 'never'}}),
+  registerTopLevelCommand('semantic', makeSemanticCommand(withGraphEffect), {productionLog: {mode: 'never'}}),
   registerTopLevelCommand('manage', manage),
   registerTopLevelCommand('serve', makeServeCommand(withRuntimeEffect), {productionLog: {mode: 'never'}}),
   registerTopLevelCommand('memory-preview', makeMemoryPreviewCommand(withRuntimeEffect), {
@@ -1915,8 +1932,8 @@ const topLevelCommandRegistrations = [
   registerTopLevelCommand('seed', seed),
   registerTopLevelCommand('init-manifest', initManifest),
   registerTopLevelCommand('seed-skills', seedSkills),
-  registerTopLevelCommand('mcp-install', mcpInstall, {productionLog: {mode: 'requires-apply'}}),
-  registerTopLevelCommand('install-hooks', installHooks, {productionLog: {mode: 'requires-apply'}}),
+  registerTopLevelCommand('mcp-install', mcpInstall, REQUIRES_APPLY),
+  registerTopLevelCommand('install-hooks', installHooks, REQUIRES_APPLY),
   registerTopLevelCommand('pre-compact-hook', hooksCli.preCompactHookCommand, hooksCli.UNLOGGED),
   registerTopLevelCommand('cursor-hook', cursorHook, {productionLog: {subcommands: {preCompact: 'never'}}}),
   registerTopLevelCommand('session-start-hook', sessionStartHook),
@@ -1926,20 +1943,13 @@ const topLevelCommandRegistrations = [
   registerTopLevelCommand('test-run-hook', hooksCli.makeTestRunHookCommand(withHookRuntime), hooksCli.UNLOGGED),
   registerTopLevelCommand('remember', remember),
   registerTopLevelCommand('finalize-code-refs', finalizeCodeRefs),
-  registerTopLevelCommand('migrate', migrateHome, {productionLog: {mode: 'requires-apply'}}),
+  registerTopLevelCommand('migrate', migrateHome, REQUIRES_APPLY),
   registerTopLevelCommand('migrate-memories', migrateMemories),
-  registerTopLevelCommand('migrate-lifecycle', migrateLifecycle, {
-    productionLog: {mode: 'requires-apply'},
-  }),
-  registerTopLevelCommand('migrate-projects', migrateProjectNames, {
-    productionLog: {mode: 'requires-apply'},
-  }),
-  registerTopLevelCommand('migrate-project-names', migrateProjectNamesCompatibility, {
-    productionLog: {mode: 'requires-apply'},
-  }),
-  registerTopLevelCommand('enrich-memories', enrichMemories, {
-    productionLog: {mode: 'requires-apply'},
-  }),
+  registerTopLevelCommand('migrate-lifecycle', migrateLifecycle, REQUIRES_APPLY),
+  registerTopLevelCommand('migrate-workflow-records', migrateWorkflowRecords, REQUIRES_APPLY),
+  registerTopLevelCommand('migrate-projects', migrateProjectNames, REQUIRES_APPLY),
+  registerTopLevelCommand('migrate-project-names', migrateProjectNamesCompatibility, REQUIRES_APPLY),
+  registerTopLevelCommand('enrich-memories', enrichMemories, REQUIRES_APPLY),
   registerTopLevelCommand('recall', recall),
   registerTopLevelCommand('recall-feedback', recallFeedback),
   registerTopLevelCommand('workset', workset),
@@ -1947,7 +1957,7 @@ const topLevelCommandRegistrations = [
   registerTopLevelCommand('context', context),
   registerTopLevelCommand('value', value, {productionLog: {subcommands: {report: 'requires-apply', pilot: 'never'}}}),
   registerTopLevelCommand('procedure', procedure, {productionLog: {subcommands: {verify: 'requires-apply'}}}),
-  registerTopLevelCommand('compact', compact, {productionLog: {mode: 'requires-apply'}}),
+  registerTopLevelCommand('compact', compact, REQUIRES_APPLY),
   registerTopLevelCommand('closeout', closeout, {productionLog: {subcommands: {apply: 'always'}}}),
   registerTopLevelCommand('read', read),
   registerTopLevelCommand('list', list, {aliases: ['ls']}),

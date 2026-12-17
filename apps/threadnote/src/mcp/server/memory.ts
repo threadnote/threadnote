@@ -374,6 +374,26 @@ function formatSharedCompactAudit(audit: CompactSharedAudit): string {
   );
 }
 
+/**
+ * The file is saved, so this is a note on a success and never a tool error. Say first that the memory is saved: advice
+ * to repair made agents check or repeat a complete save.
+ */
+const savedBeforeSearch = (result: CallToolResult): CallToolResult => ({
+  ...result,
+  content: [
+    ...result.content,
+    {
+      type: 'text',
+      text: 'It is saved; do not save it again. Search cannot find it yet: the index tries again in the background. If it stays missing, run `threadnote repair`.',
+    },
+  ],
+  structuredContent: {
+    ...result.structuredContent,
+    mutationOutcome: 'canonical-committed',
+    recallReadiness: 'lexical-pending',
+  },
+});
+
 function memoryUriFromWriteResult(result: unknown): string | undefined {
   if (typeof result !== 'object' || result === null) return undefined;
   const structuredContent: unknown = Reflect.get(result, 'structuredContent');
@@ -648,24 +668,9 @@ export function writeDurableMemory(config: RuntimeConfig, inputParams: WriteDura
         const refresh = yield* refreshRecallDerivedIndexesAfterCanonicalMutation(
           config,
           invalidatedUris,
-          undefined,
           observer?.stage,
         );
-        // The canonical commit succeeded, so this is a warning on a success, never a tool error.
-        if (refresh.state === 'blocked')
-          return {
-            content: [
-              {
-                type: 'text' as const,
-                text: `Canonical memory committed at ${memoryUri}; lexical recall is pending. Run threadnote repair. Read the existing record instead of creating it again.`,
-              },
-            ],
-            structuredContent: {
-              ...result.structuredContent,
-              mutationOutcome: 'canonical-committed',
-              recallReadiness: 'lexical-pending',
-            },
-          };
+        if (refresh.state === 'blocked') return savedBeforeSearch(result);
       }
     }
     return result;
@@ -879,15 +884,10 @@ function writeDurableMemoryResolved(config: RuntimeConfig, params: WriteDurableM
       }
       const callerHash = documentCallerContentHash(memoryUri, memory);
       const messages = [`Stored memory: ${memoryUri}`];
-      let replacementCleanupPending = false;
       if (params.replaceUri && !isInPlaceUpdate) {
-        const removedReplacedMemory = yield* removeResourceWithRetry(ov, config, params.replaceUri);
-        replacementCleanupPending = !removedReplacedMemory;
-        messages.push(
-          removedReplacedMemory
-            ? `Forgot replaced memory: ${params.replaceUri}`
-            : `Replacement stored, but superseded memory is still processing. Retry later with forget: ${params.replaceUri}`,
-        );
+        // `false` only means that the replaced memory was already gone.
+        yield* removeResourceWithRetry(ov, config, params.replaceUri);
+        messages.push(`Forgot replaced memory: ${params.replaceUri}`);
       } else if (isInPlaceUpdate) {
         messages.push(`Updated existing memory in place: ${memoryUri}`);
       }
@@ -895,7 +895,7 @@ function writeDurableMemoryResolved(config: RuntimeConfig, params: WriteDurableM
         content: [{type: 'text', text: EffectArray.join(messages, '\n')}],
         structuredContent: {
           memoryUri,
-          replacementCleanupPending,
+          replacementCleanupPending: false,
           ...(callerHash === undefined ? {} : {contentHash: callerHash}),
         },
       };
@@ -1126,22 +1126,7 @@ export function writeCursorCloudSharedMemory(
           EffectArray.filter([memoryUri, params.replaceUri], (uri): uri is string => uri !== undefined),
         );
         if (refresh.state !== 'blocked') return result;
-        // The canonical commit succeeded, so this is a warning on a success, never a tool error.
-        return {
-          ...result,
-          content: [
-            ...result.content,
-            {
-              type: 'text' as const,
-              text: `Canonical memory committed at ${memoryUri}; lexical recall is pending. Run threadnote repair. Read the existing record instead of creating it again.`,
-            },
-          ],
-          structuredContent: {
-            ...result.structuredContent,
-            mutationOutcome: 'canonical-committed',
-            recallReadiness: 'lexical-pending',
-          },
-        } satisfies CallToolResult;
+        return savedBeforeSearch(result);
       }),
     ),
     Effect.catch(error => Effect.succeed(mcpErrorResult(error))),

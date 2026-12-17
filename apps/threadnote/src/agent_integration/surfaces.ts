@@ -9,6 +9,7 @@ import type {JsonObject} from '@threadnote/platform/json';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {errorMessage} from '@threadnote/platform/errors';
 import {isJsonObject, readFileIfExists} from '../utils.js';
+import {CODE_GRAPH_SKILL} from './skills.js';
 import {planAgentSurface, type SurfaceInstallOptions} from './surface_plan.js';
 import type {
   AgentAdapter,
@@ -190,6 +191,9 @@ export function installJsonAgentSurface(
         {content: raw},
       );
     for (const artifact of plan.artifacts) yield* writeArtifact(artifact);
+    const planned = new Set(EffectArray.map(plan.artifacts, ({path}) => path));
+    for (const artifact of previous?.artifactDescriptors ?? [])
+      if (!planned.has(artifact.path)) yield* removeReceiptArtifact(artifact, false);
     yield* writeAgentIntegrationRegistry(config, {
       ...pending,
       surfaces: {...pending.surfaces, [id]: {...receipt, status: 'current'}},
@@ -443,8 +447,13 @@ function receiptMatchesPlan(
   ) {
     return false;
   }
-  const installed = EffectArray.map(receipt.artifactDescriptors, ({kind, path}) => `${kind}:${path}`).sort();
-  const current = EffectArray.map(plan.artifacts, ({kind, path}) => `${kind}:${path}`).sort();
+  // The code graph setting adds or removes its skill. That is no change of the adapter contract.
+  const contract = (artifacts: readonly Pick<AgentArtifact, 'kind' | 'name' | 'path'>[]) =>
+    EffectArray.flatMap(artifacts, ({kind, name, path}) =>
+      name === `skill ${CODE_GRAPH_SKILL}` ? [] : [`${kind}:${path}`],
+    ).sort();
+  const installed = contract(receipt.artifactDescriptors);
+  const current = contract(plan.artifacts);
   return JSON.stringify(installed) === JSON.stringify(current);
 }
 

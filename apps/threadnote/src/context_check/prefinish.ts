@@ -34,7 +34,8 @@ import {hasGlob} from '@threadnote/platform/glob';
 import {AGENT_RESPONSE_ESTIMATED_BYTES_PER_TOKEN} from '@threadnote/protocol/agent-response';
 import type {MemoryRecord} from '@threadnote/memory/document';
 import {memoryOutcomeRank, memoryOutcomeStatus, type MemoryOutcomeStatus} from '@threadnote/memory/outcome';
-import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
+import {CodeGraphOffError} from '../code_graph/setting.js';
 import {openCodeGraphContractSnapshot, type CodeGraphReadyReadGuard} from '../code_graph/commands/contract.js';
 import {PROJECT_COMMAND_LIMIT} from '../code_graph/commands/project_retry.js';
 import {readActiveProjectMemoryRecords} from '../memory/maintenance/records.js';
@@ -1152,6 +1153,8 @@ export const readPrefinishCheck = Effect.fn('contextPrefinish.read')(function* (
   config: RuntimeConfig,
   input: PrefinishInput,
 ) {
+  if (!codeGraphEnabled(config))
+    return {unavailable: CodeGraphOffError.of('The finish check').message} satisfies PrefinishRead;
   const changes = yield* readPrefinishChanges(input.cwd, input.base);
   if ('unavailable' in changes) return changes satisfies PrefinishRead;
   const {base, paths} = changes;

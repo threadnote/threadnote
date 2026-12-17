@@ -7,7 +7,7 @@ import {
 import {nextNativeCycle} from '@threadnote/workflow-automations/cycle';
 import {nativeNext} from '@threadnote/workflow-automations/gates';
 import {decodeNativeTaskActionRef, encodeNativeTaskActionRef} from '@threadnote/workflow-automations/task';
-import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
 import {Effect, Array as EffectArray, Option, Predicate, Schema} from 'effect';
 import {WorkflowAutomationError} from '@threadnote/workflow-automations/contracts';
 import * as EffectString from 'effect/String';
@@ -876,7 +876,7 @@ export const runNativeTaskFinish = (
       // A delivered closeout takes its code evidence at the delivered commit in the preparation job, so the live
       // worktree graph does not need to be current.
       const delivered = stored.state.cycle && nativeCloseoutDeliveredHead(stored.state.cycle.state) !== undefined;
-      if (!delivered) {
+      if (!delivered && codeGraphEnabled(config)) {
         const graphResult = yield* inCheckout(
           runWorkflowAutomation(config, {
             protocolVersion: 1,

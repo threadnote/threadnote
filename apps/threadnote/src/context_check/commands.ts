@@ -11,7 +11,7 @@ import {readActiveProjectMemoryRecords} from '../memory/maintenance/records.js';
 import {buildContextHealthReport} from '@threadnote/context/health';
 import {collectContextHealth} from '../memory/context/health_commands.js';
 import type {MemoryRecord} from '@threadnote/memory/document';
-import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
 import {citedDocumentCitationUris, selectContextCheckGraphImpact} from './graph_impact.js';
 import {
   buildContextCheckReport,
@@ -92,33 +92,31 @@ const checkRepository = Effect.fn('contextCheck.repository')(function* (
       ...new Set([...EffectArray.map(directlyAffected, record => record.uri), ...guidanceUris]),
     ].sort();
     const graph = yield* CodeGraphQueryService;
-    const graphStatus =
-      paths.length === 0
+    // With the code graph off, only the memories that cite a changed path are affected.
+    const noImpact = paths.length === 0 || !codeGraphEnabled(config);
+    const graphStatus = noImpact
+      ? undefined
+      : yield* graph.status(config.agentContextHome, repoRoot, {observeWorktree: true, requestMaintenance: false}).pipe(
+          Effect.option,
+          Effect.map(option => (option._tag === 'Some' ? option.value : undefined)),
+        );
+    const impactResult = noImpact
+      ? undefined
+      : graphStatus?.freshness !== 'current' || graphStatus.stale || graphStatus.readySnapshot === undefined
         ? undefined
-        : yield* graph
-            .status(config.agentContextHome, repoRoot, {observeWorktree: true, requestMaintenance: false})
-            .pipe(
-              Effect.option,
-              Effect.map(option => (option._tag === 'Some' ? option.value : undefined)),
-            );
-    const impactResult =
-      paths.length === 0
-        ? undefined
-        : graphStatus?.freshness !== 'current' || graphStatus.stale || graphStatus.readySnapshot === undefined
-          ? undefined
-          : yield* inspectCodeGraphImpactIsolated({
-              baseCommit,
-              cwd: repoRoot,
-              depth: 8,
-              edgeLimit: 500,
-              nodeLimit: 200,
-              query: 'changed paths',
-              seedQueries: paths,
-              threadnoteHome: config.agentContextHome,
-            }).pipe(
-              Effect.option,
-              Effect.map(option => (option._tag === 'Some' ? option.value : undefined)),
-            );
+        : yield* inspectCodeGraphImpactIsolated({
+            baseCommit,
+            cwd: repoRoot,
+            depth: 8,
+            edgeLimit: 500,
+            nodeLimit: 200,
+            query: 'changed paths',
+            seedQueries: paths,
+            threadnoteHome: config.agentContextHome,
+          }).pipe(
+            Effect.option,
+            Effect.map(option => (option._tag === 'Some' ? option.value : undefined)),
+          );
     const graphSelection =
       paths.length === 0 ? selection : yield* changedRepositoryPaths(cwd, base).pipe(Effect.option);
     if (graphSelection._tag === 'None' || !sameChangedPathSelection(selection.value, graphSelection.value)) {
@@ -133,19 +131,18 @@ const checkRepository = Effect.fn('contextCheck.repository')(function* (
               Effect.option,
               Effect.map(option => (option._tag === 'Some' ? option.value : undefined)),
             );
-    const impact =
-      paths.length === 0
-        ? ({captureAdvisoryIds: [], impactedMemoryUris: [], status: 'complete'} as const)
-        : impactResult === undefined
-          ? ({reason: 'graph-impact-evidence-unavailable', status: 'unknown'} as const)
-          : !contextCheckReadFenceIntact(
-                selection.value,
-                graphSelection.value,
-                impactResult.snapshot.id,
-                finalGraphStatus,
-              )
-            ? ({reason: 'graph-impact-evidence-incomplete', status: 'unknown'} as const)
-            : selectContextCheckGraphImpact(impactResult, records, repositoryId, paths, directlyAffectedMemoryUris);
+    const impact = noImpact
+      ? ({captureAdvisoryIds: [], impactedMemoryUris: [], status: 'complete'} as const)
+      : impactResult === undefined
+        ? ({reason: 'graph-impact-evidence-unavailable', status: 'unknown'} as const)
+        : !contextCheckReadFenceIntact(
+              selection.value,
+              graphSelection.value,
+              impactResult.snapshot.id,
+              finalGraphStatus,
+            )
+          ? ({reason: 'graph-impact-evidence-incomplete', status: 'unknown'} as const)
+          : selectContextCheckGraphImpact(impactResult, records, repositoryId, paths, directlyAffectedMemoryUris);
     const graphImpactedMemoryUris = impact.status === 'complete' ? impact.impactedMemoryUris : [];
     const affectedMemoryUris = [...new Set([...directlyAffectedMemoryUris, ...graphImpactedMemoryUris])].sort();
     const healthReport = yield* collectContextHealth(config, project, records, repoRoot, {

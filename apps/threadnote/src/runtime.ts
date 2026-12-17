@@ -6,6 +6,7 @@ import {expandPath} from '@threadnote/platform/paths';
 import {toolRoot} from '@threadnote/workspace/installation';
 import {SystemInfo} from '@threadnote/platform/system';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {isCodeGraphOn} from './code_graph/setting.js';
 
 export interface RuntimeOptions {
   readonly home?: string;
@@ -43,6 +44,7 @@ export const getRuntimeConfig = Effect.fn('runtime.getRuntimeConfig')(function* 
         : ('bundled-example' as const);
   const environmentAgentId = environment.THREADNOTE_AGENT_ID;
   const environmentUser = environment.THREADNOTE_USER;
+  const codeGraphOn = yield* isCodeGraphOn(threadnoteHome);
   return {
     account: environment.THREADNOTE_ACCOUNT ?? cloudProfile?.account ?? DEFAULT_ACCOUNT,
     agentContextHome: threadnoteHome,
@@ -54,6 +56,7 @@ export const getRuntimeConfig = Effect.fn('runtime.getRuntimeConfig')(function* 
     userSource: environmentUser ? ('environment' as const) : cloudProfile ? cloudSource : ('system' as const),
     workflowPolicyDefault:
       environment.THREADNOTE_WORKFLOW_PROFILE === 'strict' ? ('strict' as const) : ('standard' as const),
+    ...(codeGraphOn ? {} : {codeGraph: 'off' as const}),
   };
 });
 

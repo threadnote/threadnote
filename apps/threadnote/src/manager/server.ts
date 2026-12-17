@@ -40,7 +40,7 @@ import {
   MAX_CONSOLIDATION_SOURCES,
   type ConsolidationSource,
 } from '@threadnote/memory/consolidation';
-import {startManagerContextSchedulers} from './context_runtime.js';
+import {runManagerGraphStartupMaintenance, startManagerContextSchedulers} from './context_runtime.js';
 import {handleManagerModelSetupRequest, readManagerModelSetupBody} from './model_setup.js';
 import {ManagerOperationError} from './operation_error.js';
 import {searchManagerLibrary} from './library_search.js';
@@ -166,10 +166,6 @@ import {CodeGraphStoreBusyError, type RepositoryIdentityExpectation} from '@thre
 import {codeGraphMaintenanceIntentActive} from '@threadnote/graph/maintenance/gate';
 import {codeGraphLayout} from '@threadnote/graph/layout';
 import {CodeGraphMaintenanceCoordinator} from '@threadnote/graph/maintenance/coordinator';
-import {
-  observeCodeGraphLifecycleOpportunityTargets,
-  runCodeGraphLifecycleOpportunity,
-} from '@threadnote/graph/lifecycle/opportunity';
 import {removeCodeGraphView} from '@threadnote/graph/view_removal';
 import {renderCodeGraphViewRemovalResult} from '../code_graph/view_removal_output.js';
 import {
@@ -187,7 +183,8 @@ import {
 } from '@threadnote/graph/visualization';
 import type {ConsolidationAgent, ManageOptions} from '../types.js';
 import type {MemoryKind, MemoryStatus} from '@threadnote/memory/types';
-import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {CodeGraphOffError} from '../code_graph/setting.js';
+import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
 import {assertResourceUri, findExecutable, runCommand, safeTimestamp, sha256} from '../utils.js';
 import {errorMessage} from '@threadnote/platform/errors';
 import {toolRoot} from '@threadnote/workspace/installation';
@@ -345,14 +342,7 @@ export function runManage(config: RuntimeConfig, options: ManageOptions) {
             return yield* ManagerOperationError.make({message: GRAPH_MAINTENANCE_BUSY_MESSAGE});
           }
           const crypto = yield* SecureRandom.SecureRandom;
-          const lifecycleMaintenance = yield* CodeGraphMaintenanceCoordinator;
-          const lifecycleTargets = yield* observeCodeGraphLifecycleOpportunityTargets(config.agentContextHome);
-          yield* runCodeGraphLifecycleOpportunity({
-            maintenance: lifecycleMaintenance,
-            opportunity: 'startup',
-            targets: lifecycleTargets,
-            threadnoteHome: config.agentContextHome,
-          }).pipe(Effect.catch(() => Effect.void));
+          yield* runManagerGraphStartupMaintenance(config);
           const token = Base64Url.encode(yield* crypto.randomBytes(24));
           const automaticCompactionStatus = yield* Ref.make<CodeGraphAutomaticCompactionStatus>({state: 'idle'});
           const worksetScope = yield* Scope.Scope;
@@ -1592,6 +1582,8 @@ const runManagerGraphAction = Effect.fn('manager.runGraphAction')(function* (
       catch: managerOperationError,
     });
   }
+  if (!codeGraphEnabled(config) && EffectString.startsWith('index')(action))
+    return yield* CodeGraphOffError.of('This action');
   if (action === 'repair') {
     return yield* runCaptured(
       () =>
@@ -1604,7 +1596,7 @@ const runManagerGraphAction = Effect.fn('manager.runGraphAction')(function* (
     );
   }
   if (action === 'purge-all') {
-    return yield* runCaptured(() => runCodeGraphPurge(config, {all: true, dryRun}), runEffect);
+    return yield* runCaptured(() => runCodeGraphPurge(config, {all: true, apply: !dryRun}), runEffect);
   }
   if (action === 'index-project') return yield* graphProjects.runManagerManifestProjectGraphIndex(config, body);
   if (action === 'index-cwd') return yield* graphActions.runManagerExplicitCwdGraphIndex(config, body);
