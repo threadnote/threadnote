@@ -145,9 +145,10 @@ export function windowsTokenPrincipal(
       heldToken = token;
     releaseToken = ownRelease(() => kernel.symbols.CloseHandle(heldToken) !== 0, owner);
     const required = new Uint32Array(1);
+    // The required size, which stays 0 on any other error, proves a size query. The runtime can reset the last error
+    // between two FFI calls, so a check of ERROR_INSUFFICIENT_BUFFER can fail by chance.
     if (
       security.symbols.GetTokenInformation(token, 1, null, 0, required) !== 0 ||
-      kernel.symbols.GetLastError() !== 122 ||
       required[0] < 16 ||
       required[0] > 65536
     )
@@ -186,7 +187,6 @@ export function windowsTokenPrincipal(
     const homeLength = new Uint32Array(1);
     if (
       userenv.symbols.GetUserProfileDirectoryW(token, null, homeLength) !== 0 ||
-      kernel.symbols.GetLastError() !== 122 ||
       homeLength[0] < 4 ||
       homeLength[0] > 32767
     )
