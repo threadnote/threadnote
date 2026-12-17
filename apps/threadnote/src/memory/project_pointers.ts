@@ -211,11 +211,13 @@ const readWindow = Effect.fn('memory.readProjectMemoryWindow')(function* (
           const uri = text === undefined ? undefined : memoryAddress(config.user, candidate.segments);
           const record = uri === undefined || text === undefined ? undefined : parseMemoryDocument(uri, text);
           if (uri === undefined || record === undefined || record.metadata.status !== 'active') return undefined;
-          const {project, sourceAgentClient, validTo} = record.metadata;
-          const expired = validTo !== undefined && now > Date.parse(validTo);
+          const {project, sourceAgentClient, validFrom, validTo} = record.metadata;
+          const outsideValidity =
+            (validTo !== undefined && now > Date.parse(validTo)) ||
+            (validFrom !== undefined && now < Date.parse(validFrom));
           const generated = isGeneratedWorkflowRecord({name: candidate.name, sourceAgentClient});
           const normalizedProject = normalizeRecallProject(project);
-          if (expired || generated || normalizedProject === undefined || !boundary.has(normalizedProject))
+          if (outsideValidity || generated || normalizedProject === undefined || !boundary.has(normalizedProject))
             return undefined;
           return {
             pointer: {kind: candidate.kind, title: pointerTitle(record, candidate.kind), uri},
@@ -264,21 +266,45 @@ function orderSelection(selected: readonly Selected[], branch: string | undefine
   return [...branchHandoffs, ...durable, ...rest];
 }
 
+const BRANCH_VALUE_ENDINGS = new Set(['.', ',', ';', ':', '!', '?', ')', ']']);
+
+/** Removes closing punctuation from the end, one character at a time, so a long token costs linear time. */
+function withoutClosingPunctuation(token: string): string {
+  let end = token.length;
+  while (end > 0 && BRANCH_VALUE_ENDINGS.has(Effect2.pipe(token, EffectString.slice(end - 1, end)))) end -= 1;
+  return Effect2.pipe(token, EffectString.slice(0, end));
+}
+
 /**
- * The topic is the branch, or a line says it: `branch: X` (list marks, `*` and backticks removed, any case of
- * "branch"), or `on branch X`. X is the first token without trailing `.,;`. One pass over the lines; no dynamic pattern.
+ * The topic is the branch, or a line says "branch X" (with or without a colon) at its start, after a sentence end or
+ * a label word (`on`, `current`, `State:`). X is the next word, compared exactly after quotes, `*`, backticks and
+ * closing punctuation are removed. "Merged into branch X" does not count. One pass over the words of each line.
  */
-function recordIsOnBranch(record: MemoryRecord, branch: string): boolean {
+export function recordIsOnBranch(
+  record: {readonly body: string; readonly metadata: {readonly topic?: string}},
+  branch: string,
+): boolean {
   if (record.metadata.topic === branch) return true;
   return EffectArray.some(Effect2.pipe(record.body, EffectString.split(/\r?\n/u)), line => {
-    const text = Effect2.pipe(
-      line,
-      EffectString.replace(/[*`]/gu, ''),
-      EffectString.trim,
-      EffectString.replace(/^(?:[-+]|\d+[.)])\s+/u, ''),
+    const words = EffectArray.filter(
+      Effect2.pipe(line, EffectString.replace(/[*`'"]/gu, ''), EffectString.split(/\s+/u)),
+      word => word !== '',
     );
-    const token = /^branch\s*:\s*(\S+)/iu.exec(text)?.[1] ?? /\bon branch\s+(\S+)/iu.exec(text)?.[1];
-    return token !== undefined && Effect2.pipe(token, EffectString.replace(/[.,;]+$/u, '')) === branch;
+    return EffectArray.some(words, (word, index) => {
+      const label = Effect2.pipe(word, EffectString.toLowerCase);
+      if (label !== 'branch' && label !== 'branch:') return false;
+      const previous = index === 0 ? undefined : Effect2.pipe(words[index - 1], EffectString.toLowerCase);
+      const atStart =
+        previous === undefined ||
+        previous === 'on' ||
+        previous === 'current' ||
+        previous === '-' ||
+        previous === '+' ||
+        BRANCH_VALUE_ENDINGS.has(Effect2.pipe(previous, EffectString.slice(-1)));
+      const valueIndex = label === 'branch' && words[index + 1] === ':' ? index + 2 : index + 1;
+      const value = words[valueIndex];
+      return atStart && value !== undefined && withoutClosingPunctuation(value) === branch;
+    });
   });
 }
 

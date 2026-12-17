@@ -2,13 +2,13 @@ import {it as effectIt} from '@effect/vitest';
 import {Array as EffectArray, Effect, FileSystem} from 'effect';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
-import {describe, expect} from 'vitest';
+import {describe, expect, it} from 'vitest';
 import {formatMemoryDocument, type MemoryMetadata} from '@threadnote/memory/document';
 import {runBinaryCommandEffect} from '@threadnote/platform/command';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {localUserMemoriesRoot} from '../../src/memory/migrations.js';
-import {selectProjectMemoryPointers} from '../../src/memory/project_pointers.js';
+import {recordIsOnBranch, selectProjectMemoryPointers} from '../../src/memory/project_pointers.js';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 
 const BRANCH = 'f/pointer-work';
@@ -74,6 +74,30 @@ const setup = Effect.gen(function* () {
   return {config, fs, repository, root, write};
 });
 
+describe('recordIsOnBranch', () => {
+  const on = (body: string, topic?: string) => recordIsOnBranch({body, metadata: {topic}}, 'f/a');
+
+  it('accepts the exact branch in the forms that handoffs use', () => {
+    for (const body of [
+      'branch: f/a',
+      '**Branch:** f/a',
+      '- Branch `f/a`, worktree x',
+      'Branch f/a is pushed.',
+      'State: branch f/a, HEAD abc',
+      'Current branch: f/a',
+      'Work on branch "f/a".',
+      'Notes\nrepo: x\nBranch f/a-2 was dropped. Branch f/a.',
+    ])
+      expect(on(body), body).toBe(true);
+    expect(on('nothing here', 'f/a')).toBe(true);
+  });
+
+  it('rejects other branches and mentions that are not the branch of the handoff', () => {
+    for (const body of ['branch: f/a+x', 'Branch f/a-2 is pushed.', 'Merged into branch f/a.', 'the branch f/a', 'f/a'])
+      expect(on(body), body).toBe(false);
+  });
+});
+
 describe('selectProjectMemoryPointers', () => {
   effectIt.effect('lists stored project memories without any query words, and only those of the project', () =>
     Effect.gen(function* () {
@@ -94,6 +118,12 @@ describe('selectProjectMemoryPointers', () => {
         'expired',
         {timestamp: '2026-01-03T00:00:00.000Z', validTo: '1969-12-31T00:00:00.000Z'},
         'Expired note.',
+      );
+      yield* write(
+        'durable/projects/pointer-repo',
+        'not-yet-valid',
+        {timestamp: '2026-01-03T00:00:00.000Z', validFrom: '2100-01-01T00:00:00.000Z'},
+        'Future note.',
       );
       yield* write(
         'durable/projects/other-repo',
