@@ -3,7 +3,8 @@ import {Effect, FileSystem, Option, Path, Predicate, Result, Schema} from 'effec
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import {parseSeedManifest} from '@threadnote/workspace/manifest';
 import type {ProjectManifest, RuntimeConfig} from '@threadnote/workspace/config';
-import {EXAMPLE_MANIFEST_NAME, USER_MANIFEST_NAME} from '@threadnote/workspace/constants';
+import {USER_MANIFEST_NAME} from '@threadnote/workspace/constants';
+import {isPackagedExampleManifest} from '@threadnote/workspace/installation';
 import {expandPath} from '@threadnote/platform/paths';
 import {formatShellCommand, runBinaryCommandEffect} from '@threadnote/platform/command';
 import {resolveRepositoryIdentity} from '../repository.js';
@@ -44,6 +45,13 @@ export type CodeGraphScopeRoute =
 
 /** The manifest to route with. The home locates the project list of a user who has only the packaged example. */
 export type CodeGraphManifestSelection = string | Pick<RuntimeConfig, 'agentContextHome' | 'manifestPath'>;
+
+/** The given manifest, or the default one of this home. */
+export const codeGraphManifest = (agentContextHome: string, manifestPath?: string) =>
+  Effect.map(Path.Path, path => ({
+    agentContextHome,
+    manifestPath: manifestPath ?? path.join(agentContextHome, USER_MANIFEST_NAME),
+  }));
 
 /**
  * The command that creates a project for the repository of `cwd`. It always names the manifest, because the caller's
@@ -116,7 +124,7 @@ export const resolveCodeGraphScopeRoute = Effect.fn('codeGraph.resolveScopeRoute
     if (named) return yield* projectWithoutManifest(cwd, explicitProject, manifestPath);
     return {state: 'full'} as const satisfies CodeGraphScopeRoute;
   }
-  if (named && path.basename(manifestPath) === EXAMPLE_MANIFEST_NAME)
+  if (named && (yield* isPackagedExampleManifest(manifestPath)))
     return yield* projectWithoutManifest(
       cwd,
       explicitProject,

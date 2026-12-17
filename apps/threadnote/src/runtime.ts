@@ -1,9 +1,9 @@
 import {Effect, FileSystem, Path, PlatformError} from 'effect';
-import {DEFAULT_ACCOUNT, DEFAULT_AGENT_ID, EXAMPLE_MANIFEST_NAME, USER_MANIFEST_NAME} from './constants.js';
+import {DEFAULT_ACCOUNT, DEFAULT_AGENT_ID, USER_MANIFEST_NAME} from './constants.js';
 import {CodexCloudError, readCodexCloudProfile, sameCloudIdentity} from './codex/profile.js';
 import {readCursorCloudIdentityProfile} from './cursor/profile.js';
 import {expandPath} from '@threadnote/platform/paths';
-import {toolRoot} from '@threadnote/workspace/installation';
+import {packagedExampleManifestPath} from '@threadnote/workspace/installation';
 import {SystemInfo} from '@threadnote/platform/system';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 
@@ -64,10 +64,7 @@ export const defaultManifestPath = Effect.fn('runtime.defaultManifestPath')(func
   return (yield* fs.exists(userManifest)) ? userManifest : yield* builtInExampleManifestPath();
 });
 
-export const builtInExampleManifestPath = Effect.fn('runtime.builtInExampleManifestPath')(function* () {
-  const pathService = yield* Path.Path;
-  return pathService.join(yield* toolRoot(), 'config', EXAMPLE_MANIFEST_NAME);
-});
+export const builtInExampleManifestPath = packagedExampleManifestPath;
 
 /**
  * Select a user-owned manifest for project, graph-scope, and workset management.

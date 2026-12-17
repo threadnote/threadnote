@@ -18,6 +18,7 @@ import {
   type CodeGraphScopeEvidence,
   type CodeGraphScopeEvidenceSource,
 } from '@threadnote/graph/scope/selection';
+import {packagedExampleManifestPath} from '@threadnote/workspace/installation';
 import {citationPlatformLayer} from '../helpers/citation-platform.js';
 import * as EffectRecord from 'effect/Record';
 import * as EffectString from 'effect/String';
@@ -325,8 +326,7 @@ describe('fresh scope routing identity observations', () => {
           expect(yield* resolveMemoryGraphProject(f.manifest, folder, 'alpha')).toEqual({});
 
           // The packaged example is not a project list, and no command may write to it.
-          const example = f.path.join(f.root, 'seed-manifest.example.yaml');
-          yield* f.fs.writeFileString(example, 'version: 1\nprojects: []\n');
+          const example = yield* packagedExampleManifestPath();
           const home = f.path.join(f.root, 'home');
           const packaged = yield* resolveCodeGraphScopeRoute(
             {agentContextHome: home, manifestPath: example},
@@ -336,6 +336,16 @@ describe('fresh scope routing identity observations', () => {
           expect(String(packaged)).toContain(create('alpha', f.path.join(home, 'seed-manifest.yaml')));
 
           yield* f.configure(f.root);
+          // A file of the user with the name of the example is a project list.
+          const own = f.path.join(f.root, f.path.basename(example));
+          yield* f.fs.copyFile(f.manifest, own);
+          const owned = yield* resolveCodeGraphScopeRoute(
+            {agentContextHome: home, manifestPath: own},
+            folder,
+            'fixture',
+          );
+          expect(owned).toMatchObject({state: 'selected', project: {name: 'fixture'}});
+
           const unknown = yield* resolveCodeGraphScopeRoute(f.manifest, folder, 'two words').pipe(Effect.flip);
           expect(String(unknown)).toContain(create("'two words'"));
           expect(String(unknown)).toContain(`\`threadnote project list --manifest ${f.manifest}\``);

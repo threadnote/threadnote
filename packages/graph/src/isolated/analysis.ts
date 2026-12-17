@@ -1,14 +1,13 @@
 import {Array as EffectArray} from 'effect';
-import {Clock, Effect, Logger, Path, Schema, Stdio, Stream} from 'effect';
+import {Clock, Effect, Logger, Schema, Stdio, Stream} from 'effect';
 import {CommandExecutor, CommandTimedOut} from '@threadnote/platform/command';
 import {SystemInfo} from '@threadnote/platform/system';
-import {USER_MANIFEST_NAME} from '@threadnote/workspace/constants';
 import {CodeGraphAnalysis, CodeGraphAnalysisDeferred, type CodeGraphAnalysisResult} from '../analysis.js';
 import {codeGraphAnalysisLimitsForView} from '../analysis/render.js';
 import {codeGraphRefreshFailure, type CodeGraphRefreshFailure} from '../watcher.js';
 import {CodeGraphIndexer} from '../indexer.js';
 import {codeGraphCliReadPlan} from '../cli/freshness.js';
-import {CodeGraphScopeRoutingError, resolveCodeGraphScopeRoute} from '../scope/routing.js';
+import {codeGraphManifest, CodeGraphScopeRoutingError, resolveCodeGraphScopeRoute} from '../scope/routing.js';
 import {CodeGraphQueryService, observationFromCodeGraphStatus} from '../query.js';
 import {discloseCodeGraphAnalysisProjectCoverage, type CodeGraphQueryScope} from '../query/scope.js';
 import type {CodeGraphStatus} from '../types.js';
@@ -208,12 +207,8 @@ export const analyzeCodeGraphReadIsolated = Effect.fn('codeGraph.analysisReadIso
   if (budget <= 0) return yield* timeout;
   // The worker reports a failed read without its reason, so refuse a wrong project name here.
   if (input.project !== undefined) {
-    const path = yield* Path.Path;
     yield* resolveCodeGraphScopeRoute(
-      {
-        agentContextHome: input.threadnoteHome,
-        manifestPath: input.manifestPath ?? path.join(input.threadnoteHome, USER_MANIFEST_NAME),
-      },
+      yield* codeGraphManifest(input.threadnoteHome, input.manifestPath),
       input.cwd,
       input.project,
     ).pipe(
