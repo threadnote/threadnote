@@ -2,7 +2,7 @@ import {TestSystemInfoLayer} from '../helpers/system-layer.js';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 import {BunFileSystem, BunPath} from '@effect/platform-bun';
 import {it as effectIt} from '@effect/vitest';
-import {Effect, FileSystem, Layer, Path, Result} from 'effect';
+import {Array as EffectArray, Effect, FileSystem, Layer, Path, Result} from 'effect';
 import fc from 'fast-check';
 import {describe, expect, it} from 'vitest';
 import {
@@ -36,7 +36,7 @@ const fixture = Effect.gen(function* () {
 });
 
 describe('Cursor hook config', () => {
-  it('uses Cursor flat commands, captures Shell test runs, and restricts hosted Cloud lifecycle hooks to preCompact', () => {
+  it('uses Cursor flat commands, captures Shell test runs, and omits only sessionStart in hosted Cloud', () => {
     const capture = {
       _threadnote: 'managed',
       type: 'command',
@@ -76,19 +76,9 @@ describe('Cursor hook config', () => {
     });
     expect(cursorHooksAreCurrent(withCursorHooks({}, 'desktop'), 'desktop')).toBe(true);
     expect(cursorHooksAreCurrent(withCursorHooks({}, 'cloud'), 'desktop')).toBe(false);
-    const cloud = withCursorHooks(withCursorHooks({}, 'desktop'), 'cloud');
-    expect(cloud.hooks).toEqual({
-      sessionStart: [],
-      preCompact: [
-        {_threadnote: 'managed', type: 'command', command: 'threadnote cursor-hook preCompact', timeout: 15},
-      ],
-      postToolUse: [capture],
-      postToolUseFailure: [capture],
-      beforeSubmitPrompt: [],
-      stop: [],
-    });
     const desktop = withCursorHooks({}, 'desktop');
     if (!isJsonObject(desktop.hooks)) throw new Error('Expected desktop cursor hooks.');
+    expect(withCursorHooks(desktop, 'cloud').hooks).toEqual({...desktop.hooks, sessionStart: []});
     const {stop: _stop, ...withoutStop} = desktop.hooks;
     expect(cursorHooksAreCurrent({...desktop, hooks: withoutStop}, 'desktop')).toBe(false);
   });
@@ -213,28 +203,29 @@ describe('Cursor hook config', () => {
     }).pipe(provideTestLayer(TestLayer)),
   );
 
-  effectIt.effect('requires a project for hosted Cloud and writes only that project', () =>
+  effectIt.effect('requires a project for hosted Cloud and updates only the managed entries of that project', () =>
     Effect.gen(function* () {
       const {fs, root, configPath, system} = yield* fixture;
       const rejected = yield* runCursorHooksInstall({target: 'cloud', apply: true}).pipe(Effect.result);
       expect(Result.isFailure(rejected)).toBe(true);
       const project = `${root}/project`;
+      const user = {command: 'custom-stop'};
+      yield* fs.makeDirectory(`${project}/.cursor`, {recursive: true});
+      yield* fs.writeFileString(
+        `${project}/.cursor/hooks.json`,
+        JSON.stringify({version: 1, hooks: {preCompact: [managed], postToolUse: [managed], stop: [user]}}),
+      );
       const installed = yield* captureConsole(
         runCursorHooksInstall({target: 'cloud', project, apply: true}).pipe(Effect.provideService(SystemInfo, system)),
       );
       expect(installed.output).toContain('sessionStart, sessionEnd, and workspaceOpen are unavailable');
+      expect(installed.output).toContain('pre-finish check (beforeSubmitPrompt, stop)');
+      expect(installed.output).toContain('threadnote graph index --no-vectors');
       expect(yield* fs.exists(configPath)).toBe(false);
       const saved = JSON.parse(yield* fs.readFileString(`${project}/.cursor/hooks.json`));
-      expect(EffectRecord.keys(saved.hooks)).toEqual(['preCompact', 'postToolUse', 'postToolUseFailure']);
-      expect(saved.hooks.postToolUse).toEqual([
-        {
-          _threadnote: 'managed',
-          type: 'command',
-          command: `sh -c 'threadnote test-run-hook >/dev/null 2>&1 || true'`,
-          matcher: 'Shell',
-          timeout: 5,
-        },
-      ]);
+      const fresh = withCursorHooks({}, 'cloud').hooks;
+      if (!isJsonObject(fresh) || !EffectArray.isArray(fresh.stop)) throw new Error('Expected cloud cursor hooks.');
+      expect(saved.hooks).toEqual({...fresh, stop: [user, ...fresh.stop]});
       const again = yield* captureConsole(
         runCursorHooksInstall({target: 'cloud', project, apply: true}).pipe(Effect.provideService(SystemInfo, system)),
       );
@@ -244,6 +235,8 @@ describe('Cursor hook config', () => {
         preCompact: [],
         postToolUse: [],
         postToolUseFailure: [],
+        beforeSubmitPrompt: [],
+        stop: [user],
       });
     }).pipe(provideTestLayer(TestLayer)),
   );

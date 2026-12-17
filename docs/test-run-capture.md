@@ -64,19 +64,19 @@ passed run.
 
 Threadnote installs `threadnote test-run-hook` for three Cursor-family surfaces. All of them read Cursor hook files.
 
-| Surface                                | Where the entries live                                                     | Payload evidence |
-| -------------------------------------- | -------------------------------------------------------------------------- | ---------------- |
-| Desktop agent (Grok Build, Cursor)     | `~/.cursor/hooks.json`, by `threadnote install-hooks cursor --apply`       | measured         |
-| Cloud agent (Grok Build, Cursor Cloud) | committed `.cursor/hooks.json`, by `--target cloud --project <repository>` | inferred         |
-| Grok Build Terminal UI (`grok`)        | reads `~/.cursor/hooks.json` and `.grok/hooks/*.json`                      | inferred         |
+| Surface                                | Where the entries live                                                     | Payload evidence                    |
+| -------------------------------------- | -------------------------------------------------------------------------- | ----------------------------------- |
+| Desktop agent (Grok Build, Cursor)     | `~/.cursor/hooks.json`, by `threadnote install-hooks cursor --apply`       | measured                            |
+| Cloud agent (Grok Build, Cursor Cloud) | committed `.cursor/hooks.json`, by `--target cloud --project <repository>` | measured in Cursor Cloud, see below |
+| Grok Build Terminal UI (`grok`)        | reads `~/.cursor/hooks.json` and `.grok/hooks/*.json`                      | inferred                            |
 
-The managed entries are `postToolUse` and `postToolUseFailure`. Each runs `sh -c 'threadnote test-run-hook >/dev/null
-2>&1 || true'` with matcher `Shell` and a 5-second timeout. They sit beside the managed `preCompact` entry, and on
-desktop also beside `sessionStart`, `beforeSubmitPrompt` and `stop`. `threadnote install-hooks cursor --remove --apply`
-removes them with the other managed entries. A re-run of the install changes nothing. An entry without the `sh -c`
-wrapper stores no run in Cursor: `threadnote repair` updates the user file, and you must install the committed project
-file again. A cloud VM needs `threadnote` on its `PATH` to store records. Without it, the entry exits 0, prints nothing
-and stores nothing, and the agent continues.
+The managed entries are `postToolUse` and `postToolUseFailure`. Each runs
+`sh -c 'threadnote test-run-hook >/dev/null 2>&1 || true'` with matcher `Shell` and a 5-second timeout. They sit beside
+the managed `preCompact`, `beforeSubmitPrompt` and `stop` entries, and on desktop also beside `sessionStart`.
+`threadnote install-hooks cursor --remove --apply` removes them with the other managed entries. A re-run of the install
+changes nothing. An entry without the `sh -c` wrapper stores no run in Cursor: `threadnote repair` updates the user
+file, and you must install the committed project file again. A cloud VM needs `threadnote` on its `PATH` to store
+records. Without it, the entry exits 0, prints nothing and stores nothing, and the agent continues.
 
 The hook tells hosts apart by payload shape. Claude Code sends snake_case fields with `tool_name` `Bash`. Cursor desktop
 and Cloud send snake_case fields with `tool_name` `Shell` and camelCase events. The Terminal UI sends camelCase fields
@@ -141,9 +141,13 @@ capture is therefore the only boundary writer for Cursor-family hosts. It uses `
 sends the same id on every hook of one conversation. The id stays opaque in the store, like the Claude session id. A
 payload without a session id goes to the `unknown` partition.
 
-### Inferred surfaces
+### Cloud payloads (measured)
 
-Cloud: a cloud agent could not be started for recording; the shape is inferred from the shared runtime and hooks file.
+A committed project hook recorded real Cursor Cloud turns on 2026-12-16. `postToolUse` ran for the Shell tool, with the
+same event and tool names and the same `session_id` rule as on desktop. A later turn kept the id. `postToolUseFailure`
+and the storage of a test run were not measured.
+
+### Inferred surface
 
 Terminal UI: we did not record a payload. The [hooks documentation](https://docs.grok.com/build/features/hooks.md) lists
 PascalCase events and camelCase fields: `hookEventName`, `sessionId`, `cwd`, `workspaceRoot`, `toolName` and
