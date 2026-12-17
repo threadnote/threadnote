@@ -25,7 +25,6 @@ import {ArrowLeft, Layers, Plus} from 'lucide-react';
 import {PageActions} from './workspace.js';
 import {Schema} from 'effect';
 import React, {useEffect, useMemo, useRef, useState} from 'react';
-import {CONTEXT_BRIEF_MODES} from '@threadnote/context/types';
 import {isContextBriefMode, type ProjectedContextBriefV1, type ContextBriefMode} from '@threadnote/context/types';
 import type {CodeGraphWorksetTopologyResultV1} from '@threadnote/graph/cross_repository/runtime';
 import type {CodeGraphCrossRepositoryTraversalResultV1} from '@threadnote/graph/cross_repository/traversal';
@@ -44,6 +43,8 @@ import type {
   ManagerWorksetPrepareJobSummary,
   ManagerWorksetProjectSummary,
 } from '@threadnote/manager/workset/contracts';
+import {briefModes, useCodeGraph} from './code_graph_setting.js';
+import {Metric, statusTone, WorksetMembersPanel, WorksetStatusPanel} from './workset/status_panel.js';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
 
@@ -65,9 +66,12 @@ const JOB_PROGRESS_CLOCK_MILLISECONDS = 1_000;
 const JOB_RECEIPTS_VISIBLE_MAXIMUM = 250;
 const PROJECT_PICKER_VISIBLE_MAXIMUM = 250;
 const WORKSET_OPERATIONS = ['query', 'traversal', 'topology', 'brief'] as const;
+const BRIEF_OPERATION = ['brief'] as const;
 
 export function WorksetsPanel(): React.ReactElement {
   const dialogs = useManagerDialogs();
+  const codeGraph = useCodeGraph();
+  const operations = codeGraph ? WORKSET_OPERATIONS : BRIEF_OPERATION;
   const [catalog, setCatalog] = useState<ManagerWorksetCatalog>();
   const [catalogError, setCatalogError] = useState('');
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -103,7 +107,7 @@ export function WorksetsPanel(): React.ReactElement {
     isManagerWorksetDefinition,
   );
   const statusLive = useManagerLiveQuery<CodeGraphWorksetStatusResultV1>(
-    selectedName ? {topic: 'worksets', scope: 'account'} : undefined,
+    selectedName && codeGraph ? {topic: 'worksets', scope: 'account'} : undefined,
     JSON.stringify(['status', selectedName]),
     signal =>
       api(
@@ -133,7 +137,8 @@ export function WorksetsPanel(): React.ReactElement {
   const [definitionProjectPage, setDefinitionProjectPage] = useState(0);
   const [definitionSelectedOnly, setDefinitionSelectedOnly] = useState(false);
   const [notice, setNotice] = useState('');
-  const [operation, setOperation] = useState<WorksetOperation>('query');
+  const [selectedOperation, setOperation] = useState<WorksetOperation>('query');
+  const operation = codeGraph ? selectedOperation : 'brief';
   const [operationBusy, setOperationBusy] = useState(false);
   const [operationError, setOperationError] = useState('');
   const [query, setQuery] = useState('');
@@ -420,6 +425,7 @@ export function WorksetsPanel(): React.ReactElement {
   }
 
   async function loadStatus(name: string, showLoading = true): Promise<void> {
+    if (!codeGraph) return;
     statusRequestRef.current?.abort();
     const controller = new AbortController();
     statusRequestRef.current = controller;
@@ -901,7 +907,11 @@ export function WorksetsPanel(): React.ReactElement {
                 <section className="workspace-card">
                   <div className="workspace-pad">
                     <h3>Connect your repositories</h3>
-                    <p>Create a workset to query related projects together and prepare their shared code graph.</p>
+                    <p>
+                      {codeGraph
+                        ? 'Create a workset to query related projects together and prepare their shared code graph.'
+                        : 'Create a workset to build one context brief for related projects.'}
+                    </p>
                     {catalog.projects.length === 0 ? (
                       <button onClick={() => setManagementView('projects')}>Add a project first</button>
                     ) : (
@@ -999,13 +1009,15 @@ export function WorksetsPanel(): React.ReactElement {
                       >
                         Delete
                       </button>
-                      <button
-                        disabled={job?.status === 'running' || job?.status === 'cancelling'}
-                        onClick={() => void startPrepare()}
-                        type="button"
-                      >
-                        Prepare
-                      </button>
+                      {codeGraph ? (
+                        <button
+                          disabled={job?.status === 'running' || job?.status === 'cancelling'}
+                          onClick={() => void startPrepare()}
+                          type="button"
+                        >
+                          Prepare
+                        </button>
+                      ) : null}
                     </div>
                   </header>
                   {notice ? (
@@ -1018,14 +1030,18 @@ export function WorksetsPanel(): React.ReactElement {
                       {operationError}
                     </p>
                   ) : null}
-                  <WorksetStatusPanel
-                    definition={selectedDefinition}
-                    loading={statusLoading}
-                    onRefresh={() => void loadStatus(selected.name)}
-                    status={status}
-                    statusError={statusError}
-                  />
-                  {job ? (
+                  {codeGraph ? (
+                    <WorksetStatusPanel
+                      definition={selectedDefinition}
+                      loading={statusLoading}
+                      onRefresh={() => void loadStatus(selected.name)}
+                      status={status}
+                      statusError={statusError}
+                    />
+                  ) : (
+                    <WorksetMembersPanel definition={selectedDefinition} />
+                  )}
+                  {job && codeGraph ? (
                     <PrepareJobPanel
                       definition={job.workset === selectedDefinition?.name ? selectedDefinition : undefined}
                       job={job}
@@ -1033,7 +1049,7 @@ export function WorksetsPanel(): React.ReactElement {
                     />
                   ) : null}
                   <div className="worksets-operation-tabs" role="tablist" aria-label="Workset operations">
-                    {EffectArray.map(WORKSET_OPERATIONS, value => (
+                    {EffectArray.map(operations, value => (
                       <button
                         aria-controls={`worksets-panel-${value}`}
                         aria-selected={operation === value}
@@ -1124,7 +1140,9 @@ export function WorksetsPanel(): React.ReactElement {
                   <p>
                     {catalog?.projects.length === 0
                       ? 'Add a manifest project before creating a Workset.'
-                      : 'Create a named set of manifest projects, then prepare it explicitly.'}
+                      : codeGraph
+                        ? 'Create a named set of manifest projects, then prepare it explicitly.'
+                        : 'Create a named set of manifest projects.'}
                   </p>
                   <button
                     disabled={!catalog || (catalog.projects.length === 0 ? catalog.projectsReadOnly : catalog.readOnly)}
@@ -1167,74 +1185,6 @@ export function WorksetsPanel(): React.ReactElement {
         </>
       )}
     </div>
-  );
-}
-
-function WorksetStatusPanel(props: {
-  readonly definition?: ManagerWorksetDefinition;
-  readonly loading: boolean;
-  readonly onRefresh: () => void;
-  readonly status?: CodeGraphWorksetStatusResultV1;
-  readonly statusError: string;
-}): React.ReactElement {
-  const status = props.status;
-  return (
-    <section className="worksets-card" aria-label="Workset readiness">
-      <div className="worksets-section-head">
-        <div>
-          <p className="eyebrow">Published generation</p>
-          <h3>Readiness and coverage</h3>
-        </div>
-        <button disabled={props.loading} onClick={props.onRefresh} type="button">
-          {props.loading ? 'Checking…' : 'Refresh'}
-        </button>
-      </div>
-      {props.statusError ? <p className="worksets-error">{props.statusError}</p> : null}
-      {status ? (
-        <>
-          <div className="worksets-metrics">
-            <Metric label="Catalog" value={status.catalog.state} />
-            <Metric label="Current members" value={`${status.coverage.current}/${status.coverage.requested}`} />
-            <Metric label="Bridge coverage" value={status.bridges?.coverage.state ?? 'unavailable'} />
-            <Metric label="Exact bridges" value={String(status.bridges?.bridgeCount ?? 0)} />
-          </div>
-          {EffectArray.map(status.warnings, warning => (
-            <p className="worksets-warning" key={warning}>
-              {warning}
-            </p>
-          ))}
-          <div className="worksets-member-grid">
-            {EffectArray.map(status.members, member => {
-              const definitionMember = findDefinitionMember(props.definition, member.project);
-              return (
-                <article key={member.project}>
-                  <strong>{member.project}</strong>
-                  <span className={`worksets-state is-${statusTone(member.state)}`}>{member.state}</span>
-                  <small>{managerWorksetMemberLocation(definitionMember)}</small>
-                  <small>
-                    {member.reason ?? 'ready snapshot verified'}
-                    {member.detail ? ` · code: ${member.detail.code}` : ''}
-                    {member.detail?.recovery ? ` · recovery: ${member.detail.recovery}` : ''}
-                    {member.detail ? ` · ${member.detail.retryable ? 'retryable' : 'not retryable'}` : ''}
-                  </small>
-                </article>
-              );
-            })}
-          </div>
-          {status.bridges ? (
-            <p className="worksets-receipt">
-              Resolver v{status.bridges.resolverVersion} · {status.bridges.coverage.repositoriesRead}/
-              {status.bridges.coverage.repositoryCount} repositories read · {status.bridges.coverage.rejectionCount}{' '}
-              rejected candidates
-            </p>
-          ) : null}
-        </>
-      ) : (
-        <p className="worksets-muted">
-          Select or refresh this workset to inspect readiness. Status never starts a build.
-        </p>
-      )}
-    </section>
   );
 }
 
@@ -1686,6 +1636,7 @@ function ContextBriefPanel(props: {
   readonly result?: ProjectedContextBriefV1;
   readonly task: string;
 }): React.ReactElement {
+  const codeGraph = useCodeGraph();
   const brief = props.result?.structuredContent;
   return (
     <section
@@ -1714,7 +1665,7 @@ function ContextBriefPanel(props: {
               }}
               value={props.mode}
             >
-              {EffectArray.map(CONTEXT_BRIEF_MODES, mode => (
+              {EffectArray.map(briefModes(codeGraph), mode => (
                 <option key={mode}>{mode}</option>
               ))}
             </select>
@@ -1729,11 +1680,15 @@ function ContextBriefPanel(props: {
         <>
           <div className="worksets-metrics">
             <Metric label="Scope freshness" value={brief.scope.freshness} />
-            <Metric
-              label="Ready repositories"
-              value={`${brief.scope.readyRepositories}/${brief.scope.requestedRepositories}`}
-            />
-            <Metric label="Graph cards" value={String(brief.graph.cards.length)} />
+            {brief.scope.codeGraph === 'off' ? null : (
+              <>
+                <Metric
+                  label="Ready repositories"
+                  value={`${brief.scope.readyRepositories}/${brief.scope.requestedRepositories}`}
+                />
+                <Metric label="Graph cards" value={String(brief.graph.cards.length)} />
+              </>
+            )}
             <Metric label="Omitted items" value={String(brief.output.omittedItems)} />
           </div>
           <BriefSection
@@ -1965,15 +1920,6 @@ function Check(props: {
   );
 }
 
-function Metric(props: {readonly label: string; readonly value: string}): React.ReactElement {
-  return (
-    <div>
-      <span>{props.label}</span>
-      <strong>{props.value}</strong>
-    </div>
-  );
-}
-
 function BriefSection(props: {readonly items: readonly string[]; readonly title: string}): React.ReactElement | null {
   if (props.items.length === 0) return null;
   return (
@@ -1984,10 +1930,6 @@ function BriefSection(props: {readonly items: readonly string[]; readonly title:
       ))}
     </section>
   );
-}
-
-function statusTone(state: string): 'fail' | 'ok' | 'warn' {
-  return state === 'current' || state === 'ready' ? 'ok' : state === 'failed' || state === 'missing' ? 'fail' : 'warn';
 }
 
 function topologyNodeLabel(

@@ -19,6 +19,7 @@ import type {
   ManagerWorksetProjectSummary,
 } from '@threadnote/manager/workset/contracts';
 import type {CodeGraphProjectScopePreview} from '@threadnote/graph/scope/preview';
+import {useCodeGraph} from './code_graph_setting.js';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
 import {Option as EffectOption} from 'effect';
@@ -45,6 +46,7 @@ export interface ManifestProjectsPanelProps {
 }
 
 export function ManifestProjectsPanel(props: ManifestProjectsPanelProps): React.ReactElement {
+  const codeGraph = useCodeGraph();
   const dialogs = useManagerDialogs();
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [selectedName, setSelectedName] = useState('');
@@ -462,9 +464,11 @@ export function ManifestProjectsPanel(props: ManifestProjectsPanelProps): React.
                   <button disabled={projectsReadOnly || !selectedProject || busy} onClick={openEdit} type="button">
                     Edit project
                   </button>
-                  <button disabled={!selectedProject || busy} onClick={() => void previewScope()} type="button">
-                    {scopePreviewLoading ? 'Previewing graph scope…' : 'Preview graph scope'}
-                  </button>
+                  {codeGraph ? (
+                    <button disabled={!selectedProject || busy} onClick={() => void previewScope()} type="button">
+                      {scopePreviewLoading ? 'Previewing graph scope…' : 'Preview graph scope'}
+                    </button>
+                  ) : null}
                   <button
                     className="danger"
                     disabled={projectsReadOnly || busy}
@@ -506,14 +510,16 @@ export function ManifestProjectsPanel(props: ManifestProjectsPanelProps): React.
                           : 'No seed patterns'}
                       </dd>
                     </div>
-                    <div>
-                      <dt>Graph scope</dt>
-                      <dd>
-                        {selectedProject.graph === undefined
-                          ? 'Full repository (no optional scope configured)'
-                          : `${EffectArray.join(selectedProject.graph.roots, ', ')} · dependency closure`}
-                      </dd>
-                    </div>
+                    {codeGraph ? (
+                      <div>
+                        <dt>Graph scope</dt>
+                        <dd>
+                          {selectedProject.graph === undefined
+                            ? 'Full repository (no optional scope configured)'
+                            : `${EffectArray.join(selectedProject.graph.roots, ', ')} · dependency closure`}
+                        </dd>
+                      </div>
+                    ) : null}
                   </dl>
                 ) : null}
                 {scopePreviewLoading ? (
@@ -636,6 +642,7 @@ function ProjectEditor(props: {
   readonly onChange: (draft: ProjectDraft) => void;
   readonly onSave: () => void;
 }): React.ReactElement {
+  const codeGraph = useCodeGraph();
   const dialogRef = useRef<HTMLElement>(null);
   useEffect(() => {
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
@@ -725,16 +732,18 @@ function ProjectEditor(props: {
             value={props.draft.seedText}
           />
         </label>
-        <label>
-          <input
-            checked={props.draft.graphEnabled}
-            disabled={props.busy}
-            onChange={event => update({graphEnabled: event.target.checked})}
-            type="checkbox"
-          />{' '}
-          Limit the code graph to selected components and their dependencies
-        </label>
-        {props.draft.graphEnabled ? (
+        {codeGraph ? (
+          <label>
+            <input
+              checked={props.draft.graphEnabled}
+              disabled={props.busy}
+              onChange={event => update({graphEnabled: event.target.checked})}
+              type="checkbox"
+            />{' '}
+            Limit the code graph to selected components and their dependencies
+          </label>
+        ) : null}
+        {codeGraph && props.draft.graphEnabled ? (
           <>
             <label>
               Graph roots <span className="worksets-muted">One repository-relative component root per line</span>

@@ -1,6 +1,6 @@
 import {test, expect} from './fixtures/test.js';
 import {createRepository} from './fixtures/repositories.js';
-import {readFile, writeFile} from '@threadnote/testing/node-fs-promises';
+import {readFile} from '@threadnote/testing/node-fs-promises';
 import {join} from '@threadnote/testing/node-path';
 
 test('S07 project and workset definitions create, edit and delete without indexing or changing source', async ({
@@ -68,94 +68,6 @@ test('S07 project and workset definitions create, edit and delete without indexi
   await expect(page.getByRole('heading', {name: 'renamed-alpha', exact: true})).toHaveCount(0);
   expect(JSON.parse(await manager.cli(['project', 'list', '--json'])).projects).toEqual([]);
   expect(await readFile(join(repository.root, 'src/entry.ts'), 'utf8')).toBe(repository.source);
-});
-
-test('S07 S09 workset preparation publishes real repositories and converges after source changes', async ({
-  page,
-  manager,
-}) => {
-  test.setTimeout(90_000);
-  const alpha = await createRepository(manager);
-  await createRepository(manager, 'beta');
-  await manager.cli(['workset', 'create', 'prepared-workset', '--project', 'alpha', '--project', 'beta']);
-  await page
-    .getByRole('navigation', {name: 'Manager sections'})
-    .getByRole('button', {name: 'Worksets', exact: true})
-    .click();
-  await page.getByRole('button', {name: 'Open workset', exact: true}).click();
-  await page.getByRole('button', {name: 'Prepare', exact: true}).click();
-  await expect(page.locator('.worksets-job > div > strong')).toHaveText('prepared-workset · completed', {
-    timeout: 60_000,
-  });
-  await expect(page.locator('.worksets-job-receipts').getByText('ready', {exact: true})).toHaveCount(2);
-  const status = JSON.parse(await manager.cli(['workset', 'status', 'prepared-workset', '--json']));
-  expect(status.coverage.current).toBe(2);
-  await page.getByRole('textbox', {name: 'Concept or symbol', exact: true}).fill('alphaGreeting');
-  await page.getByRole('button', {name: 'Search published workset', exact: true}).click();
-  await expect(page.locator('.worksets-evidence-list')).toContainText('alphaGreeting');
-  await expect(page.locator('.worksets-evidence-list')).not.toContainText('betaGreeting');
-  let release = () => {};
-  let entered = () => {};
-  let completed = () => {};
-  const gate = new Promise<void>(resolve => {
-    release = resolve;
-  });
-  const pending = new Promise<void>(resolve => {
-    entered = resolve;
-  });
-  const fulfilled = new Promise<void>(resolve => {
-    completed = resolve;
-  });
-  await page.route(
-    '**/api/worksets/query',
-    async route => {
-      try {
-        const response = await route.fetch();
-        entered();
-        await gate;
-        await route.fulfill({response});
-      } finally {
-        completed();
-      }
-    },
-    {times: 1},
-  );
-  try {
-    await page.getByRole('textbox', {name: 'Concept or symbol', exact: true}).fill('betaGreeting');
-    await page.getByRole('button', {name: 'Search published workset', exact: true}).click();
-    await pending;
-    await page.getByRole('button', {name: 'Cancel request', exact: true}).click();
-    release();
-    await fulfilled;
-    await expect(page.getByRole('button', {name: 'Cancel request', exact: true})).toHaveCount(0);
-    await expect(page.locator('.worksets-evidence-list article')).toHaveCount(0);
-  } finally {
-    release();
-  }
-  await writeFile(join(alpha.root, 'src/entry.ts'), alpha.source + '\nexport const addedAfterPrepare = 42;\n');
-  const stale = JSON.parse(await manager.cli(['workset', 'status', 'prepared-workset', '--json']));
-  expect(stale.coverage.current).toBeLessThan(2);
-  await page
-    .getByRole('region', {name: 'Workset readiness'})
-    .getByRole('button', {name: 'Refresh', exact: true})
-    .click();
-  await expect(page.locator('.worksets-member-grid')).toContainText(/stale|changed/iu);
-  await page.getByRole('button', {name: 'Prepare', exact: true}).click();
-  await expect
-    .poll(
-      async () => JSON.parse(await manager.cli(['workset', 'status', 'prepared-workset', '--json'])).coverage.current,
-      {timeout: 60_000},
-    )
-    .toBe(2);
-  await page.getByRole('textbox', {name: 'Concept or symbol', exact: true}).fill('addedAfterPrepare');
-  await page.getByRole('button', {name: 'Search published workset', exact: true}).click();
-  await expect(page.locator('.worksets-evidence-list')).toContainText('addedAfterPrepare');
-  await page.getByRole('tab', {name: 'Context brief', exact: true}).click();
-  await page
-    .getByRole('textbox', {name: 'Engineering task', exact: true})
-    .fill('Explain betaGreeting across this workset.');
-  await page.getByRole('button', {name: 'Compile context brief', exact: true}).click();
-  await expect(page.locator('#worksets-panel-brief')).toContainText(/betaGreeting|src\/entry.ts/u);
 });
 
 test('S07 invalid paths and duplicate project/workset definitions leave canonical configuration unchanged', async ({

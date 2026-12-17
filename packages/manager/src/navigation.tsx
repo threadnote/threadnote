@@ -2,6 +2,7 @@ import {Array as EffectArray} from 'effect';
 import React, {useState} from 'react';
 import {PanelLeftClose, PanelLeftOpen, ShieldCheck} from 'lucide-react';
 import {navigationAttentionLabel, useNavigationAttention} from './navigation_attention.js';
+import {useCodeGraph} from './code_graph_setting.js';
 import {ThemeSwitch} from './theme.js';
 import {readManagerPreference, writeManagerPreference} from './preferences.js';
 import type {PanelName} from './ui/contracts.js';
@@ -47,6 +48,7 @@ export function ManagerNavigation(props: {
   readonly onResizePointerDown: React.PointerEventHandler<HTMLDivElement>;
   readonly updateIndicator?: {readonly label: string; readonly detail: string};
 }): React.ReactElement {
+  const codeGraph = useCodeGraph();
   const attention = useNavigationAttention(
     props.project,
     props.refreshGeneration,
@@ -76,31 +78,34 @@ export function ManagerNavigation(props: {
             group => (
               <div className="nav-group" key={group.label}>
                 <p className="sidebar-label">{group.label}</p>
-                {EffectArray.map(group.items, name => (
-                  <button
-                    aria-current={props.panel === name ? 'page' : undefined}
-                    className={props.panel === name ? 'is-active' : undefined}
-                    disabled={props.disabled}
-                    key={name}
-                    onClick={() => props.onSelect(name)}
-                    title={panelNavDescription(name)}
-                    type="button"
-                  >
-                    <span aria-hidden="true" className="nav-icon">
-                      {panelIcon(name)}
-                    </span>
-                    <strong>{tabTitle(name)}</strong>
-                    {(name === 'shares' || name === 'context-health') && (attention[name] ?? 0) > 0 ? (
-                      <span
-                        className="nav-attention-badge"
-                        aria-label={navigationAttentionLabel(name, attention[name]!, props.project)}
-                        title={navigationAttentionLabel(name, attention[name]!, props.project)}
-                      >
-                        {attention[name]!.toLocaleString()}
+                {EffectArray.map(
+                  EffectArray.filter(group.items, name => codeGraph || name !== 'graph'),
+                  name => (
+                    <button
+                      aria-current={props.panel === name ? 'page' : undefined}
+                      className={props.panel === name ? 'is-active' : undefined}
+                      disabled={props.disabled}
+                      key={name}
+                      onClick={() => props.onSelect(name)}
+                      title={panelNavDescription(name)}
+                      type="button"
+                    >
+                      <span aria-hidden="true" className="nav-icon">
+                        {panelIcon(name)}
                       </span>
-                    ) : null}
-                  </button>
-                ))}
+                      <strong>{tabTitle(name)}</strong>
+                      {(name === 'shares' || name === 'context-health') && (attention[name] ?? 0) > 0 ? (
+                        <span
+                          className="nav-attention-badge"
+                          aria-label={navigationAttentionLabel(name, attention[name]!, props.project)}
+                          title={navigationAttentionLabel(name, attention[name]!, props.project)}
+                        >
+                          {attention[name]!.toLocaleString()}
+                        </span>
+                      ) : null}
+                    </button>
+                  ),
+                )}
               </div>
             ),
           )}

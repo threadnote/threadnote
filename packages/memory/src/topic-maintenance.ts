@@ -3,6 +3,7 @@ import {Array as EffectArray, Option as EffectOption, Schema} from 'effect';
 import {reviewedSupportReplacementError} from './reviewed-support.js';
 import {
   assertMemoryCodeCitation,
+  hasRecoverableSource,
   MAX_MEMORY_CODE_CITATIONS,
   MEMORY_SCHEMA_VERSION,
   type MemoryCodeCitationV1,
@@ -766,8 +767,7 @@ function validEvidence(record: MemoryRecord): void {
     if (citation.sourceDirty) throw new Error('Topic maintenance cannot enroll dirty code evidence.');
     assertMemoryCodeCitation(citation);
     if (citation.repositoryId !== repository) throw new Error('Topic maintenance citations must use one repository.');
-    if (citation.evidenceRetention !== 'capsule-retained')
-      throw new Error('Topic maintenance requires recoverable code evidence.');
+    if (!hasRecoverableSource(citation)) throw new Error('Topic maintenance requires recoverable code evidence.');
   }
 }
 

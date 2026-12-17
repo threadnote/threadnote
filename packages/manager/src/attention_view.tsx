@@ -30,6 +30,7 @@ import {
   ManagerApiError,
 } from '@threadnote/manager/ui/support';
 import {useManagerLiveQuery, useManagerLiveResource} from './live/provider.js';
+import {useCodeGraph} from './code_graph_setting.js';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
 import {MaintenanceControls} from './attention/maintenance_controls.js';
@@ -448,6 +449,7 @@ export function ContextHealthPanel(props: AttentionPanelProps): React.ReactEleme
 function ProjectContextHealthPanel(
   props: AttentionPanelProps & {readonly controlGeneration: number},
 ): React.ReactElement {
+  const codeGraph = useCodeGraph();
   const readHealth = useCallback(
     (signal: AbortSignal) =>
       api<ManagerContextHealthResponseV1>(
@@ -992,7 +994,7 @@ function ProjectContextHealthPanel(
                           <span className={`attention-state is-${finding.severity}`}>{finding.severity}</span>
                         </header>
                         <p>{contextHealthExplanation(finding.category)}</p>
-                        <p>{contextHealthNextStep(finding.category)}</p>
+                        <p>{contextHealthNextStep(finding.category, codeGraph)}</p>
                         <div className="attention-tags">
                           <span>{finding.confidence} confidence</span>
                           <span>{Effect.pipe(finding.repairability, EffectString.replaceAll('-', ' '))}</span>
@@ -1203,6 +1205,7 @@ function CitationRepairDialog(props: {
   readonly project: string;
   readonly stale?: boolean;
 }): React.ReactElement {
+  const codeGraph = useCodeGraph();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [preview, setPreview] = useState<CitationRepairPreview>();
   const [result, setResult] = useState<CitationRepairApplyResult>();
@@ -1321,8 +1324,9 @@ function CitationRepairDialog(props: {
       </header>
       <div className="detail-modal-body citation-repair-body">
         <p>
-          Threadnote recaptures each stored code reference against an exact current graph. You review the paths and new
-          source commit before any memory is changed.
+          Threadnote recaptures each stored code reference against{' '}
+          {codeGraph ? 'an exact current graph' : 'the current source'}. You review the paths and new source commit
+          before any memory is changed.
         </p>
         {busy && progress ? <CitationRepairProgressView elapsedSeconds={elapsedSeconds} progress={progress} /> : null}
         {error ? (
@@ -1334,7 +1338,10 @@ function CitationRepairDialog(props: {
           <>
             <div className="attention-metrics citation-repair-metrics">
               <Metric label="Ready to repair" value={preview.repairableCount.toLocaleString()} />
-              <Metric label="Need graph evidence" value={preview.requiresGraphCount.toLocaleString()} />
+              <Metric
+                label={codeGraph ? 'Need graph evidence' : 'Need source evidence'}
+                value={preview.requiresGraphCount.toLocaleString()}
+              />
             </div>
             {preview.items.length > 0 ? (
               <div className="citation-repair-list">
@@ -1360,7 +1367,7 @@ function CitationRepairDialog(props: {
                 ))}
               </div>
             ) : (
-              <p>No citation can be recaptured from the current graph yet.</p>
+              <p>No citation can be recaptured from the current {codeGraph ? 'graph' : 'source'} yet.</p>
             )}
             {preview.truncated ? (
               <p>This is a bounded batch. Apply it, then preview again for remaining findings.</p>
@@ -1374,8 +1381,12 @@ function CitationRepairDialog(props: {
           </p>
         ) : null}
         <footer>
-          <button disabled={busy || props.stale} onClick={() => void loadPreview(true)} type="button">
-            {busy && progress?.stage !== 'apply' ? 'Working…' : 'Rebuild project graph and retry'}
+          <button disabled={busy || props.stale} onClick={() => void loadPreview(codeGraph)} type="button">
+            {busy && progress?.stage !== 'apply'
+              ? 'Working…'
+              : codeGraph
+                ? 'Rebuild project graph and retry'
+                : 'Check again'}
           </button>
           <button
             disabled={busy || props.stale || !preview || preview.items.length === 0}
@@ -1429,6 +1440,7 @@ function CitationRepairProgressView(props: {
   readonly elapsedSeconds: number;
   readonly progress: CitationRepairProgress;
 }): React.ReactElement {
+  const codeGraph = useCodeGraph();
   const progress = props.progress;
   if (progress.stage === 'apply') {
     return (
@@ -1461,7 +1473,7 @@ function CitationRepairProgressView(props: {
         <strong>
           {progress.stage === 'rebuild'
             ? 'Rebuilding the project graph'
-            : 'Matching stored citations against the current project graph'}
+            : `Matching stored citations against the current project ${codeGraph ? 'graph' : 'source'}`}
         </strong>
         <p>
           {progress.stage === 'rebuild'
@@ -1485,14 +1497,19 @@ function contextHealthExplanation(category: ManagerContextHealthResponseV1['find
   }
 }
 
-function contextHealthNextStep(category: ManagerContextHealthResponseV1['findings'][number]['category']): string {
+function contextHealthNextStep(
+  category: ManagerContextHealthResponseV1['findings'][number]['category'],
+  codeGraph: boolean,
+): string {
   switch (category) {
     case 'citation-changed':
       return 'Compare the memory with the current source excerpt, then recapture the code reference if the guidance is still correct.';
     case 'citation-missing':
       return 'Review the memory and choose a current file or symbol to replace the missing code reference.';
     case 'citation-unknown':
-      return 'Refresh graph evidence, then review the current source before attaching a replacement code reference.';
+      return codeGraph
+        ? 'Refresh graph evidence, then review the current source before attaching a replacement code reference.'
+        : 'Review the current source before attaching a replacement code reference.';
     case 'relation-target-missing':
       return 'Review the source memory, then remove the broken relation or link it to a current memory.';
     case 'relation-target-inactive':

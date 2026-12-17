@@ -241,6 +241,17 @@ export function preserveMemoryCodeCitationAnchor(
   return assertMemoryCodeCitation({...next, anchorId});
 }
 
+/** The extractor of a citation that Git alone gives, without a code graph. */
+export const GIT_CITATION_EXTRACTOR_SET = 'git-blob-v1';
+
+/** A retained capsule or a clean Git citation keeps the cited source readable; the reader still proves each excerpt. */
+export function hasRecoverableSource(citation: MemoryCodeCitationV1): boolean {
+  return (
+    citation.evidenceRetention === 'capsule-retained' ||
+    (citation.extractorSet === GIT_CITATION_EXTRACTOR_SET && !citation.sourceDirty)
+  );
+}
+
 export function assertMemoryCodeCitation(value: unknown): MemoryCodeCitationV1 {
   const record = requiredRecord(value);
   assertExactKeys(record, citationRootKeys(record));

@@ -2,7 +2,7 @@ import type {Request} from '@playwright/test';
 import {String as EffectString, Array as EffectArray} from 'effect';
 import {isJsonObject} from '@threadnote/platform/json';
 import {test, expect} from './fixtures/test.js';
-import {createRepository, indexRepository, rememberCited} from './fixtures/repositories.js';
+import {createRepository, rememberCited} from './fixtures/repositories.js';
 import {readFile, writeFile} from '@threadnote/testing/node-fs-promises';
 import {join} from '@threadnote/testing/node-path';
 import {expectPendingConnections, withReadyConnections} from './fixtures/connections.js';
@@ -13,14 +13,12 @@ test('S12 Context Health exposes current evidence and maintenance controls witho
 }) => {
   test.setTimeout(90_000);
   const repository = await createRepository(manager);
-  await indexRepository(manager, repository);
   const uri = await rememberCited(manager, repository);
   const before = await manager.cli(['read', uri]);
   await writeFile(
     join(repository.root, 'src/entry.ts'),
     EffectString.replace('return normalize(name)', "return normalize(name) + '!'")(repository.source),
   );
-  await indexRepository(manager, repository);
   await page.getByRole('button', {name: 'Refresh manager', exact: true}).click();
   await page
     .getByRole('navigation', {name: 'Manager sections'})
@@ -130,8 +128,7 @@ test('S12 Context Health exposes current evidence and maintenance controls witho
 test('S12 unresolved relations require a reviewed edit and preserve authored content', async ({page, manager}) => {
   test.setTimeout(60_000);
   expectPendingConnections(manager);
-  const repository = await createRepository(manager);
-  await indexRepository(manager, repository);
+  await createRepository(manager);
   const target = await manager.remember('A temporary relation target.', 'retired-target', 'alpha', 'durable');
   const output = await manager.cli([
     'remember',

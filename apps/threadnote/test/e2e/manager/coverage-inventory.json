@@ -98,7 +98,7 @@
       "tests": [
         {
           "file": "shell.spec.ts",
-          "title": "S02 every shipped section opens in an empty account"
+          "title": "S02 every shipped section opens in an empty account without graph wording"
         },
         {
           "file": "shell.spec.ts",
@@ -199,7 +199,7 @@
           "title": "S07 project and workset definitions create, edit and delete without indexing or changing source"
         },
         {
-          "file": "worksets.spec.ts",
+          "file": "graph.spec.ts",
           "title": "S07 S09 workset preparation publishes real repositories and converges after source changes"
         },
         {
@@ -251,7 +251,7 @@
           "title": "S09 a delayed query from the old repository cannot replace the selected repository"
         },
         {
-          "file": "worksets.spec.ts",
+          "file": "graph.spec.ts",
           "title": "S07 S09 workset preparation publishes real repositories and converges after source changes"
         }
       ]
@@ -261,15 +261,19 @@
       "behavior": "Context Brief and scoped recall",
       "tests": [
         {
-          "file": "context.spec.ts",
+          "file": "graph.spec.ts",
           "title": "S10 repository Context Brief reads real graph anchors and cited canonical memory"
+        },
+        {
+          "file": "context.spec.ts",
+          "title": "S10 a Context Brief with the graph off shows matching files and cited memory without graph wording"
         },
         {
           "file": "context.spec.ts",
           "title": "S10 empty scope and unsafe anchors are refused, and an interrupted request can be retried"
         },
         {
-          "file": "context.spec.ts",
+          "file": "graph.spec.ts",
           "title": "S10 an unprepared repository reports missing graph evidence without silently indexing it"
         },
         {

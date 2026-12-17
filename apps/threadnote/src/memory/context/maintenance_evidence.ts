@@ -42,6 +42,8 @@ const requestPersistenceError = () =>
   ContextMaintenanceEvidenceRequestError.make({message: 'Unable to persist requested citation evidence work.'});
 
 interface SourceObservation {
+  /** Git alone gives the citation evidence, because the code graph is off. */
+  readonly git?: true;
   readonly epoch: string;
   readonly repositoryId?: string;
   readonly snapshotId?: string;
@@ -239,6 +241,7 @@ export function sourceObservation(input: {
     ),
     ...(identity === undefined ? {} : {repositoryId: identity.repositoryId}),
     ...(status?.readySnapshot === undefined ? {} : {snapshotId: status.readySnapshot.id}),
+    ...(input.codeGraph === false ? {git: true as const} : {}),
     current:
       identity !== undefined &&
       overlay !== undefined &&
@@ -293,11 +296,7 @@ function projectCitationReceipts(
             EffectArray.some(EffectRecord.keys(entry.sources), root => {
               if (receipt.recovery !== undefined && root !== receipt.recovery.callerCwd) return false;
               const source = input.sources.get(root);
-              return (
-                source?.current === true &&
-                receipt.repositoryId === source.repositoryId &&
-                receipt.snapshotId === source.snapshotId
-              );
+              return receiptIsOfSource(receipt, source);
             })) &&
           (receiptWithinRetryWindow(receipt, input.now) ||
             (includeExpiredUnknown && expiredUnknownAttempt(receipt, input.now))),
@@ -305,6 +304,18 @@ function projectCitationReceipts(
     );
     return receipts.length === 0 ? [] : [{uri: record.uri, receipts, cacheHits: receipts.length}];
   });
+}
+
+/** A Git receipt names the blob of its one file, not a snapshot. The source epoch already fixes the whole worktree. */
+function receiptIsOfSource(
+  receipt: ContextBriefCitationValidationReceiptV2,
+  source: SourceObservation | undefined,
+): boolean {
+  return (
+    source?.current === true &&
+    receipt.repositoryId === source.repositoryId &&
+    (source.git === true || receipt.snapshotId === source.snapshotId)
+  );
 }
 
 function receiptWithinRetryWindow(receipt: ContextBriefCitationValidationReceiptV2, now: number): boolean {
@@ -621,11 +632,7 @@ const collectContextMaintenanceCitationEvidenceInner = Effect.fn('contextMainten
         if (receipt.status === 'unknown') return true;
         if (receipt.provenance === 'historical-verified') return true;
         const source = closing.get(receipt.recovery?.callerCwd ?? cwd);
-        return (
-          source?.current === true &&
-          receipt.repositoryId === source.repositoryId &&
-          receipt.snapshotId === source.snapshotId
-        );
+        return receiptIsOfSource(receipt, source);
       });
       if (receipts.length === 0) return [];
       return [
