@@ -23,7 +23,7 @@ import {
   shouldEnrichForKeywordPlan,
   type MemoryKeywordPlan,
 } from '../../memory/keywords.js';
-import {resolveLocalMemoryReplacementTarget} from '../../memory/replacement_target.js';
+import {resolveAuthoredReplacementTarget} from '../../memory/replacement_target.js';
 import {resolveAuthoredMemoryRelations} from '../../memory/relations.js';
 import {
   DEFAULT_DEFERRED_CODE_ANCHOR_FINALIZE_LIMIT,
@@ -385,7 +385,7 @@ export function registerStoreTool(
         }
         const replacement =
           memoryScope === undefined && checkedReplaceUri.value
-            ? yield* resolveLocalMemoryReplacementTarget(config, checkedReplaceUri.value, {prepare: true})
+            ? yield* resolveAuthoredReplacementTarget(config, checkedReplaceUri.value)
             : undefined;
         // On the server, a handoff written with status archived replaces the active handoff of its project and topic.
         const archivedServerHandoff =

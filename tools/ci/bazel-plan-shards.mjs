@@ -3,6 +3,7 @@ import {mkdirSync, rmSync} from 'node:fs';
 import {readPreparedInventory} from '../bazel/prepare.mjs';
 import {resolve} from 'node:path';
 import {planBazelShards} from './bazel-shards.mjs';
+import {withoutGraphTargets} from './graph-lane.mjs';
 
 const root = resolve(import.meta.dir, '../..');
 const output = resolve(root, process.argv[2] ?? '.context/bazel-selection');
@@ -13,7 +14,12 @@ const known = new Set(inventory.targets.map(target => target.label));
 if (!EffectArray.isArray(selection.targets) || selection.targets.some(label => !known.has(label)))
   throw new Error('Invalid modeled target selection');
 
-const shards = planBazelShards({inventory: inventory.targets, selected: selection.targets});
+// The code graph is off by default in the product, so its tests run only when the repository variable CODE_GRAPH_CI is on.
+const selected =
+  process.env.CODE_GRAPH_CI === 'true'
+    ? selection.targets
+    : withoutGraphTargets({inventory: inventory.targets, selected: selection.targets});
+const shards = planBazelShards({inventory: inventory.targets, selected});
 const shardDirectory = resolve(output, 'shards');
 rmSync(shardDirectory, {recursive: true, force: true});
 mkdirSync(shardDirectory, {recursive: true});

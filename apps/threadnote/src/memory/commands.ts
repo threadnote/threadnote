@@ -99,7 +99,11 @@ import {
   recordMemoryRelocation,
 } from '@threadnote/memory/relocation';
 import {memoryReadRecoveryForError, memoryReadRecoveryText} from '@threadnote/memory/read/recovery';
-import {resolveLocalMemoryReplacementTarget, resolveStoreMemoryReplacementOptions} from './replacement_target.js';
+import {
+  resolveAuthoredReplacementTarget,
+  resolveLocalMemoryReplacementTarget,
+  resolveStoreMemoryReplacementOptions,
+} from './replacement_target.js';
 import type {StoreMemoryOptions} from './store_contract.js';
 import {consolidationRevision} from '@threadnote/memory/consolidation';
 import {topicMaintenanceReplacementError} from '@threadnote/memory/topic-maintenance';
@@ -254,9 +258,7 @@ export const runRemember = Effect.fn('runRemember')(function* (config: RuntimeCo
       message: '--defer-code-refs can be used only when storing an active memory.',
     });
   }
-  const replacement = options.replace
-    ? yield* resolveLocalMemoryReplacementTarget(config, options.replace, {prepare: true})
-    : undefined;
+  const replacement = options.replace ? yield* resolveAuthoredReplacementTarget(config, options.replace) : undefined;
   const {canonicalUri: replaceUri, record: replaced} = replacement ?? {};
   if (replaced) yield* attemptSync(() => assertMemoryDocumentSchemaWritable(replaced.content));
   const callerCwd = options.callerCwd ?? (yield* getInvocationCwd());
@@ -1177,9 +1179,7 @@ export const runList = Effect.fn('runList')(function* (config: RuntimeConfig, ur
 });
 
 export const runHandoff = Effect.fn('runHandoff')(function* (config: RuntimeConfig, options: HandoffOptions) {
-  const replacement = options.replace
-    ? yield* resolveLocalMemoryReplacementTarget(config, options.replace, {prepare: true})
-    : undefined;
+  const replacement = options.replace ? yield* resolveAuthoredReplacementTarget(config, options.replace) : undefined;
   const {canonicalUri: replaceUri, record: replaced} = replacement ?? {};
   if (replaced) yield* attemptSync(() => assertMemoryDocumentSchemaWritable(replaced.content));
   const {bodyText, metadata: baseMetadata} = yield* buildHandoff(options, replacement?.memoryId);
