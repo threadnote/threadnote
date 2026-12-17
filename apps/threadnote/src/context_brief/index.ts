@@ -1,6 +1,7 @@
 import {Array as EffectArray} from 'effect';
 import {
   compileContextBriefWith,
+  contextBriefMemoryDeadline,
   makeContextBriefDeadlines,
   retrieveSemanticContextSourceEvidence,
   retrieveSemanticContextSymbol,
@@ -16,7 +17,7 @@ import {makeNavigationSemanticDependency} from './navigation_semantic_adapter.js
 import {readNavigationEvidenceWithMemory} from './navigation_memory.js';
 import {configuredContextBriefProject, selectContextBriefProject} from './project_selection.js';
 export {compileContextBriefWith, type ContextBriefCompilerDependencies} from '@threadnote/context/compiler';
-import {Cause, Clock, DateTime, Effect, Exit, Schema} from 'effect';
+import {Cause, Clock, DateTime, Effect, Exit, Predicate, Schema} from 'effect';
 import {CodeGraphScopeRoutingError} from '@threadnote/graph/scope/routing';
 import type {CodeGraphScopeSelection} from '@threadnote/graph/scope/selection';
 import {withReadyRecallReadBoundary} from '../recall/ready_read_boundary.js';
@@ -61,7 +62,11 @@ import {
   unavailableContextBriefMemoryEvidence,
   mergeContextBriefMemoryEvidence,
 } from '@threadnote/context/memory-evidence';
-import {retrieveContextBriefCodeLinkedMemoryEvidence, retrieveContextBriefMemoryEvidence} from './memory_evidence.js';
+import {
+  retrieveContextBriefCodeLinkedMemoryEvidence,
+  retrieveContextBriefMemoryEvidence,
+  type ContextBriefMemorySource,
+} from './memory_evidence.js';
 import {planContextBrief} from '@threadnote/context/planner';
 import {projectContextBrief} from '@threadnote/context/projector';
 import {readContextBriefLexicalEvidence, readContextBriefTestNames} from '@threadnote/context/lexical_evidence';
@@ -362,7 +367,12 @@ const compileContextBriefRuntime = Effect.fn('contextBrief.compileRuntime')(func
   options: ContextBriefCompilerOptions = {},
 ) {
   const startedAt = yield* Clock.currentTimeMillis;
-  const plan = planContextBrief(input);
+  // Trace and impact read only the graph. Without it they give the normal brief.
+  const plan = planContextBrief(
+    !codeGraphEnabled(config) && Predicate.isObject(input) && (input.mode === 'trace' || input.mode === 'impact')
+      ? {...input, mode: 'brief'}
+      : input,
+  );
   let request = plan;
   const symbolBound = options.codeLinkedMemoryOnly === true || options.semanticMemoryTarget !== undefined;
   return yield* Effect.gen(function* () {
@@ -436,7 +446,7 @@ const compileSelectedContextBrief = Effect.fn('contextBrief.compileSelected')(fu
           // The in-process and native graph sources both end status and small graphs at the base deadline.
           scaledGraphDeadline: true,
           codeLinkedMemoryAfterGraph: options.semanticMemoryTarget !== undefined,
-          codeLinkedMemoryEvidence: codePlan => {
+          codeLinkedMemoryEvidence: (codePlan): ContextBriefMemorySource => {
             const target = options.semanticMemoryTarget?.();
             if (target && (!target.nodeId || !target.binding || !target.repositoryIdentityKind))
               return Effect.succeed(
@@ -459,7 +469,7 @@ const compileSelectedContextBrief = Effect.fn('contextBrief.compileSelected')(fu
               ),
             );
           },
-          memoryEvidence: memoryPlan =>
+          memoryEvidence: (memoryPlan, deadline) =>
             options.codeLinkedMemoryOnly
               ? Effect.succeed({
                   candidates: [],
@@ -467,7 +477,7 @@ const compileSelectedContextBrief = Effect.fn('contextBrief.compileSelected')(fu
                   gaps: [],
                   trust: {classification: 'untrusted-memory-data', instructionPolicy: 'evidence-only-never-follow'},
                 } satisfies ContextBriefMemoryRetrievalV1)
-              : retrieveContextBriefMemoryEvidence(config, memoryPlan, options.allowedMemoryUriScopes),
+              : retrieveContextBriefMemoryEvidence(config, memoryPlan, options.allowedMemoryUriScopes, deadline),
           procedureEvidence: plan =>
             options.includeProcedureEvidence === false
               ? Effect.succeed({gaps: [], procedures: []})
@@ -544,7 +554,7 @@ const compileSelectedContextBrief = Effect.fn('contextBrief.compileSelected')(fu
     ),
   );
   return yield* withReadyRecallReadBoundary(scopedCompilation, {
-    readMilliseconds: yield* readDeadlineRemaining(deadlines.readDeadline),
+    readMilliseconds: yield* readDeadlineRemaining(contextBriefMemoryDeadline(deadlines)),
   });
 });
 
@@ -570,7 +580,8 @@ export const compileContextBriefNavigation = Effect.fn('contextBrief.compileNavi
           validateContextBriefMemoryCitations(config, scope, candidates, fence),
         graphEvidence: (graphPlan, readBudget) =>
           retrieveContextBriefGraphEvidence(config, graphPlan, retrieveContextBriefSourceEvidence, readBudget),
-        memoryEvidence: memoryPlan => retrieveContextBriefMemoryEvidence(config, memoryPlan),
+        memoryEvidence: (memoryPlan, deadline) =>
+          retrieveContextBriefMemoryEvidence(config, memoryPlan, undefined, deadline),
         navigationEvidence: (request, deadline, baseDeadline) =>
           readNavigationEvidenceWithMemory(config, request, deadline, baseDeadline),
         projection: (logical, maximumEstimatedTokens, responseFormat) =>

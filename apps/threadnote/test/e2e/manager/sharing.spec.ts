@@ -262,7 +262,7 @@ test('S13 a pending code citation cannot publish to a configured local team', as
     .click();
   await page.getByRole('menuitem', {name: 'Publish…', exact: true}).click();
   const uri = 'threadnote://user/playwright/memories/durable/projects/alpha/pending-publication.md';
-  const error = `Refusing to publish ${uri}: code citations are still pending. Prepare the graph and run \`threadnote finalize-code-refs --uri ${uri}\`, or explicitly pass --allow-uncited-pending-code-refs to publish without them and discard the private intent.`;
+  const error = `Refusing to publish ${uri}: code citations are still pending. Run \`threadnote finalize-code-refs --uri ${uri}\`, or explicitly pass --allow-uncited-pending-code-refs to publish without them and discard the private intent.`;
   manager.expectedErrors.push({path: '/api/memory/publish', status: 500, error});
   const dialog = page.getByRole('dialog', {name: 'Publish memory', exact: true});
   await expect(dialog.getByRole('combobox', {name: 'Team Required', exact: true})).toHaveValue('pending-team');

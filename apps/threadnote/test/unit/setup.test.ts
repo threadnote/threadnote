@@ -645,6 +645,7 @@ describe('setup orchestration', () => {
           },
         } satisfies AgentAdapter;
         const invalid = yield* createSetupPlan({
+          codeGraph: true,
           adapter: managedWithoutStrategy,
           manifestPath: `${root}/invalid-manifest.yaml`,
           projectRoot: repository,
@@ -740,6 +741,7 @@ describe('setup orchestration', () => {
         const adapter = getAgentAdapter('gemini-cli')!;
         const resolvedRepository = yield* fs.realPath(repository);
         const firstPlan = yield* createSetupPlan({
+          codeGraph: true,
           adapter,
           manifestPath: config.manifestPath,
           projectRoot: repository,
@@ -747,6 +749,7 @@ describe('setup orchestration', () => {
           threadnoteVersion: '5.0.0',
         });
         const secondPlan = yield* createSetupPlan({
+          codeGraph: true,
           adapter,
           manifestPath: config.manifestPath,
           projectRoot: repository,
@@ -756,6 +759,7 @@ describe('setup orchestration', () => {
         expect(secondPlan).toEqual(firstPlan);
         expect(
           (yield* createSetupPlan({
+            codeGraph: true,
             adapter,
             manifestPath: config.manifestPath,
             projectRoot: repository,
@@ -772,6 +776,7 @@ describe('setup orchestration', () => {
         );
         expect(
           (yield* createSetupPlan({
+            codeGraph: true,
             adapter,
             manifestPath: config.manifestPath,
             projectRoot: repository,
@@ -991,6 +996,12 @@ describe('setup orchestration', () => {
           'started',
           'completed',
         ]);
+        const beforeGraphOff = calls.length;
+        const withoutGraph = yield* captureConsole(
+          runSetupWith({...config, codeGraph: 'off'}, adapter, {apply: true, cwd: repository}, dependencies),
+        );
+        expect(withoutGraph.value?.status).toBe('completed');
+        expect(EffectArray.drop(calls, beforeGraphOff)).not.toContain('graph');
       }),
     ).pipe(TestClock.withLive, run),
   );
@@ -1114,6 +1125,7 @@ describe('setup orchestration', () => {
         const task = EXPECTED_SETUP_TASK;
         const threadnoteVersion = yield* getThreadnoteVersion();
         const plan = yield* createSetupPlan({
+          codeGraph: true,
           adapter,
           manifestPath: config.manifestPath,
           projectRoot: resolvedRepository,

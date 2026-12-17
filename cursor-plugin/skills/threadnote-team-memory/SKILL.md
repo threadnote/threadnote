@@ -61,8 +61,3 @@ name or the run ID). Always pass `project` for a handoff: the server cannot find
 handoff without it has no project, and a later `recall_context` of the project does not find it. Include the task, the
 decisions, the checks that you did, the blockers, and the next step. Do not pass `expectedContentHash` for a handoff:
 the topic already makes it unique to your branch or run.
-
-## Code graph
-
-Use the Threadnote code graph only if a local graph-only Threadnote stdio server is configured. The remote server has
-no code graph.

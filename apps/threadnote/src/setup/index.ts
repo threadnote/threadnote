@@ -574,6 +574,7 @@ const applySetupPlan = Effect.fn('setup.applyPlan')(function* <R>(
 ) {
   const replanned = yield* createSetupPlan({
     adapter,
+    codeGraph: codeGraphEnabled(config),
     ...(plan.graph ? {graph: plan.graph} : {}),
     manifestPath: plan.manifestPath,
     projectRoot: plan.projectRoot,

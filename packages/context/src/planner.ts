@@ -87,6 +87,7 @@ export function planContextBrief(input: ContextBriefRequestV1 | unknown): Contex
       candidateLimit: 24,
       query: request.task,
       requireResolvableMemoryIdentity: (request.codeRefs?.length ?? 0) > 0,
+      ...(request.mode === 'resume' ? {resume: true as const} : {}),
       scope: request.scope,
     },
     mode: request.mode,

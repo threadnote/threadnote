@@ -16,7 +16,7 @@ import {writeFinalCliOutput} from '../../effect/cli/output.js';
 import {SystemInfo} from '@threadnote/platform/system';
 import {validateContextHealthMemoryCitations} from '@threadnote/context/citation_validation';
 import type {ContextHealthCitationSubjectV1} from '@threadnote/context/types';
-import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
 import {uriSegment} from '@threadnote/workspace/manifest';
 import {classifyMemoryIdentityCandidates} from '@threadnote/recall/memory/identity';
 import {recordHealthValueSnapshot} from '../../value_report/events.js';
@@ -82,7 +82,9 @@ export const runContextHealth = Effect.fn('memory.contextHealth.command')(functi
       timestamp: (yield* DateTime.nowAsDate).toISOString(),
     }).pipe(Effect.ignore);
   }
-  yield* writeFinalCliOutput(options.json ? JSON.stringify(report) : renderContextHealth(report, selector));
+  yield* writeFinalCliOutput(
+    options.json ? JSON.stringify(report) : renderContextHealth(report, selector, codeGraphEnabled(config)),
+  );
 });
 
 /** Shared read-only evidence collection for health and CI; never prepares a graph. */
@@ -357,6 +359,7 @@ export const candidateStatusEvidence = Effect.fn('memory.contextHealth.candidate
 export function renderContextHealth(
   report: ReturnType<typeof buildContextHealthReport>,
   selector?: ContextHealthSelectorV1,
+  codeGraph = true,
 ): string {
   const visibleFindings =
     selector === undefined && report.maintenance !== undefined
@@ -480,7 +483,7 @@ export function renderContextHealth(
     }
     if (requiresEvidence > 0) {
       lines.push(
-        `- Restore evidence for ${requiresEvidence} finding${requiresEvidence === 1 ? '' : 's'}: read an owner memory, run threadnote graph status in its cited repository/worktree, then rerun this command.`,
+        `- Restore evidence for ${requiresEvidence} finding${requiresEvidence === 1 ? '' : 's'}: read an owner memory, ${codeGraph ? 'run threadnote graph status in' : 'check'} its cited repository/worktree, then rerun this command.`,
       );
     }
     lines.push(

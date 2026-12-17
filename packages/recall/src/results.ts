@@ -1010,7 +1010,7 @@ function hybridRankRecallHits(
   return {
     confidence: result.confidence,
     ranked:
-      result.confidence.level === 'no_answer' && protectedUris.size === 0
+      result.confidence.level === 'no_answer' && protectedUris.size === 0 && context.wordsOnly !== true
         ? []
         : EffectArray.map(result.results, ranked => {
             const hit = byUri.get(ranked.candidate.uri);

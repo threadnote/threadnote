@@ -177,7 +177,8 @@ The sync cannot remove every copy. It reports what it finds. Clean up these copi
 - **Copies at another path.** A renamed copy of the memory stays, and the sync pushes it. Delete it if the purge also
   meant this copy.
 - **Other conflict backups.** A backup with another text of the purged memory, or one that the sync could not check,
-  stays. Read it, and delete it if it holds the purged text.
+  stays. Read it, and delete it if it holds the purged text. Without the purge record file, the sync cannot know which
+  backups hold purged text. Then read every backup of the share in `share/conflict-backups`.
 - **Branches, tags, and stashes.** Delete each one that still holds the old history.
 - **Linked worktrees.** Find them with `git worktree list`, and remove them. Look for old positions with
   `git reflog show --all`.

@@ -29,6 +29,7 @@ import {
   type ContextBriefCitationScaleObservationV2,
 } from '@threadnote/threadnote/evaluation/context-brief-citation-scale-contract';
 import {ScriptSystemInfoLayer, ScriptCommandExecutorLayer} from '../../scripts/effect/system-layer.js';
+import {ScriptNoModelLayer} from '../../scripts/effect/no-model-layer.js';
 import {provideScriptLayer, ScriptError} from '../../scripts/effect/errors.js';
 import {
   readContextBriefCitationScaleCandidate,
@@ -174,6 +175,7 @@ const unexpectedMaintenance = () =>
 const embedding = makeContextBriefCitationScaleEmbeddingIndex(graph);
 const dependencies = Layer.mergeAll(
   platform,
+  ScriptNoModelLayer,
   store,
   Layer.succeed(ContextBriefCitationScaleGraphInstrumentation, graph),
   Layer.succeed(CodeGraphLanguagePackRegistry, createCodeGraphLanguagePackRegistry([])),

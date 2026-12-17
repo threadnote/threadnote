@@ -1,3 +1,4 @@
+import {ContextBriefMemoryTitlesSchema} from './more_memories.js';
 import {Schema} from 'effect';
 import type {CodeGraphScopeSelection} from '@threadnote/graph/scope/selection';
 import {CodeGraphProjectCoverageSchema} from '@threadnote/graph/types';
@@ -513,6 +514,7 @@ export const ContextBriefAgentViewSchema: Schema.Schema<ContextBriefAgentViewV1>
   ]),
   coverage: Schema.optionalKey(AgentCoverageSchema),
   durableDecisions: Schema.optionalKey(Schema.Array(AgentViewMemorySchema)),
+  moreDecisions: Schema.optionalKey(ContextBriefMemoryTitlesSchema),
   evidenceState: Schema.Literals(['sufficient', 'partial', 'degraded', 'no-match']),
   graph: Schema.optionalKey(
     Schema.Struct({
@@ -573,6 +575,7 @@ const ContextBriefScopeSchema = Schema.Struct({
 export const ContextBriefV1Schema: Schema.Schema<ContextBriefV1> = Schema.Struct({
   coverage: CoverageSchema,
   durableDecisions: Schema.Array(ContextBriefMemorySchema),
+  moreDecisions: Schema.optionalKey(ContextBriefMemoryTitlesSchema),
   evidenceState: Schema.Literals(['sufficient', 'partial', 'degraded', 'no-match']),
   recommendedFollowUps: Schema.Array(FollowUpSchema),
   graph: ContextBriefGraphSchema,

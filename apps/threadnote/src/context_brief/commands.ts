@@ -1,7 +1,7 @@
 import {Effect} from 'effect';
 import {writeFinalCliOutput} from '../effect/cli/output.js';
 import {SystemInfo} from '@threadnote/platform/system';
-import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
 import {compileContextBrief, compileContextBriefNavigation} from './index.js';
 import {CONTEXT_BRIEF_NAVIGATION_MODE} from '@threadnote/context/navigation/request';
 import type {ContextBriefDetail, ContextBriefMode} from '@threadnote/context/types';
@@ -51,13 +51,16 @@ export const runContextBrief = Effect.fn('contextBrief.command.compile')(functio
         // oxlint-disable-next-line effecttsgo/prefer-effect-string -- The optional-chain guard narrows `options.project` for the property value.
         ...(options.project?.trim() ? {project: options.project.trim()} : {}),
       };
+  // Without the graph, navigate gives the normal brief, as trace and impact do.
+  const mode =
+    options.mode === CONTEXT_BRIEF_NAVIGATION_MODE && !codeGraphEnabled(config) ? ('brief' as const) : options.mode;
   const shared = {
     ...(options.budgetTokens === undefined ? {} : {budgetTokens: options.budgetTokens}),
     codeRefs: options.codeRefs ?? [],
     ...(options.detail === undefined ? {} : {detail: options.detail}),
     // Navigate --json prints the dual projection, the same structured answer as MCP responseFormat dual.
     responseFormat:
-      options.json === true && options.mode === CONTEXT_BRIEF_NAVIGATION_MODE ? ('dual' as const) : ('agent' as const),
+      options.json === true && mode === CONTEXT_BRIEF_NAVIGATION_MODE ? ('dual' as const) : ('agent' as const),
     scope,
     // oxlint-disable-next-line effecttsgo/prefer-effect-string -- The optional-chain guard narrows `options.surface` for the property value.
     ...(options.surface?.trim() ? {surface: options.surface.trim()} : {}),
@@ -67,11 +70,11 @@ export const runContextBrief = Effect.fn('contextBrief.command.compile')(functio
     options.continuation === undefined ? {} : {continuation: {token: options.continuation, focus: 'effects'}};
   // The strict Context Brief parser rejects `continuation` for the other modes, as the MCP surface does.
   const projected =
-    options.mode === CONTEXT_BRIEF_NAVIGATION_MODE
+    mode === CONTEXT_BRIEF_NAVIGATION_MODE
       ? yield* compileContextBriefNavigation(config, {...shared, mode: CONTEXT_BRIEF_NAVIGATION_MODE, ...continuation})
       : yield* compileContextBrief(config, {
           ...shared,
-          ...(options.mode === undefined ? {} : {mode: options.mode}),
+          ...(mode === undefined ? {} : {mode}),
           ...continuation,
         });
   yield* writeFinalCliOutput(

@@ -160,15 +160,10 @@ export function registerContextBriefTool(server: EffectMcpServerAdapter, config:
           maximumItems: CONTEXT_BRIEF_MAXIMUM_CODE_REFS,
         }),
         detail: McpInput.literals(['compact', 'source'], 'source adds excerpts'),
-        mode: McpInput.literals([
-          'brief',
-          'locate',
-          'explain',
-          'trace',
-          'impact',
-          'resume',
-          ...(graph ? (['navigate'] as const) : []),
-        ]),
+        // Without the graph each other value gives the normal brief, so the schema names only these.
+        mode: graph
+          ? McpInput.literals(['brief', 'locate', 'explain', 'trace', 'impact', 'resume', 'navigate'])
+          : McpInput.string('brief (default), explain or resume'),
         ...(graph ? {continuation: McpInput.string('From a prior navigate answer')} : {}),
         project: McpInput.string(graph ? 'Graph project, not a memory tag' : 'Memory project'),
         responseFormat: McpInput.literals(['dual', 'agent'], 'dual adds structure'),
@@ -183,13 +178,14 @@ export function registerContextBriefTool(server: EffectMcpServerAdapter, config:
       codeRefs,
       continuation,
       detail,
-      mode,
+      mode: requestedMode,
       project,
       responseFormat,
       surface,
       task,
       workset,
     }) => {
+      const mode = graph || requestedMode === 'explain' || requestedMode === 'resume' ? requestedMode : undefined;
       const selectedResponseFormat = responseFormat ?? 'agent';
       const worksetName = normalizeOptionalMetadata(workset);
       const requestedCwd = worksetName ? undefined : normalizeOptionalMetadata(callerCwd);

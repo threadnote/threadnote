@@ -238,7 +238,7 @@ with the purge records (see [Volume recovery](#volume-recovery)).
    [Team sharing](share.md#change-the-remote-address).
 5. Change `remote` in the config, and start the writer on a new empty volume with the same object store.
 6. Read `/healthz/shares` until each share is served and `pendingRestores` is zero. Make sure that
-   `git -C <worktree> remote get-url origin` in the writer pod gives the new address. The worktree of a share is in
+   `git -C <worktree> config --get remote.origin.url` in the writer pod gives the new address. The worktree of a share is in
    `/var/lib/threadnote/share/teams.json`.
 7. Start the traffic again. Each laptop user runs `threadnote share set-url`. Delete the old volume when you do not need
    it any more.

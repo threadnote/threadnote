@@ -130,7 +130,7 @@ describe('Cursor hook config', () => {
     Effect.gen(function* () {
       const {fs, root, configPath, system} = yield* fixture;
       const run = (options: Parameters<typeof runCursorHooksInstall>[0]) =>
-        captureConsole(runCursorHooksInstall(options).pipe(Effect.provideService(SystemInfo, system)));
+        captureConsole(runCursorHooksInstall(options, true).pipe(Effect.provideService(SystemInfo, system)));
       const preview = yield* run({apply: true, dryRun: true});
       expect(preview.output).toContain('Would update');
       expect(preview.output).toContain('Local user hooks do not carry into Cloud VMs');
@@ -168,7 +168,7 @@ describe('Cursor hook config', () => {
   effectIt.effect('writes no link, no non-file and no file that changed during the update', () =>
     Effect.gen(function* () {
       const {fs, root, configPath, system} = yield* fixture;
-      const install = runCursorHooksInstall({apply: true}).pipe(Effect.provideService(SystemInfo, system));
+      const install = runCursorHooksInstall({apply: true}, true).pipe(Effect.provideService(SystemInfo, system));
       const directory = `${root}/.cursor`;
       const target = `${root}/linked.json`;
       yield* fs.makeDirectory(directory);
@@ -192,7 +192,7 @@ describe('Cursor hook config', () => {
   effectIt.effect('keeps the mode of a file and writes none that its owner cannot write', () =>
     Effect.gen(function* () {
       const {fs, root, configPath, system} = yield* fixture;
-      const install = runCursorHooksInstall({apply: true}).pipe(Effect.provideService(SystemInfo, system));
+      const install = runCursorHooksInstall({apply: true}, true).pipe(Effect.provideService(SystemInfo, system));
       const mode = (file: string) => Effect.map(fs.stat(file), info => info.mode & 0o777);
       yield* install;
       expect(yield* mode(configPath)).toBe(0o600);
@@ -209,7 +209,7 @@ describe('Cursor hook config', () => {
 
       // Other accounts can use the checkout of a project, so its new files have the default mode.
       const project = `${root}/project`;
-      yield* runCursorHooksInstall({project, apply: true}).pipe(Effect.provideService(SystemInfo, system));
+      yield* runCursorHooksInstall({project, apply: true}, true).pipe(Effect.provideService(SystemInfo, system));
       yield* fs.makeDirectory(`${root}/default`);
       yield* fs.writeFileString(`${root}/default/file`, '');
       expect(yield* mode(`${project}/.cursor`)).toBe(yield* mode(`${root}/default`));
@@ -220,7 +220,7 @@ describe('Cursor hook config', () => {
   effectIt.effect('requires a project for hosted Cloud and updates only the managed entries of that project', () =>
     Effect.gen(function* () {
       const {fs, root, configPath, system} = yield* fixture;
-      const rejected = yield* runCursorHooksInstall({target: 'cloud', apply: true}).pipe(Effect.result);
+      const rejected = yield* runCursorHooksInstall({target: 'cloud', apply: true}, true).pipe(Effect.result);
       expect(Result.isFailure(rejected)).toBe(true);
       const project = `${root}/project`;
       const user = {command: 'custom-stop'};
@@ -230,7 +230,9 @@ describe('Cursor hook config', () => {
         JSON.stringify({version: 1, hooks: {preCompact: [managed], postToolUse: [managed], stop: [user]}}),
       );
       const installed = yield* captureConsole(
-        runCursorHooksInstall({target: 'cloud', project, apply: true}).pipe(Effect.provideService(SystemInfo, system)),
+        runCursorHooksInstall({target: 'cloud', project, apply: true}, true).pipe(
+          Effect.provideService(SystemInfo, system),
+        ),
       );
       expect(installed.output).toContain('sessionStart, sessionEnd, and workspaceOpen are unavailable');
       expect(installed.output).toContain('pre-finish check (beforeSubmitPrompt, stop)');
@@ -241,10 +243,12 @@ describe('Cursor hook config', () => {
       if (!isJsonObject(fresh) || !EffectArray.isArray(fresh.stop)) throw new Error('Expected cloud cursor hooks.');
       expect(saved.hooks).toEqual({...fresh, stop: [user, ...fresh.stop]});
       const again = yield* captureConsole(
-        runCursorHooksInstall({target: 'cloud', project, apply: true}).pipe(Effect.provideService(SystemInfo, system)),
+        runCursorHooksInstall({target: 'cloud', project, apply: true}, true).pipe(
+          Effect.provideService(SystemInfo, system),
+        ),
       );
       expect(again.output).toContain('already managed');
-      yield* runCursorHooksInstall({target: 'cloud', project, apply: true, remove: true});
+      yield* runCursorHooksInstall({target: 'cloud', project, apply: true, remove: true}, true);
       expect(JSON.parse(yield* fs.readFileString(`${project}/.cursor/hooks.json`)).hooks).toEqual({
         postToolUse: [],
         postToolUseFailure: [],
@@ -262,7 +266,7 @@ describe('Cursor hook config', () => {
         yield* fs.makeDirectory(`${root}/.cursor`);
         yield* fs.writeFileString(configPath, raw);
         for (const remove of [false, true]) {
-          const result = yield* runCursorHooksInstall({apply: true, remove}).pipe(
+          const result = yield* runCursorHooksInstall({apply: true, remove}, true).pipe(
             Effect.provideService(SystemInfo, system),
             Effect.result,
           );

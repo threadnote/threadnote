@@ -18,6 +18,7 @@ import {
   writeMemoryFile,
   writeSharedWorktreeFile,
 } from '../../share/index.js';
+import {codeGraphEnabled} from '@threadnote/workspace/config';
 import {withMemoryUriLocks} from '@threadnote/memory/lock';
 import {
   installSharedAgentArtifacts,
@@ -196,6 +197,12 @@ export function runShareConflictResolveTool(
   );
 }
 
+/** The finalize tool needs the code graph; the command does not. */
+const finalizeCodeRefsStep = (config: RuntimeConfig, uri: string) =>
+  codeGraphEnabled(config)
+    ? 'Prepare the graph and call finalize_code_refs'
+    : `Run \`threadnote finalize-code-refs --uri ${uri}\``;
+
 export function runSharePublishTool(config: RuntimeConfig, sourceUri: string, options: SharePublishToolOptions) {
   return Effect.gen(function* () {
     if (isInSharedNamespace(config, sourceUri)) {
@@ -209,7 +216,7 @@ export function runSharePublishTool(config: RuntimeConfig, sourceUri: string, op
     const hasPendingCodeRefs = yield* hasDeferredCodeAnchorIntent(config, sourceUri);
     if (hasPendingCodeRefs && options.allowUncitedPendingCodeRefs !== true) {
       return argumentError(
-        `Refusing to publish ${sourceUri}: code citations are still pending. Prepare the graph and call finalize_code_refs, or pass allowUncitedPendingCodeRefs=true to publish without them and discard the private intent.`,
+        `Refusing to publish ${sourceUri}: code citations are still pending. ${finalizeCodeRefsStep(config, sourceUri)}, or pass allowUncitedPendingCodeRefs=true to publish without them and discard the private intent.`,
       );
     }
     const ov = 'threadnote-native';
@@ -384,7 +391,7 @@ export function runSharePublishTool(config: RuntimeConfig, sourceUri: string, op
     if (publication.kind === 'ineligible') return argumentError(publication.message);
     if (publication.kind === 'pending_code_refs') {
       return argumentError(
-        `Refusing to publish ${sourceUri}: code citations are still pending. Prepare the graph and call finalize_code_refs, or pass allowUncitedPendingCodeRefs=true to publish without them and discard the private intent.`,
+        `Refusing to publish ${sourceUri}: code citations are still pending. ${finalizeCodeRefsStep(config, sourceUri)}, or pass allowUncitedPendingCodeRefs=true to publish without them and discard the private intent.`,
       );
     }
     if (publication.kind === 'citation_blocked') {
