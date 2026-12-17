@@ -16,6 +16,11 @@ export const MEMORY_RELOCATION_RECEIPT_VERSION = 1 as const;
 export const MAX_MEMORY_RELOCATION_DEPTH = 8;
 const MAX_MEMORY_RELOCATION_RECEIPT_BYTES = 16 * 1024;
 const MAX_MEMORY_RELOCATION_RECEIPT_COUNT = 1_024;
+/**
+ * Receipts of archived memories. They open an old address, but they are no witness of an active memory, so the bounded
+ * scan of all receipts does not read them and their number has no limit.
+ */
+const ARCHIVED_RECEIPTS_DIRECTORY = 'archived';
 const MAX_MEMORY_RELOCATION_RECEIPT_TOTAL_BYTES = 2 * 1024 * 1024;
 
 export class MemoryRelocationError extends Schema.TaggedError<MemoryRelocationError, {readonly brand: unique symbol}>()(
@@ -92,7 +97,7 @@ export const recordMemoryRelocation = Effect.fn('memoryRelocation.record')(funct
     version: MEMORY_RELOCATION_RECEIPT_VERSION,
     visibility: 'private-local',
   };
-  yield* writeMemoryRelocationReceipt(config, receipt);
+  yield* writeMemoryRelocationReceipt(config, receipt, toRecord.metadata.status === 'archived');
   return true;
 });
 
@@ -106,11 +111,13 @@ export const discardMemoryRelocation = Effect.fn('memoryRelocation.discard')(fun
   const fs = yield* FileSystem.FileSystem;
   const root = yield* existingPrivateMemoryRelocationRoot(config);
   if (root === undefined) return;
-  const target = yield* memoryRelocationReceiptPath(root, canonicalUri);
-  if (Option.isSome(yield* fs.readLink(target).pipe(Effect.option))) {
-    return yield* relocationError('Memory relocation receipt must not be a symbolic link.');
+  for (const archived of [false, true]) {
+    const target = yield* memoryRelocationReceiptPath(root, canonicalUri, archived);
+    if (Option.isSome(yield* fs.readLink(target).pipe(Effect.option))) {
+      return yield* relocationError('Memory relocation receipt must not be a symbolic link.');
+    }
+    yield* fs.remove(target, {force: true});
   }
-  yield* fs.remove(target, {force: true});
 });
 
 /** Read live bytes first, then follow a private, identity-fenced relocation chain on exact miss. */
@@ -337,10 +344,13 @@ const listMemoryRelocationReceipts = Effect.fn('memoryRelocation.listReceipts')(
 const writeMemoryRelocationReceipt = Effect.fn('memoryRelocation.writeReceipt')(function* (
   config: RelocationRuntime,
   receipt: MemoryRelocationReceiptV1,
+  archived: boolean,
 ) {
   const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
   const root = yield* ensurePrivateMemoryRelocationRoot(config);
-  const target = yield* memoryRelocationReceiptPath(root, receipt.fromUri);
+  const target = yield* memoryRelocationReceiptPath(root, receipt.fromUri, archived);
+  if (archived) yield* fs.makeDirectory(path.dirname(target), {recursive: true, mode: 0o700});
   const content = `${JSON.stringify(receipt, undefined, 2)}\n`;
   if (new TextEncoder().encode(content).byteLength > MAX_MEMORY_RELOCATION_RECEIPT_BYTES) {
     return yield* relocationError('Memory relocation receipt exceeds its size limit.');
@@ -377,8 +387,9 @@ const readMemoryRelocationReceipt = Effect.fn('memoryRelocation.readReceipt')(fu
 ) {
   const root = yield* existingPrivateMemoryRelocationRoot(config);
   if (root === undefined) return undefined;
-  const target = yield* memoryRelocationReceiptPath(root, fromUri);
-  const receipt = yield* readMemoryRelocationReceiptFile(target);
+  const receipt =
+    (yield* readMemoryRelocationReceiptFile(yield* memoryRelocationReceiptPath(root, fromUri, false))) ??
+    (yield* readMemoryRelocationReceiptFile(yield* memoryRelocationReceiptPath(root, fromUri, true)));
   if (receipt === undefined) return undefined;
   // Revalidate user ownership even if the on-disk JSON was externally edited.
   const canonicalFrom = yield* canonicalManagedMemoryUri(config, receipt.fromUri);
@@ -475,10 +486,11 @@ const canonicalManagedMemoryUri = Effect.fn('memoryRelocation.canonicalUri')(
 const memoryRelocationReceiptPath = Effect.fn('memoryRelocation.receiptPath')(function* (
   root: string,
   canonicalUri: string,
+  archived: boolean,
 ) {
   const path = yield* Path.Path;
   const digest = yield* sha256Hex(canonicalUri);
-  return path.join(root, `${digest}.json`);
+  return path.join(root, ...(archived ? [ARCHIVED_RECEIPTS_DIRECTORY] : []), `${digest}.json`);
 });
 
 const memoryRelocationRoot = Effect.fn('memoryRelocation.root')(function* (config: RelocationRuntime) {

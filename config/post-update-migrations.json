@@ -108,6 +108,20 @@
       "instructions": [
         "Workflow records are out of memory. The recall index drops them on its next refresh. Restart connected MCP clients."
       ]
+    },
+    {
+      "id": "retire-handoffs-v1",
+      "introducedIn": "6.0.0",
+      "appliesToPrereleases": true,
+      "title": "Archive old handoffs",
+      "description": [
+        "Many old handoffs are still active, so recall offers work that is finished.",
+        "This archives handoffs that nobody changed for 30 days. In a Git repository, it also archives handoffs of merged or deleted branches. It deletes nothing.",
+        "Preview the counts with `threadnote retire-handoffs`. After that, each handoff save archives the old handoffs of its project."
+      ],
+      "commandArgs": ["retire-handoffs", "--apply"],
+      "requiresHandoffBacklog": true,
+      "instructions": ["Old handoffs are archived. Recall with `--include-archived` still finds them."]
     }
   ]
 }
