@@ -144,10 +144,10 @@ const settledWakes = (count: () => number) =>
   });
 
 /**
- * Two cold real workers in one shared request window. Under machine load their start-up exceeds the 2 s product
+ * Real workers in one shared request window. Under machine load their start-up exceeds the 2 s product
  * budget, so these tests use a fixed wider window; the product budget is not what they cover.
  */
-const TWO_COLD_WORKER_WINDOW_MILLISECONDS = 8000;
+const REAL_WORKER_WINDOW_MILLISECONDS = 8000;
 
 describe('owned native ready-read boundary', () => {
   effectIt.effect('eight genuinely cold calls retain typed unavailability without native starts', () =>
@@ -573,7 +573,7 @@ describe('owned native ready-read boundary', () => {
             }),
         });
         const started = yield* Clock.monotonicTimeNanos;
-        const deadline = yield* makeReadDeadline(TWO_COLD_WORKER_WINDOW_MILLISECONDS);
+        const deadline = yield* makeReadDeadline(REAL_WORKER_WINDOW_MILLISECONDS);
         const boundary = yield* makeReadyRecallReadBoundary(deadline).pipe(
           Effect.provideService(CommandExecutor, observed),
         );
@@ -597,7 +597,7 @@ describe('owned native ready-read boundary', () => {
           [sourceEntry, RECALL_READY_READ_WORKER_ARGUMENT],
         ]);
         expect(Number((yield* Clock.monotonicTimeNanos) - started) / 1_000_000).toBeLessThan(
-          TWO_COLD_WORKER_WINDOW_MILLISECONDS,
+          REAL_WORKER_WINDOW_MILLISECONDS,
         );
         expect(yield* readDeadlineRemaining(deadline)).toBeGreaterThan(0);
       }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
@@ -701,10 +701,10 @@ describe('owned native ready-read boundary', () => {
             expect(ranked.candidates[0]?.uri).toBe(f.uri);
             expect(ranked.readState?.freshness).toBe('current');
           }),
-          {readMilliseconds: TWO_COLD_WORKER_WINDOW_MILLISECONDS},
+          {readMilliseconds: REAL_WORKER_WINDOW_MILLISECONDS},
         ).pipe(Effect.provideService(ReadyRecallReadWorkerAdmission, {enabled: true}));
         expect(Number((yield* Clock.monotonicTimeNanos) - start) / 1_000_000).toBeLessThan(
-          TWO_COLD_WORKER_WINDOW_MILLISECONDS,
+          REAL_WORKER_WINDOW_MILLISECONDS,
         );
       }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
     {timeout: 30000},
@@ -1032,20 +1032,23 @@ describe('owned native ready-read boundary', () => {
         );
         let summary: {outcome?: string; freshness?: string; maintenance?: string; maintenanceRequested?: boolean} = {};
         yield* Effect.gen(function* () {
-          const boundary = yield* makeReadyRecallReadBoundary(yield* makeReadDeadline(2000));
-          const response = yield* boundary.read({
-            operation: 'data',
-            config: f.config,
-            options: {
-              includeInactive: false,
-              query: 'alpha',
-              eligibility: {
-                kind: 'candidate-policy',
-                authority: 'any',
-                projects: {mode: 'allow-projects-and-projectless', projects: ['allowed']},
+          const boundary = yield* makeReadyRecallReadBoundary(yield* makeReadDeadline(REAL_WORKER_WINDOW_MILLISECONDS));
+          // A read gives up on its maintenance request after 100 ms, and the next read asks again.
+          const response = yield* boundary
+            .read({
+              operation: 'data',
+              config: f.config,
+              options: {
+                includeInactive: false,
+                query: 'alpha',
+                eligibility: {
+                  kind: 'candidate-policy',
+                  authority: 'any',
+                  projects: {mode: 'allow-projects-and-projectless', projects: ['allowed']},
+                },
               },
-            },
-          });
+            })
+            .pipe(Effect.repeat({times: 4, until: read => read.outcome !== 'success' || read.maintenanceRequested}));
           const state = response.outcome === 'success' ? recallIndexDataResult(response.value).readState : undefined;
           summary = {
             outcome: response.outcome,
@@ -1097,7 +1100,7 @@ describe('owned native ready-read boundary', () => {
           }),
         );
       }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
-    {timeout: 10000},
+    {timeout: 30000},
   );
 
   effectIt.effect('replays the child durable-maintenance wake through the parent capability', () =>
