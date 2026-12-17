@@ -20,11 +20,13 @@ This is a deviation from the approved 6.0.0 plan, which included a Codex `PostTo
 `UserPromptSubmit` session boundary. The plan contract stores no record when a payload cannot determine success or
 failure. A Codex capture would therefore never store a record, so Threadnote does not install it or its boundary.
 
-`threadnote install-hooks claude --apply` installs the Claude entries and changes the managed SessionStart command to
-`threadnote session-start-hook --claude-payload`, which replaces the earlier managed entry. To stop capture, run
-`threadnote install-hooks claude --remove --apply`. This command removes all Threadnote-managed Claude hooks, not only
-the capture hooks. There is no capture-only opt-out. Records are local and disposable; removing
-`~/.threadnote/test-runs` loses nothing else.
+Threadnote installs the hooks of a connected agent by default; see [Agent hooks run by
+default](security.md#agent-hooks-run-by-default). `threadnote install-hooks claude --apply` installs the Claude entries
+by hand and changes the managed SessionStart command to `threadnote session-start-hook --claude-payload`, which replaces
+the earlier managed entry. To stop capture, run `threadnote install-hooks claude --remove --apply`. This command removes
+all Threadnote-managed Claude hooks, not only the capture hooks, and install, repair and update do not add them again.
+There is no capture-only opt-out. Records are local and disposable; removing `~/.threadnote/test-runs` loses nothing
+else.
 
 The Claude capture entries run `threadnote test-run-hook >/dev/null 2>&1 || true`, so they fail open. The Cursor entries
 run the same text inside `sh -c '...'`, because Cursor appends the payload to the command text as a heredoc, and without
@@ -35,8 +37,11 @@ binary rejects `session-start-hook --claude-payload` with exit 1, so Claude show
 stops when the older binary's repair rewrites that entry or when you run `threadnote install-hooks claude --remove
 --apply`. Before you downgrade Threadnote to a version without `test-run-hook`, run `threadnote install-hooks claude
 --remove --apply`. The Cursor capture entries keep working after a downgrade, because they fail open. To remove them,
-run `threadnote install-hooks cursor --remove --apply`. Add `--target cloud --project <repository>` for each project
-with committed Cursor Cloud hooks.
+run `threadnote install-hooks cursor --remove --apply`. After you update again, the hooks stay off, because a removal
+records your choice. To turn them on, run `threadnote install-hooks <claude|cursor> --apply`.
+
+The user commands do not change committed Cursor Cloud hooks. Add `--target cloud --project <repository>` for each
+project that has them.
 
 ## Host payloads and exit status
 
@@ -64,19 +69,19 @@ passed run.
 
 Threadnote installs `threadnote test-run-hook` for three Cursor-family surfaces. All of them read Cursor hook files.
 
-| Surface                                | Where the entries live                                                     | Payload evidence |
-| -------------------------------------- | -------------------------------------------------------------------------- | ---------------- |
-| Desktop agent (Grok Build, Cursor)     | `~/.cursor/hooks.json`, by `threadnote install-hooks cursor --apply`       | measured         |
-| Cloud agent (Grok Build, Cursor Cloud) | committed `.cursor/hooks.json`, by `--target cloud --project <repository>` | inferred         |
-| Grok Build Terminal UI (`grok`)        | reads `~/.cursor/hooks.json` and `.grok/hooks/*.json`                      | inferred         |
+| Surface                                | Where the entries live                                                     | Payload evidence                    |
+| -------------------------------------- | -------------------------------------------------------------------------- | ----------------------------------- |
+| Desktop agent (Grok Build, Cursor)     | `~/.cursor/hooks.json`, by `threadnote install-hooks cursor --apply`       | measured                            |
+| Cloud agent (Grok Build, Cursor Cloud) | committed `.cursor/hooks.json`, by `--target cloud --project <repository>` | measured in Cursor Cloud, see below |
+| Grok Build Terminal UI (`grok`)        | reads `~/.cursor/hooks.json` and `.grok/hooks/*.json`                      | inferred                            |
 
-The managed entries are `postToolUse` and `postToolUseFailure`. Each runs `sh -c 'threadnote test-run-hook >/dev/null
-2>&1 || true'` with matcher `Shell` and a 5-second timeout. They sit beside the managed `preCompact` entry, and on
-desktop also beside `sessionStart`, `beforeSubmitPrompt` and `stop`. `threadnote install-hooks cursor --remove --apply`
-removes them with the other managed entries. A re-run of the install changes nothing. An entry without the `sh -c`
-wrapper stores no run in Cursor: `threadnote repair` updates the user file, and you must install the committed project
-file again. A cloud VM needs `threadnote` on its `PATH` to store records. Without it, the entry exits 0, prints nothing
-and stores nothing, and the agent continues.
+The managed entries are `postToolUse` and `postToolUseFailure`. Each runs
+`sh -c 'threadnote test-run-hook >/dev/null 2>&1 || true'` with matcher `Shell` and a 5-second timeout. They sit beside
+the managed `preCompact`, `beforeSubmitPrompt` and `stop` entries, and on desktop also beside `sessionStart`.
+`threadnote install-hooks cursor --remove --apply` removes them with the other managed entries. A re-run of the install
+changes nothing. An entry without the `sh -c` wrapper stores no run in Cursor: `threadnote repair` updates the user
+file, and you must install the committed project file again. A cloud VM needs `threadnote` on its `PATH` to store
+records. Without it, the entry exits 0, prints nothing and stores nothing, and the agent continues.
 
 The hook tells hosts apart by payload shape. Claude Code sends snake_case fields with `tool_name` `Bash`. Cursor desktop
 and Cloud send snake_case fields with `tool_name` `Shell` and camelCase events. The Terminal UI sends camelCase fields
@@ -141,9 +146,13 @@ capture is therefore the only boundary writer for Cursor-family hosts. It uses `
 sends the same id on every hook of one conversation. The id stays opaque in the store, like the Claude session id. A
 payload without a session id goes to the `unknown` partition.
 
-### Inferred surfaces
+### Cloud payloads (measured)
 
-Cloud: a cloud agent could not be started for recording; the shape is inferred from the shared runtime and hooks file.
+A committed project hook recorded real Cursor Cloud turns on 2026-12-16. `postToolUse` ran for the Shell tool, with the
+same event and tool names and the same `session_id` rule as on desktop. A later turn kept the id. `postToolUseFailure`
+and the storage of a test run were not measured.
+
+### Inferred surface
 
 Terminal UI: we did not record a payload. The [hooks documentation](https://docs.grok.com/build/features/hooks.md) lists
 PascalCase events and camelCase fields: `hookEventName`, `sessionId`, `cwd`, `workspaceRoot`, `toolName` and

@@ -47,11 +47,14 @@ export const CONTEXT_BRIEF_WEAK_MATCH_SCORE = 0.25;
 export const CONTEXT_BRIEF_WEAK_MATCH_LEADS = 2;
 /** No status check finished in time, so the graph is neither fresh nor stale: its state is not known. */
 export const CONTEXT_BRIEF_GRAPH_STATUS_DEADLINE_GAP = 'graph-status-deadline-exceeded';
-/** The graph read stopped before it could search: missing evidence is then not a missing match, and a retry can help. */
+/** The graph read failed. The cause can be permanent, so no text may promise that a retry helps. */
+export const CONTEXT_BRIEF_GRAPH_READ_FAILED_GAP = 'graph-repository-read-failed';
+/** The graph read stopped before it could search: missing evidence is then not a missing match. */
 export const CONTEXT_BRIEF_GRAPH_READ_INCOMPLETE_GAPS: readonly string[] = [
   CONTEXT_BRIEF_GRAPH_GIT_TIMEOUT_GAP,
   'graph-read-budget-exhausted',
   CONTEXT_BRIEF_GRAPH_STATUS_DEADLINE_GAP,
+  CONTEXT_BRIEF_GRAPH_READ_FAILED_GAP,
 ];
 /** No ready graph exists: every graph gap that follows comes from this one, so trimming keeps it first. */
 export const CONTEXT_BRIEF_GRAPH_READY_SNAPSHOT_MISSING_GAP = 'graph-ready-snapshot-missing';

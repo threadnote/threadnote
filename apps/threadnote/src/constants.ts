@@ -16,6 +16,7 @@ export const LEGACY_CURSOR_INSTRUCTION_PATHS = [
 
 export const CLAUDE_SETTINGS_PATH = '~/.claude/settings.json';
 export const CODEX_HOOKS_PATH = '~/.codex/hooks.json';
+export const CURSOR_HOOKS_PATH = '~/.cursor/hooks.json';
 export const THREADNOTE_HOOK_MARKER = '_threadnote';
 export const THREADNOTE_HOOK_MARKER_VALUE = 'managed';
 export const HOOK_PRE_COMPACT_COMMAND = 'threadnote pre-compact-hook';

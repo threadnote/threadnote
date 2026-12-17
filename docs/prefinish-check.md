@@ -153,7 +153,8 @@ Codex captures nothing, so its run status is `unknown`. Cursor and Grok Build ag
 conversation id, but their MCP server process does not receive that id, so their run status through MCP is `unknown`.
 Their agent shells export the same id as `CURSOR_CONVERSATION_ID`, so `threadnote context prefinish` in that shell
 uses those runs; `--session <id>` names the id directly.
-Install capture with `threadnote install-hooks <claude|cursor> --apply`. In Cursor, start the test command with
+Threadnote installs capture for a connected Claude Code or Cursor by default. If you turned hooks off, run
+`threadnote install-hooks <claude|cursor> --apply`. In Cursor, start the test command with
 `cd <worktree root> &&`; see [test-run capture](test-run-capture.md).
 
 A target matches a test file as follows:
@@ -284,12 +285,13 @@ JSON keeps them and also states whether symbol vectors are present. The check no
 
 ## Claude Code Stop hook
 
-`threadnote install-hooks claude --apply` also installs a `Stop` hook. When Claude ends a turn, the hook reads what
-changed in the worktree since the session started. It can give Claude one short message: unchanged files use an
-unchanged declaration that [shares a literal](#declarations-that-share-a-literal) with a changed one. The message has the
-places, the shared text and both declarations, at most 1,000 bytes and no source lines. It asks Claude to check the
-places or to say why they need no change. It is not a full check: for the changed symbols, the tests and the memories,
-use one of the routes above.
+Threadnote installs a `Stop` hook for a connected Claude Code [by default](security.md#agent-hooks-run-by-default). When
+Claude ends a turn, the hook reads what changed in the worktree since the session started. It can give Claude one short
+message: unchanged files use an unchanged declaration that [shares a literal](#declarations-that-share-a-literal) with a
+changed one. The message has the places, the shared text and both declarations, at most 1,000 bytes and no source lines.
+It asks Claude if the problem that Claude fixed also exists at these places, or if the change breaks them. If so, Claude
+must fix them now and not only report it. If not, Claude must leave them unchanged. It is not a full check: for the
+changed symbols, the tests and the memories, use one of the routes above.
 
 The hook reads only TypeScript and JavaScript sources that are not tests, up to 256 KB each and 1 MB in total. It speaks
 for a shared literal only when all of these are true:
@@ -334,13 +336,9 @@ own `Stop` hooks stay. [Security](security.md) describes the stored files and th
 
 ## Codex and Cursor stop hooks
 
-`threadnote install-hooks <codex|cursor> --apply` installs the same check for Codex and Cursor. The rules, the limits,
-the time limits and the message are the same as for [Claude Code](#claude-code-stop-hook).
-
-`threadnote repair` and an update, also an automatic one, rewrite the user hook files `~/.codex/hooks.json` and
-`~/.cursor/hooks.json` when these already have Threadnote entries. They add the new entries and keep your own hooks. An
-install, a repair and a removal refuse a hook file that is a symbolic link or that its owner cannot write. They keep the
-mode of an existing file.
+Threadnote installs the same check for a connected Codex or Cursor [by
+default](security.md#agent-hooks-run-by-default). The rules, the limits, the time limits and the message are the same as
+for [Claude Code](#claude-code-stop-hook). The entries are in `~/.codex/hooks.json` and `~/.cursor/hooks.json`.
 
 | Host and surface                                          | Support       | Evidence                                         |
 | --------------------------------------------------------- | ------------- | ------------------------------------------------ |
@@ -351,7 +349,7 @@ mode of an existing file.
 | Cursor CLI, interactive                                   | supported     | measured with 2026.12.15 only, see below         |
 | Cursor CLI, headless (`-p`)                               | not supported | measured with 2026.10.22: it runs no `stop` hook |
 | Grok Build CLI (`grok`, also installed as `cursor-agent`) | not proven    | no real run                                      |
-| Cursor Cloud                                              | not installed | none from a real run                             |
+| Cursor Cloud                                              | supported     | measured on 2026-12-16                           |
 
 Measured means that a temporary hook recorded real payloads and that the host used the hook output. The built Threadnote
 command also ran in real sessions. In `codex exec` with both versions it gave one message, and in 0.177.4 it was silent
@@ -371,9 +369,27 @@ move your own hooks. `threadnote install-hooks codex --remove --apply` removes t
 hooks. The hooks after a removed entry move, so Codex can ask you to review them again.
 
 **Cursor.** The entries are `beforeSubmitPrompt` and `stop` in `~/.cursor/hooks.json`, or in the project file with
-`--project`. Cursor sends the message as the next user prompt, so you see it in the chat as a prompt that you did not
-write. The `stop` entry has `loop_limit: 1`, so Cursor does not run it again for the turn that the message starts. Add
-`--remove` to the install command to remove the entries.
+`--project`. Cursor sends the message as the next user prompt. On desktop you see it in the chat as a prompt that you
+did not write. The Cursor Cloud page shows only the agent's answer. The `stop` entry has `loop_limit: 1`, so Cursor does
+not run it again for the turn that the message starts. Add `--remove` to the install command to remove the entries.
+
+**Cursor Cloud.** `threadnote install-hooks cursor --target cloud --project <repository> --apply` writes the entries to
+the project file. Commit this file. `threadnote repair` and an update do not change it, so run the command again and
+commit the result to get new entries.
+
+The committed file is not only for cloud agents. Cursor desktop also runs project hooks in a trusted workspace, so each
+teammate with `threadnote` on the `PATH` gets the managed hooks from it, and
+`threadnote install-hooks cursor --remove --apply` does not stop them, because it changes only the user file. When both
+files have the entries, the check still gives at most one message per session.
+
+The cloud environment needs `threadnote` on the `PATH` before the first prompt, in a version newer than 6.0.0-beta.3,
+because that prompt stores the baseline. It also needs a code graph, built with `threadnote graph index --no-vectors`
+before the agent edits. Without them the check is silent. The default machine has no `threadnote`. Make sure that your
+setup ran: in one measured environment, the `install` command of `.cursor/environment.json` had not run.
+
+In a real cloud session, the installed command gave its message once, and later turns were silent. Cursor loads the hook
+file when the chat starts and can reuse an older checkout of the environment, so start a new agent after you commit the
+file, and check that it has the new commit.
 
 Both hosts store the baseline at the first prompt of a session, not at the session start. Codex uses the existing
 `UserPromptSubmit` entry, whose command does not change, also when `THREADNOTE_CODEX_RESUME_PRELOAD=off`. The first

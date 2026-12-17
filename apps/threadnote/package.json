@@ -204,6 +204,7 @@
     "./git_proposal/materializer": "./src/git_proposal/materializer.ts",
     "./graph": "./src/graph.ts",
     "./guidance/index": "./src/guidance/index.ts",
+    "./hook_defaults": "./src/hook_defaults.ts",
     "./hooks": "./src/hooks.ts",
     "./image_projection/commands": "./src/image_projection/commands.ts",
     "./image_projection/config": "./src/image_projection/config.ts",

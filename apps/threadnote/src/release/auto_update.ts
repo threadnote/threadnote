@@ -225,8 +225,17 @@ export function runThreadnoteUpdateCommand(config: RuntimeConfig, options: Updat
   if (mode === 'policy') {
     return runAutoUpdatePolicyCommand(options.auto === 'on' ? 'automatic' : 'notify', options.dryRun);
   }
-  if (mode === 'status') return runAutoUpdateStatusCommand(options.json === true);
+  if (mode === 'status') {
+    if (options.json === true) return runAutoUpdateStatusCommand(true);
+    return runAutoUpdateStatusCommand(false).pipe(Effect.andThen(printHookStatesLazily(config)));
+  }
   return runUpdateLazily(config, options);
+}
+
+function printHookStatesLazily(config: RuntimeConfig) {
+  return fromPromise('load agent hooks', () => import('../hook_defaults.js')).pipe(
+    Effect.flatMap(hooks => hooks.printHookStates(config)),
+  );
 }
 
 function runUpdateLazily(config: RuntimeConfig, options: UpdateOptions) {
@@ -342,6 +351,27 @@ export const spawnDetachedAutoUpdateWorker = Effect.fn('autoUpdate.spawnWorker')
     intendedChild: 'auto-update-worker',
   });
 });
+
+/**
+ * An automatic update shows no output, so its repair names the agents that got new hooks in a notification. The worker of
+ * every version stores `running` before it starts that repair, and the output of the repair is no terminal.
+ */
+export const notifyHooksAddedByAutomaticUpdate = Effect.fn('autoUpdate.notifyHooksAdded')(
+  function* (agents: readonly string[]) {
+    if (agents.length === 0 || (yield* SystemInfo).stdoutIsTTY) return;
+    const {running} = yield* readAutoUpdateStatus();
+    if (
+      running === undefined ||
+      elapsedMilliseconds(running.startedAt, yield* Clock.currentTimeMillis) >= AUTO_UPDATE_RUNNING_STALE_MILLISECONDS
+    )
+      return;
+    yield* sendSystemNotification({
+      body: `The update added hooks to ${EffectArray.join(agents, ', ')}. To see how to remove them, run threadnote update --status.`,
+      title: 'Threadnote added agent hooks',
+    });
+  },
+  effect => Effect.ignoreCause(effect),
+);
 
 /** Pure parser used by status readers and state-machine property tests. */
 export function parseAutoUpdateState(value: unknown): AutoUpdateState | undefined {

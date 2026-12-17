@@ -1,9 +1,9 @@
-import {Array as EffectArray, Effect, FileSystem, Option, Schema} from 'effect';
+import {Array as EffectArray, Effect, FileSystem, Schema} from 'effect';
 import * as EffectString from 'effect/String';
 import {
-  callerRepositoryIsUnconfigured,
   CodeGraphScopeRoutingError,
   resolveCodeGraphScopeRoute,
+  resolveMemoryGraphProject,
 } from '@threadnote/graph/scope/routing';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {workflowError, type WorkflowBinding} from './protocol.js';
@@ -102,12 +102,18 @@ export const resolveWorkflowGraphScope = Effect.fn('workflowGraph.resolveScope')
   );
 });
 
+/** The graph project for the citations of a run. A label never widens the route of the run to another project. */
 export const workflowGraphProjectHint = Effect.fn('workflowGraph.projectHint')(function* (
   config: RuntimeConfig,
-  binding: WorkflowBinding,
+  binding: Pick<WorkflowBinding, 'repo' | 'project' | 'graphProject'>,
 ) {
-  if (binding.graphProject === undefined) return binding.project;
+  if (binding.graphProject === undefined) {
+    if (config.manifestSource === 'bundled-example') return binding.project;
+    const named = yield* resolveMemoryGraphProject(config.manifestPath, binding.repo, binding.project);
+    if (named.project !== undefined) return binding.project;
+  }
   const route = yield* resolveWorkflowGraphScope(config, binding);
+  if (route.state !== 'selected' && binding.graphProject === undefined) return binding.project;
   if (route.state !== 'selected')
     return yield* workflowError('graph-scope-unavailable', 'The bound graph project is unavailable.');
   return route.project.name;
@@ -120,11 +126,9 @@ export const requireWorkflowGraphProjectHint = Effect.fn('workflowGraph.requireP
   recovery: 'same-task' | 'new-task' = 'same-task',
 ) {
   if (binding.graphProject !== undefined || config.manifestSource === 'bundled-example') return;
-  const route = yield* resolveCodeGraphScopeRoute(config.manifestPath, binding.repo, binding.project).pipe(
-    Effect.option,
-  );
-  // Citation capture routes a repository with no configured project by callerCwd.
-  if (Option.isSome(route) || (yield* callerRepositoryIsUnconfigured(config.manifestPath, binding.repo))) return;
+  // A name that is no graph project is only a label, so it needs a choice only if the checkout has several projects.
+  const {choices: projects} = yield* resolveMemoryGraphProject(config.manifestPath, binding.repo, binding.project);
+  if (projects === undefined) return;
   return yield* workflowError(
     'graph-scope-required',
     `Workflow project "${binding.project}" is not a configured graph project in this checkout. ${recovery === 'same-task' ? 'Retry this task start with the same feature name' : 'Start a new task with a new feature name'} and graphProject or --graph-project set to a configured project in this checkout, or run \`threadnote project create ${binding.project} --path ${binding.repo}\` to configure it.`,

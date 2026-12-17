@@ -56,6 +56,8 @@ export interface HooksInstallOptions {
   readonly target?: 'desktop' | 'cloud';
   readonly project?: string;
   readonly apply?: boolean;
+  /** @internal The automatic step, which refuses a symbolic link. */
+  readonly automatic?: boolean;
   readonly dryRun?: boolean;
   /** @internal Recorded relocatable host root used by repair and uninstall. */
   readonly hostRoot?: string;

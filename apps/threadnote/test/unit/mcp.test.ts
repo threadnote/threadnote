@@ -40,6 +40,7 @@ import {
   verifyMcpLauncherForInstall,
 } from '@threadnote/threadnote/mcp/index';
 import {mcpToolCapabilities, parseMcpToolset, resolveAgentInstallToolset} from '@threadnote/threadnote/mcp/toolset';
+import {withCodexHooks} from '@threadnote/threadnote/codex/hooks';
 import {runOmpHooksInstall} from '@threadnote/threadnote/omp_hooks';
 import {
   writeAgentIntegrationRegistry,
@@ -931,7 +932,11 @@ describe('JSON MCP host configuration', () => {
           name: 'team-memory',
           toolset: 'full',
         }).pipe(Effect.provideService(SystemInfo, testSystem));
+        const codexHooks = path.join(user, '.codex', 'hooks.json');
+        yield* fs.makeDirectory(path.dirname(codexHooks), {recursive: true});
+        yield* fs.writeFileString(codexHooks, JSON.stringify(withCodexHooks({})));
         yield* runUninstall(testRuntime, {preserveMemories: true}).pipe(Effect.provideService(SystemInfo, testSystem));
+        expect(yield* fs.readFileString(codexHooks)).not.toContain('threadnote');
 
         const cursorConfig: unknown = JSON.parse(yield* fs.readFileString(cursorPath));
         expect(cursorConfig).toMatchObject({mcpServers: {unrelated: {command: 'keep-me'}}});

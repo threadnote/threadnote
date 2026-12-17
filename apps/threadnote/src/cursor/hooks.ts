@@ -1,6 +1,7 @@
 import {Array as EffectArray} from 'effect';
 import {Console, Effect, FileSystem, Path, Schema} from 'effect';
 import {
+  CURSOR_HOOKS_PATH,
   HOOK_CURSOR_BASELINE_COMMAND,
   HOOK_CURSOR_PREFINISH_COMMAND,
   HOOK_CURSOR_TEST_RUN_COMMAND,
@@ -54,16 +55,13 @@ export function withCursorHooks(input: JsonObject, target: CursorHookTarget, rem
     for (const event of testRunCaptureEvents) {
       append(event, {type: 'command', command: HOOK_CURSOR_TEST_RUN_COMMAND, matcher: 'Shell', timeout: 5});
     }
-    // Not in Cloud: there is no evidence from a real run.
-    if (target === 'desktop') {
-      append('beforeSubmitPrompt', {type: 'command', command: HOOK_CURSOR_BASELINE_COMMAND, timeout: 5});
-      append('stop', {
-        type: 'command',
-        command: HOOK_CURSOR_PREFINISH_COMMAND,
-        loop_limit: 1,
-        timeout: HOOK_PREFINISH_HOST_TIMEOUT_SECONDS,
-      });
-    }
+    append('beforeSubmitPrompt', {type: 'command', command: HOOK_CURSOR_BASELINE_COMMAND, timeout: 5});
+    append('stop', {
+      type: 'command',
+      command: HOOK_CURSOR_PREFINISH_COMMAND,
+      loop_limit: 1,
+      timeout: HOOK_PREFINISH_HOST_TIMEOUT_SECONDS,
+    });
   }
   const next = {...input};
   if (EffectRecord.keys(hooks).length || isJsonObject(input.hooks)) next.hooks = hooks;
@@ -89,7 +87,7 @@ export const runCursorHooksInstall = Effect.fn('hooks.installCursor')(function* 
   }
   const configPath = options.project
     ? path.resolve(yield* getInvocationCwd(), options.project, '.cursor/hooks.json')
-    : yield* expandPath('~/.cursor/hooks.json');
+    : yield* expandPath(CURSOR_HOOKS_PATH);
   const file = yield* openHookConfigFile(
     'Cursor',
     configPath,
@@ -113,14 +111,16 @@ export const runCursorHooksInstall = Effect.fn('hooks.installCursor')(function* 
   const next = withCursorHooks(parsed, target, remove);
   yield* Console.log(
     target === 'cloud'
-      ? 'Cursor hosted Cloud: managed project preCompact command hook and Shell test-run capture (postToolUse, postToolUseFailure). sessionStart, sessionEnd, and workspaceOpen are unavailable; hooks begin only in a writable environment.'
+      ? 'Cursor hosted Cloud: managed project preCompact command hook, Shell test-run capture (postToolUse, postToolUseFailure), and the pre-finish check (beforeSubmitPrompt, stop). sessionStart, sessionEnd, and workspaceOpen are unavailable; hooks begin only in a writable environment.'
       : 'Cursor desktop: managed sessionStart and preCompact command hooks and Shell test-run capture (postToolUse, postToolUseFailure), and the pre-finish check (beforeSubmitPrompt, stop). workspaceOpen is supported by Cursor but is not used by Threadnote.',
   );
-  if (!remove && target === 'desktop') {
+  if (!remove) {
     yield* Console.log(
-      options.project
-        ? 'If the user hook file also has these entries, Cursor runs both, and each test run is stored twice.'
-        : "Cursor runs these user hooks beside the hooks in a project's .cursor/hooks.json, so that file needs no change on desktop.",
+      target === 'cloud'
+        ? 'The pre-finish check also needs the code graph: run `threadnote graph index --no-vectors` in the cloud environment before the agent edits. Without it the check is silent.'
+        : options.project
+          ? 'If the user hook file also has these entries, Cursor runs both, and each test run is stored twice.'
+          : "Cursor runs these user hooks beside the hooks in a project's .cursor/hooks.json, so that file needs no change on desktop.",
     );
   }
   yield* Console.log(
@@ -142,7 +142,7 @@ export const runCursorHooksInstall = Effect.fn('hooks.installCursor')(function* 
 
 export const hasManagedCursorHooks = Effect.fn('hooks.hasManagedCursorHooks')(function* () {
   const fs = yield* FileSystem.FileSystem;
-  const path = yield* expandPath('~/.cursor/hooks.json');
+  const path = yield* expandPath(CURSOR_HOOKS_PATH);
   if (!(yield* fs.exists(path))) return false;
   const parsed = parseJsonConfigObject(yield* fs.readFileString(path));
   return (
@@ -157,7 +157,7 @@ export const hasManagedCursorHooks = Effect.fn('hooks.hasManagedCursorHooks')(fu
 
 export const hasCurrentCursorHooks = Effect.fn('hooks.hasCurrentCursorHooks')(function* () {
   const fs = yield* FileSystem.FileSystem;
-  const path = yield* expandPath('~/.cursor/hooks.json');
+  const path = yield* expandPath(CURSOR_HOOKS_PATH);
   if (!(yield* fs.exists(path))) return false;
   const parsed = parseJsonConfigObject(yield* fs.readFileString(path));
   return parsed !== undefined && cursorHooksAreCurrent(parsed, 'desktop');

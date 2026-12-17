@@ -143,6 +143,10 @@ threadnote graph status
 threadnote graph index --no-vectors
 ```
 
+In a repository with several graph projects, run the command that the output shows. It names the project, for example
+`threadnote graph index --no-vectors --project payments-api`. The memory project does not have to be a graph project;
+see [how Threadnote selects the graph for a citation](code-graph-scopes.md#select-for-a-memory-citation).
+
 Private active writes with `codeRefs` default to store-now/anchor-later. Exact capture is still attempted first. Only
 a retryable missing, stale, deferred, or racing graph-admission failure stores the active memory without citations and
 stages the requested locators in the private outbox. This matches the common agent closeout path: memory storage does
@@ -428,13 +432,13 @@ instruction. Stale, relocated, unknown, and merely topical memories do not get a
 budget, Threadnote drops the optional card before sacrificing graph cards, memory links, coverage, or recovery steps;
 read the URI for the full decision.
 
-Claude Code users who run `threadnote install-hooks claude --apply` get a selective `PreToolUse` hook for `Edit` and
-`Write`. Before an edit to an existing repository file, it injects up to two exact-current, directly cited memories
-with any available action card and verification hint. Unlinked files and unavailable lookups pass through without
-injection. `threadnote code-brief-hook --diagnostic` reports only a closed delivery status on stderr for troubleshooting;
-it never logs file paths or memory content. This hook does not run for shell-based edits or in hosts without an
-equivalent pre-edit hook. The same command also installs local test-run capture after Bash calls; see
-[Test-run capture](test-run-capture.md).
+A connected Claude Code gets, [by default](security.md#agent-hooks-run-by-default), a selective `PreToolUse` hook for
+`Edit` and `Write`. Before an edit to an existing repository file, it injects up to two exact-current, directly cited
+memories with any available action card and verification hint. Unlinked files and unavailable lookups pass through
+without injection. `threadnote code-brief-hook --diagnostic` reports only a closed delivery status on stderr for
+troubleshooting; it never logs file paths or memory content. This hook does not run for shell-based edits or in hosts
+without an equivalent pre-edit hook. `threadnote install-hooks claude --apply` installs it by hand. Threadnote also
+installs local test-run capture after Bash calls; see [Test-run capture](test-run-capture.md).
 The public task is limited to 4,096 UTF-8 bytes, repository `callerCwd` to 4,096 bytes, and project and Workset names
 to 256 bytes each; MCP schema descriptions, CLI help, and validation failures expose the same exact bounds.
 The v3 projection summarizes direct-link coverage as `coverage.memory.codeAnchors` with `requested`, `resolved`,

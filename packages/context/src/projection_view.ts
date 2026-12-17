@@ -12,6 +12,7 @@ import type {
 } from './types.js';
 import {
   CONTEXT_BRIEF_GRAPH_GIT_TIMEOUT_GAP,
+  CONTEXT_BRIEF_GRAPH_READ_FAILED_GAP,
   CONTEXT_BRIEF_GRAPH_READ_INCOMPLETE_GAPS,
   CONTEXT_BRIEF_GRAPH_WEAK_MATCH_GAP,
   CONTEXT_BRIEF_OUTSIDE_PROJECT_GRAPH_GAP,
@@ -493,9 +494,11 @@ function projectAgentAnswer(
     brief,
     brief.coverage.gaps.includes(CONTEXT_BRIEF_GRAPH_GIT_TIMEOUT_GAP)
       ? 'Git timed out before the graph read; retry'
-      : EffectArray.some(brief.coverage.gaps, gap => CONTEXT_BRIEF_GRAPH_READ_INCOMPLETE_GAPS.includes(gap))
-        ? 'The graph read ended before it found evidence; retry'
-        : 'No direct source evidence retained',
+      : brief.coverage.gaps.includes(CONTEXT_BRIEF_GRAPH_READ_FAILED_GAP)
+        ? 'The graph could not be read, so a match can exist'
+        : EffectArray.some(brief.coverage.gaps, gap => CONTEXT_BRIEF_GRAPH_READ_INCOMPLETE_GAPS.includes(gap))
+          ? 'The graph read ended before it found evidence; retry'
+          : 'No direct source evidence retained',
   );
 }
 

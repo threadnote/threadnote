@@ -215,10 +215,15 @@ function positiveIntegerFromEnv(
   return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
 }
 
-export const gitValue = Effect.fn('utils.gitValue')(function* (args: readonly string[], cwd?: string) {
+export const gitValue = Effect.fn('utils.gitValue')(function* (
+  args: readonly string[],
+  cwd?: string,
+  env?: NodeJS.ProcessEnv,
+) {
   const result = yield* runCommandEffect('git', args, {
     allowFailure: true,
     cwd: cwd ?? (yield* getInvocationCwd()),
+    env,
   });
   if (result.exitCode !== 0) {
     return undefined;
