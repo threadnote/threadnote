@@ -90,14 +90,14 @@ fails. Dirty state, divergent local content, or conflicting edits are surfaced f
 
 ```sh
 threadnote share conflicts
-threadnote share conflict-show <id>
-threadnote share conflict-resolve <id> --take shared
+threadnote share conflict show <id>
+threadnote share conflict resolve <id> --take shared
 ```
 
 Use `--take local` only after reviewing the scrubbed content, or provide an explicit merged file. Backups are written
 before conflict mutation.
 
-While a Git operation is open in the worktree of the team, `share conflict-resolve` writes nothing. It also writes
+While a Git operation is open in the worktree of the team, `share conflict resolve` writes nothing. It also writes
 nothing when the clone and the remote both have new commits. The message names the Git steps: add the files, continue or
 abort the rebase, and then run `threadnote share sync --team <name>`.
 
@@ -112,7 +112,8 @@ threadnote share set-url <new address> --team <name>
 The command accepts only a remote whose share branch contains the history of the share. In another case it changes
 nothing, and it prints the next steps.
 
-To move to an empty repository, first copy the share branch from the old address:
+To move to an empty repository, stop shared writes and copy the share branch from the old address. A laptop that pushes to
+the old address after the copy cannot use the new one until you copy the branch again.
 
 ```sh
 git clone --bare --single-branch --no-tags --branch <branch> <old address> share.git
@@ -133,7 +134,12 @@ threadnote share init <new address> --team <name>
 ```
 
 If you change the address with Git directly, the automatic sync stops and asks for a manual sync. A manual sync and each
-shared write do the same check as `share set-url`. To go back, run `share set-url` with the old address.
+shared write do the same check as `share set-url`. To go back, run `share set-url` with the old address. If the new
+address already has new commits, the command refuses the old one until you copy the share branch back with the same
+commands.
+
+A team memory server does not follow the move. Its operator must
+[move the share on the server](team-memory-server.md#move-a-share-to-another-repository) too.
 
 A shared write or a sync does not push to a remote that went back, for example after a forced reset or after somebody
 created the repository again. Your change stays in the local commits. Run `threadnote share sync`. If the share branch is
@@ -163,6 +169,8 @@ This sync does the following:
 
 A read-only team with local commits stops. Copy your changes to a writable clone. Do not push the commits of this clone,
 because they can hold the purged memory.
+
+Your personal memories and handoffs stay. If one has the purged text, delete the text, and do not publish it again.
 
 The sync cannot remove every copy. It reports what it finds. Clean up these copies yourself:
 

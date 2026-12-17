@@ -193,7 +193,7 @@ export const teamMemoryServerDocsSection: DocsSection = {
           items: [
             'Give the Git app or token access to the share repository.',
             'Add one entry to `shares` with the `id` and the HTTPS `remote`. Set `"remoteWrites": true` if the owner of the share lets remote agents write to it. Roll out the config.',
-            'The server clones the share within about 15 seconds. Read `/readyz`: it names a share that is not served yet.',
+            'The server clones the share within about 15 seconds. While `/readyz` answers 503, the server log names the share that is not served yet.',
           ],
         },
         {type: 'heading', text: '8. Install the Cursor plugin skill'},
@@ -231,7 +231,7 @@ export const teamMemoryServerDocsSection: DocsSection = {
             ],
             [
               'Purge a memory',
-              'Run `threadnote serve admin purge <target> --reason <text>` in the writer pod, and read the result with `threadnote serve admin purge-status <id>`. The purge removes every version from the server, the share branch, and the object store. Upgrade the laptops first. The Git app must be able to force-push the share branch.',
+              'Run `threadnote serve admin purge <target> --reason <text>` in the writer pod, and read the result with `threadnote serve admin purge-status <id>`. The purge removes every version from the server, the share branch, and the object store. A purge cannot be undone. First upgrade the laptops, copy the text that you want to keep, and search for the secret in other memories. The Git app must be able to force-push the share branch.',
             ],
             [
               'Recovery',
@@ -259,6 +259,8 @@ export const teamMemoryServerDocsSection: DocsSection = {
             'All remote agent handoffs sit in one pool that every caller can read. Do not put anything in a handoff that every caller must not see.',
             'Handoffs stay on the server volume and in the object store. They never go to Git.',
             'A purge cannot remove copies in forks, clones, caches of the Git host, or old object versions of the bucket. Remove them separately.',
+            'Do not restore a volume snapshot from before a purge. It brings the purged text back.',
+            'The server does not follow a changed `remote` of a share that it already cloned. The operator guide has the steps to move a share.',
           ],
         },
       ],
