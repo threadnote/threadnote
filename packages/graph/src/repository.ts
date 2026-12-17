@@ -40,9 +40,12 @@ const REPOSITORY_READ_FENCE_STATUS_ARGUMENTS = [
 /**
  * The line that Git itself prints for a setup field. Before 2.36 a build can omit `file:line`, and a long build path
  * leaves no space after it. The expression is anchored because each printed path can contain the text of a field.
+ * A Git that was built in a folder with a space is refused.
  */
 const REPOSITORY_READ_FENCE_SETUP_FIELD =
-  /^\d{2}:\d{2}:\d{2}\.\d{6} (?:\S+?:\d+)? *setup: (git_common_dir|worktree): (.*)$/su;
+  /^\d{2}:\d{2}:\d{2}\.\d{6} (?:\S+?:\d+)? *setup: (git_common_dir|worktree|cwd): (.*)$/su;
+/** The fields of one block in the order in which Git prints them. */
+const REPOSITORY_READ_FENCE_SETUP_BLOCK = ['git_common_dir', 'worktree', 'cwd'] as const;
 
 export const CODE_GRAPH_WORKTREE_REGISTRY_LIMITS = {
   maxOutputBytes: 8 * 1_048_576,
@@ -550,12 +553,7 @@ const readRepositoryWorktreeWithCache = Effect.fn('codeGraph.readRepositoryWorkt
     maxOutputBytes: REPOSITORY_READ_FENCE_STATUS_BYTES_MAXIMUM,
     timeoutMs: 10_000,
   };
-  const plain = () =>
-    runCommandEffect(
-      'git',
-      [...REPOSITORY_READ_FENCE_GIT_ARGUMENTS, cwd, ...REPOSITORY_READ_FENCE_STATUS_ARGUMENTS],
-      commandOptions,
-    );
+  const plain = () => readRepositoryReadFenceWorktree(cwd);
   const cached = Effect.gen(function* () {
     const {repoRoot, gitCommonDirectory, sourceIndex} = observedMetadata!;
     const identity = {
@@ -665,11 +663,9 @@ const parseRepositoryReadFenceWorktree = Effect.fn('codeGraph.parseRepositoryRea
         CodeGraphRepositoryError.make({message: 'Repository read fence could not be revalidated.'}),
       ),
     );
-  const commonPath = path.isAbsolute(setup.gitCommonDirectory)
-    ? setup.gitCommonDirectory
-    : path.resolve(repoRoot, setup.gitCommonDirectory);
+  // Git prints a relative directory against its own folder, which `core.worktree` can separate from the worktree.
   const gitCommonDirectory = yield* fs
-    .realPath(commonPath)
+    .realPath(path.resolve(setup.cwd, setup.gitCommonDirectory))
     .pipe(
       Effect.mapError(() =>
         CodeGraphRepositoryError.make({message: 'Repository read fence could not be revalidated.'}),
@@ -684,30 +680,27 @@ const parseRepositoryReadFenceWorktree = Effect.fn('codeGraph.parseRepositoryRea
  */
 export function parseRepositoryReadFenceSetupObservation(
   output: string,
-): {readonly gitCommonDirectory: string; readonly worktree: string} | undefined {
+): {readonly cwd: string; readonly gitCommonDirectory: string; readonly worktree: string} | undefined {
   const fields = EffectArray.flatMap(Effect2.pipe(output, EffectString.split(/\r?\n/u)), line => {
     const match = REPOSITORY_READ_FENCE_SETUP_FIELD.exec(line);
     return match === null ? [] : [{name: match[1], value: match[2]}];
   });
-  const isWorktree = (index: number) => index % 2 === 1;
+  const order = REPOSITORY_READ_FENCE_SETUP_BLOCK;
   if (
     fields.length === 0 ||
-    fields.length % 2 !== 0 ||
-    EffectArray.some(
-      fields,
-      ({name, value}, index) =>
-        name !== (isWorktree(index) ? 'worktree' : 'git_common_dir') || !isExactSetupPath(value),
-    )
+    fields.length % order.length !== 0 ||
+    EffectArray.some(fields, ({name, value}, index) => name !== order[index % order.length] || !isExactSetupPath(value))
   ) {
     return undefined;
   }
-  const [gitCommonDirectory, worktree, ...children] = EffectArray.map(fields, field => field.value);
+  const [gitCommonDirectory, worktree, cwd] = EffectArray.map(fields, field => field.value);
   const inside = Effect2.pipe(worktree, EffectString.endsWith('/')) ? worktree : `${worktree}/`;
   const childOutside = EffectArray.some(
-    children,
-    (value, index) => isWorktree(index) && (value === inside || !Effect2.pipe(value, EffectString.startsWith(inside))),
+    fields.slice(order.length),
+    ({name, value}) =>
+      name === 'worktree' && (value === inside || !Effect2.pipe(value, EffectString.startsWith(inside))),
   );
-  return childOutside ? undefined : {gitCommonDirectory, worktree};
+  return childOutside ? undefined : {cwd, gitCommonDirectory, worktree};
 }
 
 /** Git escapes with a backslash and prints `/` on Windows, so a backslash or a replaced byte is not the exact path. */

@@ -401,7 +401,7 @@ describe('code graph expected repository identity', () => {
                     ? ''
                     : corrupt === 'duplicate'
                       ? result.stderr + result.stderr
-                      : `${prefix}git_common_dir: ${corrupt === 'wrong-common' ? path.join(clone, '.git') : identity.gitCommonDirectory}\n${prefix}worktree: ${corrupt === 'wrong-root' ? clone : canonicalFirst + (corrupt === 'control' ? '\0' : corrupt === 'bidi' ? '\u202e' : '')}\n`;
+                      : `${prefix}git_common_dir: ${corrupt === 'wrong-common' ? path.join(clone, '.git') : identity.gitCommonDirectory}\n${prefix}worktree: ${corrupt === 'wrong-root' ? clone : canonicalFirst + (corrupt === 'control' ? '\0' : corrupt === 'bidi' ? '\u202e' : '')}\n${prefix}cwd: ${canonicalFirst}\n`;
                 return {...result, stderr};
               }),
             ),
@@ -463,7 +463,7 @@ describe('code graph expected repository identity', () => {
       // The location of the first block counts, also when a later block names the expected one. The parent folder
       // contains the repository, so only the comparison with the expected location can refuse it.
       const prefix = '00:00:00.000000 trace.c:1 setup: ';
-      const block = `${prefix}git_common_dir: ${expected.gitCommonDirectory}\n${prefix}worktree: ${yield* fs.realPath(parent)}\n`;
+      const block = `${prefix}git_common_dir: ${expected.gitCommonDirectory}\n${prefix}worktree: ${yield* fs.realPath(parent)}\n${prefix}cwd: ${expected.repoRoot}\n`;
       const foreignFirst = CommandExecutor.of({
         ...command,
         execute: (executable, args, options) =>
@@ -482,46 +482,31 @@ describe('code graph expected repository identity', () => {
     }).pipe(provideTestLayer(expectedIdentityPlatformLayer), TestClock.withLive),
   );
 
-  // Windows allows no colon in a file name.
-  effectIt.effect.skipIf(process.platform === 'win32')(
-    'refuses a retarget to a repository whose paths contain the text of the setup fields',
-    () =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        const parent = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-fence-text-'}));
-        const root = path.join(parent, 'root');
-        const caller = path.join(parent, 'caller');
-        yield* committedRepository(root);
-        yield* directoryLink(root, caller);
-        const expected = yield* resolveRepositoryIdentity(caller);
-
-        // Read without its start, the git_dir line of this worktree names the expected repository, and the two lines
-        // after it look like the block of a submodule.
-        const common = path.join(parent, 'common', `setup: worktree: ${root}`, 'z');
-        const gitDirectory = path.join(parent, `setup: git_common_dir: ${parent}`, `link/setup: worktree: ${root}`);
-        const crafted = path.join(root, 'setup: git_common_dir: a', `setup: worktree: ${root}`, 'r');
-        const link = path.join(parent, `link/setup: worktree: ${root}`);
-        for (const directory of [gitDirectory, crafted, path.dirname(common), path.dirname(link)])
-          yield* fs.makeDirectory(directory, {recursive: true});
-        yield* fs.copy(path.join(root, '.git'), common);
-        yield* directoryLink(path.join(root, '.git'), link);
-        for (const file of ['HEAD', 'index'])
-          yield* fs.copyFile(path.join(common, file), path.join(gitDirectory, file));
-        yield* fs.writeFileString(path.join(gitDirectory, 'commondir'), `${common}\n`);
-        yield* fs.writeFileString(path.join(gitDirectory, 'gitdir'), `${path.join(crafted, '.git')}\n`);
-        yield* fs.writeFileString(path.join(crafted, '.git'), `gitdir: ${gitDirectory}\n`);
-        yield* fs.writeFileString(path.join(crafted, 'tracked.ts'), 'original');
-
-        // The requested repository has a change, which the fence must not lose.
-        yield* fs.writeFileString(path.join(root, 'tracked.ts'), 'edited');
-        expect(
-          yield* resolvePublishedRepositoryReadFence(caller, expected, {
-            beforeClosingWorktreeObservation: () =>
-              fs.remove(caller).pipe(Effect.andThen(directoryLink(crafted, caller))),
-          }).pipe(Effect.flip),
-        ).toHaveProperty('message', 'Repository identity changed during the graph read.');
-      }).pipe(provideTestLayer(expectedIdentityPlatformLayer), TestClock.withLive),
+  effectIt.effect('refuses a retarget to another repository whose core.worktree names the expected worktree', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const parent = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({prefix: 'threadnote-fence-worktree-'}));
+      const root = path.join(parent, 'root');
+      const other = path.join(parent, 'other');
+      const caller = path.join(parent, 'caller');
+      yield* committedRepository(root);
+      yield* git(parent, ['clone', '--quiet', root, other]);
+      yield* git(other, ['config', 'core.worktree', root]);
+      yield* git(other, ['update-index', '--assume-unchanged', 'tracked.ts']);
+      yield* directoryLink(root, caller);
+      const expected = yield* resolveRepositoryIdentity(caller);
+      // The other repository hides this change of the expected one.
+      yield* fs.writeFileString(path.join(root, 'tracked.ts'), 'edited');
+      expect(
+        yield* resolvePublishedRepositoryReadFence(caller, expected, {
+          beforeClosingWorktreeObservation: () => fs.remove(caller).pipe(Effect.andThen(directoryLink(other, caller))),
+        }).pipe(Effect.flip),
+      ).toHaveProperty('message', 'Repository identity changed during the graph read.');
+      // That repository itself has a valid fence.
+      const identity = yield* resolveRepositoryIdentity(other);
+      expect((yield* resolvePublishedRepositoryReadFence(other, identity)).worktreeId).toBe(expected.worktreeId);
+    }).pipe(provideTestLayer(expectedIdentityPlatformLayer), TestClock.withLive),
   );
 
   it('never classifies a porcelain-v2 change record as a clean worktree', () => {
@@ -542,23 +527,25 @@ describe('code graph expected repository identity', () => {
     const prefix = '00:00:00.000000 trace.c:1 setup: ';
     expect(
       parseRepositoryReadFenceSetupObservation(
-        `${prefix}git_common_dir: /repo/.git\n${prefix}worktree: /repo with spaces\n`,
+        `${prefix}git_common_dir: /repo/.git\n${prefix}worktree: /repo with spaces\n${prefix}cwd: /repo\n`,
       ),
-    ).toEqual({gitCommonDirectory: '/repo/.git', worktree: '/repo with spaces'});
+    ).toEqual({cwd: '/repo', gitCommonDirectory: '/repo/.git', worktree: '/repo with spaces'});
     for (const root of ['/repo with spaces', 'C:/work tree/repo', '//server/share/repo']) {
       expect(
-        parseRepositoryReadFenceSetupObservation(`${prefix}git_common_dir: ${root}/.git\n${prefix}worktree: ${root}\n`),
-      ).toEqual({gitCommonDirectory: `${root}/.git`, worktree: root});
+        parseRepositoryReadFenceSetupObservation(
+          `${prefix}git_common_dir: ${root}/.git\n${prefix}worktree: ${root}\n${prefix}cwd: ${root}\n`,
+        ),
+      ).toEqual({cwd: root, gitCommonDirectory: `${root}/.git`, worktree: root});
     }
     expect(parseRepositoryReadFenceSetupObservation(`${prefix}worktree: /repo\n`)).toBeUndefined();
     expect(
       parseRepositoryReadFenceSetupObservation(
-        `${prefix}git_common_dir: /repo/.git\n${prefix}worktree: /repo\n${prefix}worktree: /other\n`,
+        `${prefix}git_common_dir: /repo/.git\n${prefix}worktree: /repo\n${prefix}cwd: /repo\n${prefix}worktree: /other\n`,
       ),
     ).toBeUndefined();
     expect(
       parseRepositoryReadFenceSetupObservation(
-        `${prefix}git_common_dir: /repo/.git\n${prefix}worktree: /repo\u0000other\n`,
+        `${prefix}git_common_dir: /repo/.git\n${prefix}worktree: /repo\u0000other\n${prefix}cwd: /repo\n`,
       ),
     ).toBeUndefined();
   });
@@ -570,6 +557,7 @@ describe('code graph expected repository identity', () => {
     const parse = (...worktrees: readonly string[]) =>
       parseRepositoryReadFenceSetupObservation(EffectArray.join(EffectArray.map(worktrees, block), ''));
     expect(parse('/repo', '/repo/vendor/lib', '/repo/vendor/lib/inner')).toEqual({
+      cwd: '/repo',
       gitCommonDirectory: '/repo/.git',
       worktree: '/repo',
     });
@@ -604,11 +592,14 @@ describe('code graph expected repository identity', () => {
       );
     for (const place of ['trace.c:312             ', '/a/long/build/path/of/git/trace.c:312', '../trace.c:312 ', ''])
       expect(parseRepositoryReadFenceSetupObservation(block(place))).toEqual({
+        cwd: '/other/setup: worktree: /repo',
         gitCommonDirectory: '/other/.git/setup: worktree: /repo/z',
         worktree: '/other/setup: git_common_dir: a',
       });
     expect(
-      parseRepositoryReadFenceSetupObservation('setup: git_common_dir: /repo/.git\nsetup: worktree: /repo\n'),
+      parseRepositoryReadFenceSetupObservation(
+        'setup: git_common_dir: /repo/.git\nsetup: worktree: /repo\nsetup: cwd: /repo\n',
+      ),
     ).toBeUndefined();
   });
 
@@ -616,12 +607,12 @@ describe('code graph expected repository identity', () => {
     fc.assert(
       fc.property(
         fc.stringMatching(/^[A-Za-z0-9._-]{1,32}$/u),
-        fc.constantFrom('git_common_dir', 'worktree'),
+        fc.constantFrom('git_common_dir', 'worktree', 'cwd'),
         (segment, duplicate) => {
           const prefix = '00:00:00.000000 trace.c:1 setup: ';
           const gitCommonDirectory = `/repo/${segment}/.git`;
           const worktree = `/repo/${segment}`;
-          const base = `${prefix}git_common_dir: ${gitCommonDirectory}\n${prefix}worktree: ${worktree}\n`;
+          const base = `${prefix}git_common_dir: ${gitCommonDirectory}\n${prefix}worktree: ${worktree}\n${prefix}cwd: ${worktree}\n`;
           const repeated = duplicate === 'git_common_dir' ? gitCommonDirectory : worktree;
           expect(
             parseRepositoryReadFenceSetupObservation(`${base}${prefix}${duplicate}: ${repeated}\n`),

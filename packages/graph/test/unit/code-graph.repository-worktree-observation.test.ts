@@ -58,7 +58,7 @@ const scenario = (mode: Mode, objectFormat: 'sha1' | 'sha256') =>
     } satisfies RepositoryIdentity;
     const before = structuredClone(identity);
     const prefix = '00:00:00.000000 trace.c:1 setup: ';
-    const setup = `${prefix}git_common_dir: ${mode === 'common' ? other : common}\n${prefix}worktree: ${mode === 'root' ? other : repoRoot}\n`;
+    const setup = `${prefix}git_common_dir: ${mode === 'common' ? other : common}\n${prefix}worktree: ${mode === 'root' ? other : repoRoot}\n${prefix}cwd: ${repoRoot}\n`;
     const observed = CommandExecutor.of({
       ...command,
       execute: (_executable, args) => {
