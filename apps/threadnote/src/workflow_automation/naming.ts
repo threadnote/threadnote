@@ -158,7 +158,8 @@ export const reserveWorkflowNameFamily = Effect.fn('workflowAutomation.reserveNa
           .list({account: config.account, home: config.agentContextHome, user: config.user}, uri, {workflowRecords})
           .pipe(Effect.catchTag('ResourceNotFound', () => Effect.succeed([])));
       for (const [index, uri] of roots.entries()) {
-        for (const entry of [...(yield* list(uri, true)), ...(yield* list(uri, false))]) {
+        // Memories first: the migration moves files to the records, so no file is missing from both lists.
+        for (const entry of [...(yield* list(uri, false)), ...(yield* list(uri, true))]) {
           const lowered = Effect2.pipe(entry.uri, EffectString.toLowerCase);
           if (Effect2.pipe(lowered, EffectString.startsWith(familyPrefixes[index]))) entries.push(lowered);
         }
