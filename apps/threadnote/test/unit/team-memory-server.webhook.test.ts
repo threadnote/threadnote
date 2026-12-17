@@ -4,6 +4,7 @@ import {describe, expect, it} from 'vitest';
 import {hmacSha256HexWithTextKey} from '@threadnote/platform/hmac';
 import {ApplicationLayer} from '@threadnote/threadnote/effect/runtime';
 import {
+  sameShareRemote,
   sharesOfGitHubPush,
   TEAM_MEMORY_GITHUB_WEBHOOK_PATH,
   TEAM_MEMORY_PUBLISH_NOTIFICATION_PATH,
@@ -83,6 +84,26 @@ describe('team memory share refresh routes', () => {
       expect(signalled).toEqual(['docs']);
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
+});
+
+describe('sameShareRemote', () => {
+  it('ignores the form, a trailing slash, .git and the user, and tells two repositories apart', () => {
+    const remote = 'https://git.example.com/team/docs.git';
+    for (const same of [
+      'https://git.example.com/team/docs',
+      'https://git.example.com/team/docs/',
+      'https://git.example.com/team/docs.git/',
+      'https://user:example@git.example.com/team/docs.git\n',
+      'git@git.example.com:team/docs.git/',
+      'git.example.com:team/docs',
+      'ssh://git@git.example.com/team/docs.git',
+    ])
+      expect(sameShareRemote(same, remote), same).toBe(true);
+    for (const other of ['https://git.example.com/team/docs-2.git', 'git@other.example.com:team/docs.git', ''])
+      expect(sameShareRemote(other, remote), other).toBe(false);
+    expect(sameShareRemote('one:team/docs.git', 'two:team/docs.git')).toBe(false);
+    expect(sameShareRemote('/srv/git/docs.git/', 'file:///srv/git/docs')).toBe(true);
+  });
 });
 
 describe('sharesOfGitHubPush', () => {

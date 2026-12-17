@@ -275,6 +275,8 @@ export interface TeamMemoryPurgesOptions {
   readonly metrics: Pick<TeamMemoryMetrics, 'purge'>;
   /** The configured shares; `undefined` until the writer knows them. */
   readonly configured: () => ReadonlySet<string> | undefined;
+  /** True when the config names another remote for a share than the `origin` of its clone, which a purge rewrites. */
+  readonly remoteChanged: (lane: Pick<Lane, 'share' | 'worktree'>) => Effect.Effect<boolean>;
   readonly tuning?: Partial<TeamMemoryPurgeTuning>;
 }
 
@@ -841,6 +843,17 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
     Effect.gen(function* () {
       if (lane.permanentFailure !== undefined) return yield* stepFailed('share-not-usable');
       const {head: base} = yield* git.fetch(lane, branch);
+      const current = yield* recordOf(id);
+      // The config can name another remote since the purge began. Only a purge that this remote has already goes on.
+      if (
+        !current.done.includes('pushed') &&
+        (yield* options.remoteChanged(lane)) &&
+        !EffectArray.some(
+          yield* tombstonesAt(lane, base),
+          known => known.purgedAt === current.startedAt && entryOf(current, known.pathHash) !== undefined,
+        )
+      )
+        return yield* stepFailed('share-remote-changed');
       const giveUp = (error: unknown) =>
         Effect.suspend(() => {
           tries.failed += 1;
@@ -881,7 +894,7 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
   const waitForRemote = (error: unknown): TeamMemoryPurgeWait => {
     const code = errorCode(error);
     if (code === 'object-store-unavailable') return 'object-store';
-    if (code === 'share-not-usable') return 'share';
+    if (code === 'share-not-usable' || code === 'share-remote-changed') return 'share';
     return code === 'git-remote-unavailable' ? 'git-remote' : 'retry';
   };
 
@@ -1349,6 +1362,11 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
           'share-not-ready',
           `Share ${share} is not served or is stuck. Restore it first; see /healthz/shares. Nothing was changed.`,
         );
+      if (yield* options.remoteChanged(lane))
+        return yield* refuse(
+          'share-not-ready',
+          `The config names another remote for share ${share} than the origin address of the server clone, so this purge would not reach the repository of the config. Correct remote in the config, or move the share to a writer with a new volume. Nothing was changed.`,
+        );
       return lane;
     });
 
@@ -1513,7 +1531,8 @@ export const makeTeamMemoryPurges = Effect.fnUntraced(function* (options: TeamMe
           lane?.branch === undefined ||
           lane.permanentFailure !== undefined ||
           recovery.pendingCount() > 0 ||
-          registry.unfinished(entry.share) !== undefined
+          registry.unfinished(entry.share) !== undefined ||
+          (yield* options.remoteChanged(lane))
         ) {
           waits.push(MAX_RETRY_MILLISECONDS);
           continue;

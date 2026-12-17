@@ -64,8 +64,12 @@ export const setup = Effect.fnUntraced(function* (tuning: Parameters<typeof star
   const bucket = path.join(root, 'bucket');
   const objectStore = yield* makeLocalDirectoryObjectStore(bucket);
   const git = yield* makeControlledGit;
-  const start = (name = 'writer', otherShares: Parameters<typeof startWriter>[6] = [], bucketStore = objectStore) =>
-    startWriter(root, name, remote, bucketStore, git.runner, tuning, otherShares);
+  const start = (
+    name = 'writer',
+    otherShares: Parameters<typeof startWriter>[6] = [],
+    bucketStore = objectStore,
+    configuredRemote = remote,
+  ) => startWriter(root, name, configuredRemote, bucketStore, git.runner, tuning, otherShares);
   return {bucket, git, objectStore, remote, root, start};
 });
 

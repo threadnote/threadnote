@@ -399,6 +399,62 @@ describe('a resumed team memory purge', () => {
     );
 
   effectIt.live(
+    'that did not push waits while the config names another remote, and ends when the address is correct',
+    () =>
+      Effect.gen(function* () {
+        const context = yield* setup();
+        const {git, objectStore, remote, root, start} = context;
+        const id = yield* stopAtThePush(context, objectStore, () => Effect.void);
+        git.state.onPush = undefined;
+        const head = yield* gitIn(remote, 'rev-parse', 'main');
+        const second = yield* start('writer', [], objectStore, `${root}/remote/moved.git`);
+        yield* eventually(
+          'the resumed purge to wait for the share',
+          Effect.sync(() => second.role.purges.status(id)?.lastFailure === 'share-remote-changed'),
+        );
+        expect(second.role.purges.status(id)).toMatchObject({state: 'waiting', waitingFor: 'share'});
+        expect(yield* gitIn(remote, 'rev-parse', 'main')).toBe(head);
+        second.configureRemote(remote);
+        yield* eventually('the resumed purge', finished(second.role, id));
+        expect(second.role.purges.status(id)).toMatchObject({state: 'success'});
+        expect(yield* gitLeaks(remote, 'reachable')).toEqual([]);
+      }).pipe(provideTestLayer(ApplicationLayer)),
+    240_000,
+  );
+
+  effectIt.live(
+    'that pushed before the stop ends while the config names another remote',
+    () =>
+      Effect.gen(function* () {
+        const {git, objectStore, remote, root, start} = yield* setup();
+        const reached = yield* Deferred.make<void>();
+        const id = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const writer = yield* start();
+            yield* writeLeakedNote(writer);
+            // The remote takes the push, and the writer stops before its record says so.
+            git.state.onPush = (args, worktree) =>
+              isForced(args)
+                ? Effect.orDie(git.real.run(worktree, args, undefined)).pipe(
+                    Effect.andThen(Deferred.succeed(reached, undefined)),
+                    Effect.andThen(Effect.never),
+                  )
+                : noAnswer;
+            const started = yield* writer.role.purges.start({reason: REASON, target: LEAKED_URI});
+            yield* Deferred.await(reached);
+            return started.id;
+          }),
+        );
+        git.state.onPush = undefined;
+        const second = yield* start('writer', [], objectStore, `${root}/remote/moved.git`);
+        yield* eventually('the resumed purge', finished(second.role, id));
+        expect(second.role.purges.status(id)).toMatchObject({state: 'success'});
+        expect(yield* gitLeaks(remote, 'reachable')).toEqual([]);
+      }).pipe(provideTestLayer(ApplicationLayer)),
+    240_000,
+  );
+
+  effectIt.live(
     'does not take the steps of a lost volume for its own after a second start, and loads what a laptop pushed meanwhile',
     () =>
       Effect.gen(function* () {

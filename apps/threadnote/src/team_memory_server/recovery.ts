@@ -34,6 +34,7 @@ import {
   TEAM_MEMORY_WRITE_JOURNAL_PATH,
   type TeamMemoryWriteJournal,
 } from './write_journal.js';
+import {sameShareRemote} from './webhook.js';
 import {makeTeamMemoryWriter, type TeamMemoryWriter, type TeamMemoryWriterOptions} from './write_pipeline.js';
 
 /**
@@ -483,6 +484,8 @@ export interface TeamMemoryWriterRoleOptions extends Omit<TeamMemoryWriterOption
   readonly metrics: TeamMemoryMetrics;
   readonly objectStore: TeamMemoryObjectStore;
   readonly shares?: TeamMemoryWriterOptions['shares'];
+  /** The `remote` of a share in the current config; `undefined` when the config names none. */
+  readonly configuredRemote?: (share: string) => Effect.Effect<string | undefined>;
   readonly tuning?: Partial<TeamMemoryWriterRoleTuning & TeamMemoryPurgeTuning>;
 }
 
@@ -634,12 +637,43 @@ export const startTeamMemoryWriterRole = Effect.fnUntraced(function* (options: T
   /** The configured shares of the last onboarding pass; without config onboarding, the shares of the options. */
   let configuredShares: ReadonlySet<string> | undefined =
     options.shares === undefined ? undefined : new Set(EffectArray.map(options.shares, share => share.id));
+  const configuredRemote = (share: string) =>
+    Effect.gen(function* () {
+      return options.configuredRemote === undefined ? undefined : yield* options.configuredRemote(share);
+    });
+  /** The config names a remote only for the first clone of a share. An origin that cannot be read counts as another. */
+  const remoteChanged = ({share, worktree}: {readonly share: string; readonly worktree: string}) =>
+    Effect.gen(function* () {
+      const remote = yield* configuredRemote(share);
+      if (remote === undefined) return false;
+      // Not `remote get-url`, which applies the `insteadOf` rules of the Git config; the config has no such address.
+      const origin = yield* writer.purgeAccess.git
+        .run(worktree, ['config', '--get', 'remote.origin.url'])
+        .pipe(Effect.option);
+      return Option.isNone(origin) || origin.value.exitCode !== 0 || !sameShareRemote(origin.value.stdout, remote);
+    });
+  /** The configured remote of each served share that was compared last, so a difference is logged once. */
+  const comparedRemotes = new Map<string, string | undefined>();
+  const reportChangedRemotes = (shares: Iterable<string>) =>
+    Effect.gen(function* () {
+      for (const share of shares) {
+        const lane = writer.purgeAccess.lane(share);
+        const remote = yield* configuredRemote(share);
+        if (lane === undefined || comparedRemotes.get(share) === remote) continue;
+        comparedRemotes.set(share, remote);
+        if (yield* remoteChanged(lane))
+          yield* Effect.logWarning(
+            `Team memory share ${share}: the config names another remote than the origin address of the server clone. The server still uses the origin address, and refuses a purge of the share. Correct remote in the config, or move the share to a writer with a new volume.`,
+          );
+      }
+    });
   yield* loadedPurges.importInto(writer.journal);
   const purges = yield* makeTeamMemoryPurges({
     configured: () => configuredShares,
     metrics: options.metrics,
     objectStore: options.objectStore,
     recovery,
+    remoteChanged,
     runtime,
     snapshots,
     tuning,
@@ -689,6 +723,7 @@ export const startTeamMemoryWriterRole = Effect.fnUntraced(function* (options: T
             ),
           scope,
         );
+      yield* reportChangedRemotes([share.id]);
       yield* purges.wake;
     });
   for (const share of options.shares ?? []) yield* addShare(share);
@@ -749,6 +784,7 @@ export const startTeamMemoryWriterRole = Effect.fnUntraced(function* (options: T
           configuredShares = configured;
           yield* writer.retainRefreshes(configured);
           yield* recovery.dropUnconfigured(configured);
+          yield* reportChangedRemotes(configured);
           yield* purges.wake;
         }),
       // The first ingest of a share clone leaves out what a purge removed and Git still holds or holds again.

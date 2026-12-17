@@ -1855,6 +1855,35 @@ const scaled = async () => {
     return `the handoff was in ${before.length} objects and on every pod; purge-status success, Git steps not-needed; then 0 live objects, no read or recall on the writer and both readers, and the share remote did not change`;
   });
 
+  await scenario('scaled-purge-remote-changed', 'Purge (share-not-ready after a changed remote)', async () => {
+    const file = 'durable/projects/threadnote/release-train.md';
+    const refs = () => onGitServer('git -C /srv/git/threadnote-memory.git for-each-ref');
+    const setRemote = (from: string, to: string) =>
+      asOperator(`sed -i 's|srv/git/${from}.git|srv/git/${to}.git|' /run/replica/config/config.json`);
+    const before = await refs();
+    await setRemote('threadnote-memory', 'threadnote-moved');
+    try {
+      await eventually(
+        'the warning about the changed remote',
+        async () => (await serverLog('writer')).text.includes('share threadnote: the config names another remote'),
+        60_000,
+        2000,
+      );
+      const refused = await compose([
+        ...['exec', '-T', 'writer', 'threadnote', 'serve', 'admin', 'purge', `threadnote/${file}`],
+        ...['--reason', `replica smoke ${RUN}`, '--yes'],
+      ]);
+      const answer = `${refused.out}${refused.err}`;
+      check(refused.code !== 0 && answer.includes('names another remote'), `purge: ${answer.slice(-400)}`);
+      check(!answer.includes('srv/git'), 'the refusal names an address');
+    } finally {
+      await setRemote('threadnote-moved', 'threadnote-memory');
+    }
+    check((await refs()) === before, 'the refused purge changed the share remote');
+    await remoteFile('threadnote', file);
+    return 'the running writer logs a warning after the change of remote in the config, and refuses a purge of the share without an address in the answer; the old remote did not change';
+  });
+
   await scenario('scaled-purge-metrics-log', 'Observability (purge metrics; privacy of metrics and log)', async () => {
     const metrics = await metricsOf(writer);
     const counts = {

@@ -1,4 +1,4 @@
-import {Array as EffectArray, Console, Effect, FileSystem, Path, Schedule, Schema} from 'effect';
+import {Array as EffectArray, Console, Effect, FileSystem, Option, Path, Schedule, Schema} from 'effect';
 import {Command, Flag} from 'effect/cli';
 import {fromPromiseInterruptible} from '@threadnote/platform/errors';
 import {SystemInfo} from '@threadnote/platform/system';
@@ -225,7 +225,16 @@ export const runTeamMemoryServer = Effect.fn('teamMemoryServer.run')(function* (
     return yield* leaseLost;
   }
 
-  const role = yield* startTeamMemoryWriterRole({metrics, objectStore, runtime, writeRate: initial.limits});
+  const role = yield* startTeamMemoryWriterRole({
+    configuredRemote: id =>
+      Effect.map(configSource.current, config => EffectArray.findFirst(config.shares, share => share.id === id)).pipe(
+        Effect.map(share => Option.getOrUndefined(share)?.remote),
+      ),
+    metrics,
+    objectStore,
+    runtime,
+    writeRate: initial.limits,
+  });
   const writer = role.writer;
   const readiness = Effect.flatMap(configSource.current, config =>
     teamMemoryShareReadiness(runtime, config, writer.hasShare),

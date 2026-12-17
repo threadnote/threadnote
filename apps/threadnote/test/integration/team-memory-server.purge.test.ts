@@ -7,6 +7,7 @@ import {
   Effect,
   Exit,
   FileSystem,
+  Logger,
   Predicate,
   Scope,
   String as EffectString,
@@ -32,7 +33,7 @@ import {
   TEAM_MEMORY_ADMIN_HOST,
 } from '@threadnote/threadnote/team_memory_server/admin';
 import {changeFeedKey} from '@threadnote/threadnote/team_memory_server/change_feed';
-import type {TeamMemoryPurgeRefused} from '@threadnote/threadnote/team_memory_server/purge';
+import {PURGE_PREFIX, type TeamMemoryPurgeRefused} from '@threadnote/threadnote/team_memory_server/purge';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 import {gitIn, gitResult, makeBareShareRemote} from '../helpers/team-memory-server.js';
 import {
@@ -86,6 +87,68 @@ const bringBack = (laptop: string) =>
 /** Every Git read of the remote branches of the clone fails. */
 const unreadableRemotes = (args: readonly string[]) =>
   Effect.succeed(EffectArray.contains(args, '--remotes') ? gitResult('', 128, 'fatal: no read') : undefined);
+
+describe('a purge of a share whose config names another remote', () => {
+  effectIt.live(
+    'is refused and changes nothing, also as a retry, and another spelling of the address is accepted',
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const {bucket, remote, root, start} = yield* setup();
+        const writer = yield* start();
+        yield* writeLeakedNote(writer);
+        const moved = yield* makeBareShareRemote(root, 'moved', SEED);
+        const logged: string[] = [];
+        const onboard = writer.onboard.pipe(
+          Effect.provideService(
+            Logger.CurrentLoggers,
+            new Set([Logger.make(({message}) => logged.push(String(message)))]),
+          ),
+        );
+        const warnings = () => EffectArray.filter(logged, EffectString.includes('names another remote'));
+        const purgeRecords = Effect.map(fs.readDirectory(bucket, {recursive: true}), entries =>
+          EffectArray.filter(entries, EffectString.startsWith(PURGE_PREFIX)),
+        );
+        const refused = (target: string) =>
+          Effect.gen(function* () {
+            const head = yield* gitIn(remote, 'rev-parse', 'main');
+            const records = yield* purgeRecords;
+            const refusal = yield* refusalOf(writer.role.purges.start({reason: REASON, target}));
+            expect(refusal.code).toBe('share-not-ready');
+            expect(refusal.message).toContain('another remote');
+            expect(refusal.message).not.toContain(root);
+            expect(yield* gitIn(remote, 'rev-parse', 'main')).toBe(head);
+            expect(yield* purgeRecords).toEqual(records);
+            expect(writer.role.writer.purgeAccess.lane(SHARE)?.purge).toBeUndefined();
+          });
+        yield* onboard;
+        expect(warnings()).toEqual([]);
+
+        writer.configureRemote(moved);
+        yield* onboard;
+        yield* onboard;
+        expect(warnings()).toHaveLength(1);
+        expect(warnings()[0]).not.toContain(root);
+        yield* refused(LEAKED_URI);
+        expect(yield* writer.read(LEAKED_URI)).toContain('persimmon');
+
+        writer.configureRemote(`file://${remote}/`);
+        yield* onboard;
+        expect(warnings()).toHaveLength(1);
+        const hook = yield* rejectForcedPushes(remote);
+        const partial = yield* purge(writer);
+        expect(partial).toMatchObject({state: 'partial'});
+        yield* fs.remove(hook);
+
+        writer.configureRemote(moved);
+        yield* refused(partial?.id ?? '');
+        writer.configureRemote(remote);
+        expect(yield* purge(writer, partial?.id ?? '')).toMatchObject({state: 'success'});
+        expect(yield* gitLeaks(remote, 'reachable')).toEqual([]);
+      }).pipe(provideTestLayer(ApplicationLayer)),
+    240_000,
+  );
+});
 
 describe('team memory purge', () => {
   effectIt.live(

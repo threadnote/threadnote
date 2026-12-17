@@ -660,6 +660,82 @@ describe('team memory volume recovery', () => {
   );
 
   effectIt.live(
+    'a share moves to a new remote with a new empty volume and the same object store',
+    () =>
+      Effect.gen(function* () {
+        const {bucket, objectStore, remote, root, start} = yield* setup();
+        const {handoffUri, leaked} = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const first = yield* start('volume-1');
+            yield* writeLeakedNote(first);
+            const leaked = yield* (yield* FileSystem.FileSystem).readFileString(`${first.worktree}/${LEAKED}`);
+            const handoff = yield* first.remember('handoff', 'moved-handoff', 'A handoff that moves with the share.');
+            expect(yield* purge(first)).toMatchObject({state: 'success'});
+            yield* eventually('the share to settle', settled(first));
+            yield* uploadedThrough(first.role, first.role.writer.journal.lastSequence());
+            return {handoffUri: String(handoff.memoryUri), leaked};
+          }),
+        );
+        // The commands of the guide: only the share branch goes to the new, empty repository.
+        const moved = `${root}/remote/moved.git`;
+        const copy = `${root}/share.git`;
+        yield* runCommand('git', ['init', '--quiet', '--bare', '-b', 'main', moved]);
+        yield* runCommand('git', [
+          'clone',
+          '--quiet',
+          '--bare',
+          '--single-branch',
+          '--no-tags',
+          '--branch',
+          'main',
+          remote,
+          copy,
+        ]);
+        yield* gitIn(copy, 'push', '--quiet', moved, 'refs/heads/main');
+        const oldRefs = yield* gitIn(remote, 'for-each-ref');
+
+        const second = yield* start('volume-2', [], objectStore, moved);
+        yield* eventually('the share to settle on the new remote', settled(second));
+        yield* eventually(
+          'the restores',
+          Effect.sync(() => second.role.recovery.pendingCount() === 0),
+        );
+        expect(yield* gitIn(second.worktree, 'remote', 'get-url', 'origin')).toBe(moved);
+        expect(yield* second.read(`${ROOT}/${file('after-note')}`)).toContain('after the leak');
+        expect(yield* second.recall('the note before the leak')).toContain('before-note');
+        expect(yield* second.read(handoffUri)).toContain('moves with the share');
+        expect(yield* second.read(LEAKED_URI)).not.toContain('persimmon');
+        expect(yield* leaksIn(`${root}/volume-2`)).toEqual([]);
+
+        expect(yield* second.remember('durable', 'leaked-note', SECRET)).toMatchObject({failureCode: 'content-purged'});
+
+        // An old clone brings the purged file to the new remote: the server purges it there.
+        const laptop = yield* laptopClone(root, moved);
+        yield* laptopWrites(laptop, LEAKED, leaked);
+        yield* gitIn(laptop, 'push', '--quiet', 'origin', 'HEAD:main');
+        yield* second.role.writer.requestRefresh(SHARE);
+        yield* eventually(
+          'the returned file to leave the new remote',
+          Effect.map(remoteHas(moved, LEAKED), has => !has),
+        );
+        yield* eventually('the share to settle again', settled(second));
+        expect(yield* second.read(LEAKED_URI)).not.toContain('persimmon');
+        expect(yield* gitLeaks(moved, 'reachable')).toEqual([]);
+
+        // A new write and a new purge go to the new remote only.
+        const written = yield* second.remember('durable', 'next-note', 'A note after the move.');
+        yield* eventually('the new note in the new remote', remoteHas(moved, file('next-note')));
+        yield* eventually('the write to settle', settled(second));
+        expect(yield* purge(second, String(written.memoryUri))).toMatchObject({share: SHARE, state: 'success'});
+        expect(yield* remoteHas(moved, file('next-note'))).toBe(false);
+        expect(yield* gitLeaks(moved, 'reachable', file('next-note'))).toEqual([]);
+        expect(yield* leaksIn(bucket)).toEqual([]);
+        expect(yield* gitIn(remote, 'for-each-ref')).toBe(oldRefs);
+      }).pipe(provideTestLayer(ApplicationLayer)),
+    240_000,
+  );
+
+  effectIt.live(
     'a handoff that was written after its purge survives a volume loss, and the cleanup waits for every configured share',
     () =>
       Effect.gen(function* () {

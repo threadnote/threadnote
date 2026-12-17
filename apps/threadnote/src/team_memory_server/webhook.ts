@@ -26,8 +26,19 @@ export function githubSignatureMatches(secret: string, body: Uint8Array, header:
   );
 }
 
-/** A Git remote in the form that compares HTTPS, SSH and scp-style forms of one repository; GitHub names ignore case. */
-const remoteName = (remote: string) => EffectString.toLowerCase(normalizeGitRemoteUrl(remote));
+/**
+ * A Git remote in the form that compares HTTPS, SSH and scp-style forms of one repository; GitHub names ignore case. A
+ * trailing slash, `.git`, and the user or the credential of the address make no difference.
+ */
+const remoteName = (remote: string) => {
+  const address = EffectString.replace(/\/+$/u, '')(EffectString.trim(remote));
+  // An scp-style address without a user, such as the alias of an SSH config. One letter is a Windows drive.
+  const withUser = /^[^:/@]{2,}:(?!\/\/)/u.test(address) ? `git@${address}` : address;
+  return EffectString.toLowerCase(normalizeGitRemoteUrl(withUser));
+};
+
+/** True when two addresses name the same remote repository; see `remoteName`. */
+export const sameShareRemote = (left: string, right: string): boolean => remoteName(left) === remoteName(right);
 
 const PushPayload = Schema.Struct({
   repository: Schema.Struct({

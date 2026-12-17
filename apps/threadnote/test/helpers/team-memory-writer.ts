@@ -124,9 +124,12 @@ export const startWriter = Effect.fnUntraced(function* (
     user: USER,
   };
   const metrics = makeTeamMemoryMetrics();
+  /** The remote of the test share in the config; the writer clones only the first one. */
+  let configuredRemote = remote;
   const role: TeamMemoryWriterRole = yield* startTeamMemoryWriterRole({
     backoff: {initialMilliseconds: 100, maxMilliseconds: 400},
     batchWindowMilliseconds: 0,
+    configuredRemote: share => Effect.sync(() => (share === SHARE ? configuredRemote : undefined)),
     git,
     metrics,
     objectStore,
@@ -179,6 +182,9 @@ export const startWriter = Effect.fnUntraced(function* (
   const status = (operationId: unknown) => Effect.map(role.writer.writeStatus(String(operationId)), structured);
   const recall = (query: string) => Effect.map(registry.invokeTool('recall_context', {query}), JSON.stringify);
   return {
+    configureRemote: (changed: string) => {
+      configuredRemote = changed;
+    },
     home,
     metrics,
     onboard,
