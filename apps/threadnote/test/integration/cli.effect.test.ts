@@ -97,16 +97,16 @@ describe('Effect CLI', () => {
     expect(help.stdout).toContain('--disable');
   });
 
-  it('describes citation paths as exact-current graph locators', async () => {
+  it('describes citation paths as repository-relative paths', async () => {
     const remember = await runCli(['remember', '--help']);
     const handoff = await runCli(['handoff', '--help']);
     const contextBrief = await runCli(['context', 'brief', '--help']);
 
-    expect(remember.stdout).toContain('Graph-indexed repository-relative path');
+    expect(remember.stdout).toContain('epository-relative path');
     expect(remember.stdout).toContain('--require-current-code-refs');
     expect(remember.stdout).toContain('--relation string');
     expect(remember.stdout).toContain('default private store-now/anchor-later');
-    expect(handoff.stdout).toContain('Graph-indexed repository-relative path');
+    expect(handoff.stdout).toContain('epository-relative path');
     expect(handoff.stdout).toContain('--require-current-code-refs');
     expect(contextBrief.stdout).toContain('1-4096 UTF-8 bytes');
     expect(contextBrief.stdout).toContain('at most 256 UTF-8 bytes');

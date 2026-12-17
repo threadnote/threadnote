@@ -1711,17 +1711,12 @@ export const wakeContextMaintenance = Effect.fn('contextMaintenance.wake')(funct
       effectOptionalString == null ? undefined : Effect2.pipe(effectOptionalString, EffectString.toLowerCase),
   );
   const script = executableName === 'bun' || executableName === 'bun.exe' ? system.developmentEntrypoint : undefined;
+  const {account, agentContextHome, agentId, codeGraph, manifestPath, user} = config;
   const args = [
     ...(script === undefined ? [] : [script]),
     CONTEXT_MAINTENANCE_WORKER_ARGUMENT,
     JSON.stringify({
-      config: {
-        account: config.account,
-        agentContextHome: config.agentContextHome,
-        agentId: config.agentId,
-        manifestPath: config.manifestPath,
-        user: config.user,
-      },
+      config: {account, agentContextHome, agentId, codeGraph, manifestPath, user},
       ...(startIdentity === undefined ? {} : {owner: {processId: system.processId, startIdentity}}),
     }),
   ];

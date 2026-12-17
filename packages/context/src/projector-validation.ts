@@ -478,6 +478,8 @@ const ScopeAgentSchema = Schema.Struct({
   projectCoverage: Schema.optionalKey(CodeGraphProjectCoverageSchema),
   projectSelection: Schema.optionalKey(ProjectSelectionSchema),
   indexCommand: Schema.optionalKey(Schema.String),
+  codeGraph: Schema.optionalKey(Schema.Literal('off')),
+  headCommit: Schema.optionalKey(Schema.String),
   project: Schema.optionalKey(Schema.String),
 });
 const AgentStalenessSchema = Schema.Array(ContextIssueSchema);
@@ -565,6 +567,8 @@ const ContextBriefScopeSchema = Schema.Struct({
   projectCoverage: Schema.optionalKey(CodeGraphProjectCoverageSchema),
   projectSelection: Schema.optionalKey(ProjectSelectionSchema),
   indexCommand: Schema.optionalKey(Schema.String),
+  codeGraph: Schema.optionalKey(Schema.Literal('off')),
+  headCommit: Schema.optionalKey(Schema.String),
 });
 export const ContextBriefV1Schema: Schema.Schema<ContextBriefV1> = Schema.Struct({
   coverage: CoverageSchema,

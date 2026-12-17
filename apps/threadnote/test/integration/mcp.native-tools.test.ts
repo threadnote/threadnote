@@ -1439,7 +1439,7 @@ describe('Threadnote MCP toolsets', () => {
             },
           });
           expect(JSON.stringify(codeReferenceTool?.inputSchema)).toContain(
-            name === 'remember_context' ? 'Graph-indexed repo path' : 'Graph-indexed repository-relative path',
+            name === 'remember_context' ? 'Graph-indexed repo path' : 'Repository-relative path',
           );
         }
         const remember = EffectOption.getOrUndefined(

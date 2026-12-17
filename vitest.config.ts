@@ -10,7 +10,8 @@ export default defineConfig({
     // Test files use isolated Threadnote homes, so the production home-scoped
     // parser-slot locks cannot bound child processes across Vitest workers.
     // Dedicated parser-pool and heavy-tail tests exercise parallel extraction.
-    env: {THREADNOTE_CODE_GRAPH_PARSER_WORKERS: '1'},
+    // The graph is off by default in the product. Graph tests need it on; tests of the default unset this variable.
+    env: {THREADNOTE_CODE_GRAPH: 'on', THREADNOTE_CODE_GRAPH_PARSER_WORKERS: '1'},
     environment: 'node',
     // Keep worker pressure invariant across local and hosted runs. Four outer
     // CI shards provide parallelism; varying an inner pool with runner capacity

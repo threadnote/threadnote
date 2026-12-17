@@ -2,7 +2,7 @@ import {Array as EffectArray} from 'effect';
 import {Effect, Predicate} from 'effect';
 import {CodeGraphQueryService} from '@threadnote/graph/query';
 import {sha256Hex} from '@threadnote/platform/digest';
-import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
 import type {
   MemoryCodeCitationCaptureRecoveryV1,
   MemoryCodeCitationProjectScopeExpectationV1,
@@ -47,7 +47,7 @@ export const verifyDeferredCodeAnchorProjectScope = Effect.fn('memoryCodeAnchor.
   config: RuntimeConfig,
   intent: DeferredCodeAnchorIntentV1,
 ) {
-  if (intent.projectScope === undefined) return;
+  if (intent.projectScope === undefined || !codeGraphEnabled(config)) return;
   const query = yield* CodeGraphQueryService;
   const status = yield* query.status(config.agentContextHome, intent.callerCwd, {
     project: intent.project,

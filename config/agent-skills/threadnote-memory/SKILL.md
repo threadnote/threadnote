@@ -35,10 +35,9 @@ set, so carry forward every still-valid relation.
 For a durable attempt, run the plain test command (`npx vitest run <file>`), then claim it in
 `outcome: {attempted, result, verification}`.
 
-For code work, put 1-4 key changed paths or graph handles in `codeRefs`; without citations compact exact-current
-resume cannot activate. Current writes use `citationPolicy: "require-current"`; private pending anchors use
-`citationPolicy: "defer"` or `--defer-code-refs`, then `finalize_code_refs`. Replace unresolved locators; never share pending
-ones. Publish approved durable memory with `share_publish`; use `share_propose` only for applied reviewed deltas.
+For code work, put 1-4 key changed paths in `codeRefs`; without citations compact exact-current
+resume cannot activate. A citation records the path, commit and content hash; a changed file makes
+it stale. Replace unresolved paths; never share a memory with pending code references. Publish approved durable memory with `share_publish`; use `share_propose` only for applied reviewed deltas.
 
 Maintenance: `threadnote context check --project <name>` checks citations. Health:
 `context_health`, `context_health_aggregate`, `context_health_repair_preview`, `context_health_repair_apply`,

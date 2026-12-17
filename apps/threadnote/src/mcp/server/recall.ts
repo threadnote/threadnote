@@ -200,7 +200,7 @@ export function registerCandidateMemoryTools(server: EffectMcpServerAdapter, con
         'Review an optional five-field Knowledge Delta (decisions + rationale, constraints, verificationPerformed, knowledgeInvalidated, unresolvedRisks); handoff is separate and required. Preview only; explicit approval is required to apply, and nothing is auto-shared.',
       inputSchema: {
         callerCwd: McpInput.string('Absolute cwd'),
-        codeRefs: McpInput.stringOrStrings(`Graph-indexed repository-relative path; max ${MAX_MEMORY_CODE_CITATIONS}`, {
+        codeRefs: McpInput.stringOrStrings(`Repository-relative path; max ${MAX_MEMORY_CODE_CITATIONS}`, {
           maximumItems: MAX_MEMORY_CODE_CITATIONS,
         }),
         rationale: McpInput.string('Why'),

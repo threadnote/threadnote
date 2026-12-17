@@ -39,10 +39,13 @@ import {
   MEMORY_CODE_CITATION_VERSION,
   type MemoryCodeCitationV1,
 } from '@threadnote/memory/code/citation';
-import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
 import {findCodeGraphSymbolPaths} from './graph_scope.js';
+import {captureGitCodeCitations} from './git.js';
 const LOCAL_SYMBOL_REF = /^cgs_(?:[0-9a-f]{32}|[0-9a-f]{40}|[0-9a-f]{64})$/u;
 const QUALIFIED_SYMBOL_REF = /^cgr_[0-9a-f]{40}$/u;
+/** A reference that only the code graph can resolve, as opposed to a file path. */
+export const isCodeGraphSymbolRef = (ref: string): boolean => /^cg[rs]_/u.test(ref);
 export const MEMORY_CODE_CITATION_GRAPH_PREPARATION_COMMAND = 'threadnote graph index --no-vectors' as const;
 /** The command that indexes one project, or the project that the directory selects. */
 export function graphIndexCommand(project?: string): string {
@@ -72,7 +75,7 @@ function codeCitationFileEligibility(path: string): 'supported' | 'unsupported' 
  * inventory excludes it at this size.
  */
 export function memoryCodeRefIsNeverIndexed(ref: string, size: number): boolean {
-  if (EffectString.startsWith('cgs_')(ref) || EffectString.startsWith('cgr_')(ref)) return false;
+  if (isCodeGraphSymbolRef(ref)) return false;
   return (
     codeCitationFileEligibility(ref) === 'unsupported' ||
     EffectArray.some(EffectString.split('/')(ref).slice(0, -1), isCodeGraphHiddenDirectory) ||
@@ -312,6 +315,10 @@ export const captureMemoryCodeCitationsWithProjects = Effect.fn('memoryCodeCitat
   config: RuntimeConfig,
   input: Parameters<typeof captureRoutedCitations>[1],
 ) {
+  if (!codeGraphEnabled(config)) {
+    const captured: CapturedMemoryCodeCitations = {citations: yield* captureCitationsFromGit(input), projects: []};
+    return captured;
+  }
   const captured = yield* captureRoutedCitations(config, input).pipe(Effect.result);
   const labelNote =
     input.project === undefined ||
@@ -332,6 +339,48 @@ export const captureMemoryCodeCitationsWithProjects = Effect.fn('memoryCodeCitat
     ...(labelNote === undefined ? {} : {labelNote}),
   };
   return noted;
+});
+/** Capture with the code graph off. A symbol id names graph evidence, so only file paths resolve. */
+const captureCitationsFromGit = Effect.fn('memoryCodeCitation.captureFromGit')(function* (
+  input: Pick<
+    Parameters<typeof captureRoutedCitations>[1],
+    'callerCwd' | 'deliveredCommit' | 'expectedCallerIdentity' | 'omitUnresolved' | 'refs'
+  >,
+) {
+  const refs = yield* Effect.try({
+    try: () => normalizeMemoryCodeRefs(input.refs ?? []),
+    catch: cause => captureError('code references', cause),
+  });
+  if (refs.length === 0) return [];
+  const path = yield* Path.Path;
+  if (!path.isAbsolute(input.callerCwd))
+    return yield* MemoryCodeCitationCaptureError.of('Code citation callerCwd must be absolute.');
+  const symbols = EffectArray.filter(refs, isCodeGraphSymbolRef);
+  const paths = EffectArray.difference(refs, symbols);
+  const {citations, identity, unresolved} = yield* captureGitCodeCitations(
+    input.callerCwd,
+    paths,
+    input.deliveredCommit,
+  ).pipe(Effect.mapError(error => captureError('from Git', error)));
+  const expected = input.expectedCallerIdentity;
+  if (
+    expected !== undefined &&
+    (identity.repositoryId !== expected.repositoryId || identity.worktreeId !== expected.worktreeId)
+  )
+    return yield* MemoryCodeCitationCaptureError.of('Code citation caller repository identity changed during capture.');
+  if (input.omitUnresolved !== true && symbols.length > 0)
+    return yield* MemoryCodeCitationCaptureError.of(
+      `The code graph is off, so ${EffectArray.join(symbols, ', ')} cannot be cited. Cite the file path.`,
+      undefined,
+      'code-reference-unresolved',
+    );
+  if (input.omitUnresolved !== true && unresolved.length > 0)
+    return yield* MemoryCodeCitationCaptureError.of(
+      `No regular file at ${EffectArray.join(unresolved, ', ')}${input.deliveredCommit === undefined ? ' in this checkout' : ` in commit ${input.deliveredCommit}`}. Use paths relative to the repository root.`,
+      undefined,
+      'code-reference-unresolved',
+    );
+  return citations;
 });
 const captureRoutedCitations = Effect.fn('memoryCodeCitation.capture')(function* (
   config: RuntimeConfig,
@@ -529,6 +578,7 @@ export function withLocalMemoryCodeCitations<A, E, R>(
   use: (citations: readonly MemoryCodeCitationV1[]) => Effect.Effect<A, E, R>,
 ) {
   return Effect.gen(function* () {
+    if (!codeGraphEnabled(config)) return yield* use(yield* captureCitationsFromGit(input));
     const refs = yield* Effect.try({
       try: () => normalizeMemoryCodeRefs(input.refs),
       catch: cause => captureError('code references', cause),

@@ -8,7 +8,6 @@ import {
   type CodeGraphEffectiveFilePathObservation,
   type CodeGraphEffectiveSnapshotCitationEvidence,
   type CodeGraphEffectiveSymbolLocatorMatches,
-  type CodeGraphSymbolSemanticLocatorV1,
 } from '@threadnote/graph/citation/primitives';
 import {codeGraphCitationSourceKey, readCodeGraphCitationSources} from '@threadnote/graph/citation/source';
 import {
@@ -20,7 +19,6 @@ import {
 import {
   readRetainedCodeGraphCitationEvidence,
   retainCodeGraphCitationEvidence,
-  type CodeGraphCitationEvidenceSourceV1,
 } from '@threadnote/graph/citation/capsule';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import {worktreeOverlayState} from '@threadnote/graph/inventory';
@@ -55,7 +53,7 @@ import {CommandExecutor} from '@threadnote/platform/command';
 import {SystemInfo} from '@threadnote/platform/system';
 import {requireWorkset} from '@threadnote/workspace/manifest';
 import type {MemoryCodeCitationV1} from '@threadnote/memory/code/citation';
-import type {ResolvedWorkset, RuntimeConfig} from '@threadnote/workspace/config';
+import {codeGraphEnabled, type ResolvedWorkset, type RuntimeConfig} from '@threadnote/workspace/config';
 import {expandPath} from '@threadnote/platform/paths';
 import type {
   ContextBriefCitationValidationFenceV2,
@@ -66,28 +64,33 @@ import type {
   ContextHealthCitationSubjectV1,
 } from './types.js';
 
-export const CONTEXT_BRIEF_MAXIMUM_CITATION_VALIDATIONS = 96 as const;
+export {CONTEXT_BRIEF_MAXIMUM_CITATION_VALIDATIONS};
 export const CONTEXT_BRIEF_MAXIMUM_CITED_REPOSITORIES = 32 as const;
 export type {ContextHealthCitationSourceExcerptV1} from './citation/evidence_excerpt.js';
 import {
   checkHistoricalCitationBytes,
+  citationEvidenceSource,
   citationSourceExcerpt,
   historicalSnapshotCitationMatches,
+  lastCoveredSymbolLine,
   type ContextHealthCitationSourceExcerptV1,
 } from './citation/evidence_excerpt.js';
 import * as EffectString from 'effect/String';
-import {unknownReceipt, receipt, type ReceiptObservation} from './citation/receipt.js';
+import {readGitCitationEvidence, validateGitCodeCitations} from './citation/git.js';
+import {
+  CONTEXT_BRIEF_MAXIMUM_CITATION_VALIDATIONS,
+  unknownReceipt,
+  receipt,
+  type ReceiptObservation,
+} from './citation/receipt.js';
 import {validationCacheGet, validationCacheKey, validationCacheSet} from './citation/receipt_cache.js';
 import {validateContextBriefFileCitation} from './citation/file_validation.js';
 export {validateContextBriefFileCitation} from './citation/file_validation.js';
+import type {CodeGraphSymbolSemanticLocatorV1} from '@threadnote/graph/citation/primitives';
 import * as Effect2 from 'effect';
 
 const RELOCATION_MATCH_LIMIT = 2;
 const VALIDATION_CONCURRENCY = 4;
-
-function lastCoveredSymbolLine(span: {readonly line: number; readonly endLine: number; readonly endColumn: number}) {
-  return span.endLine - (span.endColumn === 1 && span.endLine > span.line ? 1 : 0);
-}
 
 /** Bounded read overlay for a verified namespace change in this exact caller checkout. */
 export const validateContextBriefMemoryCitations = Effect.fn('contextBrief.validateMemoryCitations')(function* (
@@ -96,6 +99,7 @@ export const validateContextBriefMemoryCitations = Effect.fn('contextBrief.valid
   candidates: readonly ContextBriefMemoryCandidateV1[],
   fence?: ContextBriefCitationValidationFenceV2,
 ) {
+  if (!codeGraphEnabled(config)) return yield* validateGitCodeCitations(config, scope, candidates);
   const direct = yield* validateBoundedMemoryCitations(config, scope, candidates, fence);
   if (scope.kind !== 'repository' || fence?.kind === 'workset') return direct;
   const eligible = EffectArray.flatMap(direct, validation => {
@@ -219,6 +223,9 @@ export const validateContextHealthCitationBatch = Effect.fn('contextHealth.valid
   options: ContextHealthCitationBatchOptionsV1 = {},
 ) {
   const batch = planContextHealthCitationBatch(candidates, options);
+  if (!codeGraphEnabled(config)) {
+    return {...batch, validations: yield* validateGitCodeCitations(config, scope, batch.candidates)};
+  }
   const direct = yield* validateBoundedMemoryCitations(
     config,
     scope,
@@ -417,18 +424,6 @@ const recoverContextHealthCitationEvidence = Effect.fn('contextHealth.recoverCit
   return validations;
 });
 
-function citationEvidenceSource(citation: MemoryCodeCitationV1): CodeGraphCitationEvidenceSourceV1 {
-  return {
-    extractorSet: citation.extractorSet,
-    fileContentHash: citation.fileContentHash.value,
-    path: citation.path,
-    repositoryId: citation.repositoryId,
-    sourceCommit: citation.sourceCommit,
-    sourceDirty: citation.sourceDirty,
-    sourceSnapshotId: citation.sourceSnapshotId,
-  };
-}
-
 const retainCitationEvidenceUnderLease = Effect.fn('contextHealth.retainCitationEvidenceUnderLease')(function* (
   repository: RepositoryValidationInput & {readonly retention: NonNullable<RepositoryValidationInput['retention']>},
   tasks: readonly CitationTask[],
@@ -574,6 +569,7 @@ export const readContextHealthCitationEvidence = Effect.fn('contextHealth.readCi
     readonly scopeOf?: CitationGraphScopeOf | undefined; // Omitted, this read routes on its own.
   } = {},
 ) {
+  if (!codeGraphEnabled(config)) return yield* readGitCitationEvidence(config, requestedScope, citation, options);
   const scope = (options.scopeOf ?? (yield* citationGraphScopes(config, requestedScope, [citation])))(citation);
   const attemptedSteps: string[] = ['verified-repository-routes'];
   const resolution = yield* resolveCodeGraphCitationRepositoryRoutes({
@@ -1732,44 +1728,6 @@ function symbolCitationSourceCandidates(
   return [...candidates.values()];
 }
 
-function sameSpan(left: CodeGraphSymbol['span'], right: CodeGraphSymbol['span']): boolean {
-  return (
-    left.line === right.line &&
-    left.column === right.column &&
-    left.endLine === right.endLine &&
-    left.endColumn === right.endColumn
-  );
-}
-
-function symbolLocator(citation: MemoryCodeCitationV1): CodeGraphSymbolSemanticLocatorV1 {
-  if (citation.target.kind !== 'symbol') throw new Error('Symbol locator requires a symbol citation.');
-  return {
-    kind: citation.target.symbolKind,
-    language: citation.target.language,
-    name: citation.target.name,
-    qualifiedName: citation.target.qualifiedName,
-    version: 1,
-  };
-}
-
-function symbolLocatorFromSymbol(symbol: CodeGraphSymbol): CodeGraphSymbolSemanticLocatorV1 {
-  return {
-    kind: symbol.kind,
-    language: symbol.language,
-    name: symbol.name,
-    qualifiedName: symbol.qualifiedName,
-    version: 1,
-  };
-}
-
-function sameSymbolLocator(left: CodeGraphSymbolSemanticLocatorV1, right: CodeGraphSymbolSemanticLocatorV1): boolean {
-  return locatorKey(left) === locatorKey(right);
-}
-
-function locatorKey(locator: CodeGraphSymbolSemanticLocatorV1): string {
-  return JSON.stringify([locator.version, locator.language, locator.kind, locator.name, locator.qualifiedName]);
-}
-
 function symbolObservation(
   symbol: CodeGraphSymbol,
   candidateCount: number,
@@ -1998,3 +1956,41 @@ export const resolveContextBriefFinalFenceOverlay = Effect.fn('contextBrief.reso
 ) {
   return cleanOverlay ?? (yield* worktreeOverlayState(identity));
 });
+
+function sameSpan(left: CodeGraphSymbol['span'], right: CodeGraphSymbol['span']): boolean {
+  return (
+    left.line === right.line &&
+    left.column === right.column &&
+    left.endLine === right.endLine &&
+    left.endColumn === right.endColumn
+  );
+}
+
+function symbolLocator(citation: MemoryCodeCitationV1): CodeGraphSymbolSemanticLocatorV1 {
+  if (citation.target.kind !== 'symbol') throw new Error('Symbol locator requires a symbol citation.');
+  return {
+    kind: citation.target.symbolKind,
+    language: citation.target.language,
+    name: citation.target.name,
+    qualifiedName: citation.target.qualifiedName,
+    version: 1,
+  };
+}
+
+function symbolLocatorFromSymbol(symbol: CodeGraphSymbol): CodeGraphSymbolSemanticLocatorV1 {
+  return {
+    kind: symbol.kind,
+    language: symbol.language,
+    name: symbol.name,
+    qualifiedName: symbol.qualifiedName,
+    version: 1,
+  };
+}
+
+function sameSymbolLocator(left: CodeGraphSymbolSemanticLocatorV1, right: CodeGraphSymbolSemanticLocatorV1): boolean {
+  return locatorKey(left) === locatorKey(right);
+}
+
+function locatorKey(locator: CodeGraphSymbolSemanticLocatorV1): string {
+  return JSON.stringify([locator.version, locator.language, locator.kind, locator.name, locator.qualifiedName]);
+}

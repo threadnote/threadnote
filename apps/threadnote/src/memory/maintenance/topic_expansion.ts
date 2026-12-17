@@ -1,5 +1,6 @@
 import {SecureRandom} from 'effect/crypto';
 import {pipe as EffectArrayPipe} from 'effect';
+import {CodeGraphOffError} from '../../code_graph/setting.js';
 import {Array as EffectArray, Option as EffectOption} from 'effect';
 import {Clock, DateTime, Effect, FileSystem, Path, Schema} from 'effect';
 import {CODE_GRAPH_CITATION_CAPSULE_RETENTION} from '@threadnote/graph/citation/capsule';
@@ -38,7 +39,7 @@ import {
   type TopicDependencyExpansionAddition,
 } from '@threadnote/memory/topic-maintenance-expansion';
 import {refreshRecallDerivedIndexesAfterCanonicalMutation} from '@threadnote/recall/mcp/refresh';
-import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
 import {readMemoryRecordsByUri, writeApprovedTopicDependencyExpansion} from '../../mcp/server/memory.js';
 import {resolveLocalMemoryReplacementTarget} from '../replacement_target.js';
 import * as EffectString from 'effect/String';
@@ -86,6 +87,7 @@ const currentScope = Effect.fn('topicExpansion.currentScope')(function* (
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  if (!codeGraphEnabled(config)) return yield* CodeGraphOffError.of('Dependency expansion');
   if (!path.isAbsolute(callerCwd)) return yield* fail('Select an absolute repository checkout.');
   const query = yield* CodeGraphQueryService;
   const status = yield* query.status(config.agentContextHome, callerCwd, {

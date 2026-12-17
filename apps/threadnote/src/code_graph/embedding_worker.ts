@@ -16,6 +16,7 @@ import {
   CODE_GRAPH_EMBEDDING_WORKER_ARGUMENT,
   CODE_GRAPH_EMBEDDING_WORKER_PROTOCOL_VERSION,
 } from '../worker_protocol.js';
+import {isCodeGraphOn} from './setting.js';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
 
@@ -132,6 +133,7 @@ export const codeGraphEmbeddingWorkerProgram = Effect.fn('codeGraph.embeddingWor
 
 /** Durable launch/exit metadata only; no foreground wait for worker readiness or model work. */
 export const wakeCodeGraphEmbeddingWorker = Effect.fn('codeGraph.wakeEmbeddingWorker')(function* (home: string) {
+  if (!(yield* isCodeGraphOn(home))) return false;
   const fs = yield* FileSystem.FileSystem;
   const canonical = yield* fs.realPath(home);
   const version = yield* getThreadnoteVersion();

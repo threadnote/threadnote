@@ -27,7 +27,7 @@ import {readSeedManifest} from '@threadnote/workspace/manifest';
 import {refreshRecallDerivedIndexesFromSelection} from '@threadnote/recall/mcp/refresh';
 import {runInitManifest, runSeed} from '../seeding.js';
 import type {DoctorCheck} from '../types.js';
-import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
 import {expandPath} from '@threadnote/platform/paths';
 import {isFile, readFileIfExists, resolveRepoName} from '../utils.js';
 import {
@@ -496,6 +496,27 @@ export interface SetupSourceVerificationDependencies<Requirements = never> {
   readonly sourceHash: (projectRoot: string) => Effect.Effect<string, unknown, Requirements>;
 }
 
+const verifiedSetupBrief = Effect.fn('setup.verifiedBrief')(function* (
+  brief: SetupSourceEvidenceBrief,
+  startedAt: number,
+  repositorySourceHash: string,
+  finalOutput: string,
+) {
+  const elapsed = Math.round((yield* Clock.currentTimeMillis) - startedAt);
+  const verification: SetupReceiptVerificationV1 = {
+    contextBriefHash: yield* sha256Hex(JSON.stringify(brief)),
+    durationMilliseconds: Math.min(SETUP_MAX_DURATION_MILLISECONDS, Math.max(0, elapsed)),
+    freshness: 'fresh',
+    graphCards: brief.graph.cards.length,
+    graphContracts: brief.graph.contracts.length,
+    readyRepositories: 1,
+    repositorySourceHash,
+    requestedRepositories: 1,
+    sourceVerified: true,
+  };
+  return {finalOutput, ownership: 'preexisting', status: 'verified', verification} satisfies SetupOperationOutcome;
+});
+
 export const verifySetupSourceVerificationWith = Effect.fn('setup.verifySourceVerificationWith')(function* <
   Requirements = never,
 >(dependencies: SetupSourceVerificationDependencies<Requirements>, projectRoot: string, task: string) {
@@ -526,7 +547,6 @@ export const verifySetupSourceVerificationWith = Effect.fn('setup.verifySourceVe
     }
     compiled = yield* compileAt(anchor);
   }
-  const completedAt = yield* Clock.currentTimeMillis;
   const sourceHashAfter = yield* dependencies.sourceHash(projectRoot);
   const brief = compiled.structuredContent;
   if (!setupBriefIsSourceVerified(brief) || sourceHashBefore !== sourceHashAfter) {
@@ -534,23 +554,33 @@ export const verifySetupSourceVerificationWith = Effect.fn('setup.verifySourceVe
       message: 'Final Context Brief did not contain stable, fresh, complete source evidence for the setup repository.',
     });
   }
-  const verification: SetupReceiptVerificationV1 = {
-    contextBriefHash: yield* sha256Hex(JSON.stringify(brief)),
-    durationMilliseconds: Math.min(SETUP_MAX_DURATION_MILLISECONDS, Math.max(0, Math.round(completedAt - startedAt))),
-    freshness: 'fresh',
-    graphCards: brief.graph.cards.length,
-    graphContracts: brief.graph.contracts.length,
-    readyRepositories: 1,
-    repositorySourceHash: sourceHashAfter,
-    requestedRepositories: 1,
-    sourceVerified: true,
-  };
-  return {
-    finalOutput: setupContextBriefSummary(brief),
-    ownership: 'preexisting',
-    status: 'verified',
-    verification,
-  } satisfies SetupOperationOutcome;
+  return yield* verifiedSetupBrief(brief, startedAt, sourceHashAfter, setupContextBriefSummary(brief));
+});
+
+/** With the code graph off, the brief must resolve the checkout from Git while its source stays unchanged. */
+const verifySetupGitBrief = Effect.fn('setup.verifyGitBrief')(function* (
+  config: RuntimeConfig,
+  projectRoot: string,
+  task: string,
+) {
+  const startedAt = yield* Clock.currentTimeMillis;
+  const sourceHash = yield* setupRepositorySourceHash(projectRoot);
+  const brief = (yield* compileSetupSourceVerificationBrief(config, setupContextBriefRequest(projectRoot, task)))
+    .structuredContent;
+  if (
+    brief.scope.freshness !== 'fresh' ||
+    brief.scope.readyRepositories !== 1 ||
+    sourceHash !== (yield* setupRepositorySourceHash(projectRoot))
+  )
+    return yield* SetupOperationError.make({
+      message: 'The final Context Brief did not resolve the setup repository from Git.',
+    });
+  return yield* verifiedSetupBrief(
+    brief,
+    startedAt,
+    sourceHash,
+    'Context Brief verified: the Git state of the repository is available.',
+  );
 });
 
 const verifyContextBrief = Effect.fn('setup.verifyContextBrief')(function* (
@@ -559,6 +589,7 @@ const verifyContextBrief = Effect.fn('setup.verifyContextBrief')(function* (
   task: string,
   graph?: SetupGraphSelectionV1,
 ) {
+  if (!codeGraphEnabled(config)) return yield* verifySetupGitBrief(config, projectRoot, task);
   return yield* verifySetupSourceVerificationWith(
     {
       compileFinal: request => compileSetupSourceVerificationBrief(config, request),

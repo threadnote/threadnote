@@ -1,5 +1,7 @@
 # Pre-finish check
 
+This check needs the code graph, which is off by default. To turn it on, run `threadnote graph enable`.
+
 The pre-finish check shows what a change in the worktree touches before you finish it. It compares the worktree with
 a base and lists the unchanged files that use the changed symbols, the changed symbols, the test files that cover them with the run status that
 [test-run capture](test-run-capture.md) recorded, and the memories cited to the changed files.

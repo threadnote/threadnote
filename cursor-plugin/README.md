@@ -1,7 +1,7 @@
 # Threadnote for Cursor
 
 This plugin gives Cursor an always-applied `.mdc` rule for using Threadnote as shared local context, engineering memory,
-code-graph search, and agent handoffs. Plugin rules provide user- or team-level distribution without pretending that
+and agent handoffs. Plugin rules provide user- or team-level distribution without pretending that
 Cursor's documented project rule directory is a user-level rule location.
 
 The Marketplace logo is bundled at `assets/logo.svg`. It keeps the canonical Threadnote mark unchanged and places it

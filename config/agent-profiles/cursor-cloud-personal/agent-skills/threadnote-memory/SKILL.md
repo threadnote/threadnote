@@ -16,8 +16,8 @@ Team environment selectors are optional restrictions. Without them, every regist
 never infer a write target from an environment default. An exact `replaceUri` can identify its existing target share.
 
 Relations and references on a durable write must stay within the selected share. Read targets before linking them and
-use only `depends_on`, `evidence_for`, `references`, `related_to`, or `supersedes`. Shared code citations require an
-already-ready exact-current graph; deferred private anchors are unavailable.
+use only `depends_on`, `evidence_for`, `references`, `related_to`, or `supersedes`. Shared code citations must
+resolve at write time; deferred private anchors are unavailable.
 
 Use `kind: handoff` for status, checks, blockers, and next steps only when VM-local lifetime is acceptable. Personal
 Cloud handoffs are not pushed and may disappear with the Cloud Agent. When another session must receive the closeout,

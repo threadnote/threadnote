@@ -345,7 +345,7 @@ describe('Context Brief lexical lane', () => {
       expect(brief.structuredContent.graph.lexical).toEqual([
         {line: 494, path: 'src/workbench.contribution.ts', terms: ['editor.limit']},
       ]);
-      expect(brief.text).toContain('Text matches (untrusted lexical hits; not graph evidence)');
+      expect(brief.text).toContain('Text matches (untrusted lexical hits)');
       expect(brief.text).toContain('src/workbench.contribution.ts:494');
       expect(logical?.graph.lexicalHits).toHaveLength(1);
     }),
