@@ -405,7 +405,6 @@
     "./telemetry/operations": "./src/telemetry/operations.ts",
     "./telemetry/session": "./src/telemetry/session.ts",
     "./threadnote": "./src/threadnote.ts",
-    "./trace": "./src/trace.ts",
     "./types": "./src/types.ts",
     "./utils": "./src/utils.ts",
     "./value_report/artifact": "./src/value_report/artifact.ts",

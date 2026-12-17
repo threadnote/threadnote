@@ -20,7 +20,6 @@ import {Array as EffectArray, Effect, Schema} from 'effect';
 import {Argument, CliError, Command, Flag} from 'effect/cli';
 import {THREADNOTE_MCP_NAME} from '../constants.js';
 import {makeComposerAttachFlags} from './composer/attach_flags.js';
-import {runPreCompactHook} from '../hooks.js';
 import {applyHookDefaults, recordHookChoice, runHooksCommand, runMcpInstallCommand} from '../hook_defaults.js';
 import {
   runDevelopmentInstallMaintenance,
@@ -1227,13 +1226,7 @@ const installHooks = hooksCli.makeInstallHooksCommand((agent, options) =>
   withRuntimeEffect(config => runHooksCommand(config, agent, options)),
 );
 const withHookRuntime = hooksCli.hookRuntime(withRuntimeEffect);
-const cursorHook = hooksCli.makeCursorHookCommand((event, options) =>
-  withHookRuntime(config => runCursorHook(config, event, options)),
-);
-
-const preCompactHook = hooksCli.makePreCompactHookCommand(options =>
-  withHookRuntime(config => runPreCompactHook(config, options)),
-);
+const cursorHook = hooksCli.makeCursorHookCommand(options => withHookRuntime(config => runCursorHook(config, options)));
 
 const sessionStartHook = hooksCli.makeSessionStartHookCommand(withHookRuntime);
 
@@ -1924,8 +1917,8 @@ const topLevelCommandRegistrations = [
   registerTopLevelCommand('seed-skills', seedSkills),
   registerTopLevelCommand('mcp-install', mcpInstall, {productionLog: {mode: 'requires-apply'}}),
   registerTopLevelCommand('install-hooks', installHooks, {productionLog: {mode: 'requires-apply'}}),
-  registerTopLevelCommand('pre-compact-hook', preCompactHook),
-  registerTopLevelCommand('cursor-hook', cursorHook),
+  registerTopLevelCommand('pre-compact-hook', hooksCli.preCompactHookCommand, hooksCli.UNLOGGED),
+  registerTopLevelCommand('cursor-hook', cursorHook, {productionLog: {subcommands: {preCompact: 'never'}}}),
   registerTopLevelCommand('session-start-hook', sessionStartHook),
   registerTopLevelCommand('code-brief-hook', codeBriefHook),
   registerTopLevelCommand('codex-resume-hook', codexResumeHook),

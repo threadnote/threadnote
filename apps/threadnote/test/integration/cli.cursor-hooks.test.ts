@@ -2,7 +2,7 @@ import {loadRecallIndexData} from '@threadnote/recall/index';
 import {runEffect} from '../helpers/effect-runtime.js';
 import {Array as EffectArray} from 'effect';
 import {execFile} from '@threadnote/testing/node-child-process';
-import {chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile} from '@threadnote/testing/node-fs-promises';
+import {chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile} from '@threadnote/testing/node-fs-promises';
 import {tmpdir} from '@threadnote/testing/node-os';
 import {delimiter, join} from '@threadnote/testing/node-path';
 import {promisify} from '@threadnote/testing/node-util';
@@ -14,7 +14,7 @@ import {withCursorHooks} from '../../src/cursor/hooks.js';
 const execute = promisify(execFile);
 const entry = join(process.cwd(), 'apps/threadnote/src/standalone.ts');
 
-it('runs the actual Cursor CLI protocol from a user-hook cwd, recalls the payload repo, and stores a Cursor snapshot', async () => {
+it('runs the actual Cursor CLI protocol from a user-hook cwd and recalls the payload repo', async () => {
   const root = await mkdtemp(join(tmpdir(), 'threadnote-cursor-cli-'));
   try {
     const home = join(root, 'threadnote-home');
@@ -48,12 +48,7 @@ it('runs the actual Cursor CLI protocol from a user-hook cwd, recalls the payloa
         '\n',
       ),
     );
-    const payload = {
-      conversation_id: 'cursor-conversation',
-      workspace_roots: [repo],
-      transcript_path: join(root, 'must-not-parse.txt'),
-    };
-    await writeFile(payload.transcript_path, 'This text is deliberately outside the managed snapshot.');
+    const payload = {conversation_id: 'cursor-conversation', workspace_roots: [repo]};
     const env = {
       ...process.env,
       HOME: join(root, 'user-home'),
@@ -90,16 +85,6 @@ it('runs the actual Cursor CLI protocol from a user-hook cwd, recalls the payloa
     expect(response.additional_context).toContain(
       'threadnote://user/local/memories/handoffs/active/cursor-hook-workspace/current.md',
     );
-    expect(JSON.parse((await run(['cursor-hook', 'preCompact', '--dry-run'])).stdout)).toEqual({});
-    expect(await readdir(memoryRoot)).toEqual(['current.md']);
-    expect(JSON.parse((await run(['cursor-hook', 'preCompact'])).stdout)).toEqual({});
-    const snapshotNames = EffectArray.filter(await readdir(memoryRoot), name => name !== 'current.md');
-    expect(snapshotNames).toHaveLength(1);
-    const snapshot = await readFile(join(memoryRoot, snapshotNames[0]), 'utf8');
-    expect(snapshot).toContain('source_agent_client: cursor');
-    expect(snapshot).toContain('session_id: cursor-conversation');
-    expect(snapshot).toContain('Auto-snapshot captured at Cursor preCompact');
-    expect(snapshot).not.toContain('deliberately outside');
   } finally {
     await rm(root, {recursive: true, force: true});
   }
@@ -118,7 +103,7 @@ it.skipIf(process.platform === 'win32')(
       const commands = EffectArray.flatMap(EffectRecord.values(hooks ?? {}), (entries: readonly {command: string}[]) =>
         EffectArray.map(entries, entry => entry.command),
       );
-      expect(commands).toHaveLength(6);
+      expect(commands).toHaveLength(5);
       const payload = '{"prompt":"it\'s $HOME `x`"}';
       for (const command of commands) {
         // Cursor writes nothing to stdin.
@@ -137,7 +122,7 @@ it.skipIf(process.platform === 'win32')(
         await rm(received, {force: true});
         await run('0');
         expect(await readFile(received, 'utf8'), command).toBe(`${payload}\n`);
-        // The recall and snapshot entries show an error to the user; the others fail open.
+        // The recall entry shows an error to the user; the others fail open.
         if (!EffectString.startsWith('threadnote cursor-hook ')(command)) await run('1');
       }
     } finally {

@@ -22,7 +22,7 @@ const OMP_HOOK_MODULE = `${OMP_HOOK_FILE_MARKER} Managed by \`threadnote install
 // Binds omp session lifecycle events to the threadnote hook commands; edits are overwritten on refresh.
 export default function threadnoteHooks(pi: {
   exec(command: string, args: string[], options?: {timeout?: number}): Promise<{stdout: string}>;
-  on(event: 'session_start' | 'session_before_compact', handler: () => Promise<void>): void;
+  on(event: 'session_start', handler: () => Promise<void>): void;
   sendMessage(message: {customType: string; content: string; display: boolean}): void;
 }): void {
   const runHook = async (args: string[]): Promise<string> => {
@@ -40,11 +40,6 @@ export default function threadnoteHooks(pi: {
     if (context.length > 0) {
       pi.sendMessage({customType: 'threadnote-session-start', content: context, display: false});
     }
-  });
-
-  // Deterministic handoff snapshot before context compaction.
-  pi.on('session_before_compact', async () => {
-    await runHook(['pre-compact-hook', '--source-agent-client', 'omp']);
   });
 }
 `;
@@ -103,7 +98,6 @@ export const runOmpHooksInstall = Effect.fn('hooks.installOmp')(function* (optio
       `${current === undefined ? 'Would write' : 'Would update'} threadnote omp session hooks: ${hookPath}`,
     );
     yield* Console.log('  + session_start: threadnote session-start-hook');
-    yield* Console.log('  + session_before_compact: threadnote pre-compact-hook');
     return;
   }
   yield* replace(OMP_HOOK_MODULE);

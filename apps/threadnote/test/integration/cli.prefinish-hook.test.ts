@@ -210,10 +210,8 @@ const runDefaultHooks = async (
       },
     ],
     [['codex-resume-hook'], {hook_event_name: 'UserPromptSubmit', prompt: 'Continue the work on src/asset.ts'}],
-    [['pre-compact-hook'], {hook_event_name: 'PreCompact', trigger: 'manual'}],
     [['prefinish-hook'], {hook_event_name: 'Stop', stop_hook_active: false}],
     [['cursor-hook', 'sessionStart'], {hook_event_name: 'sessionStart', workspace_roots: [repo], cwd: undefined}],
-    [['cursor-hook', 'preCompact'], {hook_event_name: 'preCompact', workspace_roots: [repo], cwd: undefined}],
   ];
   for (const [args, payload] of runs) {
     // Git writes the index, and then runs a Git hook, only for a file with a new time and the old content.
@@ -302,11 +300,19 @@ it(
       await git('config', 'protocol.ext.allow', 'always');
       await writeFile(log, '');
       await runDefaultHooks(workspace, async name => expect([name, await readFile(log, 'utf8')]).toEqual([name, '']));
-      const snapshots = await threadnote(['recall', '--query', 'auto-precompact snapshot']);
-      expect(snapshots.stdout).toContain('auto-precompact');
+      // A handoff has no protected environment, so its Git commands have their own protection, also from a submodule.
+      await git('init', '-q', 'lib');
+      await git('-C', 'lib', 'commit', '-q', '--allow-empty', '-m', 'lib');
+      await git('add', 'lib');
+      await git('-C', 'lib', 'config', 'core.fsmonitor', await logProgram(join(base, 'lib-monitor'), log));
+      await writeFile(log, '');
+      expect(await threadnote(['handoff', '--topic', 'partial-clone'])).toMatchObject({code: 0});
+      expect(await readFile(log, 'utf8')).toBe('');
 
       await exec('git', ['diff', '--stat', 'HEAD']);
       expect(await readFile(log, 'utf8')).toContain('transport');
+      await exec('git', ['status', '--short']);
+      expect(await readFile(log, 'utf8')).toContain('lib-monitor');
     }),
   240_000,
 );

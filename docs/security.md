@@ -39,12 +39,12 @@ managed hooks. An agent is connected when the personal home `~/.threadnote` has 
 Threadnote adds no hooks automatically for a project registration, for another home, or on Windows. Run
 `threadnote install-hooks <agent> --apply` there.
 
-| Agent  | File                                  | Commands and when they run                                                                                                                                                                    |
-| ------ | ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Claude | `~/.claude/settings.json`             | `session-start-hook` at the session start, `code-brief-hook` before an edit, `test-run-hook` after a Bash call, `pre-compact-hook` before a compaction, `prefinish-hook` at the end of a turn |
-| Codex  | `~/.codex/hooks.json`                 | `codex-resume-hook` at a prompt, `prefinish-hook` at the end of a turn                                                                                                                        |
-| Cursor | `~/.cursor/hooks.json`                | `cursor-hook sessionStart` at the session start, `cursor-hook preCompact` before a compaction, `test-run-hook` after a shell call, `prefinish-hook` at a prompt and at the end of a turn      |
-| omp    | `hooks/pre/threadnote.ts` in its root | `session-start-hook` at the session start, `pre-compact-hook` before a compaction                                                                                                             |
+| Agent  | File                                  | Commands and when they run                                                                                                                            |
+| ------ | ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Claude | `~/.claude/settings.json`             | `session-start-hook` at the session start, `code-brief-hook` before an edit, `test-run-hook` after a Bash call, `prefinish-hook` at the end of a turn |
+| Codex  | `~/.codex/hooks.json`                 | `codex-resume-hook` at a prompt, `prefinish-hook` at the end of a turn                                                                                |
+| Cursor | `~/.cursor/hooks.json`                | `cursor-hook sessionStart` at the session start, `test-run-hook` after a shell call, `prefinish-hook` at a prompt and at the end of a turn            |
+| omp    | `hooks/pre/threadnote.ts` in its root | `session-start-hook` at the session start                                                                                                             |
 
 The hook text runs `threadnote` from the `PATH` of the agent, with the permissions of your account. A program with this
 name that comes first on that `PATH` runs instead. Codex runs a new or changed hook only after you review it.
@@ -93,19 +93,35 @@ turn; both fail open when `threadnote` is missing. Cursor-family captures write 
 hosts, a `matched` record means that the host sent a session id, not that Threadnote observed a session start. See
 [Test-run capture](./test-run-capture.md).
 
-Before a compaction, `threadnote pre-compact-hook` and `cursor-hook preCompact` store a snapshot as a private handoff
-memory on your computer. Each project has one, with the topic `auto-precompact`. It is stored once: later
-compactions do not refresh it, and it does not expire. To delete it, use `threadnote forget`. The next compaction then
-stores a new one. Agents can find it with recall.
+Earlier versions also installed a hook that ran before a compaction. It stored one private handoff memory for each
+project, with the topic `auto-precompact`. This memory has the repository name and path, the branch, the commit, the
+names of the changed and untracked files, the Git status and the diff statistics. From Cursor it also has the session
+id. From Claude Code it also has the session id, the names of used tools and the start of up to five user prompts, at
+most 160 characters each. Only recognized secrets were removed from these prompts, so a snapshot can still hold others.
 
-The snapshot has the repository name and path, the branch, the commit, the names of the changed and untracked files, the
-Git status and the diff statistics. It has no file content. The host decides what else it has:
+Current versions store no such memory. Install, repair and update remove the old hook entry. For Cursor, they remove
+only an entry with the Threadnote marker (`"_threadnote": "managed"`). The commands `threadnote pre-compact-hook` and
+`threadnote cursor-hook preCompact` do nothing, so an entry that stays is harmless. After `--no-hooks`, an old entry
+stays until you remove or install the hooks. For a committed `.cursor/hooks.json`, run
+`threadnote install-hooks cursor --project <repository> --apply` again, with `--target cloud` for hosted Cloud.
 
-- Claude Code: the session id and a trace. For the trace, the hook reads at most the last 4 MiB of the transcript. It
-  stores the number of events, up to 12 tool names, and the start of up to five recent user prompts, 160 characters each.
-  Threadnote removes secrets that it recognizes. When it finds a credential that it must not store, it drops the trace.
-- Cursor: the session id. The hook does not read the transcript.
-- omp: nothing else.
+Existing snapshots stay and do not expire, and agents can find them with recall. The name of an archived snapshot does
+not contain `auto-precompact`, but each snapshot has the line `topic: auto-precompact`. This command lists
+all of them. With another Threadnote home, use its path:
+
+```sh
+grep -rl '^topic: auto-precompact' ~/.threadnote/data
+```
+
+To delete one, put `threadnote://` before the part of its path that starts with `user/`:
+
+```sh
+threadnote forget threadnote://user/<user>/memories/handoffs/active/<project>/auto-precompact.md
+```
+
+The local search index drops the text soon after the next recall, or at once with `threadnote index rebuild`. For an
+archived snapshot, only a recall with `--include-archived` does this. An unused part of an index file can keep old text
+for longer.
 
 Some hooks add text to the conversation, so this text goes to the model provider of the agent:
 
@@ -146,7 +162,7 @@ Each hook also allows Git no transport protocol, so a partial clone fetches no m
 program. Only the background sync of your shared memory repositories, which a hook can start, uses the network with your
 own Git environment.
 
-The baseline, the stop check and the compaction snapshot also do not run Git inside submodules.
+The baseline and the stop check also do not run Git inside submodules.
 
 Two effects remain:
 
