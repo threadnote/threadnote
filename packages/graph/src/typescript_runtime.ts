@@ -418,11 +418,13 @@ function framedNativeApiReads(socket: object): void {
   });
 }
 /**
- * Connects the published client through its own lazy initialization, so the transport can be watched before a request.
+ * Connects the published client through its own lazy initialization. `onConnected` runs when the socket is connected and
+ * before the handshake: the published client never settles a handshake whose peer goes away, so its caller must watch
+ * the transport from there.
  * `ensureInitialized` is a private member of the pinned SDK (verified by digest before import, and checked again by the
  * module guard at load). Any other shape fails closed: the operation is refused rather than run unwatched.
  */
-async function nativeApiConnect(api: object): Promise<void> {
+async function nativeApiConnect(api: object, onConnected: () => void): Promise<void> {
   const ensureInitialized: unknown = Reflect.get(api, 'ensureInitialized');
   const client: unknown = Reflect.get(api, 'client');
   if (typeof ensureInitialized !== 'function' || typeof client !== 'object' || client === null) throw nativeApiError();
@@ -434,6 +436,7 @@ async function nativeApiConnect(api: object): Promise<void> {
     const connected: unknown = await Reflect.apply(connectViaSocket, client, args);
     const socket: unknown = Reflect.get(client, 'socket');
     if (typeof socket === 'object' && socket !== null) guardNativeApiSocket(socket);
+    onConnected();
     return connected;
   });
   await Reflect.apply(ensureInitialized, api, []);
@@ -884,9 +887,10 @@ async function makeNativeTypeScriptPipeSession(
         if (guards) assertCurrent();
         else assertOpen();
         if (!watched) {
-          await nativeApiConnect(api);
-          watchTransport();
-          if (!watched) throw nativeApiError();
+          await nativeApiConnect(api, () => {
+            watchTransport();
+            if (!watched) throw nativeApiError();
+          });
         }
         const value = await run();
         watchTransport();

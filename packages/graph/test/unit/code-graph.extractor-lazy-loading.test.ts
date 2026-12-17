@@ -38,6 +38,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from '@threadnote/testing/node-fs';
+import {createServer} from '@threadnote/testing/node-net';
 import {tmpdir} from '@threadnote/testing/node-os';
 import {join} from '@threadnote/testing/node-path';
 import * as EffectString from 'effect/String';
@@ -473,6 +474,37 @@ native(it)(
       );
     } finally {
       await next.close();
+    }
+  },
+);
+
+// The host that owns the compiler can go away after it accepted the connection and before it answers the handshake.
+native(it.skipIf(process.platform === 'win32'))(
+  'fails a borrowed session promptly when its peer goes away during the connection handshake',
+  async () => {
+    const endpointDirectory = realpathSync(mkdtempSync(join(tmpdir(), 'tn71-')));
+    const server = createServer(socket => socket.once('data', () => socket.destroy()));
+    try {
+      const pipe = join(endpointDirectory, 'socket');
+      await new Promise<void>((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(pipe, resolve);
+      });
+      const borrowed = await connectNativeTypeScriptPipeSession({
+        pipe,
+        endpointDirectory,
+        sdkDirectory: join(nativeTypeScriptTestAssetDirectory(), 'sdk'),
+        deadline: Date.now() + 30_000,
+      });
+      const failure = await borrowed
+        .withSourceFile({fileName: 'a.ts', text: 'export {};', deadline: Date.now() + 10_000}, () => 'parsed')
+        .then(() => 'parsed', refusal);
+      // A loss that the session does not see ends only at the deadline, with the reason 'request'.
+      expect(failure).toBe('native-owner');
+      await borrowed.close().catch(() => undefined);
+    } finally {
+      server.close();
+      rmSync(endpointDirectory, {recursive: true, force: true});
     }
   },
 );
