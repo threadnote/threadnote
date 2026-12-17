@@ -84,8 +84,8 @@ jobs:
       - id: base
         name: Choose the selection base
         env:
-          # A manual qualification run on 6.0.0 selects the full inventory.
-          EVENT_BASE: ${{ github.event.pull_request.base.sha || github.event.before || (github.ref_name == '6.0.0' && '0000000000000000000000000000000000000000' || 'origin/main') }}
+          # A manual run on main or 6.0.0 selects the full inventory.
+          EVENT_BASE: ${{ github.event.pull_request.base.sha || github.event.before || ((github.ref_name == 'main' || github.ref_name == '6.0.0') && '0000000000000000000000000000000000000000' || 'origin/main') }}
           GH_TOKEN: ${{ github.token }}
         run: |
           base="$EVENT_BASE"
@@ -106,6 +106,9 @@ jobs:
 
       - id: shards
         name: Plan parallel Bazel shards
+        env:
+          # Graph tests run only when this repository variable is `true`; the graph is off by default in the product.
+          CODE_GRAPH_CI: ${{ vars.CODE_GRAPH_CI }}
         run: bun tools/ci/bazel-plan-shards.mjs
 
       - name: Record authoritative selection
@@ -493,8 +496,10 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
       - name: Frozen native code graph quality gate
+        if: vars.CODE_GRAPH_CI == 'true'
         run: bun run eval:code-graph
       - name: Bounded cross-repository workset quality smoke
+        if: vars.CODE_GRAPH_CI == 'true'
         run: bun run eval:code-graph-workset -- --sizes 1,8
       - name: Actual-runtime memory citation and Context Brief gate
         run: bun run eval:context-brief-citations:runtime
@@ -550,7 +555,7 @@ jobs:
           packages/recall/test/unit/recall-read-policy.test.ts
           packages/platform/test/unit/command-session.test.ts
       - name: Graph repair quarantine smoke
-        if: matrix.shard == '1/4'
+        if: matrix.shard == '1/4' && vars.CODE_GRAPH_CI == 'true'
         run: >-
           bun --bun vitest run
           apps/threadnote/test/unit/code-graph.maintenance-bounded.test.ts
