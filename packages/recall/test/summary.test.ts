@@ -29,7 +29,7 @@ describe('recall for a person who asks a question', () => {
   it('gives the title, the age, the line that answers and the reason', () => {
     const candidate = memory(
       'hosted-login-provider',
-      '# Decision\n\nWe compared three services.\n- The login provider is Acme, in one region.',
+      '# Decision\n\nHosted login provider\n\nWe compared three services.\n- The login provider is Acme, in one region.',
       '2026-06-18T00:00:00.000Z',
     );
 

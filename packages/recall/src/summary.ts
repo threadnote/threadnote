@@ -63,7 +63,12 @@ export function recallResultSummary(
   let best = -1;
   for (const raw of Effect.pipe(candidate.text, EffectString.split(/\r?\n/u))) {
     const content = oneLine(Effect.pipe(raw, EffectString.replace(/^[\s>*+-]+/u, '')));
-    if (content.length === 0 || /^(?:#|```|---|\||<!--)/u.test(content) || content === title) continue;
+    if (
+      content.length === 0 ||
+      /^(?:#|```|---|\||<!--)/u.test(content) ||
+      EffectString.toLowerCase(content) === EffectString.toLowerCase(title)
+    )
+      continue;
     const matches = matchesIn(content).length;
     if (matches > best) {
       best = matches;
