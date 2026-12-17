@@ -1,3 +1,4 @@
+import {RECALL_DEFAULT_RESULT_LIMIT} from '@threadnote/recall/results';
 import {recordUnavailableProductionPhase} from '../../effect/production_log.js';
 import {
   readReadyRecallSections,
@@ -921,7 +922,7 @@ export function registerSearchTool(
         callerCwd: McpInput.string('Absolute cwd'),
         inferScope: McpInput.boolean('false: no implicit scope'),
         project: McpInput.string('Exact project + projectless; default checkout projects'),
-        nodeLimit: McpInput.integer(undefined, {minimum: 1, maximum: 100}),
+        nodeLimit: McpInput.integer('Default: best 5', {minimum: 1, maximum: 100}),
         includeArchived: McpInput.boolean(),
         codeRefs: McpInput.stringOrStrings(codeGraphEnabled(config) ? 'Repo paths/cgs_' : 'Repo paths', {
           maximumItems: MAX_RECALL_CODE_LINK_ANCHORS,
@@ -1227,7 +1228,15 @@ function runRecallTool(
         const selectRecallCandidates = makeMcpRecallCandidateSelector(config, effectAi, workspaceContext.jev, sections);
         let hybridMinimumScore = recallHybridMinimumScore(Number(threshold));
         const expansionQueries: string[] = [];
+        // Rank as many as before, so a short default list keeps the same order. Requested memories, code
+        // references and a pinned scope keep the full list.
         const recallLimit = params.nodeLimit ?? 12;
+        const shortList =
+          params.nodeLimit === undefined &&
+          (params.memoryRefs?.length ?? 0) === 0 &&
+          params.codeRefs.length === 0 &&
+          params.pinnedUri === undefined;
+        const shownLimit = shortList ? RECALL_DEFAULT_RESULT_LIMIT : recallLimit;
         let semanticResult: McpRecallSemanticScoresResult['result'] = {
           corpusGeneration: Option.none(),
           scores: Option.none(),
@@ -1450,7 +1459,7 @@ function runRecallTool(
                     const selectionCandidates = buildRecallSelectionCandidates(
                       recallSections.ranked,
                       recallSections.expansionCandidates,
-                      Math.max(params.nodeLimit ?? 12, 12) * 2,
+                      Math.max(recallLimit, 12) * 2,
                     );
                     const selectedIds = yield* selectRecallCandidates({
                       candidates: selectionCandidates,
@@ -1511,16 +1520,20 @@ function runRecallTool(
         const {semanticSection, exactTail} = recallSections;
         if (semanticSection) sections.push(semanticSection);
         if (exactTail) sections.push(exactTail);
+        const shown = recallSections.ranked.slice(0, shownLimit);
+        // Follow-up hints name only the results that the answer shows.
+        const shownUris = EffectArray.join(
+          EffectArray.map(shown, hit => hit.uri),
+          '\n',
+        );
         const referencedContext = Option.getOrUndefined(
-          yield* optionalReadyRecallRead(
-            referencedContextSection(config, semanticSection ?? '', params.allowedUriScopes),
-          ),
+          yield* optionalReadyRecallRead(referencedContextSection(config, shownUris, params.allowedUriScopes)),
         );
         if (referencedContext) {
           sections.push(referencedContext);
         }
         const hygieneHints = Option.getOrUndefined(
-          yield* optionalReadyRecallRead(recallHygieneHintsSection(config, semanticSection ?? '')),
+          yield* optionalReadyRecallRead(recallHygieneHintsSection(config, shownUris)),
         );
         if (hygieneHints) {
           sections.push(hygieneHints);
@@ -1551,7 +1564,10 @@ function runRecallTool(
                 warnings: operationalWarnings,
                 queryExpansions: expansionQueries,
                 rankerVersion: recallOrderingVersion(recallSections.ranked[0]),
-                results: recallSections.ranked.slice(0, params.nodeLimit ?? 12),
+                results: shown,
+                ...(shortList && recallSections.ranked.length > shownLimit
+                  ? {moreResults: recallSections.ranked.length - shownLimit}
+                  : {}),
               },
               params,
             ),

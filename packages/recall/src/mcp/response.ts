@@ -55,6 +55,8 @@ export interface RecallMcpLogicalResponse {
   readonly queryExpansions: readonly string[];
   readonly rankerVersion: string;
   readonly results: readonly RecallHit[];
+  /** Ranked results that the default result limit left out. */
+  readonly moreResults?: number;
   readonly warnings?: readonly RecallOperationalWarning[];
 }
 
@@ -98,6 +100,8 @@ export interface RecallMcpStructuredContent {
     /** The nodeLimit at which ranking details fit the same budget, when they were omitted. */
     readonly explainRetryNodeLimit?: number;
     readonly omittedResults: number;
+    /** Ranked results that the default result limit left out. */
+    readonly moreResults?: number;
     readonly returnedResults: number;
     readonly retryBudgetTokens?: number;
     readonly totalResults: number;
@@ -137,6 +141,11 @@ export interface RecallMcpResult {
   readonly omittedAliases?: number;
   readonly rankWarnings?: RecallHit['rankWarnings'];
   readonly readState: 'unread';
+  readonly age?: string;
+  /** One line of the memory text, the one that matches the query best. */
+  readonly line?: string;
+  readonly title?: string;
+  /** Why the memory matches the query. */
   readonly reason: string;
   readonly reasons?: RecallHit['rankReasons'];
   readonly signals?: RecallHit['rankSignals'];
@@ -376,6 +385,11 @@ export function renderRecallMcpAgentText(
       response.output.omittedResults > 0 ? `; ${response.output.omittedResults} omitted by budget` : ''
     }.`,
   );
+  const {moreResults} = response.output;
+  if (moreResults !== undefined)
+    lines.push(
+      `${moreResults} more ranked lower. To see them, call again with nodeLimit=${response.output.totalResults + moreResults}.`,
+    );
   if (response.output.explainDetails === 'omitted-response-budget') {
     lines.push(
       response.output.explainRetryNodeLimit === undefined
@@ -386,9 +400,13 @@ export function renderRecallMcpAgentText(
   for (const [index, result] of response.results.entries()) {
     const rank = index + 1;
     const category = result.category === 'memories' ? 'Memory' : result.category === 'resources' ? 'Resource' : 'Skill';
+    const title =
+      result.title === undefined ? '' : ` "${Effect.pipe(oneLine(result.title), EffectString.replaceAll('"', "'"))}"`;
+    const age = result.age === undefined ? '' : `, ${result.age}`;
     lines.push(
-      `${rank}. ${category}, confidence ${result.confidence}, URI: ${oneLine(result.uri)} — ${oneLine(result.reason)}`,
+      `${rank}. ${category}${title}${age}, confidence ${result.confidence}, URI: ${oneLine(result.uri)} — ${oneLine(result.reason)}`,
     );
+    if (result.line !== undefined) lines.push(`   ${oneLine(result.line)}`);
     if (result.contentHash !== undefined) lines.push(`   contentHash: ${result.contentHash}`);
     if (result.external !== undefined) {
       const fetched =
@@ -547,6 +565,7 @@ function renderStructuredContent(
         ? {explainRetryNodeLimit}
         : {}),
       omittedResults,
+      ...(logical.moreResults === undefined ? {} : {moreResults: logical.moreResults}),
       returnedResults: results.length,
       totalResults: logical.results.length,
       truncated: omittedResults > 0,
@@ -757,6 +776,9 @@ function renderResult(hit: RecallHit, explain: boolean): RecallMcpResult {
     ...(hit.callerContentHash === undefined ? {} : {contentHash: hit.callerContentHash}),
     confidence: roundedConfidence(hit.finalScore ?? hit.score),
     readState: 'unread' as const,
+    ...(hit.summary?.age === undefined ? {} : {age: hit.summary.age}),
+    ...(hit.summary?.line === undefined ? {} : {line: hit.summary.line}),
+    ...(hit.summary === undefined ? {} : {title: hit.summary.title}),
     reason: compactReason(hit),
     ...(omittedAliases > 0 ? {omittedAliases} : {}),
     uri: hit.uri,
@@ -775,6 +797,7 @@ function renderResult(hit: RecallHit, explain: boolean): RecallMcpResult {
 
 function compactReason(hit: RecallHit): string {
   const reason =
+    hit.summary?.why ??
     hit.rankReasons?.[0]?.detail ??
     (hit.exactTerms && hit.exactTerms.length > 0
       ? `Matched ${EffectArray.join(hit.exactTerms.slice(0, 3), ', ')}`

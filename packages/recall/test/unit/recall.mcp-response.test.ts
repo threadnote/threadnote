@@ -361,6 +361,20 @@ describe('recall MCP response projection', () => {
     expect(first.text).not.toContain('Quoted\tvalue\nwith');
   });
 
+  it('shows the title, the age, one content line and the reason of a result', () => {
+    const summary = {age: '3 days old', line: 'Use the shim.\nThen retry.', title: 'git bash', why: 'title has: bash'};
+    const {text} = projectRecallMcpResponse(logical([hit(1, {summary})]));
+
+    expect(text).toContain('1. Memory "git bash", 3 days old, confidence');
+    expect(text).toContain('— title has: bash\n   Use the shim. Then retry.\n');
+  });
+
+  it('says how to see the results that the default limit left out', () => {
+    const {text} = projectRecallMcpResponse({...logical([hit(1), hit(2)]), moreResults: 4});
+
+    expect(text).toContain('nodeLimit=6');
+  });
+
   it('keeps the legacy dual channels only when explicitly requested', () => {
     const projected = projectRecallMcpResponse(logical([hit(1)]), {responseFormat: 'dual'});
 

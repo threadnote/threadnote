@@ -278,7 +278,7 @@ describe('native memory workflow', () => {
         expect(recall.output).not.toContain('background service');
         expect(recall.value.ranked[0]).toEqual(expect.objectContaining({category: 'memories', uri}));
         expect(recall.value.totalRanked).toBeGreaterThanOrEqual(recall.value.ranked.length);
-        expect(recall.output).toContain(`1. ${recall.value.ranked[0].contextType} ·`);
+        expect(recall.output).toContain('1. lease recovery · today ·');
 
         yield* runForget(config, uri, {});
         expect(
