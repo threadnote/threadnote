@@ -1,5 +1,6 @@
 name: Code graph production ratchet
 
+# Off unless the repository variable CODE_GRAPH_CI is `true`: the code graph is off by default in the product.
 on:
   pull_request:
   workflow_dispatch:
@@ -23,7 +24,7 @@ jobs:
   # construction; a classifier failure fails open exactly as in the ratchet job.
   native-typescript-asset:
     name: Native TypeScript asset · linux-x64
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && vars.CODE_GRAPH_CI == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     outputs:
@@ -60,7 +61,7 @@ jobs:
   ratchet-attempt-1:
     name: Governed reduced production profile · Linux · attempt 1
     needs: native-typescript-asset
-    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+    if: ${{ !cancelled() && vars.CODE_GRAPH_CI == 'true' && github.event_name == 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     outputs:
@@ -232,7 +233,7 @@ jobs:
   ratchet-attempt-2:
     name: Governed reduced production profile · Linux · attempt 2
     needs: [native-typescript-asset, ratchet-attempt-1]
-    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.ratchet-attempt-1.outputs.runner_class == 'uncalibrated' }}
+    if: ${{ !cancelled() && vars.CODE_GRAPH_CI == 'true' && github.event_name == 'pull_request' && needs.ratchet-attempt-1.outputs.runner_class == 'uncalibrated' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     outputs:
@@ -242,7 +243,7 @@ jobs:
   ratchet-attempt-3:
     name: Governed reduced production profile · Linux · attempt 3
     needs: [native-typescript-asset, ratchet-attempt-2]
-    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.ratchet-attempt-2.outputs.runner_class == 'uncalibrated' }}
+    if: ${{ !cancelled() && vars.CODE_GRAPH_CI == 'true' && github.event_name == 'pull_request' && needs.ratchet-attempt-2.outputs.runner_class == 'uncalibrated' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     outputs:
@@ -252,7 +253,7 @@ jobs:
   ratchet-attempt-4:
     name: Governed reduced production profile · Linux · attempt 4
     needs: [native-typescript-asset, ratchet-attempt-3]
-    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.ratchet-attempt-3.outputs.runner_class == 'uncalibrated' }}
+    if: ${{ !cancelled() && vars.CODE_GRAPH_CI == 'true' && github.event_name == 'pull_request' && needs.ratchet-attempt-3.outputs.runner_class == 'uncalibrated' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     outputs:
@@ -262,7 +263,7 @@ jobs:
   ratchet-attempt-5:
     name: Governed reduced production profile · Linux · attempt 5
     needs: [native-typescript-asset, ratchet-attempt-4]
-    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.ratchet-attempt-4.outputs.runner_class == 'uncalibrated' }}
+    if: ${{ !cancelled() && vars.CODE_GRAPH_CI == 'true' && github.event_name == 'pull_request' && needs.ratchet-attempt-4.outputs.runner_class == 'uncalibrated' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     outputs:
@@ -272,7 +273,7 @@ jobs:
   ratchet:
     name: Governed reduced production profile · Linux
     needs: [ratchet-attempt-1, ratchet-attempt-2, ratchet-attempt-3, ratchet-attempt-4, ratchet-attempt-5]
-    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+    if: ${{ !cancelled() && vars.CODE_GRAPH_CI == 'true' && github.event_name == 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
