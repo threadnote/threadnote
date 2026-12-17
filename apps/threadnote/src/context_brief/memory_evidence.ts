@@ -51,12 +51,14 @@ import type {
   ContextBriefScopeV1,
 } from '@threadnote/context/types';
 /**
- * The ranked read considers, checks and ranks ten memories for each unit of its limit, and this is most of the time of a
- * warm brief. The limit of `recall` already considers 120, and the brief still keeps every ranked one it needs.
+ * Pool of the ranked read: it loads, checks and ranks ten times this number, which is most of the time of a warm brief.
+ * It does not cut the ranked list; `candidateLimit` does.
  */
-const RANKED_READ_LIMIT = 12;
-/** Uncited projectless memories are dropped after the ranked read, so it considers more of them. */
-const REPOSITORY_CITATION_RANKED_READ_LIMIT = 48;
+const RANKED_READ_POOL_LIMIT = 12;
+/** A vague resume task takes its handoffs from the pool, where many memories can share a word with it. */
+const RESUME_RANKED_READ_POOL_LIMIT = 24;
+/** Uncited projectless memories are dropped after the ranked read. */
+const REPOSITORY_CITATION_RANKED_READ_POOL_LIMIT = 48;
 const CONTEXT_BRIEF_CODE_ANCHOR_READ_RETRIES = 2;
 const CONTEXT_BRIEF_CODE_ANCHOR_RETRY_MILLISECONDS = 25;
 import {CONTEXT_BRIEF_NO_PROJECT_MEMORY_GAP, MEMORY_RECALL_EMPTY_GAP} from '@threadnote/context/memory-evidence';
@@ -263,8 +265,10 @@ export const retrieveContextBriefMemoryEvidence = Effect.fn('contextBrief.retrie
         eligibility: scopedEligibility.policy,
         limit:
           scopedEligibility.repositoryCitationRequired === true
-            ? REPOSITORY_CITATION_RANKED_READ_LIMIT
-            : RANKED_READ_LIMIT,
+            ? REPOSITORY_CITATION_RANKED_READ_POOL_LIMIT
+            : plan.resume === true
+              ? RESUME_RANKED_READ_POOL_LIMIT
+              : RANKED_READ_POOL_LIMIT,
         project: scopedEligibility.project,
         query: plan.query,
         resume: plan.resume,

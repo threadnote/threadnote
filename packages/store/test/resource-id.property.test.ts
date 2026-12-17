@@ -276,7 +276,8 @@ function invalidSegmentFor(mutation: InvalidSegmentMutation, segment: string): s
     case 'reserved_name':
       return 'CON.txt';
     case 'too_long':
-      return Effect.pipe('a', EffectString.repeat(256));
+      // 86 characters, 258 UTF-8 bytes.
+      return Effect.pipe('\u4e2d', EffectString.repeat(86));
     case 'trailing_dot':
       return `${segment}.`;
   }
