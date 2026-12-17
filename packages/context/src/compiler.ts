@@ -227,7 +227,7 @@ export const compileContextBriefWith = Effect.fn('contextBrief.compileWith')(fun
     deadline: graphDeadline,
     ...(scaledGraph ? {baseDeadline: readDeadline} : {}),
   };
-  // Lanes after the graph keep the shared deadline unless a large graph used extended time.
+  // Lanes after the graph keep the shared deadline unless a large graph or slow memory recall used extended time.
   let afterGraphDeadline = readDeadline;
   let graphExpired = false;
   const readGraph = (graphPlan: ContextBriefPlanV1['graph']) =>
@@ -322,10 +322,15 @@ export const compileContextBriefWith = Effect.fn('contextBrief.compileWith')(fun
         Effect.catchIf(Schema.is(ReadDeadlineExceeded), () =>
           Effect.succeed({...unavailableContextBriefMemoryEvidence(), gaps: ['memory-recall-budget-exhausted']}),
         ),
-        // Memories that come late bring their own citation validation reserve.
+        // Memories that come late bring one citation validation reserve for the lanes after them. A resume brief reads
+        // its graph only then.
         Effect.tap(() =>
           Effect.map(citationReserveFromNow(maximumDeadline), reserved => {
-            if (reserved.expiresAtNanos > afterGraphDeadline.expiresAtNanos) afterGraphDeadline = reserved;
+            if (reserved.expiresAtNanos <= afterGraphDeadline.expiresAtNanos) return;
+            afterGraphDeadline = reserved;
+            if (plan.mode !== 'resume') return;
+            if (scaledGraph) readBudget.baseDeadline = reserved;
+            else readBudget.deadline = reserved;
           }),
         ),
       ),
@@ -349,7 +354,7 @@ export const compileContextBriefWith = Effect.fn('contextBrief.compileWith')(fun
   const initialGraph =
     eagerGraph ??
     (yield* readGraph(withResumeMemoryGraphAnchors(plan.graph, lexicalMemory, plan.codeAnchors.candidateLimit)));
-  // Only a graph large enough to earn size-scaled time may move the lanes after it past the shared deadline.
+  // A graph moves the lanes after it past the shared deadline only if it is large enough to earn size-scaled time.
   if (scaledGraph && !graphExpired && (readBudget.readySymbolCount ?? 0) > CONTEXT_BRIEF_GRAPH_BASE_SYMBOLS)
     afterGraphDeadline = yield* deadlineAfterGraph(afterGraphDeadline, maximumDeadline);
   if (scaledGraph) {
@@ -558,8 +563,8 @@ export const compileContextBriefWith = Effect.fn('contextBrief.compileWith')(fun
       : undefined;
   if (dependencies.testNames !== undefined && scope.kind === 'repository' && (testScan?.names.length ?? 0) > 0) {
     const {gaps, matches} = yield* withinReadDeadline(
-      readDeadline,
-      Effect.suspend(() => dependencies.testNames!(scope.callerCwd, testScan!, readDeadline)),
+      afterGraphDeadline,
+      Effect.suspend(() => dependencies.testNames!(scope.callerCwd, testScan!, afterGraphDeadline)),
     ).pipe(
       Effect.catchIf(
         error => !isReadCleanupUnconfirmed(error),
@@ -595,7 +600,7 @@ export const compileContextBriefWith = Effect.fn('contextBrief.compileWith')(fun
 
 /**
  * A graph read that returned evidence after the shared deadline used size-scaled time: the lanes after it get one
- * citation validation reserve from now, never past the hard cap. Every other brief keeps the shared deadline.
+ * citation validation reserve from now, never past the hard cap. Every other brief keeps the given deadline.
  */
 const deadlineAfterGraph = (shared: ReadDeadline, maximum: ReadDeadline) =>
   Effect.flatMap(readDeadlineRemaining(shared), remaining =>

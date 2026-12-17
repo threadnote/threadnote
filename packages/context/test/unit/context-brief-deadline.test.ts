@@ -719,6 +719,27 @@ describe('Context Brief shared elapsed budgets', () => {
     }),
   );
 
+  effectIt.effect('a resume brief still gives its graph read time after slow memory recall', () =>
+    Effect.gen(function* () {
+      let baseRemaining: number | undefined;
+      const fiber = yield* compileContextBriefWith(
+        {
+          graphEvidence: (_plan, budget) =>
+            Effect.gen(function* () {
+              baseRemaining = yield* readDeadlineRemaining(budget!.baseDeadline!);
+              return unavailableContextBriefGraphEvidence('graph-ready-snapshot-missing', 1);
+            }),
+          memoryEvidence: () => Effect.sleep(CONTEXT_BRIEF_READ_MILLISECONDS + 1000).pipe(Effect.as(memory())),
+          scaledGraphDeadline: true,
+        },
+        {...request, mode: 'resume'},
+      ).pipe(Effect.forkScoped);
+      yield* TestClock.adjust(CONTEXT_BRIEF_READ_MILLISECONDS + 1000);
+      yield* Fiber.join(fiber);
+      expect(baseRemaining).toBe(CONTEXT_BRIEF_CITATION_VALIDATION_RESERVE_MILLISECONDS);
+    }),
+  );
+
   effectIt.effect(
     'memory recall cut at its own deadline does not cancel earlier graph evidence or gain a new window',
     () =>

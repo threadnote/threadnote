@@ -1,8 +1,9 @@
 import {it as effectIt} from '@effect/vitest';
-import {Array as EffectArray, Effect, FileSystem, Option, Path} from 'effect';
+import {Array as EffectArray, Effect, FileSystem, Option, Path, String as EffectString} from 'effect';
 import {describe, expect, vi} from 'vitest';
 import {planContextBrief} from '@threadnote/context/planner';
 import {formatMemoryDocument} from '@threadnote/memory/document';
+import {memoryIdentityAlias} from '@threadnote/memory/identity-alias';
 import {makeReadDeadline} from '@threadnote/platform/read_deadline';
 import {loadRecallIndexData} from '@threadnote/recall/index';
 import type {McpRecallSemanticScoresResult} from '@threadnote/recall/semantic_scores';
@@ -20,10 +21,12 @@ vi.mock('@threadnote/recall/semantic_scores', async importOriginal => ({
 
 const NOTES = {
   'loading-button': 'The button keeps its width while the page loads.',
+  'old-button': 'The button of the checkout may change its width.',
   'provider-limits': 'The provider blocks an account after three attempts in one minute.',
-  'office-plants': 'Water the plants on Monday.',
+  'office-plants': 'Water the plants again on Monday.',
 };
 const TASK = 'Make the checkout button charge the card again after a failure';
+const memoryIdOf = (topic: string) => `tn_ranking_${EffectString.replaceAll('-', '_')(topic)}`;
 const uriOf = (topic: string) => `threadnote://user/me/memories/durable/projects/shop/${topic}.md`;
 
 const fixture = Effect.gen(function* () {
@@ -43,6 +46,10 @@ const fixture = Effect.gen(function* () {
   // oxlint-disable-next-line effecttsgo/prefer-effect-record -- The literal fixture record is read once.
   for (const [topic, body] of Object.entries(NOTES)) {
     const metadata = {
+      memoryId: memoryIdOf(topic),
+      ...(topic === 'loading-button'
+        ? {relations: [{type: 'supersedes' as const, uri: memoryIdentityAlias(memoryIdOf('old-button'))}]}
+        : {}),
       kind: 'durable',
       project: 'shop',
       sourceAgentClient: 'test',
@@ -68,32 +75,35 @@ const fixture = Effect.gen(function* () {
 });
 
 describe('Context Brief memory order', () => {
-  effectIt.effect('puts the memory that fits the meaning of the task first and leaves weak ones out', () =>
-    Effect.gen(function* () {
-      const {index, topics} = yield* fixture;
-      meaning.read = Effect.succeed({
-        result: {
-          corpusGeneration: Option.fromUndefinedOr(index.generation),
-          scores: Option.some(
-            new Map([
-              [uriOf('provider-limits'), 0.95],
-              [uriOf('loading-button'), 0.4],
-              [uriOf('office-plants'), 0.1],
-            ]),
-          ),
-          warning: Option.none(),
-        },
-        status: 'available',
-      } satisfies McpRecallSemanticScoresResult);
-      expect(yield* topics(15_000)).toEqual(['provider-limits', 'loading-button']);
-    }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
+  effectIt.effect(
+    'puts the memory that fits the meaning of the task first and leaves weak and superseded ones out',
+    () =>
+      Effect.gen(function* () {
+        const {index, topics} = yield* fixture;
+        meaning.read = Effect.succeed({
+          result: {
+            corpusGeneration: Option.fromUndefinedOr(index.generation),
+            scores: Option.some(
+              new Map([
+                [uriOf('provider-limits'), 0.95],
+                [uriOf('loading-button'), 0.4],
+                [uriOf('old-button'), 0.4],
+                [uriOf('office-plants'), 0.1],
+              ]),
+            ),
+            warning: Option.none(),
+          },
+          status: 'available',
+        } satisfies McpRecallSemanticScoresResult);
+        expect(yield* topics(15_000)).toEqual(['provider-limits', 'loading-button']);
+      }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
   );
 
   effectIt.effect('orders by words when the meaning scores do not come in time', () =>
     Effect.gen(function* () {
       const {topics} = yield* fixture;
       meaning.read = Effect.never;
-      expect(yield* topics(5_000)).toEqual(['loading-button']);
+      expect(yield* topics(2_200)).toEqual(['loading-button']);
     }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
   );
 });

@@ -50,8 +50,8 @@ import type {
   ContextBriefPlanV1,
   ContextBriefScopeV1,
 } from '@threadnote/context/types';
-/** Uncited projectless memories are dropped after the index read, so they must not fill its window. */
-const REPOSITORY_CITATION_RETRIEVAL_MULTIPLIER = 16;
+/** Uncited projectless memories are dropped after the ranked read, which considers ten times its limit. */
+const REPOSITORY_CITATION_RETRIEVAL_MULTIPLIER = 2;
 const CONTEXT_BRIEF_CODE_ANCHOR_READ_RETRIES = 2;
 const CONTEXT_BRIEF_CODE_ANCHOR_RETRY_MILLISECONDS = 25;
 import {CONTEXT_BRIEF_NO_PROJECT_MEMORY_GAP, MEMORY_RECALL_EMPTY_GAP} from '@threadnote/context/memory-evidence';

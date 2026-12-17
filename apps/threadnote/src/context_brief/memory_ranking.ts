@@ -1,9 +1,8 @@
-import {Array as EffectArray, DateTime, Effect, Option} from 'effect';
-import {isReadCleanupUnconfirmed, readDeadlineRemaining, type ReadDeadline} from '@threadnote/platform/read_deadline';
+import {Array as EffectArray, Effect, Option} from 'effect';
+import {isReadCleanupUnconfirmed, withinReadDeadline, type ReadDeadline} from '@threadnote/platform/read_deadline';
 import {RecallReadyReadUnavailable} from '@threadnote/recall/index';
 import type {RecallEligibilityPolicy} from '@threadnote/recall/eligibility';
-import {rankRecallCandidates} from '@threadnote/recall/rank';
-import {applyExactMatchBoost, exactRecallTerms} from '@threadnote/recall/results';
+import {exactRecallTerms} from '@threadnote/recall/results';
 import {readReadyRecallSections, requireRecallRefinementRead} from '@threadnote/recall/sections_read';
 import {
   emptyRecallSemanticScoresResult,
@@ -20,9 +19,9 @@ import type {RuntimeConfig} from '@threadnote/workspace/config';
 const RANKED_READ_RESERVE_MILLISECONDS = 2_100;
 
 /**
- * Order the memories of a brief as `recall` does: one ranker, one score threshold, one no-answer rule. Meaning scores
- * are optional. Without them the same ranker orders the matches by words, and its topical gate drops the weak ones,
- * because the answer thresholds expect a meaning score.
+ * Order the memories of a brief as `recall` does: one ranked read. Meaning scores are optional. Without them the same
+ * ranker orders the matches by words. Its topical gate then drops the weak ones, because the score threshold and the
+ * no-answer rule expect a meaning score.
  */
 export const rankContextBriefMemories = Effect.fn('contextBrief.rankMemories')(function* (
   config: RuntimeConfig,
@@ -38,6 +37,7 @@ export const rankContextBriefMemories = Effect.fn('contextBrief.rankMemories')(f
   const {allowedUriScopes, deadline, eligibility, limit, project, query} = input;
   const threshold = yield* recallScoreThresholdPolicy();
   const read = Effect.fn('contextBrief.readRankedMemories')(function* (semantic: RecallSemanticScoresResult) {
+    const byWords = Option.isNone(semantic.scores);
     const sections = yield* readReadyRecallSections(config, {
       allowExactRescue: threshold.source === 'default',
       allowSemanticRescue: threshold.source === 'default',
@@ -47,7 +47,8 @@ export const rankContextBriefMemories = Effect.fn('contextBrief.rankMemories')(f
       feedbackQuery: query,
       includeInactive: false,
       limit,
-      minimumScore: Number(threshold.value),
+      keepUnanswered: byWords,
+      minimumScore: byWords ? 0 : Number(threshold.value),
       project,
       query,
       semanticResult: Option.some(semantic),
@@ -73,13 +74,7 @@ export const rankContextBriefMemories = Effect.fn('contextBrief.rankMemories')(f
   const [words, scored] = yield* Effect.all(
     [
       read(emptyRecallSemanticScoresResult()),
-      optional(
-        deadline === undefined
-          ? Effect.asSome(score)
-          : Effect.flatMap(readDeadlineRemaining(deadline, RANKED_READ_RESERVE_MILLISECONDS), remaining =>
-              Effect.timeoutOption(score, remaining),
-            ),
-      ),
+      optional(Effect.asSome(deadline === undefined ? score : withinReadDeadline(scoringDeadline(deadline), score))),
     ],
     {concurrency: 2},
   );
@@ -87,26 +82,15 @@ export const rankContextBriefMemories = Effect.fn('contextBrief.rankMemories')(f
     Option.isSome(scored) && Option.isSome(scored.value.result.scores)
       ? yield* optional(Effect.asSome(read(scored.value.result)))
       : Option.none();
-  const matches = {consideredCandidates: words.sections.expansionCandidates.length, stale: words.stale};
   // A read whose index changed after the scoring returns without the scores.
-  if (Option.isSome(meaning) && Option.isSome(meaning.value.sections.semanticResult.scores))
-    return {...matches, uris: EffectArray.map(meaning.value.sections.ranked, hit => hit.uri)};
-  const {exactMatches} = words.sections;
-  const exactTerms = new Map(EffectArray.map(exactMatches, match => [match.uri, match.terms]));
-  const byWords = rankRecallCandidates(
-    query,
-    EffectArray.map(words.sections.expansionCandidates, candidate => ({
-      ...candidate,
-      exactTerms: exactTerms.get(candidate.uri),
-    })),
-    {eligibility, now: yield* DateTime.nowAsDate, project},
-  );
-  // The topical gate also drops a note that has the searched word only in its text, so those follow the ranked ones.
+  const {sections} =
+    Option.isSome(meaning) && Option.isSome(meaning.value.sections.semanticResult.scores) ? meaning.value : words;
   return {
-    ...matches,
-    uris: EffectArray.dedupe([
-      ...EffectArray.map(byWords.results, result => result.candidate.uri),
-      ...EffectArray.map(applyExactMatchBoost([], exactMatches), hit => hit.uri),
-    ]),
+    consideredCandidates: words.sections.expansionCandidates.length,
+    stale: words.stale,
+    uris: EffectArray.map(sections.ranked, hit => hit.uri),
   };
 });
+
+const scoringDeadline = ({expiresAtNanos}: ReadDeadline): ReadDeadline =>
+  Object.freeze({expiresAtNanos: expiresAtNanos - BigInt(RANKED_READ_RESERVE_MILLISECONDS) * 1_000_000n});

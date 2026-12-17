@@ -80,6 +80,8 @@ export interface PrepareRecallSectionsInput<R> {
   readonly semanticPreflightModel?: RecallVectorReadModel;
   readonly allowExactRescue: boolean;
   readonly allowSemanticRescue?: boolean;
+  /** Keep the ranked matches when the confidence is `no_answer`; a read without meaning scores often has it. */
+  readonly keepUnanswered?: boolean;
   readonly allowedUriScopes?: readonly string[];
   readonly candidateUris?: readonly string[];
   /** Closing a completed result needs current proof of only its shown URI window. */
@@ -760,6 +762,7 @@ const prepareRecallSectionsAttempt = Effect.fn('recall.prepareSectionsAttempt')(
       eligibility: input.eligibility,
       feedbackByUri,
       includeInactive: input.includeInactive,
+      keepUnanswered: input.keepUnanswered,
       indexedCandidates,
       minimumScore: input.minimumScore,
       now,

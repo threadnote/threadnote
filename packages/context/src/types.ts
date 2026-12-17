@@ -483,13 +483,13 @@ export interface ContextBriefMemoryEvidenceV1 extends Omit<
   readonly selectionBasis?: 'code-citation';
 }
 
-/** @internal Complete current relations retained only for ambiguity-safe projection decisions. */
 /** A relevant memory that the brief names without its evidence. */
 export interface ContextBriefMemoryTitleV1 {
   readonly title: string;
   readonly uri: string;
 }
 
+/** @internal Complete current relations retained only for ambiguity-safe projection decisions. */
 export interface ContextBriefLogicalMemoryEvidenceV1 extends ContextBriefMemoryEvidenceV1 {
   readonly cohortCodeRelations?: readonly ContextBriefCodeRelationV3[];
 }
