@@ -1049,6 +1049,11 @@ describe('team memory purge', () => {
             'the damaged file in the clone',
             fs.exists(`${writer.worktree}/.gitmodules`).pipe(Effect.orDie),
           );
+          // Git has no memory at that path now, so the server must not serve the old one.
+          yield* eventually(
+            'the store without the memory that became a submodule',
+            Effect.map(writer.read(LEAKED_URI), text => !EffectString.includes('persimmon')(text)),
+          );
           // The refresh still reads what comes after it, also the correction.
           yield* gitIn(laptop, 'rm', '--quiet', '--cached', 'module');
           yield* gitIn(laptop, 'commit', '--quiet', '-m', 'one module less');

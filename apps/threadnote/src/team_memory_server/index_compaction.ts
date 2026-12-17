@@ -138,7 +138,8 @@ const checkpointLog = (database: Database) => {
  * when it lists a purged memory. The current one must not list it; otherwise the compaction fails, and the purge
  * tries again. `rewritten` keeps the databases that are done up to their checkpoint between the tries of one purge: the
  * rewrite blocks the process for the time that it takes, so a busy checkpoint does not repeat it. `hadPurged` selects
- * also a memory that exists again: an old generation that lists it can have its purged text, so it is removed too.
+ * the same memories and also one that exists again: an old generation that lists it can have its purged text, so it is
+ * removed too.
  */
 export const compactTeamMemoryIndexes = Effect.fnUntraced(function* (
   home: string,
@@ -206,10 +207,9 @@ export const compactTeamMemoryIndexes = Effect.fnUntraced(function* (
   if (listed.size > 0) yield* refresh([...listed]);
 
   for (const file of yield* databases('lexical')) {
-    const left = yield* open(file, database => purgedDocuments(database, isPurged));
-    const suspect = left.length > 0 || (yield* open(file, database => purgedDocuments(database, hadPurged))).length > 0;
-    const named = suspect ? yield* current : undefined;
-    if (left.length > 0 && (named === undefined || named.has(file)))
+    const suspects = yield* open(file, database => purgedDocuments(database, hadPurged));
+    const named = suspects.length > 0 ? yield* current : undefined;
+    if (EffectArray.some(suspects, isPurged) && (named === undefined || named.has(file)))
       return yield* IndexCompactionError.make({message: 'index-lists-purged-memory'});
     if (named !== undefined && !named.has(file)) {
       for (const suffix of ['', '-wal', '-shm']) yield* fs.remove(`${file}${suffix}`, {force: true});

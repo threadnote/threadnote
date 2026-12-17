@@ -791,6 +791,35 @@ describe('purge index compaction', () => {
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
+  effectIt.effect('an old generation that lists a memory which exists again is removed', () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const home = yield* fs.makeTempDirectoryScoped({prefix: 'purge-compaction-'});
+      const root = `${home}/indexes/lexical`;
+      yield* fs.makeDirectory(root, {recursive: true});
+      for (const name of ['active.sqlite', 'old.sqlite'])
+        yield* Effect.acquireUseRelease(
+          Effect.sync(() => new Database(`${root}/${name}`)),
+          database =>
+            Effect.sync(() => {
+              database.run('CREATE TABLE documents (id INTEGER PRIMARY KEY, uri TEXT)');
+              database.run("INSERT INTO documents VALUES (1, 'reborn')");
+            }),
+          database => Effect.sync(() => database.close()),
+        );
+      yield* fs.writeFileString(`${root}/active.pointer.json`, JSON.stringify({database: 'active.sqlite'}));
+      yield* compactTeamMemoryIndexes(
+        home,
+        () => false,
+        () => Effect.void,
+        new Set(),
+        uri => uri === 'reborn',
+      );
+      expect(yield* fs.exists(`${root}/active.sqlite`)).toBe(true);
+      expect(yield* fs.exists(`${root}/old.sqlite`)).toBe(false);
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
   effectIt.effect(
     'a reader that holds the log repeats the checkpoint, and not the rewrite',
     () =>

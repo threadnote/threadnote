@@ -24,7 +24,7 @@ import {
   sharePurgePathHash,
   type SharePurgeTombstone,
 } from '../share/purge_tombstone.js';
-import {prepareSharedInboundContentEffect, sharedMemoryIdentityConflict} from '../share/core.js';
+import {isShareFile, prepareSharedInboundContentEffect, sharedMemoryIdentityConflict} from '../share/core.js';
 import {applySharedWorktreeFilesToCanonicalStore} from '../share/sync.js';
 import {makePurgeGit} from './purge_git.js';
 import {
@@ -558,15 +558,11 @@ export const makeLaneReconciler = Effect.fnUntraced(function* (dependencies: Lan
             yield* Effect.forEach(relativePaths, relativePath =>
               Effect.gen(function* () {
                 const file = path.join(lane.worktree, relativePath);
-                const present = yield* fs.exists(file);
+                // A submodule or another non-file at the path is no memory, so the store drops the old one.
+                const present = yield* isShareFile(lane.worktree, file);
                 const change = {path: file, relativePath};
                 if (!present) return [{...change, status: 'removed' as const}];
-                if (
-                  !purges.guards(lane.share) ||
-                  // A submodule at the path is a directory, which the store refuses; it holds no purged memory.
-                  (yield* fs.stat(file)).type === 'Directory' ||
-                  !purges.isPurged(lane.share, relativePath, yield* fs.readFile(file))
-                )
+                if (!purges.guards(lane.share) || !purges.isPurged(lane.share, relativePath, yield* fs.readFile(file)))
                   return [{...change, status: 'modified' as const}];
                 // Git holds a purged version. The store keeps a later good copy, and drops anything else.
                 const uri = `${lane.root}/${relativePath}`;
