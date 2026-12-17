@@ -93,9 +93,9 @@ const hitSchema = Schema.Struct({
   summary: optional(
     Schema.Struct({
       age: optional(Schema.String),
-      line: Schema.String,
+      line: optional(Schema.String),
       title: Schema.String,
-      why: Schema.String,
+      why: optional(Schema.String),
     }),
   ),
   uri: Schema.String,

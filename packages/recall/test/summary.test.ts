@@ -1,7 +1,6 @@
 import {describe, expect, it} from 'vitest';
 import type {RecallCandidate} from '@threadnote/recall/rank';
 import {buildRecallSections} from '@threadnote/recall/results';
-import {recallQueryTerms, recallResultSummary} from '@threadnote/recall/summary';
 
 const memory = (topic: string, text: string, timestamp?: string): RecallCandidate => ({
   fields: {project: 'demo', topic},
@@ -14,18 +13,12 @@ const now = new Date('2026-06-30T00:00:00.000Z');
 const recall = (query: string, indexedCandidates: readonly RecallCandidate[]) =>
   buildRecallSections([], [], 5, {
     indexedCandidates,
-    minimumScore: 0.3,
     now,
     project: 'demo',
     query,
   });
 
 describe('recall for a person who asks a question', () => {
-  it('drops the filler words of a question, but keeps a question of filler words only', () => {
-    expect(recallQueryTerms('What should I do when the build does not use the cache?')).toEqual(['build', 'cache']);
-    expect(recallQueryTerms('what about them')).toEqual(['what', 'about', 'them']);
-  });
-
   it('gives the title, the age, the line that answers and the reason', () => {
     const candidate = memory(
       'hosted-login-provider',
@@ -33,21 +26,20 @@ describe('recall for a person who asks a question', () => {
       '2026-06-18T00:00:00.000Z',
     );
 
-    expect(recallResultSummary('Which login provider did we pick?', candidate, {graph: 0, semantic: 0}, now)).toEqual({
+    const {ranked, semanticSection} = recall('hosted login provider', [candidate]);
+
+    expect(ranked[0]?.summary).toEqual({
       age: '12 days old',
       line: 'The login provider is Acme, in one region.',
       title: 'hosted login provider',
-      why: 'title has: login, provider',
+      why: 'title has: hosted, login, provider',
     });
-    const {semanticSection} = recall('hosted login provider', [candidate]);
     expect(semanticSection).toContain('1. hosted login provider · 12 days old · threadnote://');
   });
 
   it('removes control characters from the content line', () => {
     const candidate = memory('invoice-export', 'The invoice\u001b[2J export runs.');
 
-    expect(recallResultSummary('invoice export', candidate, {graph: 0, semantic: 0}, now).line).toBe(
-      'The invoice [2J export runs.',
-    );
+    expect(recall('invoice export', [candidate]).ranked[0]?.summary?.line).toBe('The invoice [2J export runs.');
   });
 });

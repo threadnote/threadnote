@@ -400,8 +400,11 @@ export function renderRecallMcpAgentText(
   for (const [index, result] of response.results.entries()) {
     const rank = index + 1;
     const category = result.category === 'memories' ? 'Memory' : result.category === 'resources' ? 'Resource' : 'Skill';
+    const title =
+      result.title === undefined ? '' : ` "${Effect.pipe(oneLine(result.title), EffectString.replaceAll('"', "'"))}"`;
+    const age = result.age === undefined ? '' : `, ${result.age}`;
     lines.push(
-      `${rank}. ${category}${result.title === undefined ? '' : ` "${oneLine(result.title)}"`}${result.age === undefined ? '' : `, ${result.age}`}, confidence ${result.confidence}, URI: ${oneLine(result.uri)} — ${oneLine(result.reason)}`,
+      `${rank}. ${category}${title}${age}, confidence ${result.confidence}, URI: ${oneLine(result.uri)} — ${oneLine(result.reason)}`,
     );
     if (result.line !== undefined) lines.push(`   ${oneLine(result.line)}`);
     if (result.contentHash !== undefined) lines.push(`   contentHash: ${result.contentHash}`);
@@ -562,7 +565,7 @@ function renderStructuredContent(
         ? {explainRetryNodeLimit}
         : {}),
       omittedResults,
-      ...(logical.moreResults ? {moreResults: logical.moreResults} : {}),
+      ...(logical.moreResults === undefined ? {} : {moreResults: logical.moreResults}),
       returnedResults: results.length,
       totalResults: logical.results.length,
       truncated: omittedResults > 0,
@@ -774,7 +777,7 @@ function renderResult(hit: RecallHit, explain: boolean): RecallMcpResult {
     confidence: roundedConfidence(hit.finalScore ?? hit.score),
     readState: 'unread' as const,
     ...(hit.summary?.age === undefined ? {} : {age: hit.summary.age}),
-    ...(hit.summary?.line ? {line: hit.summary.line} : {}),
+    ...(hit.summary?.line === undefined ? {} : {line: hit.summary.line}),
     ...(hit.summary === undefined ? {} : {title: hit.summary.title}),
     reason: compactReason(hit),
     ...(omittedAliases > 0 ? {omittedAliases} : {}),

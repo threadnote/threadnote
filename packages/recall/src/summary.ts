@@ -1,7 +1,7 @@
-import {Array as EffectArray} from 'effect';
+import {Array as EffectArray, pipe} from 'effect';
 import * as EffectString from 'effect/String';
-import * as Effect from 'effect';
 import type {RecallCandidate, RecallSignals} from './rank.js';
+import {isExternalResourceUri} from '@threadnote/store/external-resource';
 import {cachedRecallLexicalTerms} from './tokenize.js';
 
 const SUMMARY_LINE_CHARACTERS = 160;
@@ -14,15 +14,18 @@ export interface RecallResultSummary {
   /** Absent when the memory has no time stamp or the caller gives no current time. */
   readonly age?: string;
   readonly title: string;
-  /** The content line that shares the most words with the query; the first one when no line shares a word. */
-  readonly line: string;
-  /** Why the result matches, in words. */
-  readonly why: string;
+  /**
+   * The content line that shares the most words with the query; the first one when no line shares a word. Absent for
+   * external resources, because their text is not the user's.
+   */
+  readonly line?: string;
+  /** Why the result matches, in words. Absent when no word or meaning explains it, so other reasons are shown. */
+  readonly why?: string;
 }
 
 /** Words that shape an English question but do not say what it is about. */
 const RECALL_FILLER_WORDS: ReadonlySet<string> = new Set(
-  Effect.pipe(
+  pipe(
     "about after again all also and any anyone anything are aren't because been before being both but can can't " +
       "cannot could couldn't did didn't does doesn't doing don't each either ever every few for from get gets getting " +
       "give given goes going gone got had has hasn't have haven't having her here him his how into is isn't it's its " +
@@ -36,7 +39,7 @@ const RECALL_FILLER_WORDS: ReadonlySet<string> = new Set(
 );
 
 /** `recallLexicalTerms` of a query without its filler words. A query of filler words only keeps all its terms. */
-export function recallQueryTerms(value: string): readonly string[] {
+function recallQueryTerms(value: string): readonly string[] {
   const terms = cachedRecallLexicalTerms(value);
   const topical = EffectArray.filter(terms, term => !RECALL_FILLER_WORDS.has(term));
   return topical.length === 0 ? terms : topical;
@@ -53,7 +56,7 @@ export function recallResultSummary(
     const terms = new Set(cachedRecallLexicalTerms(value));
     return EffectArray.filter(queryTerms, term => terms.has(term));
   };
-  const topic = Effect.pipe(candidate.fields?.topic ?? '', EffectString.replace(/[-_]+/gu, ' '));
+  const topic = pipe(candidate.fields?.topic ?? '', EffectString.replace(/[-_]+/gu, ' '));
   const title = oneLine(topic || candidate.fields?.title || candidate.uri);
   const inTitle = matchesIn(
     EffectArray.join([title, candidate.fields?.title ?? '', ...(candidate.fields?.keywords ?? [])], ' '),
@@ -61,8 +64,8 @@ export function recallResultSummary(
   const inText = EffectArray.filter(matchesIn(candidate.text), term => !inTitle.includes(term));
   let line = '';
   let best = -1;
-  for (const raw of Effect.pipe(candidate.text, EffectString.split(/\r?\n/u))) {
-    const content = oneLine(Effect.pipe(raw, EffectString.replace(/^[\s>*+-]+/u, '')));
+  for (const raw of pipe(candidate.text, EffectString.split(/\r?\n/u))) {
+    const content = oneLine(pipe(raw, EffectString.replace(/^[\s>*+-]+/u, '')));
     if (
       content.length === 0 ||
       /^(?:#|```|---|\||<!--)/u.test(content) ||
@@ -87,8 +90,8 @@ export function recallResultSummary(
   return {
     ...(age === undefined ? {} : {age}),
     title: shorten(title, SUMMARY_TITLE_CHARACTERS),
-    line: shorten(line, SUMMARY_LINE_CHARACTERS),
-    why: why.length === 0 ? 'you asked for this memory' : EffectArray.join(why, '; '),
+    ...(line === '' || isExternalResourceUri(candidate.uri) ? {} : {line: shorten(line, SUMMARY_LINE_CHARACTERS)}),
+    ...(why.length === 0 ? {} : {why: EffectArray.join(why, '; ')}),
   };
 }
 
@@ -102,6 +105,6 @@ function recallResultAge(timestamp: string | undefined, now: Date | undefined): 
   return `${Math.floor(days / 30)} months old`;
 }
 
-const oneLine = (value: string) => Effect.pipe(value, EffectString.replace(/[\s\p{Cc}]+/gu, ' '), EffectString.trim);
+const oneLine = (value: string) => pipe(value, EffectString.replace(/[\s\p{Cc}\p{Cf}]+/gu, ' '), EffectString.trim);
 const shorten = (value: string, characters: number) =>
-  value.length <= characters ? value : `${Effect.pipe(value, EffectString.slice(0, characters - 1))}…`;
+  value.length <= characters ? value : `${pipe(value, EffectString.slice(0, characters - 1))}…`;

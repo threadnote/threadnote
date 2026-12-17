@@ -1228,9 +1228,15 @@ function runRecallTool(
         const selectRecallCandidates = makeMcpRecallCandidateSelector(config, effectAi, workspaceContext.jev, sections);
         let hybridMinimumScore = recallHybridMinimumScore(Number(threshold));
         const expansionQueries: string[] = [];
-        // Rank as many as before, so a short default list keeps the same order.
+        // Rank as many as before, so a short default list keeps the same order. Requested memories, code
+        // references and a pinned scope keep the full list.
         const recallLimit = params.nodeLimit ?? 12;
-        const shownLimit = params.nodeLimit ?? RECALL_DEFAULT_RESULT_LIMIT;
+        const shortList =
+          params.nodeLimit === undefined &&
+          (params.memoryRefs?.length ?? 0) === 0 &&
+          params.codeRefs.length === 0 &&
+          params.pinnedUri === undefined;
+        const shownLimit = shortList ? RECALL_DEFAULT_RESULT_LIMIT : recallLimit;
         let semanticResult: McpRecallSemanticScoresResult['result'] = {
           corpusGeneration: Option.none(),
           scores: Option.none(),
@@ -1514,16 +1520,20 @@ function runRecallTool(
         const {semanticSection, exactTail} = recallSections;
         if (semanticSection) sections.push(semanticSection);
         if (exactTail) sections.push(exactTail);
+        const shown = recallSections.ranked.slice(0, shownLimit);
+        // Follow-up hints name only the results that the answer shows.
+        const shownUris = EffectArray.join(
+          EffectArray.map(shown, hit => hit.uri),
+          '\n',
+        );
         const referencedContext = Option.getOrUndefined(
-          yield* optionalReadyRecallRead(
-            referencedContextSection(config, semanticSection ?? '', params.allowedUriScopes),
-          ),
+          yield* optionalReadyRecallRead(referencedContextSection(config, shownUris, params.allowedUriScopes)),
         );
         if (referencedContext) {
           sections.push(referencedContext);
         }
         const hygieneHints = Option.getOrUndefined(
-          yield* optionalReadyRecallRead(recallHygieneHintsSection(config, semanticSection ?? '')),
+          yield* optionalReadyRecallRead(recallHygieneHintsSection(config, shownUris)),
         );
         if (hygieneHints) {
           sections.push(hygieneHints);
@@ -1554,8 +1564,10 @@ function runRecallTool(
                 warnings: operationalWarnings,
                 queryExpansions: expansionQueries,
                 rankerVersion: recallOrderingVersion(recallSections.ranked[0]),
-                results: recallSections.ranked.slice(0, shownLimit),
-                moreResults: Math.max(0, recallSections.ranked.length - shownLimit),
+                results: shown,
+                ...(shortList && recallSections.ranked.length > shownLimit
+                  ? {moreResults: recallSections.ranked.length - shownLimit}
+                  : {}),
               },
               params,
             ),

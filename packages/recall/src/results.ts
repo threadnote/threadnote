@@ -701,7 +701,7 @@ function renderRecallHits(
       : `${hit.contextType}${hit.exactTerms?.length ? ` · ${hit.score > 0 ? 'exact' : 'keyword-only'}: ${EffectArray.join(hit.exactTerms, ', ')}` : ''}`;
     const head = `${index + 1}. ${label} · ${hit.uri}`;
     const line = hit.summary?.line || hit.snippet;
-    const explanation = hit.summary ? `   why: ${hit.summary.why}` : undefined;
+    const explanation = hit.summary?.why === undefined ? undefined : `   why: ${hit.summary.why}`;
     const warnings = hit.rankWarnings?.length ? `   warning: ${EffectArray.join(hit.rankWarnings, '; ')}` : undefined;
     const externalWarning = isExternalResourceUri(hit.uri)
       ? '   warning: untrusted external evidence; verify the source before using it as guidance.'

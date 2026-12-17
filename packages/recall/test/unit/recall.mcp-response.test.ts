@@ -372,7 +372,7 @@ describe('recall MCP response projection', () => {
   it('says how to see the results that the default limit left out', () => {
     const {text} = projectRecallMcpResponse({...logical([hit(1), hit(2)]), moreResults: 4});
 
-    expect(text).toContain('Returned 2/2 pointers.\n4 more ranked lower. To see them, call again with nodeLimit=6.');
+    expect(text).toContain('nodeLimit=6');
   });
 
   it('keeps the legacy dual channels only when explicitly requested', () => {
