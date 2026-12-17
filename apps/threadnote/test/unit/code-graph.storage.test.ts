@@ -23,7 +23,7 @@ import {resolveRepositoryIdentity} from '@threadnote/graph/repository';
 import {runCodeGraphCompact} from '@threadnote/threadnote/code_graph/commands';
 import {CliOutput} from '@threadnote/threadnote/effect/cli/output';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
-import {join, mkdir, mkdtemp, pathService, rm, writeFile} from '../helpers/effect-filesystem.js';
+import {join, mkdir, mkdtemp, pathService, rm, symlink, writeFile} from '../helpers/effect-filesystem.js';
 import {runEffect} from '../helpers/effect-runtime.js';
 import * as EffectString from 'effect/String';
 import * as Effect2 from 'effect';
@@ -77,8 +77,17 @@ describe('active code graph storage', () => {
       throw TestError.make({message: 'missing ordinary storage'});
     }
     expect(ordinary.pageStorage.attribution).toBeUndefined();
+    expect(ordinary.scopeBasisBytes).toBe(0);
 
     const scopeBasis = codeGraphScopeBasisRoot(pathService, fixture.home, fixture.checkoutId);
+    const outside = join(fixture.home, 'outside');
+    await mkdir(outside);
+    await writeFile(join(outside, 'other.json'), 'other');
+    await symlink(outside, scopeBasis);
+    expect(await runEffect(inspectCodeGraphStorage(fixture.home, fixture.checkoutId))).toMatchObject({
+      scopeBasisBytes: 0,
+    });
+    await rm(scopeBasis);
     await mkdir(scopeBasis);
     await writeFile(join(scopeBasis, 'alpha.json'), Effect2.pipe('a', EffectString.repeat(100)));
     await writeFile(join(scopeBasis, 'beta.json'), Effect2.pipe('b', EffectString.repeat(200)));

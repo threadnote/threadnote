@@ -80,7 +80,7 @@ export function codeGraphRepositoryRoot(path: Path.Path, threadnoteHome: string,
   return path.join(codeGraphRepositoriesRoot(path, threadnoteHome), checkoutId);
 }
 
-/** Private files that keep the committed half of scoped statuses; the storage report counts them. */
+/** Private files that keep the committed half of scoped statuses. */
 export function codeGraphScopeBasisRoot(path: Path.Path, threadnoteHome: string, checkoutId: string): string {
   return path.join(codeGraphRepositoryRoot(path, threadnoteHome, checkoutId), 'scope-basis');
 }

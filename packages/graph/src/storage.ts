@@ -3,6 +3,7 @@ import {Database} from 'bun:sqlite';
 import {Effect, FileSystem, Option, Path, Schema} from 'effect';
 import * as EffectString from 'effect/String';
 import {isFileLockTimeout, withExclusiveFileLock} from '@threadnote/platform/file/lock';
+import {scanFilesWithinBoundary} from '@threadnote/platform/safe_scan';
 import {SystemInfo, type SystemInfoShape} from '@threadnote/platform/system';
 import {recordCodeGraphAutomaticCompactionAttempt} from './automatic/compaction_receipt.js';
 import {
@@ -300,12 +301,15 @@ export const inspectCodeGraphStorage = Effect.fn('codeGraph.inspectStorage')(fun
   if (database.state === 'missing') {
     return {checkoutId, databasePath, state: 'missing'} satisfies CodeGraphMissingStorage;
   }
-  const [wal, shm, journal, scopeBasisBytes, availableBytes] = yield* Effect.all(
+  const [wal, shm, journal, scopeBasisFiles, availableBytes] = yield* Effect.all(
     [
       regularFileBytes(fs, `${databasePath}-wal`),
       regularFileBytes(fs, `${databasePath}-shm`),
       regularFileBytes(fs, `${databasePath}-journal`),
-      directoryFileBytes(fs, path, codeGraphScopeBasisRoot(path, threadnoteHome, checkoutId)),
+      scanFilesWithinBoundary(fs, codeGraphScopeBasisRoot(path, threadnoteHome, checkoutId), repositoryRoot, {
+        includeFile: () => true,
+        recursive: false,
+      }),
       system.availableDiskBytes(repositoryRoot).pipe(Effect.orElseSucceed(() => undefined)),
     ],
     {concurrency: 4},
@@ -337,6 +341,7 @@ export const inspectCodeGraphStorage = Effect.fn('codeGraph.inspectStorage')(fun
   const walBytes = wal.state === 'available' ? wal.bytes : 0;
   const shmBytes = shm.state === 'available' ? shm.bytes : 0;
   const journalBytes = journal.state === 'available' ? journal.bytes : 0;
+  const scopeBasisBytes = EffectArray.reduce(scopeBasisFiles, 0, (total, file) => total + file.size);
   const temporaryBytes = nonNegativeSafeBytes(options.temporaryBytes) ? options.temporaryBytes : 0;
   const filesystemBytes = database.bytes + walBytes + shmBytes + journalBytes + scopeBasisBytes;
   return {
@@ -702,19 +707,6 @@ const verifyCompactionDiskHeadroom = Effect.fn('codeGraph.verifyCompactionDiskHe
       volume: check.volume,
     });
   }
-});
-
-/** Bytes of a derived cache directory. A missing directory or a file that its writer removes counts as zero. */
-const directoryFileBytes = Effect.fn('codeGraph.directoryFileBytes')(function* (
-  fs: FileSystem.FileSystem,
-  path: Path.Path,
-  directory: string,
-) {
-  const names = yield* fs.readDirectory(directory).pipe(Effect.orElseSucceed((): string[] => []));
-  const files = yield* Effect.forEach(names, name =>
-    regularFileBytes(fs, path.join(directory, name)).pipe(Effect.orElseSucceed(() => ({state: 'missing'}) as const)),
-  );
-  return EffectArray.reduce(files, 0, (total, file) => total + (file.state === 'available' ? file.bytes : 0));
 });
 
 function regularFileBytes(

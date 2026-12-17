@@ -981,7 +981,7 @@ describe('manager graph focus', () => {
     );
     expect(markup).toContain('reclaiming/superseded-snapshots');
     expect(markup).toContain('2,048 rows reclaimed');
-    expect(markup).toContain('22.0 GiB physical SQLite file + sidecars');
+    expect(markup).toContain('22.0 GiB physical SQLite file + sidecars + scope cache');
     expect(markup).toContain('2.35 GiB pages in use');
     expect(markup).toContain('19.6 GiB reusable inside SQLite');
     expect(markup).toContain('eligible for automatic compaction after retry-cooldown and maintenance safety checks');
