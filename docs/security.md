@@ -94,8 +94,9 @@ hosts, a `matched` record means that the host sent a session id, not that Thread
 [Test-run capture](./test-run-capture.md).
 
 Before a compaction, `threadnote pre-compact-hook` and `cursor-hook preCompact` store a snapshot as a private handoff
-memory on your computer. Each project has one, with the topic `auto-precompact`. The next snapshot replaces it, and it
-does not expire. To delete it, use `threadnote forget`. Agents can find it with recall.
+memory on your computer. Each project has one, with the topic `auto-precompact`. It is stored once: later
+compactions do not refresh it, and it does not expire. To delete it, use `threadnote forget`. The next compaction then
+stores a new one. Agents can find it with recall.
 
 The snapshot has the repository name and path, the branch, the commit, the names of the changed and untracked files, the
 Git status and the diff statistics. It has no file content. The host decides what else it has:
