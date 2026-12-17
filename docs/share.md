@@ -97,11 +97,112 @@ threadnote share conflict-resolve <id> --take shared
 Use `--take local` only after reviewing the scrubbed content, or provide an explicit merged file. Backups are written
 before conflict mutation.
 
+While a Git operation is open in the worktree of the team, `share conflict-resolve` writes nothing. It also writes
+nothing when the clone and the remote both have new commits. The message names the Git steps: add the files, continue or
+abort the rebase, and then run `threadnote share sync --team <name>`.
+
+## Change the remote address
+
+Use `share set-url` when the repository of a team moves:
+
+```sh
+threadnote share set-url <new address> --team <name>
+```
+
+The command accepts only a remote whose share branch contains the history of the share. In another case it changes
+nothing, and it prints the next steps.
+
+To move to an empty repository, first copy the share branch from the old address:
+
+```sh
+git clone --bare --single-branch --no-tags --branch <branch> <old address> share.git
+git -C share.git push <new address> refs/heads/<branch>
+threadnote share set-url <new address> --team <name>
+```
+
+Copy only the share branch from the old address, not from an old clone: an old clone can hold a memory that was purged.
+If the old address does not answer, the command prints a push from your own clone. That copy can hold text that was purged
+after your last sync.
+
+To use another repository as it is, remove the team and initialize it again. First copy the files that only your clone
+has.
+
+```sh
+threadnote share remove --team <name>
+threadnote share init <new address> --team <name>
+```
+
+If you change the address with Git directly, the automatic sync stops and asks for a manual sync. A manual sync and each
+shared write do the same check as `share set-url`. To go back, run `share set-url` with the old address.
+
+A shared write or a sync does not push to a remote that went back, for example after a forced reset or after somebody
+created the repository again. Your change stays in the local commits. Run `threadnote share sync`. If the share branch is
+gone from the remote, the sync stops and prints the command that restores it.
+
+## After a purge on the team memory server
+
+An operator can [purge a memory](team-memory-server.md#purge-a-memory) from a share. The purge rewrites the Git history
+of the share. Upgrade each laptop to the first release after v6.0.0-beta.4 before a purge: an older release can push the
+old history back.
+
+The automatic sync follows the new history by itself only when the share has a new purge record and you have no local
+work. In other cases it stops with a warning. Then run:
+
+```sh
+threadnote share sync --team <name>
+```
+
+This sync does the following:
+
+- It names the memories that it removes from your laptop.
+- It keeps your local changes to other memories, puts them in one commit, and pushes them. It drops your changes to a
+  purged memory and names them.
+- It removes the old commits of the share branch, the purged text in the search indexes, and the conflict backups with a
+  purged version.
+- It stops on a conflict, as each sync does. Finish the rebase, and then sync again.
+
+A read-only team with local commits stops. Copy your changes to a writable clone. Do not push the commits of this clone,
+because they can hold the purged memory.
+
+The sync cannot remove every copy. It reports what it finds. Clean up these copies yourself:
+
+- **Copies at another path.** A renamed copy of the memory stays, and the sync pushes it. Delete it if the purge also
+  meant this copy.
+- **Other conflict backups.** A backup with another text of the purged memory, or one that the sync could not check,
+  stays. Read it, and delete it if it holds the purged text.
+- **Branches, tags, and stashes.** Delete each one that still holds the old history.
+- **Linked worktrees.** Find them with `git worktree list`, and remove them. Look for old positions with
+  `git reflog show --all`.
+- **Recorded conflict resolutions.** Delete the `rr-cache` directory in the Git directory of the clone.
+
+The file `.threadnote-purge-tombstones.json` in the share holds the purge records. Never delete it, and never replace it
+with an older version. If a sync reports that the file is damaged, ask the share administrator to restore the current
+version from the server.
+
+## Known limits of shared teams
+
+- If the old remote is gone, `share set-url` cannot see a purge that your clone did not sync before.
+- `share set-url` accepts a fork that contains the history of the share. If a purge removed a memory after the fork, the
+  fork can bring it back.
+- Threadnote reads only the fetch address of `origin`. It does not see `pushurl`, `url.<base>.insteadOf`, or a push that
+  you make with Git.
+- After a change of the address with Git, `teams.json` keeps the old address. Run `share set-url` to record the new one.
+- The local store refuses a shared file that replaces a directory with the same name.
+- A renamed share branch is not followed. Remove the team and initialize it again.
+- After `share init --no-push` on an empty remote, `share sync` stops until the first shared write pushes the branch.
+- A manual `git fetch --prune` removes the last known position of the remote when the repository was created again. Then
+  Threadnote cannot see that the remote went back.
+- A sync stops and changes nothing when Git returns more than 32 MiB of paths or commits, or one file over 256 MiB.
+
+## Shared agent artifacts
+
 Skills, commands, and constellation packs are namespaced by agent and kind. Bundle manifests list every member and
 path rewrite. The memory-share scrubber does not run on these artifacts; `--redact` is ignored. Unsafe traversal,
 binary content without explicit permission, embedded binary credentials, machine-local paths in binaries, reserved
 tokens, and locally modified installs are blocked. Declared pack `pathRewrites` still tokenize repo-root paths for
 portable install.
+
+## Organization credentials
 
 Machine-to-machine graph and registry credentials, including Okta custom authorization servers, are described in
 [OAuth machine credentials](oauth-machine-credentials.md) and [OAuth user credentials](oauth-user-credentials.md).

@@ -23,7 +23,7 @@ function parseJsonRecord(serialized: string): Readonly<Record<string, unknown>> 
 
 const root = process.cwd();
 const pluginRoot = join(root, 'cursor-plugin');
-const cursorPluginVersion = '1.5.0';
+const cursorPluginVersion = '1.6.0';
 
 describe('Cursor plugin package', () => {
   it('matches Cursor manifest anatomy and the canonical Threadnote instructions', async () => {

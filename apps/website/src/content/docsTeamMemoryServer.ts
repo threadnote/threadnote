@@ -1,6 +1,40 @@
-import type {DocsSection} from './docsTypes.js';
+import type {DocsArticle, DocsSection} from './docsTypes.js';
 
 const operatorGuideUrl = 'https://github.com/threadnote/threadnote/blob/main/docs/team-memory-server.md';
+const shareGuideUrl = 'https://github.com/threadnote/threadnote/blob/main/docs/share.md';
+
+/** The laptop side of a purge and of a moved repository; the team sharing section shows it. */
+export const shareHistoryDocsArticle: DocsArticle = {
+  id: 'share-history-changes',
+  title: 'Follow a purge or move the repository',
+  summary: 'Sync a laptop after an operator purged a memory, and change the address of a team repository.',
+  keywords: ['purge', 'rewritten history', 'share set-url', 'move repository', 'tombstone'],
+  body: [
+    {
+      type: 'code',
+      language: 'sh',
+      code: `# After a purge, when the automatic sync stops with a warning:
+threadnote share sync
+
+# After the repository moved:
+threadnote share set-url git@github.com:org/new-team-memories.git`,
+    },
+    {
+      type: 'list',
+      items: [
+        'A purge on the remote memory server rewrites the Git history of the share. Before a purge, upgrade each laptop to the first release after v6.0.0-beta.4. An older release can push the old history back.',
+        'The automatic sync follows a purge by itself only when you have no local work. `threadnote share sync` names the memories that it removes, keeps your other local changes, and pushes them.',
+        'The sync reports the copies that it cannot remove, such as renamed copies, some conflict backups, branches, tags, stashes, and linked worktrees. Clean them up yourself.',
+        'Never delete the file `.threadnote-purge-tombstones.json` in the share, and never replace it with an older version.',
+        '`share set-url` accepts only a remote that contains the history of the share. For an empty repository, it prints the commands that copy the share branch first.',
+      ],
+    },
+    {
+      type: 'paragraph',
+      text: 'See the [team sharing guide](' + shareGuideUrl + ') for each case and the known limits.',
+    },
+  ],
+};
 
 export const teamMemoryServerDocsSection: DocsSection = {
   id: 'team-memory-server',
@@ -110,13 +144,25 @@ export const teamMemoryServerDocsSection: DocsSection = {
           language: 'json',
           code: `{
   "version": 1,
-  "bearerTokenFile": "/var/run/secrets/threadnote/bearer/token",
+  "bearerTokens": [
+    {"label": "agents", "tokenFile": "/var/run/secrets/threadnote/bearer/agents"},
+    {"label": "portal", "tokenFile": "/var/run/secrets/threadnote/bearer/portal", "writes": false}
+  ],
   "objectStore": {"bucket": "<bucket>", "prefix": "<deployment>", "region": "<region>"},
   "shares": [
-    {"id": "threadnote", "remote": "https://github.com/<org>/threadnote-memory.git"},
+    {"id": "threadnote", "remote": "https://github.com/<org>/threadnote-memory.git", "remoteWrites": true},
     {"id": "<team>", "remote": "https://github.com/<org>/<team>-memory.git"}
-  ]
+  ],
+  "limits": {"durableWritesPerMinute": 60, "durableWriteBurst": 120}
 }`,
+        },
+        {
+          type: 'list',
+          items: [
+            '`remoteWrites` lets remote agents write durable memories to the share. The default is `false`: a durable write fails with `share-read-only`. Reads and handoffs work for each share.',
+            '`bearerTokens` has one entry for each caller group. With `"writes": false`, a token can read but cannot write: a write fails with `token-read-only`. Give such a token to a portal that many people use. For one token that can write, set `bearerTokenFile` instead.',
+            '`limits` sets the durable write rate of each share. The example shows the defaults. Above the limit, a write fails with `busy` and `retryAfterMs`, and the agent sends it again later.',
+          ],
         },
         {
           type: 'paragraph',
@@ -139,14 +185,14 @@ export const teamMemoryServerDocsSection: DocsSection = {
         {type: 'heading', text: '6. Add the server entry'},
         {
           type: 'paragraph',
-          text: 'Add one server entry named `threadnote` to your MCP gateway or client. It points to `http://<service>:8080/mcp`, uses the stateless protocol `2026-07-28`, and sends the bearer token from `bearerTokenFile`. The entry does not change when you add a share.',
+          text: 'Add one server entry named `threadnote` to your MCP gateway or client. It points to `http://<service>:8080/mcp`, uses the stateless protocol `2026-07-28`, and sends one of the configured bearer tokens. The entry does not change when you add a share.',
         },
         {type: 'heading', text: '7. Onboard a team share'},
         {
           type: 'list',
           items: [
             'Give the Git app or token access to the share repository.',
-            'Add one entry to `shares` with the `id` and the HTTPS `remote`, and roll out the config.',
+            'Add one entry to `shares` with the `id` and the HTTPS `remote`. Set `"remoteWrites": true` if the owner of the share lets remote agents write to it. Roll out the config.',
             'The server clones the share within about 15 seconds. Read `/readyz`: it names a share that is not served yet.',
           ],
         },
@@ -158,10 +204,12 @@ export const teamMemoryServerDocsSection: DocsSection = {
         {
           type: 'list',
           items: [
-            'Call `recall_context` at the start of a task.',
+            'Call `recall_context` at the start of a task, again when the task moves to a new area, and before a design, contract, or convention decision.',
+            'Save a durable memory when the task makes or confirms a reusable decision or contract.',
             'Write a handoff with `remember_context` at the end.',
             'Pass `project` explicitly, because the server cannot see the checkout.',
             'Pass `share` when the project is new.',
+            'After a refused write, read `failureCode`. Wait and send the write again for `busy` and `share-purging`. Do not send it again for `share-read-only`, `token-read-only`, or `content-purged`.',
           ],
         },
         {type: 'heading', text: 'Operating it'},
@@ -175,11 +223,15 @@ export const teamMemoryServerDocsSection: DocsSection = {
             ],
             [
               'Alerts',
-              'Load `deploy/team-memory/alerts.yaml` into Prometheus. It pages for a stuck share or a writer that is down.',
+              'Load `deploy/team-memory/alerts.yaml` into Prometheus. It pages for a stuck share or a writer that is down, and opens a ticket when a purged memory comes back.',
             ],
             [
               'Upgrade',
-              'A single server restarts its one pod, so tools are unavailable for a short time. In a scaled deployment, roll out readers before the writer, because readers read the data format of their own release and the next one.',
+              'A single server restarts its one pod, so tools are unavailable for a short time. In a scaled deployment, roll out readers before the writer, because readers read the data format of their own release and the next one. After an upgrade from a release without `remoteWrites`, remote durable writes fail until you set it to `true` for each share.',
+            ],
+            [
+              'Purge a memory',
+              'Run `threadnote serve admin purge <target> --reason <text>` in the writer pod, and read the result with `threadnote serve admin purge-status <id>`. The purge removes every version from the server, the share branch, and the object store. Upgrade the laptops first. The Git app must be able to force-push the share branch.',
             ],
             [
               'Recovery',
@@ -196,7 +248,7 @@ export const teamMemoryServerDocsSection: DocsSection = {
           text:
             'See the [operator guide](' +
             operatorGuideUrl +
-            ') for the pod security context, token rotation, share conflicts, and rollback.',
+            ') for the pod security context, token rotation, share conflicts, the purge runbook, and rollback.',
         },
         {type: 'heading', text: 'Current limits'},
         {
@@ -206,6 +258,7 @@ export const teamMemoryServerDocsSection: DocsSection = {
             'Server commits use the bot account of the Git app as author. The metadata records the client name as unverified, so you cannot audit which person made a remote agent write.',
             'All remote agent handoffs sit in one pool that every caller can read. Do not put anything in a handoff that every caller must not see.',
             'Handoffs stay on the server volume and in the object store. They never go to Git.',
+            'A purge cannot remove copies in forks, clones, caches of the Git host, or old object versions of the bucket. Remove them separately.',
           ],
         },
       ],

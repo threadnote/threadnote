@@ -50,7 +50,9 @@ Read `failureCode` in the result of a failed write. In each of these cases, noth
   can save it to the share.
 - `token-read-only`: this connection can only read, so you can write neither durable memories nor handoffs. Do not
   retry. Put the result in your final answer to the user.
-- `busy`: wait `retryAfterMs` milliseconds, and then send the same write again.
+- `busy` or `share-purging`: wait `retryAfterMs` milliseconds, and then send the same write again.
+- `content-purged`: an operator removed this content from the share. Do not write it again, also not in another memory or
+  in a handoff. Tell the user.
 
 ## End of a task
 
