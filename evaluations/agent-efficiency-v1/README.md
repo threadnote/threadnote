@@ -39,9 +39,10 @@ The records in `pilot/` come from an earlier design with two arms and `microsoft
 - A credentials file for `run` and `fixed-cost` (`--credentials-file`): one `ANTHROPIC_API_KEY=...` or
   `CLAUDE_CODE_OAUTH_TOKEN=...` line, mode 600, outside the repository. Records name only the kind of credential.
 - A work directory for clones, checkouts and Threadnote homes, outside any repository or package (the tools refuse one
-  below `.git`, `package.json`, `AGENTS.md` and similar). The default is
-  `~/.cache/threadnote-agent-efficiency/<study directory name>`. Set `AGENT_EFFICIENCY_WORKSPACE` to put it on another
-  disk. Each prepared task keeps one checkout and two Threadnote homes. The volume must enforce file ownership (on
+  below `.git`, `package.json`, `AGENTS.md`, `.claude/CLAUDE.md` and similar). The default is
+  `~/.cache/threadnote-agent-efficiency/<study directory name>`. Set `AGENT_EFFICIENCY_WORKSPACE` to put it elsewhere.
+  This is necessary if your home has a `.claude/CLAUDE.md`: Claude Code reads that file in every parent of the checkout,
+  so each arm would get your own instructions. On macOS, `/Users/Shared/threadnote-agent-efficiency` works. Each prepared task keeps one checkout and two Threadnote homes. The volume must enforce file ownership (on
   macOS, "Ignore ownership on this volume" off): Threadnote refuses semantic setup in a data home that other accounts
   could read, and prepare then fails.
 - Node.js with corepack, which runs the pnpm or Yarn version that each repository pins.

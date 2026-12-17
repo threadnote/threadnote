@@ -1,0 +1,203 @@
+diff --git a/packages/vite/src/node/__tests__/build.spec.ts b/packages/vite/src/node/__tests__/build.spec.ts
+index c194760..f0af262 100644
+--- a/packages/vite/src/node/__tests__/build.spec.ts
++++ b/packages/vite/src/node/__tests__/build.spec.ts
+@@ -112,6 +112,17 @@ describe('build', () => {
+     assertOutputHashContentChange(result[0], result[1])
+   })
+ 
++  test('renderBuiltUrl receives filename including query', async () => {
++    const filenames: string[] = []
++    await buildProjectWithRenderBuiltUrl((filename) => {
++      filenames.push(filename)
++      return `/cdn/${filename}`
++    }, '/asset.txt?marker=value&url')
++    expect(
++      filenames.some((f) => /^assets\/asset-.*\.txt\?marker=value$/.test(f)),
++    ).toBe(true)
++  })
++
+   test('top-level input is used as the default build entry', async () => {
+     const result = (await build({
+       root: resolve(dirname, 'packages/build-project'),
+@@ -1564,6 +1575,7 @@ test('copies public directory after building same environment with write false f
+ 
+ async function buildProjectWithRenderBuiltUrl(
+   renderBuiltUrl: (filename: string) => string,
++  assetId = '/asset.txt?url',
+ ) {
+   return (await build({
+     root: resolve(dirname, 'packages/build-project'),
+@@ -1586,7 +1598,7 @@ async function buildProjectWithRenderBuiltUrl(
+         load(id) {
+           if (id === '\0entry.js') {
+             return `
+-              import assetUrl from '/asset.txt?url'
++              import assetUrl from '${assetId}'
+               console.log(assetUrl)
+               window.addEventListener('click', () => { import('subentry.js') })
+             `
+diff --git a/packages/vite/src/node/plugins/asset.ts b/packages/vite/src/node/plugins/asset.ts
+index 85e12b8..170274d 100644
+--- a/packages/vite/src/node/plugins/asset.ts
++++ b/packages/vite/src/node/plugins/asset.ts
+@@ -46,7 +46,7 @@ import {
+ import { getImportMapFilename } from './html'
+ 
+ // referenceId is base64url but replaces - with $
+-export const assetUrlRE: RegExp = /__VITE_ASSET__([\w$]+)__/g
++export const assetUrlRE: RegExp = /__VITE_ASSET__([\w$]+)__(?:\$_(.*?)__)?/g
+ 
+ const encodedHashPlaceholderRE = /!~%7B([\w$]{1,17})%7D~/g
+ function unescapeHashPlaceholders(uri: string): string {
+@@ -55,6 +55,8 @@ function unescapeHashPlaceholders(uri: string): string {
+ 
+ interface FileUrlMetadata {
+   asFileUrl: boolean
++  /** query / hash to append to the emitted file name */
++  postfix?: string
+ }
+ 
+ const fileUrlMetadata = new WeakMap<Environment, Map<string, FileUrlMetadata>>()
+@@ -140,12 +142,12 @@ export function renderAssetUrlInJS(
+   assetUrlRE.lastIndex = 0
+   while ((match = assetUrlRE.exec(code))) {
+     s ||= new MagicString(code)
+-    const [full, referenceId] = match
++    const [full, referenceId, postfix = ''] = match
+     const file = pluginContext.getFileName(referenceId)
+     chunk.viteMetadata!.importedAssets.add(cleanUrl(file))
+     const replacement = toOutputFilePathInJS(
+       environment,
+-      file,
++      file + postfix,
+       'asset',
+       chunk.fileName,
+       'js',
+@@ -285,7 +287,16 @@ export function assetPlugin(config: ResolvedConfig): Plugin {
+         }
+ 
+         return {
+-          code: `export default ${formatBuiltAsset(resolved, 'js')}`,
++          code: `export default ${formatBuiltAsset(
++            resolved,
++            'js',
++            resolved.type === 'reference' && resolved.postfix
++              ? addFileUrlMetadata(this.environment, {
++                  asFileUrl: false,
++                  postfix: resolved.postfix,
++                })
++              : undefined,
++          )}`,
+           // Force rollup to keep this module from being shared between other entry points if it's an entrypoint.
+           // If the resulting chunk is empty, it will be removed in generateBundle.
+           moduleSideEffects:
+@@ -322,12 +333,13 @@ export function assetPlugin(config: ResolvedConfig): Plugin {
+             const metadata = urlId
+               ? fileUrlMetadata.get(environment)?.get(urlId)
+               : undefined
++            const postfix = metadata?.postfix ?? ''
+             if (metadata?.asFileUrl) {
+-              return toRelativeRuntime(fileName, chunkId).runtime
++              return toRelativeRuntime(fileName + postfix, chunkId).runtime
+             }
+             const replacement = toOutputFilePathInJS(
+               environment,
+-              fileName,
++              fileName + postfix,
+               'asset',
+               chunkId,
+               'js',
+@@ -556,8 +568,13 @@ async function fileToBuiltUrl(
+     forceInline,
+   )
+   const urlId =
+-    resolved.type === 'reference' && format === 'js' && asFileUrl
+-      ? addFileUrlMetadata(pluginContext.environment, { asFileUrl })
++    resolved.type === 'reference' &&
++    format === 'js' &&
++    (asFileUrl || resolved.postfix)
++      ? addFileUrlMetadata(pluginContext.environment, {
++          asFileUrl,
++          postfix: resolved.postfix,
++        })
+       : undefined
+   return formatBuiltAsset(resolved, format, urlId)
+ }
+@@ -591,11 +608,11 @@ function formatBuiltAsset(
+       const base = urlId
+         ? `import.meta.ROLLDOWN_FILE_URL_${resolved.referenceId}_${urlId}`
+         : `import.meta.ROLLDOWN_FILE_URL_${resolved.referenceId}`
+-      return resolved.postfix
+-        ? `${base} + ${JSON.stringify(resolved.postfix)}`
+-        : base
++      return base
+     }
+-    return `__VITE_ASSET__${resolved.referenceId}__${resolved.postfix}`
++    return `__VITE_ASSET__${resolved.referenceId}__${
++      resolved.postfix ? `$_${resolved.postfix}__` : ''
++    }`
+   }
+   return format === 'js'
+     ? JSON.stringify(encodeURIPath(resolved.value))
+diff --git a/packages/vite/src/node/plugins/css.ts b/packages/vite/src/node/plugins/css.ts
+index 6830215..1d9d8b7 100644
+--- a/packages/vite/src/node/plugins/css.ts
++++ b/packages/vite/src/node/plugins/css.ts
+@@ -751,20 +751,23 @@ export function cssPostPlugin(config: ResolvedConfig): Plugin {
+               }
+ 
+               // replace asset url references with resolved url.
+-              chunkCSS = chunkCSS.replace(assetUrlRE, (_, fileHash) => {
+-                const filename = this.getFileName(fileHash)
+-                chunk.viteMetadata!.importedAssets.add(cleanUrl(filename))
+-                return encodeURIPath(
+-                  toOutputFilePathInCss(
+-                    filename,
+-                    'asset',
+-                    cssAssetName,
+-                    'css',
+-                    config,
+-                    toRelative,
+-                  ),
+-                )
+-              })
++              chunkCSS = chunkCSS.replace(
++                assetUrlRE,
++                (_, fileHash, postfix = '') => {
++                  const filename = this.getFileName(fileHash)
++                  chunk.viteMetadata!.importedAssets.add(cleanUrl(filename))
++                  return encodeURIPath(
++                    toOutputFilePathInCss(
++                      filename + postfix,
++                      'asset',
++                      cssAssetName,
++                      'css',
++                      config,
++                      toRelative,
++                    ),
++                  )
++                },
++              )
+               // resolve public URL from CSS paths
+               if (encodedPublicUrls) {
+                 const relativePathToPublicFromCSS = normalizePath(
+diff --git a/packages/vite/src/node/plugins/html.ts b/packages/vite/src/node/plugins/html.ts
+index c09d506..3279400 100644
+--- a/packages/vite/src/node/plugins/html.ts
++++ b/packages/vite/src/node/plugins/html.ts
+@@ -1074,12 +1074,12 @@ export function buildHtmlPlugin(config: ResolvedConfig): Plugin {
+           },
+         )
+         // resolve asset url references
+-        result = result.replace(assetUrlRE, (_, fileHash) => {
++        result = result.replace(assetUrlRE, (_, fileHash, postfix = '') => {
+           const file = this.getFileName(fileHash)
+           if (chunk) {
+             chunk.viteMetadata!.importedAssets.add(cleanUrl(file))
+           }
+-          return encodeURIPath(toOutputAssetFilePath(file))
++          return encodeURIPath(toOutputAssetFilePath(file + postfix))
+         })
+ 
+         result = result.replace(publicAssetUrlRE, (_, fileHash) => {

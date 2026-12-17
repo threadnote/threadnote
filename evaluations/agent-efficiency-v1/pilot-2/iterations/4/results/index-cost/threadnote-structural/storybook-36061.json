@@ -1,0 +1,73 @@
+{
+  "schema": 1,
+  "arm": "threadnote-structural",
+  "taskId": "storybook#36061",
+  "repository": "storybook",
+  "baseCommit": "dbea63556b9a898cc179431d68621214b57069e3",
+  "threadnoteVersion": "threadnote v6.0.0-beta.4",
+  "seededFrom": null,
+  "indexWallMs": 202103,
+  "loadAverage": {
+    "start": [
+      52.45751953125,
+      47.16455078125,
+      49.62353515625
+    ],
+    "end": [
+      43.11181640625,
+      45.5927734375,
+      48.46142578125
+    ]
+  },
+  "structureReadyMs": 196030,
+  "indexCpuMs": 108564.747,
+  "cpuNote": "CPU time of the graph index command. In the arm with vectors it waits for them (--wait-vectors). structureReadyMs is the time from the command start until the structure is ready for queries.",
+  "diskBytes": 721780736,
+  "steps": [
+    {
+      "name": "version",
+      "exitCode": 0,
+      "wallMs": 2231,
+      "cpuMs": 293.82
+    },
+    {
+      "name": "install",
+      "exitCode": 0,
+      "wallMs": 6648,
+      "cpuMs": 2914.667
+    },
+    {
+      "name": "mcp-install",
+      "exitCode": 0,
+      "wallMs": 3127,
+      "cpuMs": 1652.746
+    },
+    {
+      "name": "install-hooks",
+      "exitCode": 0,
+      "wallMs": 363,
+      "cpuMs": 295.435
+    },
+    {
+      "name": "graph-index",
+      "exitCode": 0,
+      "wallMs": 199560,
+      "cpuMs": 108564.747
+    },
+    {
+      "name": "semantic-setup",
+      "exitCode": 0,
+      "wallMs": 1351,
+      "cpuMs": 694.808
+    }
+  ],
+  "machine": {
+    "platform": "darwin",
+    "arch": "arm64",
+    "release": "27.3.0",
+    "cpus": 10,
+    "cpuModel": "Apple M1 Max",
+    "memoryBytes": 68719476736
+  },
+  "toolCommit": "f69597839d93aac67952923b67c19dbb63eebfc2"
+}

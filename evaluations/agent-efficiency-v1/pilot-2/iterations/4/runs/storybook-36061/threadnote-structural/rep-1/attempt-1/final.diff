@@ -1,0 +1,17 @@
+diff --git a/code/addons/docs/src/blocks/blocks/Source.tsx b/code/addons/docs/src/blocks/blocks/Source.tsx
+index eb0ba03..0ad209f 100644
+--- a/code/addons/docs/src/blocks/blocks/Source.tsx
++++ b/code/addons/docs/src/blocks/blocks/Source.tsx
+@@ -93,7 +93,11 @@ const useCode = ({
+   const code = useSnippet ? staticSnippet : sourceParameters.originalSource || '';
+   const transformer = transformFromProps ?? sourceParameters.transform;
+ 
+-  const transformedCode = transformer ? useTransformCode(code, transformer, storyContext) : code;
++  // Snippets received through the SNIPPET_RENDERED channel event were already transformed by
++  // `emitTransformCode`, so only service snippets and the original source need transforming here.
++  const isAlreadyTransformed = useSnippet && !serviceSnippet && !!snippet;
++  const transformedCode =
++    transformer && !isAlreadyTransformed ? useTransformCode(code, transformer, storyContext) : code;
+ 
+   if (sourceParameters.code !== undefined) {
+     return sourceParameters.code;

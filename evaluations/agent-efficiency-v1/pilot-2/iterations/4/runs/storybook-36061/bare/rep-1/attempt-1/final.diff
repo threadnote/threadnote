@@ -1,0 +1,17 @@
+diff --git a/code/addons/docs/src/blocks/blocks/Source.tsx b/code/addons/docs/src/blocks/blocks/Source.tsx
+index eb0ba03..b010343 100644
+--- a/code/addons/docs/src/blocks/blocks/Source.tsx
++++ b/code/addons/docs/src/blocks/blocks/Source.tsx
+@@ -91,7 +91,11 @@ const useCode = ({
+     (type === SourceType.AUTO && staticSnippet && isArgsStory);
+ 
+   const code = useSnippet ? staticSnippet : sourceParameters.originalSource || '';
+-  const transformer = transformFromProps ?? sourceParameters.transform;
++  // Snippets emitted by renderers (via `emitTransformCode`) already had `parameters.docs.source.transform`
++  // applied, so only re-apply it for service snippets and originalSource.
++  const isPreTransformed = useSnippet && !serviceSnippet && !!snippet;
++  const transformer =
++    transformFromProps ?? (isPreTransformed ? undefined : sourceParameters.transform);
+ 
+   const transformedCode = transformer ? useTransformCode(code, transformer, storyContext) : code;
+ 

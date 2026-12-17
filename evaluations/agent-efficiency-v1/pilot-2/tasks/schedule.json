@@ -19,6 +19,24 @@
       "taskId": "vite#23586",
       "repetition": 1,
       "arm": "threadnote-structural"
+    },
+    {
+      "index": 4,
+      "taskId": "storybook#36061",
+      "repetition": 1,
+      "arm": "threadnote-structural"
+    },
+    {
+      "index": 5,
+      "taskId": "storybook#36061",
+      "repetition": 1,
+      "arm": "threadnote"
+    },
+    {
+      "index": 6,
+      "taskId": "storybook#36061",
+      "repetition": 1,
+      "arm": "bare"
     }
   ]
 }

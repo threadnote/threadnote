@@ -1,0 +1,18 @@
+diff --git a/code/addons/docs/src/blocks/blocks/Source.tsx b/code/addons/docs/src/blocks/blocks/Source.tsx
+index eb0ba03..485ee14 100644
+--- a/code/addons/docs/src/blocks/blocks/Source.tsx
++++ b/code/addons/docs/src/blocks/blocks/Source.tsx
+@@ -91,7 +91,12 @@ const useCode = ({
+     (type === SourceType.AUTO && staticSnippet && isArgsStory);
+ 
+   const code = useSnippet ? staticSnippet : sourceParameters.originalSource || '';
+-  const transformer = transformFromProps ?? sourceParameters.transform;
++  // The snippet captured from the story's SNIPPET_RENDERED event has already been run through
++  // `parameters.docs.source.transform` in the preview (see `emitTransformCode`), so only apply
++  // that transform here to code that hasn't been transformed yet.
++  const isPreTransformed = useSnippet && !serviceSnippet && !!snippet;
++  const transformer =
++    transformFromProps ?? (isPreTransformed ? undefined : sourceParameters.transform);
+ 
+   const transformedCode = transformer ? useTransformCode(code, transformer, storyContext) : code;
+ 

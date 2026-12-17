@@ -1,0 +1,1 @@
+{"runner":"vitest","targets":["packages/vite/src/node/__tests__/build.spec.ts","packages/vite/src/node/__tests__/plugins/asset.spec.ts"],"wholeSuite":false,"inexact":true,"exitStatus":"unknown","observedAt":"2026-12-17T08:14:34.804Z"}

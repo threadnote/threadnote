@@ -1,0 +1,132 @@
+[
+  {
+    "turn": 1,
+    "name": "ToolSearch",
+    "input": {
+      "query": "select:mcp__threadnote__context_brief",
+      "max_results": 1
+    },
+    "subagent": false
+  },
+  {
+    "turn": 1,
+    "name": "Bash",
+    "input": {
+      "command": "cd code && grep -rn \"transform\" addons/docs/src --include=*.ts --include=*.tsx -il | head; grep -rln \"source.*transform\\|transformSource\" lib/blocks/src/blocks lib/blocks/src/*.ts* 2>/dev/null | head"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 2,
+    "name": "mcp__threadnote__context_brief",
+    "input": {
+      "callerCwd": "<slot>/repo",
+      "task": "Source code transform applied twice on docs pages (docs addon, source transform)"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 3,
+    "name": "Bash",
+    "input": {
+      "command": "cd code && grep -rn \"transform\" lib/blocks/src addons/docs/src/blocks --include=*.ts --include=*.tsx -l 2>/dev/null | grep -v stories; grep -rn \"source.*transform\\|\\.transform\" addons/docs/src/blocks/blocks/useSourceProps.ts addons/docs/src/blocks/blocks/*.ts* 2>/dev/null | grep -v stories | head -20"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 4,
+    "name": "Bash",
+    "input": {
+      "command": "cat addons/docs/src/blocks/blocks/Source.tsx | sed -n 60,170p; grep -rn \"transform\" addons/docs/src/blocks/blocks/useOf.ts* addons/docs/src/blocks/blocks/Story.tsx addons/docs/src/blocks/blocks/Canvas.tsx"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 5,
+    "name": "Bash",
+    "input": {
+      "command": "cd .. ; grep -rn \"transform\" --include=*.ts --include=*.tsx --include=*.svelte -l renderers/*/src frameworks/*/src core/src/preview-api 2>/dev/null | grep -v \"stories\\|test\" | head -20"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 6,
+    "name": "Bash",
+    "input": {
+      "command": "cd <slot>/repo/code && grep -rln \"docs?*\\.source\\|source?*\\.transform\\|\\.transform\" renderers/*/src frameworks/*/src core/src/preview-api addons/docs/src 2>/dev/null | grep -v \"stories\\|test\" | head -20"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 7,
+    "name": "Bash",
+    "input": {
+      "command": "grep -n \"transform\" -i renderers/svelte/src/docs/sourceDecorator.ts renderers/svelte/src/svelte-csf/runtime/emit-code.ts renderers/vue3/src/docgen/story-docs/source-decorator/sourceDecorator.ts renderers/html/src/docs/sourceDecorator.ts core/src/preview-api/modules/preview-web/emitTransformCode.ts; grep -n \"transform\" renderers/react/src/docs/jsxDecorator.tsx | head"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 8,
+    "name": "Bash",
+    "input": {
+      "command": "cat core/src/preview-api/modules/preview-web/emitTransformCode.ts; grep -rn \"serviceSnippet\\|useSourceProps(\" --include=*.tsx --include=*.ts addons/docs/src | grep -v stories; grep -n \"SNIPPET_RENDERED\" -r addons/docs/src | head"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 9,
+    "name": "Bash",
+    "input": {
+      "command": "grep -rn \"useSourceProps\" addons/docs/src | grep -v stories; grep -n \"useTransformCode\" -r addons/docs/src | head"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 10,
+    "name": "Bash",
+    "input": {
+      "command": "sed -n 185,215p addons/docs/src/blocks/blocks/Source.tsx; cat addons/docs/src/blocks/blocks/useTransformCode.tsx"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 11,
+    "name": "Bash",
+    "input": {
+      "command": "sed -n 55,130p addons/docs/src/manager.tsx"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 12,
+    "name": "Bash",
+    "input": {
+      "command": "grep -rn \"useServiceStorySnippet\" addons/docs/src core/src | grep -v stories | head -5; sed -n 40,100p addons/docs/src/blocks/blocks/SourceContainer.tsx"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 13,
+    "name": "Bash",
+    "input": {
+      "command": "grep -rn \"SNIPPET_RENDERED\\|emitTransformCode\" --include=*.ts --include=*.tsx renderers frameworks core/src/preview-api | grep -v \"test\\|stories\" | head -20; sed -n 40,80p addons/docs/src/blocks/blocks/use-service-story-docs.ts"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 14,
+    "name": "Bash",
+    "input": {
+      "command": "grep -rln \"emitTransformCode\" renderers frameworks core/src | grep -v \"test\\|stories\""
+    },
+    "subagent": false
+  },
+  {
+    "turn": 15,
+    "name": "Bash",
+    "input": {
+      "command": "python3 - <<'E'\np='addons/docs/src/blocks/blocks/Source.tsx'\ns=open(p).read()\ns=s.replace(\"\"\"  const transformedCode = transformer ? useTransformCode(code, transformer, storyContext) : code;\n\"\"\",\"\"\"  // Snippets received through the SNIPPET_RENDERED channel event were already transformed by\n  // `emitTransformCode`, so only service snippets and the original source need transforming here.\n  const isAlreadyTransformed = useSnippet && !serviceSnippet && !!snippet;\n  const transformedCode =\n    transformer && !isAlreadyTransformed ? useTransformCode(code, transformer, storyContext) : code;\n\"\"\")\nopen(p,'w').write(s)\nE\nyarn fmt:write >/dev/null 2>&1; git status --short; npx vitest run addons/docs/src/blocks 2>&1 | tail -8"
+    },
+    "subagent": false
+  }
+]

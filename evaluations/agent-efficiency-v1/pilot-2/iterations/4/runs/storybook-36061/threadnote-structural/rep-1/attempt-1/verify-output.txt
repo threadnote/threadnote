@@ -1,0 +1,561 @@
+### git apply
+
+### verify build: corepack yarn nx run-many --targets compile --no-cloud
+
+[7m[1m[33m NX [39m[22m[27m  [33mNx Cloud manually disabled[39m
+
+Nx will continue running, but nothing will be written or read from the remote cache.
+Run details will also not be available in the Nx Cloud UI.
+
+If this wasn't intentional, check for the NX_NO_CLOUD environment variable or the --no-cloud flag.
+
+
+[7m[1m[36m NX [39m[22m[27m  [36mRunning target [1mcompile[22m for 47 projects:[39m
+
+[2m-[22m react-native-web-vite
+[2m-[22m vite-plugin-storybook-nextjs
+[2m-[22m web-components-vite
+[2m-[22m server-webpack5
+[2m-[22m builder-webpack5
+[2m-[22m react-webpack5
+[2m-[22m tanstack-react
+[2m-[22m web-components
+[2m-[22m angular-vite
+[2m-[22m nextjs-vite
+[2m-[22m preact-vite
+[2m-[22m server-webpack
+[2m-[22m svelte-vite
+[2m-[22m builder-vite
+[2m-[22m react-vite
+[2m-[22m react-webpack
+[2m-[22m angular-compodoc
+[2m-[22m create-storybook
+[2m-[22m html-vite
+[2m-[22m storybook-addon-pseudo-states
+[2m-[22m sveltekit
+[2m-[22m vue3-vite
+[2m-[22m angular
+[2m-[22m docgen-harness
+[2m-[22m addon-onboarding
+[2m-[22m claude-plugin
+[2m-[22m cli
+[2m-[22m eslint-plugin
+[2m-[22m nextjs
+[2m-[22m core-webpack
+[2m-[22m ember
+[2m-[22m preact
+[2m-[22m server
+[2m-[22m svelte
+[2m-[22m react
+[2m-[22m angular-cm
+[2m-[22m html
+[2m-[22m vue3
+[2m-[22m addon-themes
+[2m-[22m addon-vitest
+[2m-[22m addon-links
+[2m-[22m addon-a11y
+[2m-[22m addon-docs
+[2m-[22m codemod
+[2m-[22m addon-mcp
+[2m-[22m mcp
+[2m-[22m core
+
+[2m[36m[39m[22m
+
+[2m> [22m[2mnx run[22m core:compile  [2m[local cache][22m
+
+> node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON ./scripts/build/build-package.ts --cwd code/core
+
+Building [92mcode/core[39m
+Running prebuild script
+[33m[CONFIGURATION_FIELD_CONFLICT] [0m`compilerOptions.jsx` from `tsconfig.json` is overridden by `jsx` from `transform` which has higher priority. Please make sure this is what you expected.
+
+[33m[CONFIGURATION_FIELD_CONFLICT] [0m`compilerOptions.jsx` from `tsconfig.json` is overridden by `jsx` from `transform` which has higher priority. Please make sure this is what you expected.
+
+[33m[CONFIGURATION_FIELD_CONFLICT] [0m`compilerOptions.jsx` from `tsconfig.json` is overridden by `jsx` from `transform` which has higher priority. Please make sure this is what you expected.
+
+[33m[CONFIGURATION_FIELD_CONFLICT] [0m`compilerOptions.jsx` from `tsconfig.json` is overridden by `jsx` from `transform` which has higher priority. Please make sure this is what you expected.
+
+[33m[CONFIGURATION_FIELD_CONFLICT] [0m`compilerOptions.jsx` from `tsconfig.json` is overridden by `jsx` from `transform` which has higher priority. Please make sure this is what you expected.
+
+[33m[CONFIGURATION_FIELD_CONFLICT] [0m`compilerOptions.jsx` from `tsconfig.json` is overridden by `jsx` from `transform` which has higher priority. Please make sure this is what you expected.
+
+Prebuild script completed in [33m1.99 s[39m
+Bundled in [33m1.36 s[39m
+Generated type mappers in [33m56 μs[39m
+
+[2m> [22m[2mnx run[22m claude-plugin:compile  [2m[local cache][22m
+
+> node ./scripts/render-codex-skills.ts
+
+
+[2m> [22m[2mnx run[22m builder-vite:compile  [2m[local cache][22m
+
+> node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON ./scripts/build/build-package.ts --cwd code/builders/builder-vite
+
+Building [92mcode/builders/builder-vite[39m
+Bundled in [33m63 ms[39m
+Generated type mappers in [33m19 μs[39m
+
+[2m> [22m[2mnx run[22m react:compile  [2m[local cache][22m
+
+> node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON ./scripts/build/build-package.ts --cwd code/renderers/react
+
+Building [92mcode/renderers/react[39m
+Bundled in [33m437 ms[39m
+Generated type mappers in [33m19 μs[39m
+
+[2m> [22m[2mnx run[22m core-webpack:compile  [2m[local cache][22m
+
+> node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON ./scripts/build/build-package.ts --cwd code/lib/core-webpack
+
+Building [92mcode/lib/core-webpack[39m
+Bundled in [33m105 ms[39m
+Generated type mappers in [33m21 μs[39m
+
+[2m> [22m[2mnx run[22m svelte:compile  [2m[local cache][22m
+
+> node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON ./scripts/build/build-package.ts --cwd code/renderers/svelte
+
+Building [92mcode/renderers/svelte[39m
+Bundled in [33m195 ms[39m
+Generated type mappers in [33m20 μs[39m
+
+[2m> [22m[2mnx run[22m angular-compodoc:compile  [2m[local cache][22m
+
+> node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON ./scripts/build/build-package.ts --cwd code/lib/angular-compodoc
+
+Building [92mcode/lib/angular-compodoc[39m
+Bundled in [33m127 ms[39m
+Generated type mappers in [33m19 μs[39m
+
+[2m> [22m[2mnx run[22m addon-a11y:compile  [2m[local cache][22m
+
+> node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON ./scripts/build/build-package.ts --cwd code/addons/a11y
+
+Building [92mcode/addons/a11y[39m
+Bundled in [33m237 ms[39m
+Generated type mappers in [33m209 μs[39m
+
+[2m> [22m[2mnx run[22m vue3:compile  [2m[local cache][22m
+
+> node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON ./scripts/build/build-package.ts --cwd code/renderers/vue3
+
+Building [92mcode/renderers/vue3[39m
+Bundled in [33m253 ms[39m
+Generated type mappers in [33m21 μs[39m
+
+[2m> [22m[2mnx run[22m web-components:compile  [2m[local cache][22m
+
+> node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON ./scripts/build/build-package.ts --cwd code/renderers/web-components
+
+Building [92mcode/renderers/web-components[39m
+Bundled in [33m108 ms[39m
+Generated type mappers in [33m21 μs[39m
+
+[2m> [22m[2mnx run[22m builder-webpack5:compile  [2m[local cache][22m
+
+> node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON ./scripts/build/build-package.ts --cwd code/builders/builder-webpack5
+
+Building [92mcode/builders/builder-webpack5[39m
+Bundled in [33m187 ms[39m
+Generated type mappers in [33m24 μs[39m
+
+[2m> [22m[2mnx run[22m react-vite:compile  [2m[local cache][22m
+
+> node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON ./scripts/build/build-package.ts --cwd code/frameworks/react-vite
+
+Building [92mcode/frameworks/react-vite[39m
+Bundled in [33m131 ms[39m
+Generated type mappers in [33m24 μs[39m
+
+[2m> [22m[2mnx run[22m react-webpack:compile  [2m[local cache][22m
+
+> node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON ./scripts/build/build-package.ts --cwd code/presets/react-webpack
+
+Building [92mcode/presets/react-webpack[39m
+Bundled in [33m129 ms[39m
+Generated type mappers in [33m20 μs[39m
+
+[2m> [22m[2mnx run[22m angular-cm:compile  [2m[local cache][22m
+
+> node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON ./scripts/build/build-package.ts --cwd code/lib/angular-cm
+
+Building [92mcode/lib/angular-cm[39m
+Bundled in [33m173 ms[39m
+Generated type mappers in [33m19 μs[39m
+
+[2m> [22m[2mnx run[22m svelte-vite:compile  [2m[local cache][22m
+
+> node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON ./scripts/build/build-package.ts --cwd code/frameworks/svelte-vite
+
+Building [92mcode/frameworks/svelte-vite[39m
+Bundled in [33m143 ms[39m
+Generated type mappers in [33m19 μs[39m
+
+[2m> [22m[2mnx run[22m addon-vitest:compile  [2m[local cache][22m
+
+> node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON ./scripts/build/build-package.ts --cwd code/addons/vitest
+
+Building [92mcode/addons/vitest[39m
+Bundled in [33m239 ms[39m
+Generated type mappers in [33m22 μs[39m
+
+[2m> [22m[2mnx run[22m create-storybook:compile  [2m[local cache][22m
+
+> node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON ./scripts/build/build-package.ts --cwd code/lib/create-storybook
+
+Building [92mcode/lib/create-storybook[39m
+Bundled in [33m183 ms[39m
+Generated type mappers in [33m19 μs[39m
+
+[2m> [22m[2mnx run[22m codemod:compile  [2m[local cache][22m
+
+> node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON ./scripts/build/build-package.ts --cwd code/lib/codemod
+
+Building [92mcode/lib/codemod[39m
+Bundled in [33m115 ms[39m
+Generated type mappers in [33m18 μs[39m
+
+[2m> [22m[2mnx run[22m preact:compile  [2m[local cache][22m
+
+> node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON ./scripts/build/build-package.ts --cwd code/renderers/preact
+
+Building [92mcode/renderers/preact[39m
+Bundled in [33m69 ms[39m
+Generated type mappers in [33m19 μs[39m
+
+[2m> [22m[2mnx run[22m html:compile  [2m[local cache][22m
+
+> node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON ./scripts/build/build-package.ts --cwd code/renderers/html
+
+Building [92mcode/renderers/html[39m
+Bundled in [33m36 ms[39m
+Generated type mappers in [33m54 μs[39m
+
+[2m> [22m[2mnx run[22m angular-vite:compile  [2m[local cache][22m
+
+> node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON ./scripts/build/build-package.ts --cwd code/frameworks/angular-vite
+
+Building [92mcode/frameworks/angular-vite[39m
+Bundled in [33m235 ms[39m
+Generated type mappers in [33m19 μs[39m
+
+[2m> [22m[2mnx run[22m server-webpack:compile  [2m[local cache][22m
+
+> node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON ./scripts/build/build-package.ts --cwd code/presets/server-webpack
+
+Building [92mcode/presets/server-webpack[39m
+Bundled in [33m187 ms[39m
+Generated type mappers in [33m25 μs[39m
+
+[2m> [22m[2mnx run[22m server:compile  [2m[local cache][22m
+
+> node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON ./scripts/build/build-package.ts --cwd code/renderers/server
+
+Building [92mcode/renderers/server[39m
+Bundled in [33m173 ms[39m
+Generated type mappers in [33m18 μs[39m
+
+[2m> [22m[2mnx run[22m vite-plugin-storybook-nextjs:compile  [2m[local cache][22m
+
+> node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON ./scripts/build/build-package.ts --cwd code/lib/vite-plugin-storybook-nextjs
+
+Building [92mcode/lib/vite-plugin-storybook-nextjs[39m
+Bundled in [33m172 ms[39m
+Generated type mappers in [33m20 μs[39m
+
+[2m> [22m[2mnx run[22m addon-onboarding:compile  [2m[local cache][22m
+
+> node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON ./scripts/build/build-package.ts --cwd code/addons/onboarding
+
+Building [92mcode/addons/onboarding[39m
+Bundled in [33m233 ms[39m
+Generated type mappers in [33m19 μs[39m
+
+[2m> [22m[2mnx run[22m cli:compile  [2m[local cache][22m
+
+> node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON ./scripts/build/build-package.ts --cwd code/lib/cli-storybook
+
+Building [92mcode/lib/cli-storybook[39m
+Bundled in [33m314 ms[39m
+Generated type mappers in [33m23 μs[39m
+
+[2m> [22m[2mnx run[22m react-webpack5:compile  [2m[local cache][22m
+
+> node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON ./scripts/build/build-package.ts --cwd code/frameworks/react-webpack5
+
+Building [92mcode/frameworks/react-webpack5[39m
+Bundled in [33m145 ms[39m
+Generated type mappers in [33m18 μs[39m
+
+[2m> [22m[2mnx run[22m vue3-vite:compile  [2m[local cache][22m
+
+> node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON ./scripts/build/build-package.ts --cwd code/frameworks/vue3-vite
+
+Building [92mcode/frameworks/vue3-vite[39m
+Bundled in [33m231 ms[39m
+Generated type mappers in [33m20 μs[39m
+
+[2m> [22m[2mnx run[22m nextjs:compile  [2m[local cache][22m
+
+> node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON ./scripts/build/build-package.ts --cwd code/frameworks/nextjs
+
+Building [92mcode/frameworks/nextjs[39m
+Bundled in [33m292 ms[39m
+Generated type mappers in [33m19 μs[39m
+
+[2m> [22m[2mnx run[22m preact-vite:compile  [2m[local cache][22m
+
+> node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON ./scripts/build/build-package.ts --cwd code/frameworks/preact-vite
+
+Building [92mcode/frameworks/preact-vite[39m
+Bundled in [33m145 ms[39m
+Generated type mappers in [33m23 μs[39m
+
+[2m> [22m[2mnx run[22m web-components-vite:compile  [2m[local cache][22m
+
+> node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON ./scripts/build/build-package.ts --cwd code/frameworks/web-components-vite
+
+Building [92mcode/frameworks/web-components-vite[39m
+Bundled in [33m202 ms[39m
+Generated type mappers in [33m20 μs[39m
+
+[2m> [22m[2mnx run[22m ember:compile  [2m[local cache][22m
+
+> node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON ./scripts/build/build-package.ts --cwd code/frameworks/ember
+
+Building [92mcode/frameworks/ember[39m
+Bundled in [33m154 ms[39m
+Generated type mappers in [33m20 μs[39m
+
+[2m> [22m[2mnx run[22m html-vite:compile  [2m[local cache][22m
+
+> node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON ./scripts/build/build-package.ts --cwd code/frameworks/html-vite
+
+Building [92mcode/frameworks/html-vite[39m
+Bundled in [33m166 ms[39m
+Generated type mappers in [33m20 μs[39m
+
+[2m> [22m[2mnx run[22m angular:compile  [2m[local cache][22m
+
+> node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON ./scripts/build/build-package.ts --cwd code/frameworks/angular
+
+Building [92mcode/frameworks/angular[39m
+Bundled in [33m154 ms[39m
+Generated type mappers in [33m19 μs[39m
+
+[2m> [22m[2mnx run[22m react-native-web-vite:compile  [2m[local cache][22m
+
+> node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON ./scripts/build/build-package.ts --cwd code/frameworks/react-native-web-vite
+
+Building [92mcode/frameworks/react-native-web-vite[39m
+Bundled in [33m102 ms[39m
+Generated type mappers in [33m19 μs[39m
+
+[2m> [22m[2mnx run[22m tanstack-react:compile  [2m[local cache][22m
+
+> node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON ./scripts/build/build-package.ts --cwd code/frameworks/tanstack-react
+
+Building [92mcode/frameworks/tanstack-react[39m
+Bundled in [33m167 ms[39m
+Generated type mappers in [33m42 μs[39m
+
+[2m> [22m[2mnx run[22m nextjs-vite:compile  [2m[local cache][22m
+
+> node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON ./scripts/build/build-package.ts --cwd code/frameworks/nextjs-vite
+
+Building [92mcode/frameworks/nextjs-vite[39m
+Bundled in [33m322 ms[39m
+Generated type mappers in [33m18 μs[39m
+
+[2m> [22m[2mnx run[22m server-webpack5:compile  [2m[local cache][22m
+
+> node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON ./scripts/build/build-package.ts --cwd code/frameworks/server-webpack5
+
+Building [92mcode/frameworks/server-webpack5[39m
+Bundled in [33m72 ms[39m
+Generated type mappers in [33m18 μs[39m
+
+[2m> [22m[2mnx run[22m eslint-plugin:compile  [2m[local cache][22m
+
+> node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON ./scripts/build/build-package.ts --cwd code/lib/eslint-plugin
+
+Building [92mcode/lib/eslint-plugin[39m
+Running prebuild script
+Prebuild script completed in [33m2.09 s[39m
+Bundled in [33m37 ms[39m
+Generated type mappers in [33m20 μs[39m
+
+[2m> [22m[2mnx run[22m addon-mcp:compile  [2m[local cache][22m
+
+> node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON ./scripts/build/build-package.ts --cwd code/addons/mcp
+
+Building [92mcode/addons/mcp[39m
+Bundled in [33m109 ms[39m
+Generated type mappers in [33m52 μs[39m
+
+[2m> [22m[2mnx run[22m storybook-addon-pseudo-states:compile  [2m[local cache][22m
+
+> node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON ./scripts/build/build-package.ts --cwd code/addons/pseudo-states
+
+Building [92mcode/addons/pseudo-states[39m
+Bundled in [33m117 ms[39m
+Generated type mappers in [33m20 μs[39m
+
+[2m> [22m[2mnx run[22m addon-themes:compile  [2m[local cache][22m
+
+> node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON ./scripts/build/build-package.ts --cwd code/addons/themes
+
+Building [92mcode/addons/themes[39m
+Bundled in [33m167 ms[39m
+Generated type mappers in [33m21 μs[39m
+
+[2m> [22m[2mnx run[22m addon-links:compile  [2m[local cache][22m
+
+> node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON ./scripts/build/build-package.ts --cwd code/addons/links
+
+Building [92mcode/addons/links[39m
+Bundled in [33m122 ms[39m
+Generated type mappers in [33m22 μs[39m
+
+[2m> [22m[2mnx run[22m sveltekit:compile  [2m[local cache][22m
+
+> node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON ./scripts/build/build-package.ts --cwd code/frameworks/sveltekit
+
+Building [92mcode/frameworks/sveltekit[39m
+Bundled in [33m85 ms[39m
+Generated type mappers in [33m3.62 ms[39m
+
+[2m> [22m[2mnx run[22m mcp:compile  [2m[local cache][22m
+
+> node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON ./scripts/build/build-package.ts --cwd code/lib/mcp
+
+Building [92mcode/lib/mcp[39m
+Bundled in [33m116 ms[39m
+Generated type mappers in [33m20 μs[39m
+
+[2m> [22m[2mnx run[22m docgen-harness:compile  [2m[local cache][22m
+
+> node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON ./scripts/build/build-package.ts --cwd code/lib/docgen-harness
+
+Building [92mcode/lib/docgen-harness[39m
+Bundled in [33m59 ms[39m
+Generated type mappers in [33m19 μs[39m
+
+[2m> [22m[2mnx run[22m addon-docs:compile
+
+[2m> [22mnode --disable-warning=MODULE_TYPELESS_PACKAGE_JSON ./scripts/build/build-package.ts --cwd code/addons/docs
+
+Building [92mcode/addons/docs[39m
+Bundled in [33m309 ms[39m
+Generated type mappers in [33m19 μs[39m
+
+[2m[32m[39m[22m
+
+[7m[1m[32m NX [39m[22m[27m  [32mSuccessfully ran target [1mcompile[22m for 47 projects[39m
+
+[2mNx read the output from the cache instead of running the command for 46 out of 47 tasks.[22m
+
+
+### exit 0
+
+### fail-to-pass test: npx vitest run code/addons/docs/src/blocks/blocks/Source.test.tsx
+[open-service-local-command-sync-demo] initial value: ""
+[open-service-remote-command-sync-demo] initial value: ""
+[open-service-concurrent-writes-sync-demo] initial slots: {}
+9:24:32 AM [vite-plugin-svelte] no Svelte config found at <workspace>/verify/storybook-36061/code/frameworks/sveltekit - using default configuration.
+9:24:33 AM [vite-plugin-svelte] no Svelte config found at <workspace>/verify/storybook-36061/code/lib/docgen-harness - using default configuration.
+
+ RUN  v5.0.3 <workspace>/verify/storybook-36061
+
+ ❯ |@storybook/addon-docs| src/blocks/blocks/Source.test.tsx (6 tests | 4 failed) 28ms
+   ❯ useSourceProps — source transform handling (issue #35889) (6)
+     × does not apply parameter transform twice when snippet arrives on later render for auto args story 19ms
+     × does not apply parameter transform twice when snippet arrives on later render for dynamic story 4ms
+     × applies transform when raw service snippet arrives even if emitted snippet is present 2ms
+     × applies transformFromProps to emitted snippet when explicitly provided on props 1ms
+
+ Test Files  1 failed (1)
+      Tests  4 failed | 2 passed (6)
+Type Errors  no errors
+   Start at  09:24:34
+   Duration  1.83s (transform 62%, import 19%, environment 15%, setup 3%, tests 2%)
+
+Testing types with tsc and vue-tsc is an experimental feature.
+Breaking changes might not follow SemVer, please pin Vitest's version when using it.
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 4 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  |@storybook/addon-docs| src/blocks/blocks/Source.test.tsx > useSourceProps — source transform handling (issue #35889) > does not apply parameter transform twice when snippet arrives on later render for auto args story
+Error: Rendered fewer hooks than expected. This may be caused by an accidental early return statement.
+ ❯ renderWithHooks ../../../node_modules/react-dom/cjs/react-dom.development.js:15562:11
+ ❯ updateFunctionComponent ../../../node_modules/react-dom/cjs/react-dom.development.js:19617:20
+ ❯ beginWork ../../../node_modules/react-dom/cjs/react-dom.development.js:21640:16
+ ❯ HTMLUnknownElement.callCallback ../../../node_modules/react-dom/cjs/react-dom.development.js:4164:14
+ ❯ HTMLUnknownElement.#callDispatchEventListeners ../../../node_modules/happy-dom/src/event/EventTarget.ts:287:42
+ ❯ HTMLUnknownElement.dispatchEvent ../../../node_modules/happy-dom/src/event/EventTarget.ts:134:35
+ ❯ HTMLUnknownElement.#goThroughDispatchEventPhases ../../../node_modules/happy-dom/src/event/EventTarget.ts:196:32
+ ❯ HTMLUnknownElement.dispatchEvent ../../../node_modules/happy-dom/src/event/EventTarget.ts:127:38
+ ❯ Object.invokeGuardedCallbackDev ../../../node_modules/react-dom/cjs/react-dom.development.js:4213:16
+ ❯ invokeGuardedCallback ../../../node_modules/react-dom/cjs/react-dom.development.js:4277:31
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/4]⎯
+
+ FAIL  |@storybook/addon-docs| src/blocks/blocks/Source.test.tsx > useSourceProps — source transform handling (issue #35889) > does not apply parameter transform twice when snippet arrives on later render for dynamic story
+AssertionError: expected 'T:' to be '' // Object.is equality
+
+- Expected
++ Received
+
++ T:
+
+ ❯ src/blocks/blocks/Source.test.tsx:116:33
+    114|     );
+    115|
+    116|     expect(result.current.code).toBe('');
+       |                                 ^
+    117|
+    118|     // Snippet arrives after initial render
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/4]⎯
+
+ FAIL  |@storybook/addon-docs| src/blocks/blocks/Source.test.tsx > useSourceProps — source transform handling (issue #35889) > applies transform when raw service snippet arrives even if emitted snippet is present
+Error: Should have a queue. This is likely a bug in React. Please file an issue.
+ ❯ updateReducer ../../../node_modules/react-dom/cjs/react-dom.development.js:15753:11
+ ❯ updateState ../../../node_modules/react-dom/cjs/react-dom.development.js:16185:10
+ ❯ Object.useState ../../../node_modules/react-dom/cjs/react-dom.development.js:17096:16
+ ❯ useState ../../../node_modules/react/cjs/react.development.js:1622:21
+ ❯ useTransformCode src/blocks/blocks/useTransformCode.tsx:15:49
+     13|   storyContext: ReducedStoryContext
+     14| ) {
+     15|   const [transformedCode, setTransformedCode] = useState('Transforming…
+       |                                                 ^
+     16|
+     17|   const transformed = transform ? transform?.(source, storyContext) : …
+ ❯ useCode src/blocks/blocks/Source.tsx:100:44
+ ❯ useSourceProps src/blocks/blocks/Source.tsx:143:27
+ ❯ initialProps.sourceContext.sources.story--primary.code src/blocks/blocks/Source.test.tsx:159:9
+ ❯ TestComponent ../../../node_modules/@testing-library/react/dist/pure.js:331:27
+ ❯ renderWithHooks ../../../node_modules/react-dom/cjs/react-dom.development.js:15486:18
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/4]⎯
+
+ FAIL  |@storybook/addon-docs| src/blocks/blocks/Source.test.tsx > useSourceProps — source transform handling (issue #35889) > applies transformFromProps to emitted snippet when explicitly provided on props
+AssertionError: expected 'T:<Button />' to be '/*prop*/ T:<Button />' // Object.is equality
+
+Expected: "/*prop*/ T:<Button />"
+Received: "T:<Button />"
+
+ ❯ src/blocks/blocks/Source.test.tsx:323:33
+    321|     );
+    322|
+    323|     expect(result.current.code).toBe('/*prop*/ T:<Button />');
+       |                                 ^
+    324|   });
+    325| });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[4/4]⎯
+
+
+### exit 1

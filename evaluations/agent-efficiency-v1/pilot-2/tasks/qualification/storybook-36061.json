@@ -1,0 +1,213 @@
+{
+  "schema": 1,
+  "taskId": "storybook#36061",
+  "status": "qualified",
+  "baseCommit": "dbea63556b9a898cc179431d68621214b57069e3",
+  "snapshotCommit": "c1462ab254683acef092d3cefb398560027cd942",
+  "referenceTestFiles": [
+    "code/addons/docs/src/blocks/blocks/Source.test.tsx"
+  ],
+  "failToPass": [
+    "code/addons/docs/src/blocks/blocks/Source.test.tsx"
+  ],
+  "passToPass": [
+    "code/addons/docs/src/blocks/blocks/ArgTypes.test.tsx",
+    "code/addons/docs/src/blocks/blocks/DocsPage.test.ts",
+    "code/addons/docs/src/blocks/blocks/usePrimaryStory.test.tsx",
+    "code/core/src/preview-api/modules/preview-web/PreviewWeb.integration.test.ts",
+    "code/core/src/preview-api/modules/preview-web/PreviewWeb.test.ts",
+    "code/core/src/preview-api/modules/preview-web/UrlStore.test.ts",
+    "code/core/src/preview-api/modules/preview-web/WebView.test.ts",
+    "code/core/src/preview-api/modules/preview-web/embedMode.test.ts",
+    "code/core/src/preview-api/modules/preview-web/parseArgsParam.test.ts",
+    "code/core/src/preview-api/modules/preview-web/setupContentResizeBroadcast.test.ts"
+  ],
+  "verifierMs": 163697,
+  "isolation": "sandbox-exec",
+  "steps": [
+    {
+      "name": "merge fail-to-pass build",
+      "command": "corepack yarn nx run-many --targets compile --no-cloud",
+      "exitCode": 0,
+      "durationMs": 3998,
+      "timedOut": false
+    },
+    {
+      "name": "merge fail-to-pass test",
+      "command": "npx vitest run code/addons/docs/src/blocks/blocks/Source.test.tsx",
+      "exitCode": 0,
+      "durationMs": 14958,
+      "timedOut": false
+    },
+    {
+      "name": "merge pass-to-pass code/addons/docs/src/blocks/blocks/ArgTypes.test.tsx test",
+      "command": "npx vitest run code/addons/docs/src/blocks/blocks/ArgTypes.test.tsx",
+      "exitCode": 0,
+      "durationMs": 16892,
+      "timedOut": false
+    },
+    {
+      "name": "merge pass-to-pass code/addons/docs/src/blocks/blocks/DocsPage.test.ts test",
+      "command": "npx vitest run code/addons/docs/src/blocks/blocks/DocsPage.test.ts",
+      "exitCode": 0,
+      "durationMs": 16997,
+      "timedOut": false
+    },
+    {
+      "name": "merge pass-to-pass code/addons/docs/src/blocks/blocks/usePrimaryStory.test.tsx test",
+      "command": "npx vitest run code/addons/docs/src/blocks/blocks/usePrimaryStory.test.tsx",
+      "exitCode": 0,
+      "durationMs": 17703,
+      "timedOut": false
+    },
+    {
+      "name": "merge pass-to-pass code/core/src/preview-api/modules/preview-web/PreviewWeb.integration.test.ts test",
+      "command": "npx vitest run code/core/src/preview-api/modules/preview-web/PreviewWeb.integration.test.ts",
+      "exitCode": 0,
+      "durationMs": 11925,
+      "timedOut": false
+    },
+    {
+      "name": "merge pass-to-pass code/core/src/preview-api/modules/preview-web/PreviewWeb.test.ts test",
+      "command": "npx vitest run code/core/src/preview-api/modules/preview-web/PreviewWeb.test.ts",
+      "exitCode": 0,
+      "durationMs": 28724,
+      "timedOut": false
+    },
+    {
+      "name": "merge pass-to-pass code/core/src/preview-api/modules/preview-web/UrlStore.test.ts test",
+      "command": "npx vitest run code/core/src/preview-api/modules/preview-web/UrlStore.test.ts",
+      "exitCode": 0,
+      "durationMs": 11624,
+      "timedOut": false
+    },
+    {
+      "name": "merge pass-to-pass code/core/src/preview-api/modules/preview-web/WebView.test.ts test",
+      "command": "npx vitest run code/core/src/preview-api/modules/preview-web/WebView.test.ts",
+      "exitCode": 0,
+      "durationMs": 10658,
+      "timedOut": false
+    },
+    {
+      "name": "merge pass-to-pass code/core/src/preview-api/modules/preview-web/embedMode.test.ts test",
+      "command": "npx vitest run code/core/src/preview-api/modules/preview-web/embedMode.test.ts",
+      "exitCode": 0,
+      "durationMs": 9884,
+      "timedOut": false
+    },
+    {
+      "name": "merge pass-to-pass code/core/src/preview-api/modules/preview-web/parseArgsParam.test.ts test",
+      "command": "npx vitest run code/core/src/preview-api/modules/preview-web/parseArgsParam.test.ts",
+      "exitCode": 0,
+      "durationMs": 9582,
+      "timedOut": false
+    },
+    {
+      "name": "merge pass-to-pass code/core/src/preview-api/modules/preview-web/setupContentResizeBroadcast.test.ts test",
+      "command": "npx vitest run code/core/src/preview-api/modules/preview-web/setupContentResizeBroadcast.test.ts",
+      "exitCode": 0,
+      "durationMs": 10752,
+      "timedOut": false
+    },
+    {
+      "name": "parent build",
+      "command": "corepack yarn nx run-many --targets compile --no-cloud",
+      "exitCode": 0,
+      "durationMs": 5865,
+      "timedOut": false
+    },
+    {
+      "name": "parent pass-to-pass code/addons/docs/src/blocks/blocks/ArgTypes.test.tsx test",
+      "command": "npx vitest run code/addons/docs/src/blocks/blocks/ArgTypes.test.tsx",
+      "exitCode": 0,
+      "durationMs": 19962,
+      "timedOut": false
+    },
+    {
+      "name": "parent pass-to-pass code/addons/docs/src/blocks/blocks/DocsPage.test.ts test",
+      "command": "npx vitest run code/addons/docs/src/blocks/blocks/DocsPage.test.ts",
+      "exitCode": 0,
+      "durationMs": 14615,
+      "timedOut": false
+    },
+    {
+      "name": "parent pass-to-pass code/addons/docs/src/blocks/blocks/usePrimaryStory.test.tsx test",
+      "command": "npx vitest run code/addons/docs/src/blocks/blocks/usePrimaryStory.test.tsx",
+      "exitCode": 0,
+      "durationMs": 20081,
+      "timedOut": false
+    },
+    {
+      "name": "parent pass-to-pass code/core/src/preview-api/modules/preview-web/PreviewWeb.integration.test.ts test",
+      "command": "npx vitest run code/core/src/preview-api/modules/preview-web/PreviewWeb.integration.test.ts",
+      "exitCode": 0,
+      "durationMs": 16308,
+      "timedOut": false
+    },
+    {
+      "name": "parent pass-to-pass code/core/src/preview-api/modules/preview-web/PreviewWeb.test.ts test",
+      "command": "npx vitest run code/core/src/preview-api/modules/preview-web/PreviewWeb.test.ts",
+      "exitCode": 0,
+      "durationMs": 23919,
+      "timedOut": false
+    },
+    {
+      "name": "parent pass-to-pass code/core/src/preview-api/modules/preview-web/UrlStore.test.ts test",
+      "command": "npx vitest run code/core/src/preview-api/modules/preview-web/UrlStore.test.ts",
+      "exitCode": 0,
+      "durationMs": 11653,
+      "timedOut": false
+    },
+    {
+      "name": "parent pass-to-pass code/core/src/preview-api/modules/preview-web/WebView.test.ts test",
+      "command": "npx vitest run code/core/src/preview-api/modules/preview-web/WebView.test.ts",
+      "exitCode": 0,
+      "durationMs": 8409,
+      "timedOut": false
+    },
+    {
+      "name": "parent pass-to-pass code/core/src/preview-api/modules/preview-web/embedMode.test.ts test",
+      "command": "npx vitest run code/core/src/preview-api/modules/preview-web/embedMode.test.ts",
+      "exitCode": 0,
+      "durationMs": 7123,
+      "timedOut": false
+    },
+    {
+      "name": "parent pass-to-pass code/core/src/preview-api/modules/preview-web/parseArgsParam.test.ts test",
+      "command": "npx vitest run code/core/src/preview-api/modules/preview-web/parseArgsParam.test.ts",
+      "exitCode": 0,
+      "durationMs": 12751,
+      "timedOut": false
+    },
+    {
+      "name": "parent pass-to-pass code/core/src/preview-api/modules/preview-web/setupContentResizeBroadcast.test.ts test",
+      "command": "npx vitest run code/core/src/preview-api/modules/preview-web/setupContentResizeBroadcast.test.ts",
+      "exitCode": 0,
+      "durationMs": 9266,
+      "timedOut": false
+    },
+    {
+      "name": "parent with reference tests build",
+      "command": "corepack yarn nx run-many --targets compile --no-cloud",
+      "exitCode": 0,
+      "durationMs": 3160,
+      "timedOut": false
+    },
+    {
+      "name": "parent fail-to-pass test",
+      "command": "npx vitest run code/addons/docs/src/blocks/blocks/Source.test.tsx",
+      "exitCode": 1,
+      "durationMs": 9853,
+      "timedOut": false
+    }
+  ],
+  "machine": {
+    "platform": "darwin",
+    "arch": "arm64",
+    "release": "27.3.0",
+    "cpus": 10,
+    "cpuModel": "Apple M1 Max",
+    "memoryBytes": 68719476736
+  },
+  "toolCommit": "f69597839d93aac67952923b67c19dbb63eebfc2"
+}

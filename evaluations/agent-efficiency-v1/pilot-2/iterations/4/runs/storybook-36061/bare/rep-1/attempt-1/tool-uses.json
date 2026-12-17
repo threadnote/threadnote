@@ -1,0 +1,91 @@
+[
+  {
+    "turn": 1,
+    "name": "ToolSearch",
+    "input": {
+      "query": "select:mcp__threadnote__context_brief",
+      "max_results": 1
+    },
+    "subagent": false
+  },
+  {
+    "turn": 1,
+    "name": "Bash",
+    "input": {
+      "command": "cd code && grep -rln \"transform\" addons/docs/src --include=*.ts --include=*.tsx | head -20; grep -rn \"source.transform\\|transform(\" lib/blocks/src/blocks/useSourceProps.ts lib/blocks/src/blocks/Source.tsx 2>/dev/null | head"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 2,
+    "name": "Bash",
+    "input": {
+      "command": "grep -rn \"transform\" addons/docs/src/blocks/blocks/useSourceProps.ts addons/docs/src/blocks/blocks/Source.tsx 2>/dev/null | head -20; grep -rln \"useTransformCode\" --include=*.ts --include=*.tsx . --exclude-dir=node_modules --exclude-dir=dist | head"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 3,
+    "name": "Bash",
+    "input": {
+      "command": "sed -n 60,200p addons/docs/src/blocks/blocks/Source.tsx"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 4,
+    "name": "Bash",
+    "input": {
+      "command": "grep -rn \"transform\" --include=*.ts --include=*.tsx -l . 2>/dev/null | grep -i \"source\\|snippet\" | grep -v node_modules | grep -v dist | head -20; grep -rn \"useTransformCode\" core/src addons/docs/src | head"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 5,
+    "name": "Bash",
+    "input": {
+      "command": "cat addons/docs/src/blocks/blocks/useTransformCode.tsx; grep -rn \"transform\" renderers/*/src/docs/*.ts* | head -20"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 6,
+    "name": "Bash",
+    "input": {
+      "command": "grep -rn \"\\.transform\" renderers/*/src frameworks/*/src core/src/preview-api 2>/dev/null | grep -v \"test\\|stories\" | head -20"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 7,
+    "name": "Bash",
+    "input": {
+      "command": "cat core/src/preview-api/modules/preview-web/emitTransformCode.ts; grep -rn \"emitTransformCode\\|SNIPPET_RENDERED\" --include=*.ts --include=*.tsx . 2>/dev/null | grep -v \"node_modules\\|dist/\" | head -20"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 8,
+    "name": "Bash",
+    "input": {
+      "command": "grep -rn \"emitTransformCode\" . --include=*.ts --include=*.tsx --exclude-dir=node_modules --exclude-dir=dist 2>&1 | head; grep -rn \"useServiceStorySnippet\" addons/docs/src | head -3"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 9,
+    "name": "Bash",
+    "input": {
+      "command": "setopt nonomatch; grep -rn \"emitTransformCode\" . --include='*.ts' --include='*.tsx' --exclude-dir=node_modules --exclude-dir=dist | head"
+    },
+    "subagent": false
+  },
+  {
+    "turn": 10,
+    "name": "Bash",
+    "input": {
+      "command": "python3 - <<'E'\np='addons/docs/src/blocks/blocks/Source.tsx'\ns=open(p).read()\ns=s.replace(\"\"\"  const transformer = transformFromProps ?? sourceParameters.transform;\n\n  const transformedCode = transformer ? useTransformCode(code, transformer, storyContext) : code;\n\"\"\",\"\"\"  // Snippets emitted by renderers (via `emitTransformCode`) already had `parameters.docs.source.transform`\n  // applied, so only re-apply it for service snippets and originalSource.\n  const isPreTransformed = useSnippet && !serviceSnippet && !!snippet;\n  const transformer =\n    transformFromProps ?? (isPreTransformed ? undefined : sourceParameters.transform);\n\n  const transformedCode = transformer ? useTransformCode(code, transformer, storyContext) : code;\n\"\"\")\nopen(p,'w').write(s)\nE\nyarn fmt:write >/dev/null 2>&1; git status --short; ls addons/docs/src/blocks/blocks | grep -i \"source.*test\""
+    },
+    "subagent": false
+  }
+]

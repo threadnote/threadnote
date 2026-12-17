@@ -1,0 +1,114 @@
+{
+  "schema": 1,
+  "taskId": "vite#23586",
+  "model": "claude-sonnet-5-5",
+  "agent": {
+    "version": "2.1.327 (Claude Code)",
+    "sha256": "76d48205c926c8a6978cfc2171b631bcd01e20bbadd085638bb2ec57bea91c5b"
+  },
+  "credential": "oauth-token-file",
+  "prompt": "Reply with the single word OK.",
+  "arms": {
+    "bare": {
+      "medianPromptTokens": 17164,
+      "measurements": [
+        {
+          "index": 1,
+          "termination": "completed",
+          "promptTokens": 17164,
+          "totalTokens": 17168,
+          "usage": {
+            "input": 2,
+            "cacheWrite": 5769,
+            "cacheRead": 11393,
+            "output": 4
+          },
+          "usageByModel": {
+            "claude-sonnet-5-5": {
+              "input": 2,
+              "cacheWrite": 5769,
+              "cacheRead": 11393,
+              "output": 4
+            }
+          },
+          "usageSource": "result",
+          "toolCallsInReply": 0,
+          "mcpServers": [],
+          "wallMs": 3650
+        }
+      ]
+    },
+    "threadnote-structural": {
+      "medianPromptTokens": 18087,
+      "measurements": [
+        {
+          "index": 1,
+          "termination": "completed",
+          "promptTokens": 18087,
+          "totalTokens": 18091,
+          "usage": {
+            "input": 2,
+            "cacheWrite": 5195,
+            "cacheRead": 12890,
+            "output": 4
+          },
+          "usageByModel": {
+            "claude-sonnet-5-5": {
+              "input": 2,
+              "cacheWrite": 5195,
+              "cacheRead": 12890,
+              "output": 4
+            }
+          },
+          "usageSource": "result",
+          "toolCallsInReply": 0,
+          "mcpServers": [
+            {
+              "name": "threadnote",
+              "status": "connected",
+              "source": "dynamic"
+            }
+          ],
+          "wallMs": 8509
+        }
+      ]
+    },
+    "threadnote": {
+      "medianPromptTokens": 18087,
+      "measurements": [
+        {
+          "index": 1,
+          "termination": "completed",
+          "promptTokens": 18087,
+          "totalTokens": 18091,
+          "usage": {
+            "input": 2,
+            "cacheWrite": 0,
+            "cacheRead": 18085,
+            "output": 4
+          },
+          "usageByModel": {
+            "claude-sonnet-5-5": {
+              "input": 2,
+              "cacheWrite": 0,
+              "cacheRead": 18085,
+              "output": 4
+            }
+          },
+          "usageSource": "result",
+          "toolCallsInReply": 0,
+          "mcpServers": [
+            {
+              "name": "threadnote",
+              "status": "connected",
+              "source": "dynamic"
+            }
+          ],
+          "wallMs": 5786
+        }
+      ]
+    }
+  },
+  "measuredAt": "2026-12-17T08:08:45.776Z",
+  "toolCommit": "f69597839d93aac67952923b67c19dbb63eebfc2"
+}

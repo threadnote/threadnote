@@ -156,6 +156,7 @@ export function cli<T extends Record<string, OptionSpec>>(options: T, usage: str
 /** Files that tools walk up to find. A workspace below one of them leaks host configuration into the task. */
 const HOST_MARKERS = [
   '.git',
+  '.claude/CLAUDE.md',
   'package.json',
   'node_modules',
   'AGENTS.md',
@@ -167,7 +168,8 @@ const HOST_MARKERS = [
 /**
  * The work directory: `--workspace`, else `$AGENT_EFFICIENCY_WORKSPACE/<study>`, else
  * `~/.cache/threadnote-agent-efficiency/<study>`. It must not be inside a repository or package: corepack, Node module
- * resolution, and the agent's CLAUDE.md lookup all walk up from the task checkout.
+ * resolution, and the agent's CLAUDE.md lookup all walk up from the task checkout. Claude Code also reads
+ * `.claude/CLAUDE.md` in each parent, so a workspace in the home of a user with global instructions leaks them.
  */
 export function workspaceDir(requested: string | undefined, studyDir: string): string {
   const root = process.env.AGENT_EFFICIENCY_WORKSPACE ?? join(homedir(), '.cache', 'threadnote-agent-efficiency');
