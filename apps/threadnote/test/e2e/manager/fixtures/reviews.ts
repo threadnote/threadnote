@@ -1,6 +1,6 @@
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {DEFAULT_INHERITED_ENV_VARS, StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
-import {createRepository, indexRepository} from './repositories.js';
+import {createRepository} from './repositories.js';
 import {canonicalMemoryDocumentContent} from '@threadnote/memory/document';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import {
@@ -147,7 +147,6 @@ export async function proposeMemory(
 
 export async function prepareAutomaticReview(manager: ManagerRuntime) {
   const repository = await createRepository(manager);
-  await indexRepository(manager, repository);
   const source = await manager.remember('The timeout is 60 seconds.', 'z-source', 'alpha', 'durable');
   const output = await manager.cli([
     'remember',

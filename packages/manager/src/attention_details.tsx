@@ -24,6 +24,7 @@ import type {KnowledgeDeltaV1} from '@threadnote/memory/knowledge_delta';
 import type {ManagerContextHealthResponseV1} from './attention/contracts.js';
 import {DetailModal, MemoryBody} from './detail_modal.js';
 import {api, CONTEXT_HEALTH_REQUEST_TIMEOUT_MILLISECONDS, errorMessage, ManagerApiError} from './ui/support.js';
+import {useCodeGraph} from './code_graph_setting.js';
 import * as EffectString from 'effect/String';
 import * as Effect from 'effect';
 import {evidenceReadError, retryEvidenceRead} from './attention/evidence_refresh.js';
@@ -355,6 +356,7 @@ export function HealthDetail(props: {
   readonly stale?: boolean;
   readonly onEvidenceUpdated?: (item: ManagerContextMaintenanceCaseV2) => void;
 }): React.ReactElement {
+  const codeGraph = useCodeGraph();
   const [currentFinding, setCurrentFinding] = useState(props.finding);
   const [proposal, setProposal] = useState<RepairProposal>();
   const [error, setError] = useState('');
@@ -737,17 +739,17 @@ export function HealthDetail(props: {
             {Effect.pipe(finding.category, EffectString.startsWith('citation-')) ? 'Code evidence' : 'Memory health'}
           </ReviewBadge>
         </div>
-        <p>{healthFindingSummary(finding.category)}</p>
+        <p>{healthFindingSummary(finding.category, codeGraph)}</p>
       </div>
       <ReviewNotice title="What this means" tone="warning">
-        {healthFindingGuidance(finding.category)}
+        {healthFindingGuidance(finding.category, codeGraph)}
       </ReviewNotice>
       <section className="health-repair-step">
         <h3>
           <ArrowRight size={17} aria-hidden="true" />
           Next step
         </h3>
-        <p>{healthFindingNextStep(finding.category)}</p>
+        <p>{healthFindingNextStep(finding.category, codeGraph)}</p>
       </section>
       {sourceUri ? (
         <section className="health-repair-source" aria-label="Source memory">
@@ -899,22 +901,24 @@ function repairActionLabel(mutationKind: string): string {
   }
 }
 
-export function healthFindingGuidance(category: Finding['category']): string {
+export function healthFindingGuidance(category: Finding['category'], codeGraph: boolean): string {
   if (category === 'citation-changed' || category === 'citation-missing' || category === 'citation-unknown')
-    return 'The citation no longer resolves exactly against current graph evidence. Preview a recapture, review the exact source change, and apply it only when the memory still matches the current code.';
+    return `The citation no longer resolves exactly against current ${codeGraph ? 'graph' : 'source'} evidence. Preview a recapture, review the exact source change, and apply it only when the memory still matches the current code.`;
   if (category === 'relation-target-missing')
     return 'A link points to a memory that no longer exists. Open the source memory to decide whether to replace the link with a current memory. Preview repair can remove the broken relation when the target is confirmed absent; it does not recreate the missing memory.';
   return 'Inspect the affected memories and preview the proposed change. Automatic repairs are available only when the current evidence supports a safe, exact change.';
 }
 
-function healthFindingNextStep(category: Finding['category']): string {
+function healthFindingNextStep(category: Finding['category'], codeGraph: boolean): string {
   switch (category) {
     case 'citation-changed':
       return 'Compare this memory with the current source evidence below. Recapture the reference only when the guidance still matches the code.';
     case 'citation-missing':
       return 'Choose a current file or symbol that supports this memory, or remove the stale reference when it no longer applies.';
     case 'citation-unknown':
-      return 'Refresh graph evidence, then review the current source before attaching a replacement reference.';
+      return codeGraph
+        ? 'Refresh graph evidence, then review the current source before attaching a replacement reference.'
+        : 'Review the current source before attaching a replacement reference.';
     case 'relation-target-missing':
       return 'Review the source memory, then remove the broken relation or replace it with a current memory.';
     case 'relation-target-inactive':
@@ -940,9 +944,9 @@ function healthFindingNextStep(category: Finding['category']): string {
   }
 }
 
-function healthFindingSummary(category: Finding['category']): string {
+function healthFindingSummary(category: Finding['category'], codeGraph: boolean): string {
   if (Effect.pipe(category, EffectString.startsWith('citation-')))
-    return 'A stored code reference no longer matches the current project graph.';
+    return `A stored code reference no longer matches the current project ${codeGraph ? 'graph' : 'source'}.`;
   if (category === 'relation-target-missing') return 'A memory links to a related memory that is no longer available.';
   return 'This memory has a quality issue that needs review.';
 }

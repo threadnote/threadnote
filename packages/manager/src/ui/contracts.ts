@@ -1195,6 +1195,7 @@ export interface StateResponse {
     readonly agentContextHome: string;
     readonly user: string;
   };
+  readonly codeGraph?: boolean;
   readonly latestVersion?: string;
   readonly updateAvailable: boolean;
   readonly version: string;

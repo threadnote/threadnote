@@ -41,7 +41,7 @@ it('maps every discovered Chromium case, requirement, section and registered pro
       '--list',
       '--reporter=json',
     ],
-    {cwd: repositoryRoot, encoding: 'utf8', timeout: 30_000, env: {...process.env, CI: 'true'}},
+    {cwd: repositoryRoot, encoding: 'utf8', timeout: 30_000, env: {...process.env, CI: 'true', CODE_GRAPH_CI: 'true'}},
   );
   expect(result.status, result.stderr).toBe(0);
   const report = Schema.decodeUnknownSync(

@@ -1,3 +1,4 @@
+import {useCodeGraph} from './code_graph_setting.js';
 import {isHomeResponse} from './api/response_guards.js';
 import {Array as EffectArray} from 'effect';
 import {FileText, HeartPulse, ListChecks, ScanText, Pencil, Blocks} from 'lucide-react';
@@ -46,6 +47,7 @@ export function ManagerHomePanel({
   readonly project: string;
   readonly projects: readonly string[];
 }): React.ReactElement {
+  const codeGraph = useCodeGraph();
   const [handoff, setHandoff] = useState<{uri: string; topic?: string}>();
   useEffect(() => setHandoff(undefined), [project]);
   const [home, setHome] = useState<HomeResponse | undefined>();
@@ -261,7 +263,11 @@ export function ManagerHomePanel({
               <ScanText aria-hidden="true" />
               <div className="row-copy">
                 <strong>Start with a scoped brief</strong>
-                <p>Bring relevant graph and memory evidence into your next task.</p>
+                <p>
+                  {codeGraph
+                    ? 'Bring relevant graph and memory evidence into your next task.'
+                    : 'Bring relevant memory evidence into your next task.'}
+                </p>
               </div>
               <button onClick={() => onOpen('context')}>Open Context</button>
             </div>
@@ -270,7 +276,11 @@ export function ManagerHomePanel({
             <Blocks />
             <div className="row-copy">
               <strong>Project setup</strong>
-              <p>Connect repositories, prepare worksets, and configure source material.</p>
+              <p>
+                {codeGraph
+                  ? 'Connect repositories, prepare worksets, and configure source material.'
+                  : 'Connect repositories, define worksets, and configure source material.'}
+              </p>
             </div>
             <button onClick={() => onOpen('worksets')}>Manage projects</button>
           </div>

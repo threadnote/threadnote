@@ -16,6 +16,7 @@ import {resolveRepositoryIdentity} from '@threadnote/graph/repository';
 import type {RepositoryIdentity} from '@threadnote/graph/types';
 import {
   createMemoryCodeCitation,
+  GIT_CITATION_EXTRACTOR_SET,
   MEMORY_CODE_CITATION_VERSION,
   type MemoryCodeCitationV1,
 } from '@threadnote/memory/code/citation';
@@ -37,7 +38,6 @@ import {
 } from './evidence_excerpt.js';
 import {CONTEXT_BRIEF_MAXIMUM_CITATION_VALIDATIONS, receipt, unknownReceipt} from './receipt.js';
 
-const GIT_CITATION_EXTRACTOR_SET = 'git-blob-v1';
 const GIT_CITATION_TIMEOUT_MILLISECONDS = 10_000;
 const GIT_CITATION_MAXIMUM_SOURCE_BYTES = 4 * 1_048_576;
 

@@ -9,6 +9,7 @@ import {observationFromCodeGraphStatus} from '@threadnote/graph/query/contract';
 import {resolveRepositoryIdentity} from '@threadnote/graph/repository';
 import {worktreeBuildRequestObservation} from '@threadnote/graph/inventory';
 import type {CodeGraphStatus} from '@threadnote/graph/types';
+import {runCommandEffect} from '@threadnote/platform/command';
 import {sha256HexSync} from '@threadnote/platform/sha256';
 import {withExclusiveFileLock} from '@threadnote/platform/file/lock';
 import {readCanonicalMutationGeneration} from '@threadnote/store/resource/mutation_generation';
@@ -42,6 +43,8 @@ const requestPersistenceError = () =>
   ContextMaintenanceEvidenceRequestError.make({message: 'Unable to persist requested citation evidence work.'});
 
 interface SourceObservation {
+  /** Checkout root, set only while the code graph is off and Git alone gives the citation evidence. */
+  readonly gitRoot?: string;
   readonly epoch: string;
   readonly repositoryId?: string;
   readonly snapshotId?: string;
@@ -239,6 +242,7 @@ export function sourceObservation(input: {
     ),
     ...(identity === undefined ? {} : {repositoryId: identity.repositoryId}),
     ...(status?.readySnapshot === undefined ? {} : {snapshotId: status.readySnapshot.id}),
+    ...(input.codeGraph === false && identity !== undefined ? {gitRoot: identity.repoRoot} : {}),
     current:
       identity !== undefined &&
       overlay !== undefined &&
@@ -293,11 +297,7 @@ function projectCitationReceipts(
             EffectArray.some(EffectRecord.keys(entry.sources), root => {
               if (receipt.recovery !== undefined && root !== receipt.recovery.callerCwd) return false;
               const source = input.sources.get(root);
-              return (
-                source?.current === true &&
-                receipt.repositoryId === source.repositoryId &&
-                receipt.snapshotId === source.snapshotId
-              );
+              return receiptIsOfSource(receipt, source);
             })) &&
           (receiptWithinRetryWindow(receipt, input.now) ||
             (includeExpiredUnknown && expiredUnknownAttempt(receipt, input.now))),
@@ -306,6 +306,35 @@ function projectCitationReceipts(
     return receipts.length === 0 ? [] : [{uri: record.uri, receipts, cacheHits: receipts.length}];
   });
 }
+
+/** A Git receipt names the blob of its one file, not a snapshot. The source epoch fixes every file that Git reports. */
+function receiptIsOfSource(
+  receipt: ContextBriefCitationValidationReceiptV2,
+  source: SourceObservation | undefined,
+): boolean {
+  return (
+    source?.current === true &&
+    receipt.repositoryId === source.repositoryId &&
+    (source.gitRoot !== undefined || receipt.snapshotId === source.snapshotId)
+  );
+}
+
+/** Cited paths that Git ignores. Their changes do not change the source epoch, so no receipt of them can be kept. */
+const ignoredGitPaths = Effect.fn('contextMaintenance.ignoredGitPaths')(function* (
+  root: string,
+  paths: readonly string[],
+) {
+  if (paths.length === 0) return new Set<string>();
+  const result = yield* runCommandEffect('git', ['-C', root, 'check-ignore', '-z', '--stdin'], {
+    allowFailure: true,
+    input: new TextEncoder().encode(EffectArray.join(paths, '\0')),
+    timeoutMs: 10_000,
+  }).pipe(Effect.option);
+  // Exit code 1 means that Git ignores none of them.
+  return Option.isSome(result) && (result.value.exitCode === 0 || result.value.exitCode === 1)
+    ? new Set(EffectString.split('\0')(result.value.stdout))
+    : new Set(paths);
+});
 
 function receiptWithinRetryWindow(receipt: ContextBriefCitationValidationReceiptV2, now: number): boolean {
   return (
@@ -614,6 +643,20 @@ const collectContextMaintenanceCitationEvidenceInner = Effect.fn('contextMainten
     }
     const returnedValidations = [...returnedByUri.values()];
     const recordsByUri = new Map(EffectArray.map(records, record => [record.uri, record]));
+    const callerSource = closing.get(cwd);
+    const ignored =
+      callerSource?.gitRoot === undefined
+        ? new Set<string>()
+        : yield* ignoredGitPaths(
+            callerSource.gitRoot,
+            EffectArray.dedupe(
+              EffectArray.flatMap(computed, validation =>
+                EffectArray.flatMap(validation.receipts, ({sourcePath}) =>
+                  sourcePath === undefined ? [] : [sourcePath],
+                ),
+              ),
+            ),
+          );
     const additions: Entry[] = EffectArray.flatMap(computed, validation => {
       const record = recordsByUri.get(validation.uri);
       if (record === undefined) return [];
@@ -621,11 +664,7 @@ const collectContextMaintenanceCitationEvidenceInner = Effect.fn('contextMainten
         if (receipt.status === 'unknown') return true;
         if (receipt.provenance === 'historical-verified') return true;
         const source = closing.get(receipt.recovery?.callerCwd ?? cwd);
-        return (
-          source?.current === true &&
-          receipt.repositoryId === source.repositoryId &&
-          receipt.snapshotId === source.snapshotId
-        );
+        return !ignored.has(receipt.sourcePath ?? '') && receiptIsOfSource(receipt, source);
       });
       if (receipts.length === 0) return [];
       return [
