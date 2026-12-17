@@ -580,6 +580,8 @@ describe('share sync after the remote history was rewritten', () => {
         });
         yield* gitIn(seed, 'push', 'origin', 'main');
         yield* sync();
+        // Only the old history has them: to rewrite each one takes most of the time.
+        yield* gitIn(seed, 'reset', '--quiet', '--hard', 'main~60');
         yield* commitIn(
           seed,
           'many files',
