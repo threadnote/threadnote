@@ -16,6 +16,7 @@ import {
 import {runCursorHooksInstall} from './cursor/hooks.js';
 import {runCodexHooksInstall} from './codex/hooks.js';
 import {openHookConfigFile} from './hook_config_file.js';
+import {turnOffConfiguredGitHooks} from './hook_git.js';
 import {runOmpHooksInstall} from './omp_hooks.js';
 import {parseAgentClient} from './mcp/index.js';
 import {captureConsole} from './effect/console.js';
@@ -28,7 +29,7 @@ import type {AgentClient, HookRunnerOptions, HooksInstallOptions} from './types.
 import type {JsonObject} from '@threadnote/platform/json';
 import type {RuntimeConfig} from '@threadnote/workspace/config';
 import {checkForThreadnoteUpdate} from './release/check.js';
-import {expandPath} from '@threadnote/platform/paths';
+import {expandPath, getInvocationCwd} from '@threadnote/platform/paths';
 import {exists, isJsonObject, parseJsonConfigObject, resolveRepoName} from './utils.js';
 import {getThreadnoteVersion} from '@threadnote/workspace/runtime-version';
 import {withSetupMutationLock} from './setup/lock.js';
@@ -165,7 +166,7 @@ const runClaudeHooksInstall = Effect.fn('hooks.installClaude')(function* (option
 export function withThreadnoteHooks(input: JsonObject): JsonObject {
   const hooks: Record<string, unknown> = ensureMutableObject(input.hooks);
   for (const entry of MANAGED_HOOKS) {
-    const list = EffectArray.filter(ensureMutableArray(hooks[entry.event]), item => !isManagedThreadnoteEntry(item));
+    const list = userGroups(ensureMutableArray(hooks[entry.event]));
     list.push({
       [THREADNOTE_HOOK_MARKER]: THREADNOTE_HOOK_MARKER_VALUE,
       matcher: entry.matcher ?? '',
@@ -207,7 +208,7 @@ function withoutThreadnoteHooks(input: JsonObject): JsonObject {
       hooks[event] = value;
       continue;
     }
-    const filtered = EffectArray.filter(value, item => !isManagedThreadnoteEntry(item));
+    const filtered = userGroups(value);
     if (filtered.length > 0) {
       hooks[event] = filtered;
     }
@@ -227,18 +228,32 @@ const CLAUDE_HOOK_COMMANDS: readonly string[] = [
   'threadnote test-run-hook',
 ];
 
-/** A group with the marker, or one with only Threadnote commands. A group that also has a user hook is not managed. */
+/** The groups without the hooks of Threadnote. A hook that the user added to a marked group stays, without the marker. */
+function userGroups(groups: readonly unknown[]): unknown[] {
+  return EffectArray.flatMap(groups, group => {
+    if (!isManagedThreadnoteEntry(group)) return [group];
+    if (!isJsonObject(group) || !EffectArray.isArray(group.hooks)) return [];
+    const hooks = EffectArray.filter(group.hooks, hook => !isThreadnoteHook(hook));
+    if (hooks.length === 0) return [];
+    const {[THREADNOTE_HOOK_MARKER]: _, ...others} = group;
+    return [{...others, hooks}];
+  });
+}
+
+/** Only in a marked group is each `threadnote` command a managed one. */
+const isThreadnoteHook = (hook: unknown) =>
+  isJsonObject(hook) &&
+  typeof hook.command === 'string' &&
+  (EffectString.startsWith('threadnote ')(hook.command) || isKnownHook(hook));
+
+const isKnownHook = (hook: unknown) =>
+  isJsonObject(hook) && EffectArray.some(CLAUDE_HOOK_COMMANDS, command => command === hook.command);
+
+/** A group with the marker, or one with only known commands. Without the marker, a group with a user hook is not managed. */
 function isManagedThreadnoteEntry(value: unknown): boolean {
   if (!isJsonObject(value)) return false;
   if (value[THREADNOTE_HOOK_MARKER] === THREADNOTE_HOOK_MARKER_VALUE) return true;
-  return (
-    EffectArray.isArray(value.hooks) &&
-    value.hooks.length > 0 &&
-    EffectArray.every(
-      value.hooks,
-      hook => isJsonObject(hook) && EffectArray.some(CLAUDE_HOOK_COMMANDS, command => command === hook.command),
-    )
-  );
+  return EffectArray.isArray(value.hooks) && value.hooks.length > 0 && EffectArray.every(value.hooks, isKnownHook);
 }
 
 function ensureMutableObject(value: unknown): Record<string, unknown> {
@@ -546,7 +561,13 @@ export const readHookJson = Effect.fn('hooks.readJson')(function* () {
     return undefined;
   }
   const parsed = parsedResult.success;
-  return isJsonObject(parsed) ? parsed : undefined;
+  if (!isJsonObject(parsed)) return undefined;
+  // A host can start the hook outside the repository: Cursor uses ~/.cursor.
+  const roots = EffectArray.isArray(parsed.workspace_roots) ? parsed.workspace_roots.slice(0, 1) : [];
+  for (const directory of EffectArray.dedupe([parsed.cwd, ...roots]))
+    if (typeof directory === 'string' && directory !== '' && directory !== (yield* getInvocationCwd()))
+      yield* turnOffConfiguredGitHooks(directory);
+  return parsed;
 });
 
 export const readHookPayload = Effect.fn('hooks.readPayload')(function* () {

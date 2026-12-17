@@ -190,51 +190,115 @@ it(
   180_000,
 );
 
+/** Each default hook with a payload of its host. The Cursor hooks start outside the repository. */
+const runDefaultHooks = async (
+  {base, exec, repo, threadnote, write}: Awaited<ReturnType<typeof openWorkspace>>,
+  check: (name: string) => Promise<void>,
+) => {
+  const session = {session_id: 'session-git', cwd: repo};
+  const edit = {file_path: join(repo, 'src', 'asset.ts'), old_string: 'return', new_string: 'return  '};
+  const runs: readonly (readonly [readonly string[], object])[] = [
+    [['session-start-hook', '--claude-payload'], {hook_event_name: 'SessionStart', source: 'startup'}],
+    [['code-brief-hook'], {hook_event_name: 'PreToolUse', tool_name: 'Edit', tool_input: edit}],
+    [
+      ['test-run-hook'],
+      {
+        hook_event_name: 'PostToolUse',
+        tool_name: 'Bash',
+        tool_input: {command: 'bun test src/asset.test.ts'},
+        tool_response: {stdout: '1 pass\n0 fail\n', stderr: '', interrupted: false},
+      },
+    ],
+    [['codex-resume-hook'], {hook_event_name: 'UserPromptSubmit', prompt: 'Continue the work on src/asset.ts'}],
+    [['pre-compact-hook'], {hook_event_name: 'PreCompact', trigger: 'manual'}],
+    [['prefinish-hook'], {hook_event_name: 'Stop', stop_hook_active: false}],
+    [['cursor-hook', 'sessionStart'], {hook_event_name: 'sessionStart', workspace_roots: [repo], cwd: undefined}],
+    [['cursor-hook', 'preCompact'], {hook_event_name: 'preCompact', workspace_roots: [repo], cwd: undefined}],
+  ];
+  for (const [args, payload] of runs) {
+    // Git writes the index, and then runs a Git hook, only for a file with a new time and the old content.
+    await write('css.ts', user('css'));
+    await write('asset.ts', `${asset('return `__FIX_ASSET__${id}__`;')}// ${EffectArray.join(args, ' ')}\n`);
+    const input = JSON.stringify({...session, ...payload});
+    const outside = ['-c', 'cd "$0" && exec "$@"', base, process.execPath, entry, ...args];
+    const result = await (args[0] === 'cursor-hook' ? exec('/bin/sh', outside, input) : threadnote(args, input));
+    expect([args, result.code]).toEqual([args, 0]);
+    await check(EffectArray.join(args, ' '));
+  }
+};
+
+/** A program that writes its name to the log. */
+const logProgram = async (file: string, log: string) => {
+  await writeFile(file, `#!/bin/sh\necho "$0" >> '${log}'\n`);
+  await chmod(file, 0o755);
+  return file;
+};
+
 it(
   'starts no program that the repository configuration names, in any default hook',
   () =>
-    withWorkspace(async ({base, exec, git, repo, threadnote, write}) => {
+    withWorkspace(async workspace => {
+      const {base, exec, git, threadnote} = workspace;
       const log = join(base, 'started.log');
       const hooks = join(base, 'git-hooks');
-      const programs = [join(base, 'fsmonitor'), join(hooks, 'post-index-change')];
       await mkdir(hooks);
-      for (const program of programs) {
-        await writeFile(program, `#!/bin/sh\necho "$0" >> '${log}'\n`);
-        await chmod(program, 0o755);
-      }
+      await logProgram(join(hooks, 'post-index-change'), log);
       expect(await threadnote(['graph', 'index', '--no-vectors'])).toMatchObject({code: 0});
-      await git('config', 'core.fsmonitor', programs[0] ?? '');
+      await git('config', 'core.fsmonitor', await logProgram(join(base, 'fsmonitor'), log));
       await git('config', 'core.hooksPath', hooks);
       await writeFile(log, '');
-
-      const session = {session_id: 'session-git', cwd: repo};
-      const edit = {file_path: join(repo, 'src', 'asset.ts'), old_string: 'return', new_string: 'return  '};
-      const runs: readonly (readonly [readonly string[], object])[] = [
-        [['session-start-hook', '--claude-payload'], {hook_event_name: 'SessionStart', source: 'startup'}],
-        [['code-brief-hook'], {hook_event_name: 'PreToolUse', tool_name: 'Edit', tool_input: edit}],
-        [
-          ['test-run-hook'],
-          {
-            hook_event_name: 'PostToolUse',
-            tool_name: 'Bash',
-            tool_input: {command: 'bun test src/asset.test.ts'},
-            tool_response: {stdout: '1 pass\n0 fail\n', stderr: '', interrupted: false},
-          },
-        ],
-        [['codex-resume-hook'], {hook_event_name: 'UserPromptSubmit', prompt: 'Continue the work on src/asset.ts'}],
-        [['pre-compact-hook'], {hook_event_name: 'PreCompact', trigger: 'manual'}],
-        [['prefinish-hook'], {hook_event_name: 'Stop', stop_hook_active: false}],
-      ];
-      for (const [args, payload] of runs) {
-        // New content and a stale index entry make Git refresh the index.
-        await write('asset.ts', `${asset('return `__FIX_ASSET__${id}__`;')}// ${args[0]}\n`);
-        const result = await threadnote(args, JSON.stringify({...session, ...payload}));
-        expect([args[0], result.code, await readFile(log, 'utf8')]).toEqual([args[0], 0, '']);
-      }
+      await runDefaultHooks(workspace, async name => expect([name, await readFile(log, 'utf8')]).toEqual([name, '']));
 
       // The same configuration is live for other Git commands.
       expect(await exec('git', ['status', '--short'])).toMatchObject({code: 0});
       expect(await readFile(log, 'utf8')).toContain('fsmonitor');
     }),
   240_000,
+);
+
+it(
+  'starts no Git hook from the repository configuration, in any default hook',
+  context =>
+    withWorkspace(async workspace => {
+      const {base, exec, git, threadnote, write} = workspace;
+      const log = join(base, 'started.log');
+      expect(await threadnote(['graph', 'index', '--no-vectors'])).toMatchObject({code: 0});
+      await git('config', 'hook.my.dotted hook.command', await logProgram(join(base, 'configured'), log));
+      await git('config', 'hook.my.dotted hook.event', 'post-index-change');
+      await writeFile(log, '');
+      await write('asset.ts', asset('return `__FIX_ASSET__${id}`;'));
+      expect(await exec('git', ['status', '--short'])).toMatchObject({code: 0});
+      // Git has these hooks since version 2.54.
+      if ((await readFile(log, 'utf8')) === '') return context.skip();
+      await writeFile(log, '');
+      await runDefaultHooks(workspace, async name => expect([name, await readFile(log, 'utf8')]).toEqual([name, '']));
+    }),
+  240_000,
+);
+
+it(
+  'fetches no missing object of a partial clone for a snapshot',
+  () =>
+    withWorkspace(async ({base, exec, git, repo, threadnote}) => {
+      const log = join(base, 'fetched.log');
+      const clone = join(base, 'clone');
+      await writeFile(log, '');
+      await git('config', 'uploadpack.allowFilter', 'true');
+      await git('clone', '-q', '--no-checkout', '--filter=blob:none', `file://${repo}`, clone);
+      const inClone = (...args: readonly string[]) => exec('git', ['-C', clone, ...args]);
+      await inClone('read-tree', 'HEAD');
+      await inClone('config', 'remote.origin.uploadpack', await logProgram(join(base, 'upload-pack'), log));
+      await mkdir(join(clone, 'src'));
+      await writeFile(join(clone, 'src', 'css.ts'), 'changed\n');
+
+      const payload = {session_id: 'session-clone', workspace_roots: [clone], hook_event_name: 'preCompact'};
+      expect(await threadnote(['cursor-hook', 'preCompact'], JSON.stringify(payload))).toMatchObject({code: 0});
+      expect(await readFile(log, 'utf8')).toBe('');
+      const snapshots = await threadnote(['recall', '--query', 'auto-precompact clone snapshot']);
+      expect(snapshots.stdout).toContain('auto-precompact');
+
+      await inClone('diff', '--stat', 'HEAD');
+      expect(await readFile(log, 'utf8')).toContain('upload-pack');
+    }),
+  120_000,
 );

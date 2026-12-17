@@ -17,7 +17,7 @@ import {hasCurrentClaudeHooks, hasManagedClaudeHooks, runHooksInstall} from './h
 import {captureConsole} from './effect/console.js';
 import {resolveCodexSetupHome} from './mcp/codex_broker_rotation.js';
 import {resolveComposerAttach} from './mcp/composer_attach.js';
-import {isPersonalThreadnoteHome, runVerifiedMcpInstall} from './mcp/install.js';
+import {hasUserScopeClaudeMcp, isPersonalThreadnoteHome, runVerifiedMcpInstall} from './mcp/install.js';
 import {hasCurrentOmpHooks, hasManagedOmpHooks} from './omp_hooks.js';
 import {notifyHooksAddedByAutomaticUpdate} from './release/auto_update.js';
 import {withSetupMutationLock} from './setup/lock.js';
@@ -150,6 +150,7 @@ export const applyHookDefaults = Effect.fn('hooks.applyDefaults')(function* (
   const clients = hookClients(agent);
   if (clients.length === 0) return;
   const added: HookClient[] = [];
+  const without: HookClient[] = [];
   const step = Effect.gen(function* () {
     const off = choice === 'off' ? clients : choice === 'on' ? [] : yield* readHookOptOuts;
     const registry = yield* readAgentIntegrationRegistry(config);
@@ -165,12 +166,16 @@ export const applyHookDefaults = Effect.fn('hooks.applyDefaults')(function* (
           : registry?.hosts[client]?.mcp;
       yield* Effect.gen(function* () {
         if (!includesClient(off, client)) {
-          if (yield* applyHookDefault(config, client, receipt, dryRun)) added.push(client);
+          const result = yield* applyHookDefault(config, client, receipt, dryRun);
+          if (result === 'added') added.push(client);
+          if (result === undefined) without.push(client);
         } else if (choice === 'off') yield* reportRemainingHooks(client, receipt);
       }).pipe(Effect.catch(error => Console.warn(`WARN The ${client} hooks were not changed: ${errorMessage(error)}`)));
     }
-    if (choice === 'on' && !EffectArray.some(clients, client => registry?.hosts[client] !== undefined))
-      yield* Console.log(`No agent with hooks is connected. To install hooks for one: ${turnOnCommand('<agent>')}`);
+    if (choice === 'on' && without.length === clients.length)
+      yield* Console.log(
+        `No connected agent can get hooks automatically. To install them: ${turnOnCommand('<agent>')}`,
+      );
     const named = EffectArray.filter(clients, client => includesClient(off, client));
     if (options.reportOptOut && named.length > 0)
       yield* Console.log(
@@ -192,7 +197,7 @@ const reportRemainingHooks = Effect.fn('hooks.reportRemaining')(function* (
     yield* Console.log(`The existing ${client} hooks stay. To remove them: ${removalCommand(client)}`);
 });
 
-/** Returns whether it added hooks to an agent that had none. */
+/** `undefined` when only the direct command can add hooks to this agent. */
 const applyHookDefault = Effect.fn('hooks.applyDefault')(function* (
   config: RuntimeConfig,
   client: HookClient,
@@ -200,9 +205,9 @@ const applyHookDefault = Effect.fn('hooks.applyDefault')(function* (
   dryRun: boolean,
 ) {
   const hostRoot = client === 'omp' ? receipt?.hostRoot : undefined;
-  if (yield* hasCurrentHooks(client, hostRoot)) return false;
+  if (yield* hasCurrentHooks(client, hostRoot)) return 'present';
   const managed = yield* hasManagedHooks(client, hostRoot);
-  if (!managed && !(yield* canAddHooks(config, client, receipt))) return false;
+  if (!managed && !(yield* canAddHooks(config, client, receipt))) return undefined;
   // The output of the installer can hold file content of the user.
   yield* captureConsole(
     runHooksInstall(config, client, {apply: !dryRun, automatic: true, dryRun, hostRoot, setupLockHeld: true}),
@@ -212,7 +217,7 @@ const applyHookDefault = Effect.fn('hooks.applyDefault')(function* (
     `${action} Threadnote hooks for ${client}. To remove them: ${removalCommand(client)}` +
       (client === 'codex' ? '. Codex runs a new or changed hook only after you review it with /hooks.' : ''),
   );
-  return !managed;
+  return managed ? 'present' : 'added';
 });
 
 /** The receipt that the first repair writes for a user entry from before the registry: it has only these two fields. */
@@ -236,6 +241,8 @@ const canAddHooks = Effect.fn('hooks.canAdd')(function* (
     !isPersonalThreadnoteHome(config.agentContextHome, system.homeDirectory, (...parts) => path.resolve(...parts))
   )
     return false;
+  // An old registration does not say its scope, and Claude Code also finds one of a project.
+  if (client === 'claude' && isMigratedUserReceipt(receipt)) return yield* hasUserScopeClaudeMcp();
   if (client !== 'codex' || receipt.hostRoot === undefined) return true;
   const real = (directory: string) => fs.realPath(directory).pipe(Effect.orElseSucceed(() => path.resolve(directory)));
   return (yield* real(receipt.hostRoot)) === (yield* real(path.dirname(yield* hookFilePath('codex'))));
@@ -321,7 +328,7 @@ export const printHookStates = (config: RuntimeConfig) =>
     Effect.catch(error => Console.warn(`WARN Agent hooks were not checked: ${errorMessage(error)}`)),
   );
 
-/** The public `install-hooks` command. Only this command records or clears the opt-out of one agent. */
+/** The public `install-hooks` command. */
 export const runHooksCommand = Effect.fn('hooks.command')(function* (
   config: RuntimeConfig,
   agent: AgentClient,

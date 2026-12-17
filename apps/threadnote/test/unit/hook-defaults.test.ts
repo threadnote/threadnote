@@ -33,11 +33,17 @@ import type {AgentClient} from '@threadnote/threadnote/types';
 import {provideTestLayer} from '../helpers/effect-layer.js';
 import {TestSystemInfoLayer} from '../helpers/system-layer.js';
 
-/** No test may show a real notification. */
-const notifier = (sent: string[]) =>
+/** No test may show a real notification or run a real agent. The fake Claude Code prints its registration. */
+const commands = (sent: string[], claude: {scope: string}, home: string) =>
   CommandExecutor.of({
-    execute: (_, args) =>
+    execute: (executable, args, options) =>
       Effect.suspend(() => {
+        if (EffectString.endsWith('/claude')(executable))
+          return Effect.succeed({
+            exitCode: args[0] === '--version' || options?.cwd === home ? 0 : 1,
+            stderr: '',
+            stdout: `threadnote:\n  Scope: ${claude.scope}\n  Type: stdio\n`,
+          });
         sent.push(EffectArray.join(args, ' '));
         return Effect.die('the notifier failed');
       }),
@@ -71,18 +77,22 @@ const fixture = Effect.gen(function* () {
     user: 'tester',
   };
   const notifications: string[] = [];
+  const claude = {scope: 'User config (available in all your projects)'};
+  const bin = path.join(home, 'bin');
+  yield* fs.makeDirectory(bin);
+  yield* fs.writeFileString(path.join(bin, 'claude'), '#!/bin/sh\nexit 1\n', {mode: 0o755});
   const installRoot = path.join(home, 'install');
   const optOutFile = path.join(home, '.threadnote', 'integrations', 'hooks.json');
   const at =
     (platform: NodeJS.Platform = 'linux') =>
     <A, E, R>(effect: Effect.Effect<A, E, R>) =>
       effect.pipe(
-        Effect.provideService(CommandExecutor, notifier(notifications)),
+        Effect.provideService(CommandExecutor, commands(notifications, claude, home)),
         Effect.provideService(
           SystemInfo,
           SystemInfo.of({
             ...base,
-            environment: () => ({THREADNOTE_INSTALL_ROOT: installRoot}),
+            environment: () => ({PATH: bin, THREADNOTE_INSTALL_ROOT: installRoot}),
             homeDirectory: home,
             platform,
             stdoutIsTTY: false,
@@ -123,6 +133,7 @@ const fixture = Effect.gen(function* () {
   const current = Effect.filter(HOOK_CLIENTS, client => provide(hasCurrentHooks(client)));
   return {
     at,
+    claude,
     command,
     config,
     connect,
@@ -301,6 +312,54 @@ describe('hook defaults', () => {
       yield* f.write(f.files.claude, stripped);
       yield* f.command('claude', true);
       expect(yield* read).toEqual(own);
+    }),
+  );
+
+  example(
+    'keeps a hook that the user added to a marked Claude group',
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      yield* f.connect({claude: userReceipt});
+      const own = {type: 'command', command: 'own-stop'};
+      const old = {type: 'command', command: 'threadnote old-stop-hook'};
+      const group = {matcher: '', timeoutNote: 'own field'};
+      const mixed = {Stop: [{_threadnote: 'managed', ...group, hooks: [old, own]}]};
+      const kept = {hooks: {Stop: [{...group, hooks: [own]}]}};
+      const read = Effect.map(f.fs.readFileString(f.files.claude), (content): unknown => JSON.parse(content));
+
+      yield* f.write(f.files.claude, JSON.stringify({hooks: mixed}));
+      yield* f.step();
+      expect(yield* read).toEqual(withThreadnoteHooks(kept));
+      const repaired = yield* f.fs.readFileString(f.files.claude);
+      expect(yield* f.step()).toBe('');
+      expect(yield* f.fs.readFileString(f.files.claude)).toBe(repaired);
+
+      yield* f.write(f.files.claude, JSON.stringify({hooks: mixed}));
+      yield* f.command('claude', true);
+      expect(yield* read).toEqual(kept);
+    }),
+  );
+
+  example(
+    'adds Claude hooks for an old registration only when Claude Code has it in the user scope',
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      yield* f.connect({claude: {name: 'threadnote', repair: false}});
+      for (const scope of ['Project config (shared via .mcp.json)', 'Local config (private to you)', 'new text']) {
+        f.claude.scope = scope;
+        expect(yield* f.step()).toBe('');
+        expect(yield* f.current).toEqual([]);
+        expect(yield* f.provide(hooksDoctorCheck(f.config))).toMatchObject({
+          detail: expect.stringContaining('threadnote install-hooks claude --apply'),
+          status: 'ok',
+        });
+        const all = yield* f.step({choice: 'on'});
+        expect(all).toContain('threadnote install-hooks <agent> --apply');
+      }
+      f.claude.scope = 'User config (available in all your projects)';
+      expect(yield* f.provide(hooksDoctorCheck(f.config))).toMatchObject({status: 'warn'});
+      expect(yield* f.step({choice: 'on'})).not.toContain('<agent>');
+      expect(yield* f.current).toEqual(['claude']);
     }),
   );
 
