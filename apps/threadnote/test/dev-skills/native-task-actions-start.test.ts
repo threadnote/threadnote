@@ -9,7 +9,7 @@ import {
   type ResourceStoreLocation,
   type ResourceStoreWriteOptions,
 } from '@threadnote/store/resource-store';
-import {describe, expect, vi} from 'vitest';
+import {describe, expect, it, vi} from 'vitest';
 import fc from 'fast-check';
 import {
   decodeNativeTaskActionRef,
@@ -24,6 +24,7 @@ import {
   nativeSpecIntentDigest,
   projectNativeCompactIntent,
 } from '@threadnote/workflow-automations/authoring';
+import {WorkflowAutomationError} from '@threadnote/workflow-automations/contracts';
 import {decodeNativeCycleRuntime} from '@threadnote/workflow-automations/cycle-runtime';
 import {CommandExecutor, runCommandEffect} from '@threadnote/platform/command';
 import {sha256Hex} from '@threadnote/platform/digest';
@@ -40,6 +41,7 @@ import {
   runNativeTaskAction as runNativeTaskActionCore,
   runNativeTaskStart,
 } from '../../src/workflow_automation/task_actions.js';
+import {reboundPhases} from '../../src/workflow_automation/task_tree_snapshot_action.js';
 import {runNativeTaskAuthoring} from '../../src/workflow_automation/task_authoring.js';
 import {inspectNativeNewPaths, inspectNativeSourcePaths} from '../../src/workflow_automation/authoring.js';
 import {readNativeTaskInstalledTarget} from '../../src/workflow_automation/task_admission.js';
@@ -4019,8 +4021,95 @@ describe('native task actions', () => {
       eligibility: {status: 'eligible' as const},
       review: {required: false, reason: 'Bounded fixture correction.'},
     };
-    return {...f, repo, start, intent};
+    const act = (input: object) =>
+      runNativeTaskAction(config, {callerCwd: repo, ...input}).pipe(
+        Effect.provideService(SystemInfo, scoped),
+        Effect.map(object),
+      );
+    return {...f, repo, start, act, intent};
   });
+
+  it('moves the phases that share or stack on the rebound branch and keeps delivered ones', () => {
+    const phases = [
+      {id: 'done', branch: 'old', baseBranch: 'main'},
+      {id: 'now', branch: 'old', baseBranch: 'main'},
+      {id: 'stacked', branch: 'next', baseBranch: 'old'},
+    ];
+    const cycle = {plan: {phases}, phases: {done: {delivery: {}}, now: {}, stacked: {}}};
+    expect(reboundPhases(cycle, 'now', 'new')).toEqual({
+      done: {branch: 'old', baseBranch: 'main'},
+      now: {branch: 'new', baseBranch: 'main'},
+      stacked: {branch: 'next', baseBranch: 'new'},
+    });
+    const onBase = [
+      {id: 'one', branch: 'main', baseBranch: 'main'},
+      {id: 'two', branch: 'main', baseBranch: 'main'},
+    ];
+    expect(reboundPhases({plan: {phases: onBase}, phases: {}}, 'one', 'new')).toEqual({
+      one: {branch: 'new', baseBranch: 'main'},
+      two: {branch: 'new', baseBranch: 'main'},
+    });
+  });
+
+  effectIt.effect('binds an admitted compact phase to the branch that holds its uncommitted work', () =>
+    Effect.gen(function* () {
+      const {act, fs, intent, path, repo, start} = yield* unnamedStartFixture;
+      const git = (...args: readonly string[]) => runCommandEffect('git', ['-C', repo, ...args]);
+      const bound = EffectString.trim((yield* git('branch', '--show-current')).stdout);
+      const started = yield* start({intent});
+      expect(started.next).toContain(bound);
+      const runId = started.runId;
+      const admitted = yield* act({
+        command: 'compact-confirm',
+        runId,
+        presentedIntentHash: started.intentHash,
+        userDecision: 'approve',
+        userResponse: 'Approved.',
+        baseBranch: bound,
+      });
+      expect(admitted).toMatchObject({status: 'admitted', task: {phase: {branch: bound}}});
+      yield* git('switch', '-c', 'fix/refresh');
+      const changed = 'export const fixture = "refreshed";\n';
+      yield* fs.writeFileString(path.join(repo, 'source.ts'), changed);
+      // A branch that the plan already uses cannot take the phase; the agent gets no binding to it.
+      yield* git('switch', bound);
+      yield* act({
+        command: 'compact-confirm',
+        runId,
+        presentedIntentHash: started.intentHash,
+        bindings: {compact: {branch: 'fix/first', baseBranch: bound}},
+      });
+      expect(yield* act({command: 'record-snapshot', runId}).pipe(Effect.flip)).toMatchObject({
+        code: 'branch-drift',
+        next: {tool: 'workflow_task_snapshot'},
+      });
+      yield* git('switch', 'fix/refresh');
+      const drift = yield* act({command: 'record-snapshot', runId}).pipe(Effect.flip);
+      if (!Schema.is(WorkflowAutomationError)(drift) || !drift.next) throw new Error('Expected a refusal with next.');
+      expect(drift).toMatchObject({
+        code: 'branch-drift',
+        next: {tool: 'workflow_task_compact_confirm', arguments: {bindings: {compact: {branch: 'fix/refresh'}}}},
+      });
+      const rebound = {
+        status: 'admitted',
+        root: admitted.root,
+        task: {phase: {branch: 'fix/refresh'}},
+      };
+      const confirm = {command: 'compact-confirm', ...drift.next.arguments};
+      expect(yield* act(confirm)).toMatchObject(rebound);
+      expect(yield* act({...confirm, userDecision: 'approve', userResponse: 'Use the new branch.'})).toMatchObject(
+        rebound,
+      );
+      expect(yield* fs.readFileString(path.join(repo, 'source.ts'))).toBe(changed);
+      const recorded = yield* act({command: 'record-snapshot', runId});
+      expect(recorded).toMatchObject({status: 'recorded'});
+      const mistyped = EffectString.slice(0, -5)(String(recorded.snapshotRef));
+      expect(yield* act({command: 'deliver-local', runId, validationRef: mistyped}).pipe(Effect.flip)).toMatchObject({
+        code: 'malformed-ref',
+        message: expect.stringContaining('validationRef'),
+      });
+    }).pipe(run),
+  );
 
   effectIt.effect('names a task from its intent or task reference when featureName is omitted', () =>
     Effect.gen(function* () {

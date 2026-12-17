@@ -36,6 +36,8 @@ export class WorkflowAutomationError extends Schema.TaggedError<
   retryAfterMilliseconds: Schema.optionalKey(Schema.Finite),
   gate: Schema.optionalKey(Schema.String),
   detail: Schema.optionalKey(WorkflowRefusalDetailSchema),
+  /** A valid input for a refused content file. */
+  example: Schema.optionalKey(Schema.Unknown),
   next: Schema.optionalKey(WorkflowNextCommandSchema),
 }) {}
 
@@ -51,6 +53,7 @@ export const workflowAutomationErrorEnvelope = (error: WorkflowAutomationError) 
   ...(error.retryAfterMilliseconds === undefined ? {} : {retryAfterMilliseconds: error.retryAfterMilliseconds}),
   ...(error.gate === undefined ? {} : {gate: error.gate}),
   ...(error.detail === undefined ? {} : {detail: error.detail}),
+  ...(error.example === undefined ? {} : {example: error.example}),
   ...(error.next === undefined ? {} : {next: error.next}),
 });
 
