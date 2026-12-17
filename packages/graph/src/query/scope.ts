@@ -152,7 +152,10 @@ export const observeCodeGraphQueryScope = Effect.fn('codeGraph.observeQueryScope
   const route =
     options.route ??
     (yield* resolveCodeGraphScopeRoute(
-      options.manifestPath ?? path.join(threadnoteHome, USER_MANIFEST_NAME),
+      {
+        agentContextHome: threadnoteHome,
+        manifestPath: options.manifestPath ?? path.join(threadnoteHome, USER_MANIFEST_NAME),
+      },
       cwd,
       options.project,
     ));

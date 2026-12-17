@@ -1160,7 +1160,7 @@ export const readPrefinishCheck = Effect.fn('contextPrefinish.read')(function* (
   const captureState = yield* readCaptureState(config, worktreeRoot, sessionId);
   if (paths.length === 0) {
     // No graph is read here, so a wrong project name must fail now.
-    if (input.project !== undefined) yield* resolveCodeGraphScopeRoute(config.manifestPath, input.cwd, input.project);
+    if (input.project !== undefined) yield* resolveCodeGraphScopeRoute(config, input.cwd, input.project);
     return nothingToCheck(base, captureState);
   }
   const {route, selection} = yield* selectCodeGraphScopeProject({

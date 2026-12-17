@@ -276,11 +276,15 @@ describe('deferred code-anchor workspace refresh', () => {
         readonly project?: string;
         readonly vectorPolicy?: string;
       }> = [];
-      yield* scheduleDeferredCodeAnchorWorkspaceRefresh(fixture.config, {
+      const schedule = scheduleDeferredCodeAnchorWorkspaceRefresh(fixture.config, {
         cwd: fixture.present,
         worktreeId: Effect2.pipe('a', EffectString.repeat(64)),
         project: 'selected',
-      }).pipe(
+      });
+      // A stored name is only a label after the project list is gone.
+      yield* schedule.pipe(
+        Effect.andThen(fixture.fs.remove(fixture.config.manifestPath)),
+        Effect.andThen(schedule),
         Effect.provideService(CodeGraphQueryService, queryServiceWithStatus(statusForFixture(fixture.present))),
         provideTestLayer(
           deferredCodeAnchorRefreshSchedulerLayer.pipe(
@@ -322,6 +326,7 @@ describe('deferred code-anchor workspace refresh', () => {
       );
       expect(scheduled).toEqual([
         {admissionClass: 'background', vectorPolicy: 'off', cwd: fixture.present, project: 'selected'},
+        {admissionClass: 'background', vectorPolicy: 'off', cwd: fixture.present, project: undefined},
       ]);
     }).pipe(provideTestLayer(ApplicationLayer), TestClock.withLive),
   );

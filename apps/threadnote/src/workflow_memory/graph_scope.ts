@@ -2,7 +2,6 @@ import {Array as EffectArray, Effect, Schema} from 'effect';
 import * as EffectString from 'effect/String';
 import {
   CodeGraphScopeRoutingError,
-  graphProjectWithoutManifest,
   resolveCodeGraphScopeRoute,
   resolveMemoryGraphProject,
 } from '@threadnote/graph/scope/routing';
@@ -23,13 +22,10 @@ export const validateWorkflowGraphProject = Effect.fn('workflowGraph.validatePro
   requested: string,
 ) {
   const notConfigured =
-    'graphProject must name a configured graph project in this checkout. Run `threadnote project list` to see the names.';
+    'graphProject must name a configured graph project in this checkout. Use a configured project name with graphProject or --graph-project.';
   if (!EffectString.trim(requested) || new TextEncoder().encode(requested).byteLength > 256)
     return yield* workflowError('graph-scope-invalid', notConfigured);
-  // The bundled example is not a project list of the user.
-  if (config.manifestSource === 'bundled-example')
-    return yield* workflowError('graph-scope-invalid', (yield* graphProjectWithoutManifest(repo, requested)).message);
-  const route = yield* resolveCodeGraphScopeRoute(config.manifestPath, repo, requested).pipe(
+  const route = yield* resolveCodeGraphScopeRoute(config, repo, requested).pipe(
     Effect.catch(error =>
       workflowError(
         'graph-scope-invalid',
@@ -37,10 +33,14 @@ export const validateWorkflowGraphProject = Effect.fn('workflowGraph.validatePro
       ),
     ),
   );
-  if (route.state !== 'selected' || normalized(route.project.name) !== normalized(requested))
+  if (
+    config.manifestSource === 'bundled-example' ||
+    route.state !== 'selected' ||
+    normalized(route.project.name) !== normalized(requested)
+  )
     return yield* workflowError(
       'graph-scope-invalid',
-      'graphProject must be a configured project name in this checkout; graph root aliases are not accepted. Run `threadnote project list` to see the names.',
+      'graphProject must be a configured project name in this checkout; graph root aliases are not accepted.',
     );
   return route.project.name;
 });

@@ -18,7 +18,7 @@ export const runCodeGraphInventory = Effect.fn('codeGraph.command.inventory')(fu
     Effect2.pipe(options.cwd, effectOptionalString =>
       effectOptionalString == null ? undefined : Effect2.pipe(effectOptionalString, EffectString.trim),
     ) || system.currentDirectory();
-  const route = yield* resolveCodeGraphScopeRoute(config.manifestPath, cwd, options.project);
+  const route = yield* resolveCodeGraphScopeRoute(config, cwd, options.project);
   const identity = yield* resolveRepositoryIdentity(cwd);
   const preview = yield* previewCodeGraphInventory(identity, {
     ...(route.state === 'selected' ? {project: route.project} : {}),

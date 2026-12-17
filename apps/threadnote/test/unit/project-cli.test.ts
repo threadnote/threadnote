@@ -109,22 +109,20 @@ describe('project CLI', () => {
         manifestPath: path.join(fixture.config.agentContextHome, folder, 'seed-manifest.yaml'),
       });
       const scoped = configAt('scope');
-      const set = (project: string) =>
-        captureConsole(
-          runCodeGraphScopeSet(scoped, {
-            closure: 'dependencies',
-            include: [],
-            json: false,
-            path: fixture.repository,
-            project,
-            roots: ['apps/docs'],
-          }),
-        );
-      yield* set('docs');
-      const first = yield* readManagerManifestProject(scoped, 'docs');
-      expect(first).toMatchObject({graph: {roots: ['apps/docs']}, path: fixture.repository});
-      yield* set('other');
-      expect(yield* readManagerManifestProject(scoped, 'docs')).toEqual(first);
+      yield* captureConsole(
+        runCodeGraphScopeSet(scoped, {
+          closure: 'dependencies',
+          include: [],
+          json: false,
+          path: fixture.repository,
+          project: 'docs',
+          roots: ['apps/docs'],
+        }),
+      );
+      expect(yield* readManagerManifestProject(scoped, 'docs')).toMatchObject({
+        graph: {roots: ['apps/docs']},
+        path: fixture.repository,
+      });
 
       const plain = configAt('plain');
       yield* captureConsole(

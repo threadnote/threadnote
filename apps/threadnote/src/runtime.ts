@@ -1,5 +1,5 @@
 import {Effect, FileSystem, Path, PlatformError} from 'effect';
-import {DEFAULT_ACCOUNT, DEFAULT_AGENT_ID, USER_MANIFEST_NAME} from './constants.js';
+import {DEFAULT_ACCOUNT, DEFAULT_AGENT_ID, EXAMPLE_MANIFEST_NAME, USER_MANIFEST_NAME} from './constants.js';
 import {CodexCloudError, readCodexCloudProfile, sameCloudIdentity} from './codex/profile.js';
 import {readCursorCloudIdentityProfile} from './cursor/profile.js';
 import {expandPath} from '@threadnote/platform/paths';
@@ -66,7 +66,7 @@ export const defaultManifestPath = Effect.fn('runtime.defaultManifestPath')(func
 
 export const builtInExampleManifestPath = Effect.fn('runtime.builtInExampleManifestPath')(function* () {
   const pathService = yield* Path.Path;
-  return pathService.join(yield* toolRoot(), 'config', 'seed-manifest.example.yaml');
+  return pathService.join(yield* toolRoot(), 'config', EXAMPLE_MANIFEST_NAME);
 });
 
 /**

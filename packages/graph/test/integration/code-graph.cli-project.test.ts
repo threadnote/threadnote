@@ -210,7 +210,7 @@ describe('code graph CLI project selection', () => {
       expect(unknown).toMatchObject({code: 1});
       expect(String(unknown.stderr)).toContain('No configured graph project named "missing" exists.');
       expect(String(unknown.stderr)).toContain('threadnote project list');
-      expect(String(unknown.stderr)).toContain('threadnote project create missing --path ');
+      expect(String(unknown.stderr)).toContain('threadnote project create --path ');
       expect(String(unknown.stderr)).toContain('omit project/--project to infer scope from callerCwd/--cwd');
 
       // Without a project list, no surface reads or indexes the full repository for a project name.

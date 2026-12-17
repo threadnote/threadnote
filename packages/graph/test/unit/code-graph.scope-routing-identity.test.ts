@@ -6,7 +6,6 @@ import {symlinkSync} from 'node:fs';
 import {CommandExecutor, runCommandEffect} from '@threadnote/platform/command';
 import {
   callerRepositoryProjects,
-  resolveCodeGraphRefreshRoute,
   resolveCodeGraphScopeRoute,
   memoryProjectLabelNote,
   resolveMemoryGraphProject,
@@ -312,23 +311,34 @@ describe('fresh scope routing identity observations', () => {
           const f = yield* fixture;
           const folder = f.path.join(f.root, 'services/alpha');
           yield* f.fs.makeDirectory(folder, {recursive: true});
-          const create = (name: string) => `\`threadnote project create ${name} --path ${f.root}\``;
+          const create = (name: string, manifest = f.manifest) =>
+            `\`threadnote project create --path ${f.root} --manifest ${manifest} ${name}\``;
 
           const refused = yield* observeGit(resolveCodeGraphScopeRoute(f.manifest, folder, 'alpha'));
           expect(refused).toMatchObject({commands: 0, result: {failure: {_tag: 'CodeGraphScopeRoutingError'}}});
           expect(String(refused.result)).toContain(create('alpha'));
-          expect(
-            yield* resolveCodeGraphRefreshRoute(f.manifest, f.root, {
-              name: 'alpha',
-              uri: 'threadnote://resources/repos/alpha',
-            }).pipe(Effect.flip),
-          ).toMatchObject({message: expect.stringContaining(create('alpha'))});
-          expect(yield* resolveCodeGraphScopeRoute(f.manifest, folder)).toEqual({state: 'full'});
+          expect(String(yield* resolveCodeGraphScopeRoute(f.manifest, folder, '-x').pipe(Effect.flip))).toContain(
+            create('-- -x'),
+          );
+          for (const none of [undefined, '', ' '])
+            expect(yield* resolveCodeGraphScopeRoute(f.manifest, folder, none)).toEqual({state: 'full'});
           expect(yield* resolveMemoryGraphProject(f.manifest, folder, 'alpha')).toEqual({});
+
+          // The packaged example is not a project list, and no command may write to it.
+          const example = f.path.join(f.root, 'seed-manifest.example.yaml');
+          yield* f.fs.writeFileString(example, 'version: 1\nprojects: []\n');
+          const home = f.path.join(f.root, 'home');
+          const packaged = yield* resolveCodeGraphScopeRoute(
+            {agentContextHome: home, manifestPath: example},
+            folder,
+            'alpha',
+          ).pipe(Effect.flip);
+          expect(String(packaged)).toContain(create('alpha', f.path.join(home, 'seed-manifest.yaml')));
 
           yield* f.configure(f.root);
           const unknown = yield* resolveCodeGraphScopeRoute(f.manifest, folder, 'two words').pipe(Effect.flip);
-          expect(unknown).toMatchObject({message: expect.stringContaining(create("'two words'"))});
+          expect(String(unknown)).toContain(create("'two words'"));
+          expect(String(unknown)).toContain(`\`threadnote project list --manifest ${f.manifest}\``);
         }).pipe(TestClock.withLive),
     );
 

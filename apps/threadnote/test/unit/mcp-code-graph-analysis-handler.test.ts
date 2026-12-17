@@ -192,13 +192,25 @@ describe('registered analyze_code_graph snapshot resolution', () => {
   });
 
   effectIt.effect('propagates the explicit project selector to graph status', () => {
+    const manifestPath = '/tmp/threadnote-mcp-code-graph-analyze-selector.yaml';
     const ready = codeGraphStatus({ready: true, stale: false});
-    const harness = analyzeHandlerHarness({attachResults: [], refresh: false, statuses: [ready]});
+    const harness = analyzeHandlerHarness({
+      attachResults: [],
+      liveGit: true,
+      manifestPath,
+      refresh: false,
+      statuses: [ready],
+    });
     return Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      yield* fs.writeFileString(manifestPath, graphManifest(['app-a']));
       const result = yield* harness.invoke({callerCwd: ready.identity.repoRoot, operation: 'stats', project: 'app-a'});
       expect(result.isError, JSON.stringify(result)).not.toBe(true);
       expect(harness.observation.statusOptions[0]).toMatchObject({project: 'app-a'});
-    }).pipe(provideTestLayer(harness.layer));
+    }).pipe(
+      Effect.ensuring(FileSystem.FileSystem.pipe(Effect.flatMap(fs => fs.remove(manifestPath).pipe(Effect.ignore)))),
+      provideTestLayer(harness.layer),
+    );
   });
 
   effectIt.effect('infers one configured project before selecting an inspect ready snapshot', () => {
@@ -388,7 +400,7 @@ describe('registered analyze_code_graph snapshot resolution', () => {
       });
       expect(unknown.isError).toBe(true);
       expect(JSON.stringify(unknown.content)).toContain('No configured graph project named');
-      expect(JSON.stringify(unknown.content)).toContain('threadnote project create unknown --path ');
+      expect(JSON.stringify(unknown.content)).toContain('threadnote project create --path ');
       expect(JSON.stringify(unknown.content)).not.toContain('configured project \\"unknown\\"');
       expect(harness.observation.statusOptions).toHaveLength(0);
     }).pipe(
@@ -830,6 +842,7 @@ describe('registered analyze_code_graph snapshot resolution', () => {
   );
 
   effectIt.effect('retains actionable partial project scope in the default analysis projection', () => {
+    const manifestPath = '/tmp/threadnote-mcp-code-graph-analyze-partial.yaml';
     const base = codeGraphStatus({ready: true, stale: false});
     const ready: CodeGraphStatus = {
       ...base,
@@ -845,9 +858,17 @@ describe('registered analyze_code_graph snapshot resolution', () => {
         rootComponents: 1,
       },
     };
-    const harness = analyzeHandlerHarness({attachResults: [], refresh: false, statuses: [ready]});
+    const harness = analyzeHandlerHarness({
+      attachResults: [],
+      liveGit: true,
+      manifestPath,
+      refresh: false,
+      statuses: [ready],
+    });
 
     return Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      yield* fs.writeFileString(manifestPath, graphManifest(['threadnote-app']));
       const result = yield* harness.invoke({
         callerCwd: ready.identity.repoRoot,
         operation: 'stats',
@@ -858,7 +879,10 @@ describe('registered analyze_code_graph snapshot resolution', () => {
       expect(text).toContain(
         'Project scope: threadnote-app, project, partial, negative proof selected-graph-only, roots root-a, root-b, 1 root(s) omitted.',
       );
-    }).pipe(provideTestLayer(harness.layer));
+    }).pipe(
+      Effect.ensuring(FileSystem.FileSystem.pipe(Effect.flatMap(fs => fs.remove(manifestPath).pipe(Effect.ignore)))),
+      provideTestLayer(harness.layer),
+    );
   });
 
   effectIt.effect(

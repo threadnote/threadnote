@@ -1,13 +1,14 @@
 import {Array as EffectArray} from 'effect';
-import {Clock, Effect, Logger, Schema, Stdio, Stream} from 'effect';
+import {Clock, Effect, Logger, Path, Schema, Stdio, Stream} from 'effect';
 import {CommandExecutor, CommandTimedOut} from '@threadnote/platform/command';
 import {SystemInfo} from '@threadnote/platform/system';
+import {USER_MANIFEST_NAME} from '@threadnote/workspace/constants';
 import {CodeGraphAnalysis, CodeGraphAnalysisDeferred, type CodeGraphAnalysisResult} from '../analysis.js';
 import {codeGraphAnalysisLimitsForView} from '../analysis/render.js';
 import {codeGraphRefreshFailure, type CodeGraphRefreshFailure} from '../watcher.js';
 import {CodeGraphIndexer} from '../indexer.js';
 import {codeGraphCliReadPlan} from '../cli/freshness.js';
-import {CodeGraphScopeRoutingError} from '../scope/routing.js';
+import {CodeGraphScopeRoutingError, resolveCodeGraphScopeRoute} from '../scope/routing.js';
 import {CodeGraphQueryService, observationFromCodeGraphStatus} from '../query.js';
 import {discloseCodeGraphAnalysisProjectCoverage, type CodeGraphQueryScope} from '../query/scope.js';
 import type {CodeGraphStatus} from '../types.js';
@@ -202,8 +203,28 @@ export const analyzeCodeGraphReadIsolated = Effect.fn('codeGraph.analysisReadIso
     readonly onTelemetryObservation?: (observation: CodeGraphQueryTelemetryObservation) => Effect.Effect<void>;
   } = {},
 ) {
-  const remaining = input.deadlineMilliseconds - (yield* Clock.currentTimeMillis);
   const timeout = CodeGraphAnalysisReadTimedOut.make({message: 'Analysis read deadline expired.'});
+  const budget = input.deadlineMilliseconds - (yield* Clock.currentTimeMillis);
+  if (budget <= 0) return yield* timeout;
+  // The worker reports a failed read without its reason, so refuse a wrong project name here.
+  if (input.project !== undefined) {
+    const path = yield* Path.Path;
+    yield* resolveCodeGraphScopeRoute(
+      {
+        agentContextHome: input.threadnoteHome,
+        manifestPath: input.manifestPath ?? path.join(input.threadnoteHome, USER_MANIFEST_NAME),
+      },
+      input.cwd,
+      input.project,
+    ).pipe(
+      Effect.catchIf(
+        error => !Schema.is(CodeGraphScopeRoutingError)(error),
+        () => Effect.void,
+      ),
+      Effect.timeoutOrElse({duration: budget, orElse: () => Effect.fail(timeout)}),
+    );
+  }
+  const remaining = input.deadlineMilliseconds - (yield* Clock.currentTimeMillis);
   if (remaining <= 0) return yield* timeout;
   const command = yield* CommandExecutor;
   const system = yield* SystemInfo;
@@ -232,9 +253,6 @@ export const analyzeCodeGraphReadIsolated = Effect.fn('codeGraph.analysisReadIso
   const response = yield* Effect.try({
     try: () => {
       const response: unknown = JSON.parse(result.stdout);
-      // A refused project name has its own reason, which a failed read would hide.
-      if (isRecord(response) && response.protocol === 1 && typeof response.projectRefused === 'string')
-        return {projectRefused: response.projectRefused};
       if (!isRecord(response) || response.protocol !== 1 || response.ok !== true || !validReadResult(response.result)) {
         throw new Error('Invalid response');
       }
@@ -244,8 +262,6 @@ export const analyzeCodeGraphReadIsolated = Effect.fn('codeGraph.analysisReadIso
     },
     catch: () => CodeGraphAnalysisReadError.make({message: 'Analysis worker returned an invalid response.'}),
   });
-  if (response.projectRefused !== undefined)
-    return yield* CodeGraphScopeRoutingError.make({message: response.projectRefused});
   yield* replayCodeGraphIsolatedQueryTelemetry(response.telemetry, options.onTelemetryObservation);
   return response.result;
 });
@@ -291,14 +307,11 @@ export const codeGraphAnalysisWorkerProgram = (threadnoteHome: string) =>
             telemetry: codeGraphIsolatedQueryTelemetryRecorder(telemetry),
           }).pipe(
             Effect.match({
-              onFailure: error =>
-                request.project !== undefined && Schema.is(CodeGraphScopeRoutingError)(error)
-                  ? {protocol: 1, ok: false, projectRefused: error.message}
-                  : {
-                      protocol: 1,
-                      ok: true,
-                      result: {state: 'failed', reason: 'read-failed', failure: codeGraphRefreshFailure(error)},
-                    },
+              onFailure: error => ({
+                protocol: 1,
+                ok: true,
+                result: {state: 'failed', reason: 'read-failed', failure: codeGraphRefreshFailure(error)},
+              }),
               onSuccess: result => ({protocol: 1, ok: true, result}),
             }),
           );
