@@ -39,7 +39,8 @@ import {
   type CursorCloudShareScope,
 } from '../../cursor/cloud.js';
 import {resourceIdIsWithin} from '@threadnote/store/resource-id';
-import {resolveWorkspaceComponentContext} from '../../utils.js';
+import {startHandoffRetirement} from '../../memory/handoff_retirement.js';
+import {gitValue, resolveWorkspaceComponentContext} from '../../utils.js';
 import {resolveMemoryProject} from '../../memory/project_default.js';
 import {withCodeAnchorFinalizationAnonymousTelemetry} from '../../telemetry/code_anchor_finalization.js';
 import {captureMemoryCodeCitationsForMcp} from '../memory_code_citation.js';
@@ -240,7 +241,9 @@ export function registerStoreTool(
         compiledHandoffSaveIdentity() &&
         eligibleOwnedHandoff(ownedArgs, config.user)
       )
-        return yield* launchOwnedHandoffSave(config, ownedArgs);
+        return yield* launchOwnedHandoffSave(config, ownedArgs).pipe(
+          Effect.tap(result => startHandoffRetirement(config, result, {callerCwd, project})),
+        );
       const memoryScope = yield* resolveMemoryScope(scopeSource, kind === 'handoff');
       const checkedText = requiredText(text, name, 'text', {text: 'Durable engineering note...'});
       if (!checkedText.ok) {
@@ -350,7 +353,7 @@ export function registerStoreTool(
               localCallerCwd,
               outcomeHostSessionId(context.requestContext, (yield* SystemInfo).environment()),
             );
-      const metadata: MemoryMetadata = {
+      let metadata: MemoryMetadata = {
         kind: memoryKind,
         ...(resolvedOutcome === undefined ? {} : {outcome: resolvedOutcome.outcome}),
         project: yield* resolveMemoryProject({callerCwd: localCallerCwd, kind: memoryKind, project}),
@@ -364,6 +367,11 @@ export function registerStoreTool(
         timestamp: DateTime.formatIso(yield* DateTime.now),
         topic: normalizeOptionalMetadata(topic),
       };
+      const sourceBranch =
+        memoryKind === 'handoff' && localCallerCwd !== undefined
+          ? yield* gitValue(['branch', '--show-current'], localCallerCwd).pipe(Effect.orElseSucceed(() => undefined))
+          : undefined;
+      if (sourceBranch) metadata = {...metadata, sourceBranch};
       return yield* Effect.gen(function* () {
         const requestedCodeRefs = stringList(codeRefs);
         if (citationPolicy === 'defer' && requestedCodeRefs.length === 0) {
@@ -604,7 +612,14 @@ export function registerStoreTool(
           pendingCodeRefCount: deferredCodeAnchor?.codeRefs.length ?? 0,
           status: metadata.status,
         });
-      }).pipe(Effect.flatMap(withStaleVersionNotice));
+      }).pipe(
+        Effect.tap(result =>
+          memoryKind === 'handoff' && scopeSource === undefined && context.requestContext.liveTransport
+            ? startHandoffRetirement(config, result, {callerCwd, project: metadata.project})
+            : Effect.void,
+        ),
+        Effect.flatMap(withStaleVersionNotice),
+      );
     }),
   );
 }

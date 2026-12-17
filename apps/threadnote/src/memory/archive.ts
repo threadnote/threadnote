@@ -1,3 +1,4 @@
+import {recordMemoryRelocation} from '@threadnote/memory/relocation';
 import {Array as EffectArray} from 'effect';
 import {Console, DateTime, Effect, FileSystem, Option, Result} from 'effect';
 import {ResourceStore} from '@threadnote/store/resource-store';
@@ -139,6 +140,14 @@ export const runArchive = Effect.fn('runArchive')(function* (
       const removedOriginal = removal.success;
       if (removedOriginal) {
         yield* discardDeferredCodeAnchorIntent(config, uri);
+        // A consolidation gives the old address to the combined memory, not to the archived source.
+        if (options.consolidationCleanup === undefined)
+          yield* store.read(resourceStoreLocation(config), archiveUri).pipe(
+            Effect.flatMap(toContent =>
+              recordMemoryRelocation(config, {fromContent: originalMemory, fromUri: uri, toContent, toUri: archiveUri}),
+            ),
+            Effect.catch(() => Console.error(`The old address will not open the archived memory: ${uri}`)),
+          );
         yield* Console.log(`Archived original memory: ${uri}`);
       } else {
         yield* Console.error(`Archive stored and the original is no longer present: ${uri}`);

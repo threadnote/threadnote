@@ -173,6 +173,8 @@ export interface MemoryMetadata {
   readonly schemaVersion?: number;
   readonly sourceHash?: string;
   readonly sourceAgentClient: string;
+  /** Git branch of the checkout that wrote a handoff. */
+  readonly sourceBranch?: string;
   readonly sourceCommit?: string;
   readonly sourceObservedAt?: string;
   readonly sourceSessionId?: string;
@@ -419,6 +421,7 @@ export function parseMemoryDocument(uri: string, content: string): MemoryRecord 
       schemaVersion,
       sourceHash: memoryHeaderValueFromLines(lines, 'source_hash'),
       sourceAgentClient: memoryHeaderValueFromLines(lines, 'source_agent_client') ?? 'unknown',
+      sourceBranch: memoryHeaderValueFromLines(lines, 'source_branch'),
       sourceCommit: memoryHeaderValueFromLines(lines, 'source_commit'),
       sourceObservedAt: memoryHeaderValueFromLines(lines, 'source_observed_at'),
       sourceSessionId: memoryHeaderValueFromLines(lines, 'source_session_id'),
@@ -687,6 +690,7 @@ export function formatMemoryDocument(title: 'MEMORY' | 'HANDOFF', metadata: Memo
       reviewAfterHeaderLine(metadata.reviewAfter),
       memoryHeaderLine('source_observed_at', metadata.sourceObservedAt),
       memoryHeaderLine('source_session_id', metadata.sourceSessionId),
+      memoryHeaderLine('source_branch', metadata.sourceBranch),
       memoryHeaderLine('source_commit', metadata.sourceCommit),
       ...codeCitationLines,
       metadata.obsidianEvidence
@@ -1087,6 +1091,7 @@ export function inferMemoryMetadata(memory: string): Partial<MemoryMetadata> {
     schemaVersion,
     sourceHash: memoryHeaderValueFromLines(lines, 'source_hash'),
     sourceAgentClient: memoryHeaderValueFromLines(lines, 'source_agent_client'),
+    sourceBranch: memoryHeaderValueFromLines(lines, 'source_branch'),
     sourceCommit: memoryHeaderValueFromLines(lines, 'source_commit'),
     sourceObservedAt: memoryHeaderValueFromLines(lines, 'source_observed_at'),
     sourceSessionId: memoryHeaderValueFromLines(lines, 'source_session_id'),
