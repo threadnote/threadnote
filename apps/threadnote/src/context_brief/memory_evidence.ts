@@ -635,9 +635,8 @@ const readContextBriefMemoryCandidates = Effect.fn('contextBrief.readMemoryCandi
           attention,
         ),
       );
-      if (candidates.length >= limit) break;
+      if (candidates.length >= limit) return {candidates, stableIdentityUnavailable};
     }
-    if (candidates.length >= limit) break;
   }
   return {candidates, stableIdentityUnavailable};
 });

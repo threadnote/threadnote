@@ -11,6 +11,10 @@ describe('recall tokenization', () => {
     expect(indexTerms('Пам’ять про Київ-2026')).toEqual(["пам'ять", 'пам', 'ять', 'про', 'київ-2026', 'київ', '2026']);
   });
 
+  it('splits a camel-case identifier and keeps a plain word whole', () => {
+    expect(indexTerms('loadUserName plain')).toEqual(['loadusername', 'load', 'user', 'name', 'plain']);
+  });
+
   fcProp(
     it,
     'is invariant under canonical Unicode composition',

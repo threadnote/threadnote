@@ -61,7 +61,7 @@ export function recallLexicalTerms(value: string): readonly string[] {
 export const RECALL_LEXICAL_TERM_CACHE_CHARACTERS = 32 * 1024 * 1024;
 const RECALL_LEXICAL_TERM_CACHE_ENTRY_OVERHEAD = 32;
 
-/** Terms of ranking inputs that one ready-read worker scope already tokenized. `recallLexicalTerms` is pure. */
+/** Terms of ranking inputs already tokenized in one worker request or one ranking call. `recallLexicalTerms` is pure. */
 export interface RecallLexicalTermCache {
   readonly terms: Map<string, readonly string[]>;
   characters: number;
@@ -74,8 +74,8 @@ export function makeRecallLexicalTermCache(): RecallLexicalTermCache {
 let activeLexicalTermCache: RecallLexicalTermCache | undefined;
 
 /**
- * Activate a term cache for ranking and return the function that deactivates it. Only a ready-read worker activates
- * one, around one request at a time; every other process tokenizes as before.
+ * Activate a term cache for ranking and return the function that deactivates it. A ready-read worker activates one
+ * around each request. Otherwise each ranking call activates its own; see `withRecallLexicalTermCache`.
  */
 export function activateRecallLexicalTermCache(cache: RecallLexicalTermCache): () => void {
   const previous = activeLexicalTermCache;
@@ -122,7 +122,7 @@ export function* iterateRecallLexicalTerms(value: string): IterableIterator<stri
   }
 }
 
-/** The token comes from normalized text. Most tokens are plain words, which have no components. */
+/** Tokens come from `normalizeRecallSearchText`, so connectors are already canonical. A plain word has no components. */
 function recallLexicalTokenTerms(token: string): readonly string[] {
   const normalized = EffectString.toLowerCase(token);
   if (!RECALL_COMPOUND_PATTERN.test(token)) return [normalized];
