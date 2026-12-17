@@ -260,6 +260,7 @@ export const retrieveContextBriefMemoryEvidence = Effect.fn('contextBrief.retrie
         : plan.candidateLimit,
     project: scopedEligibility.project,
     query: plan.query,
+    resume: plan.resume,
   });
   const callerRepository =
     plan.scope.kind === 'repository'

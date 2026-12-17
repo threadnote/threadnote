@@ -212,6 +212,7 @@ export interface ContextBriefPlanV1 {
     readonly candidateLimit: number;
     readonly query: string;
     readonly requireResolvableMemoryIdentity: boolean;
+    readonly resume?: true;
     readonly scope: ContextBriefScopeV1;
   };
   readonly mode: ContextBriefMode;

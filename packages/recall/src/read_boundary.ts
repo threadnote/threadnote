@@ -131,7 +131,7 @@ const vectorOptions = {model: vectorModel, corpusGeneration: optional(text)};
 const sectionsFields = {
   allowExactRescue: Schema.Boolean,
   allowSemanticRescue: optional(Schema.Boolean),
-  keepUnanswered: optional(Schema.Boolean),
+  wordsOnly: optional(Schema.Boolean),
   allowedUriScopes: optional(strings),
   codeLinkedUris: optional(Schema.Array(text).check(Schema.isMaxLength(24))),
   eligibility: optional(eligibility),

@@ -20,8 +20,7 @@ const RANKED_READ_RESERVE_MILLISECONDS = 2_100;
 
 /**
  * Order the memories of a brief as `recall` does: one ranked read. Meaning scores are optional. Without them the same
- * ranker orders the matches by words. Its topical gate then drops the weak ones, because the score threshold and the
- * no-answer rule expect a meaning score.
+ * ranker orders the matches by words, and only its topical gate drops the weak ones.
  */
 export const rankContextBriefMemories = Effect.fn('contextBrief.rankMemories')(function* (
   config: RuntimeConfig,
@@ -31,6 +30,8 @@ export const rankContextBriefMemories = Effect.fn('contextBrief.rankMemories')(f
     readonly eligibility: RecallEligibilityPolicy;
     readonly limit: number;
     readonly project?: string;
+    /** A resume task is often vague, so every active handoff that shares a word with it follows the ranked memories. */
+    readonly resume?: boolean;
     readonly query: string;
   },
 ) {
@@ -47,11 +48,11 @@ export const rankContextBriefMemories = Effect.fn('contextBrief.rankMemories')(f
       feedbackQuery: query,
       includeInactive: false,
       limit,
-      keepUnanswered: byWords,
       minimumScore: byWords ? 0 : Number(threshold.value),
       project,
       query,
       semanticResult: Option.some(semantic),
+      wordsOnly: byWords,
     }).pipe(Effect.flatMap(requireRecallRefinementRead));
     const warned = (code: string) => EffectArray.some(sections.operationalWarnings, warning => warning.code === code);
     if (warned('lexical_read_budget_exhausted'))
@@ -88,7 +89,12 @@ export const rankContextBriefMemories = Effect.fn('contextBrief.rankMemories')(f
   return {
     consideredCandidates: words.sections.expansionCandidates.length,
     stale: words.stale,
-    uris: EffectArray.map(sections.ranked, hit => hit.uri),
+    uris: [
+      ...EffectArray.map(sections.ranked, hit => hit.uri),
+      ...(input.resume === true
+        ? EffectArray.flatMap(words.sections.expansionCandidates, ({kind, uri}) => (kind === 'handoff' ? [uri] : []))
+        : []),
+    ],
   };
 });
 

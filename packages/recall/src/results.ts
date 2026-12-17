@@ -776,7 +776,6 @@ interface HybridRecallOptions extends RecallRankContext {
   readonly candidateUris?: readonly string[];
   readonly feedbackByUri?: ReadonlyMap<string, number>;
   readonly indexedCandidates?: readonly RecallCandidate[];
-  readonly keepUnanswered?: boolean;
   readonly query: string;
   readonly records?: readonly MemoryRecord[];
 }
@@ -1011,7 +1010,7 @@ function hybridRankRecallHits(
   return {
     confidence: result.confidence,
     ranked:
-      result.confidence.level === 'no_answer' && protectedUris.size === 0 && context.keepUnanswered !== true
+      result.confidence.level === 'no_answer' && protectedUris.size === 0 && context.wordsOnly !== true
         ? []
         : EffectArray.map(result.results, ranked => {
             const hit = byUri.get(ranked.candidate.uri);
