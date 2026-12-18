@@ -777,20 +777,23 @@ describe('native authoring documents', () => {
       },
       target: {...asPlan(validPlan()).target, diagram: ''},
     });
-    const proseReady = validateNativeAuthoring(proseArchitecture, {
-      ready: true,
-      confirmation: {
-        decision: 'approved',
-        intentHash: nativeAuthoringDigest(proseArchitecture),
-        response: 'Approved implementation plan.',
-      },
-      review: {
-        documentHash: nativeAuthoringDigest(proseArchitecture),
-        outcome: 'accepted',
-        blockingIssueCount: 0,
-      },
+    expect(validateNativeAuthoring(proseArchitecture).issues).toEqual([
+      expect.objectContaining({code: 'architecture-diagram-required', path: 'current.diagram'}),
+      expect.objectContaining({code: 'architecture-diagram-required', path: 'target.diagram'}),
+    ]);
+    const quotedLabels = validPlan({
+      target: {...asPlan(validPlan()).target, diagram: 'flowchart LR\n  Reader --> F["Freshness check"]'},
     });
-    expect(proseReady).toMatchObject({ready: true, issues: []});
+    expect(validateNativeAuthoring(quotedLabels).issues).toEqual([
+      expect.objectContaining({code: 'diagram-not-portable', path: 'target.diagram'}),
+    ]);
+    const compact = projectNativeCompactIntent(
+      compactInput(),
+      {featureId: 'cache-refresh', project: 'threadnote'},
+      compactSource,
+    );
+    if (compact.status !== 'eligible') throw new Error('Expected compact plan.');
+    expect(issueCodes(compact.document)).not.toContain('architecture-diagram-required');
 
     const changedRequirement = validPlan({
       requirements: [{id: 'req-cache', behavior: 'Fresh entries only are returned.'}],

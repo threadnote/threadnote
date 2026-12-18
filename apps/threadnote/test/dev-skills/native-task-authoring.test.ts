@@ -107,11 +107,13 @@ const planBusiness = {
     summary: 'The reader can omit part of the saved value.',
     components: ['Fixture reader'],
     contracts: ['Read saved fixture values.'],
+    diagram: 'flowchart LR\n  Caller --> Reader[Fixture reader]',
   },
   target: {
     summary: 'The reader returns the complete saved value.',
     components: ['Fixture reader'],
     contracts: ['Preserve the complete saved value.'],
+    diagram: 'flowchart LR\n  Caller --> Reader[Fixture reader] -->|complete value| Caller',
   },
   phases: [
     {
@@ -320,8 +322,8 @@ effectIt.effect(
       expect(plan.requirements).toEqual(spec.requirements);
       expect(plan.spec?.scenarios).toEqual(spec.scenarios);
       expect(plan.spec?.root).toEqual(readySpec.root);
-      expect(plan.current.diagram).toBe('');
-      expect(plan.target.diagram).toBe('');
+      expect(plan.current.diagram).toBe(planBusiness.current.diagram);
+      expect(plan.target.diagram).toBe(planBusiness.target.diagram);
       const beforeUnapproved = yield* f.fs.readFileString(statePath);
       const unapproved = yield* runNativeTaskAuthoring(f.config, {
         command: 'admit',
@@ -2558,7 +2560,7 @@ effectIt.effect(
       const document = yield* Schema.decodeUnknownEffect(NativeAuthoringPlanDocumentSchema)(read.document);
       expect(document.spec).toBeUndefined();
       expect(document.current.summary).toBe(direct.current.summary);
-      expect(document.current.diagram).toBe('');
+      expect(document.current.diagram).toBe(direct.current.diagram);
       const statePath = f.statePath(String(draft.runId));
       const bytes = yield* f.fs.readFileString(statePath);
       yield* f.fs.remove(f.path.join(f.repo, 'source.ts'));

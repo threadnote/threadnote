@@ -32,8 +32,18 @@ const plan: typeof NativePlanBusinessContentSchema.Type = {
   objective: 'Let a caller add two numbers.',
   requirements: [{id: 'add', behavior: 'add(a, b) returns the sum of two numbers.'}],
   context: {codeRefs: ['README.md'], evidenceRefs: [], note: ''},
-  current: {summary: 'There is no calculator.', components: ['README'], contracts: []},
-  target: {summary: 'One module exports add.', components: ['Calculator module'], contracts: ['add(a, b)']},
+  current: {
+    summary: 'There is no calculator.',
+    components: ['README'],
+    contracts: [],
+    diagram: 'flowchart LR\n  Caller --> README[README only]',
+  },
+  target: {
+    summary: 'One module exports add.',
+    components: ['Calculator module'],
+    contracts: ['add(a, b)'],
+    diagram: 'flowchart LR\n  Caller -->|a and b| Calc[Calculator module]\n  Calc -->|sum| Caller',
+  },
   phases: [
     {
       id: 'calculator',

@@ -1097,6 +1097,18 @@ export function validateNativeAuthoring(
           `${label}.components`,
           'A standard plan needs at least one architecture component.',
         );
+      if (!isNativeMermaidDiagram(architecture.diagram))
+        add(
+          'architecture-diagram-required',
+          `${label}.diagram`,
+          'A standard plan needs a small raw Mermaid diagram of components and data flow, such as flowchart LR, without fences.',
+        );
+      else if (/["\\]/u.test(architecture.diagram))
+        add(
+          'diagram-not-portable',
+          `${label}.diagram`,
+          'Architecture diagrams must not contain double quotes or backslashes. Use plain words in labels.',
+        );
     }
   }
   if (options.ready) {
