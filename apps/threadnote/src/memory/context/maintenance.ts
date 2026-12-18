@@ -49,6 +49,7 @@ import {
   reconcileAbsentMaintenanceAnchors,
   hasAbsentMaintenanceAnchors,
   maintenanceAnchorChunksComplete,
+  withoutGraphOnlyMaintenanceReasons,
   type MaintenanceRelationPolicy,
 } from './maintenance_policy.js';
 export {renderContextMaintenanceStatus} from './maintenance_projection.js';
@@ -86,7 +87,7 @@ import {hasTopicMaintenanceEnrollment} from '@threadnote/memory/topic-maintenanc
 import type {TopicMaintenanceReviewPayload} from '@threadnote/memory/topic-maintenance-draft';
 import {memoryIdentityLockKey, memoryIdFromIdentityAlias} from '@threadnote/memory/identity-alias';
 import {contextHealthCaseIdV2, contextHealthCitationCaseSlotV2} from '@threadnote/context/health_maintenance';
-import type {RuntimeConfig} from '@threadnote/workspace/config';
+import {codeGraphEnabled, type RuntimeConfig} from '@threadnote/workspace/config';
 import {CONTEXT_HEALTH_SEMANTIC_ANALYZER_VERSION} from '@threadnote/context/health_semantic';
 import {readMaintenanceMemoryRecords, readRelationCorpus} from '../maintenance/records.js';
 import {
@@ -1787,7 +1788,11 @@ export const readRawState = Effect.fn('contextMaintenance.readRawState')(functio
 export const readState = Effect.fn('contextMaintenance.readState')(function* (config: RuntimeConfig) {
   const state = yield* readRawState(config);
   const control = yield* readMaintenanceControl(config);
-  return {...state, paused: control?.paused ?? state.paused};
+  return {
+    ...state,
+    paused: control?.paused ?? state.paused,
+    ...(codeGraphEnabled(config) ? {} : {cases: withoutGraphOnlyMaintenanceReasons(state.cases)}),
+  };
 });
 export function readJson(file: string) {
   return Effect.gen(function* () {

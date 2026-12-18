@@ -560,3 +560,38 @@ export function migrateMaintenanceCases(
   }
   return [...identities.values()];
 }
+
+/** Citation reasons that only the code graph gives. While it is off, Git checks never give them again. */
+const GRAPH_ONLY_CITATION_REASONS: ReadonlySet<string> = new Set(['graph-incomplete', 'graph-stale']);
+
+/**
+ * While the code graph is off, a stored graph-only reason is not current evidence: the citation waits for its next
+ * Git check. Show it as not-checked, also in cause keys, events and joined coverage reasons. Case identity does not
+ * use the reason, so the next check updates the same case.
+ */
+export function withoutGraphOnlyMaintenanceReasons(
+  cases: readonly ContextMaintenanceCaseV2[],
+): readonly ContextMaintenanceCaseV2[] {
+  const reason = (value: string) =>
+    EffectArray.join(
+      EffectArray.dedupe(
+        EffectArray.map(Effect.pipe(value, EffectString.split(', ')), part =>
+          GRAPH_ONLY_CITATION_REASONS.has(part) ? 'not-checked' : part,
+        ),
+      ),
+      ', ',
+    );
+  return EffectArray.map(cases, item => ({
+    ...item,
+    reason: reason(item.reason),
+    ...(item.causeKey === undefined
+      ? {}
+      : {
+          causeKey: Effect.pipe(
+            item.causeKey,
+            EffectString.replace(/:(?:graph-incomplete|graph-stale)$/u, ':not-checked'),
+          ),
+        }),
+    events: EffectArray.map(item.events, event => ({...event, reason: reason(event.reason)})),
+  }));
+}
