@@ -58,6 +58,7 @@ const expectedUserRoots: Record<string, string> = {
   'antigravity-ide': '.gemini/config/skills',
   kilo: '.kilo/skills',
   'windsurf-legacy': '.codeium/windsurf/skills',
+  freebuff: '.agents/skills',
 };
 const projectRoots: Record<string, string> = {
   opencode: '.opencode/skills',
@@ -65,6 +66,7 @@ const projectRoots: Record<string, string> = {
   'devin-local': '.devin/skills',
   'junie-cli': '.junie/skills',
   'roo-project': '.roo/skills',
+  freebuff: '.agents/skills',
 };
 
 const context = Effect.fn('test.skillTargets.context')(function* (

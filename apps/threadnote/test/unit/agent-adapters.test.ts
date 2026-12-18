@@ -54,7 +54,7 @@ const jsonAdapters = EffectArray.filter(
   AGENT_ADAPTERS,
   (adapter, __effectArrayIndex) =>
     __effectArrayIndex in AGENT_ADAPTERS &&
-    ['gemini-cli', 'qwen-code', 'amp-cli', 'factory-droid'].includes(adapter.catalog.id),
+    ['gemini-cli', 'qwen-code', 'amp-cli', 'factory-droid', 'freebuff'].includes(adapter.catalog.id),
 );
 const runtime = (home: string): RuntimeConfig => ({
   account: 'local',
@@ -217,15 +217,32 @@ describe('agent catalog and adapter contracts', () => {
                       instruction: 'AGENTS.md',
                       container: 'mcpServers',
                     };
+                  case 'freebuff':
+                    return {
+                      root: path.join(home, '.agents'),
+                      mcpFile: 'mcp.json',
+                      instruction: undefined,
+                      container: 'mcpServers',
+                    };
                   default:
                     throw new Error(`Unexpected adapter fixture ${adapter.catalog.id}.`);
                 }
               })();
+              const instructions =
+                fixture.instruction === undefined
+                  ? undefined
+                  : EffectOption.getOrUndefined(
+                      EffectArray.findFirst(initial.artifacts, artifact => artifact.name === 'instructions'),
+                    );
               expect(initial.root).toBe(fixture.root);
               expect(initial.mcpPath).toBe(path.join(fixture.root, fixture.mcpFile));
-              expect(initial.artifacts[0].path).toBe(path.join(fixture.root, fixture.instruction));
-              expect(initial.artifacts[0].content).toContain('`threadnote context brief --cwd <cwd> --task <task>`');
-              expect(initial.artifacts[0].content).not.toContain('threadnote context brief --caller-cwd');
+              if (fixture.instruction !== undefined)
+                expect(instructions?.path).toBe(path.join(fixture.root, fixture.instruction));
+              else expect(instructions).toBeUndefined();
+              for (const artifact of instructions === undefined ? [] : [instructions]) {
+                expect(artifact.content).toContain('`threadnote context brief --cwd <cwd> --task <task>`');
+                expect(artifact.content).not.toContain('threadnote context brief --caller-cwd');
+              }
               expect(
                 EffectOption.getOrUndefined(
                   EffectArray.findFirst(initial.artifacts, artifact => artifact.name === 'skill threadnote-context'),
@@ -234,25 +251,29 @@ describe('agent catalog and adapter contracts', () => {
               expect(adapter.json!.container).toBe(fixture.container);
               yield* installAgentSurface(config, adapter.catalog.id);
               expect(yield* fs.exists(home)).toBe(false);
-              const staleInstruction = Effect2.pipe(
-                initial.artifacts[0].content,
-                EffectString.replace(
-                  'threadnote context brief --cwd <cwd> --task <task>',
-                  'threadnote context brief --caller-cwd <cwd> --task <task>',
-                ),
-              );
-              expect(staleInstruction).not.toBe(initial.artifacts[0].content);
-              yield* fs.makeDirectory(path.dirname(initial.artifacts[0].path), {recursive: true});
-              yield* fs.writeFileString(initial.artifacts[0].path, staleInstruction);
+              if (instructions !== undefined) {
+                const staleInstruction = Effect2.pipe(
+                  instructions.content,
+                  EffectString.replace(
+                    'threadnote context brief --cwd <cwd> --task <task>',
+                    'threadnote context brief --caller-cwd <cwd> --task <task>',
+                  ),
+                );
+                expect(staleInstruction).not.toBe(instructions.content);
+                yield* fs.makeDirectory(path.dirname(instructions.path), {recursive: true});
+                yield* fs.writeFileString(instructions.path, staleInstruction);
+              }
               yield* fs.makeDirectory(path.dirname(initial.mcpPath), {recursive: true});
               const unrelated = {theme: 'dark', [fixture.container]: {unrelated: {command: 'other'}}};
               yield* fs.writeFileString(initial.mcpPath, JSON.stringify(unrelated));
               yield* installAgentSurface(config, adapter.catalog.id, {apply: true});
               const first = yield* fs.readFileString(initial.mcpPath);
-              expect(yield* fs.readFileString(initial.artifacts[0].path)).toContain(
-                '`threadnote context brief --cwd <cwd> --task <task>`',
-              );
-              expect(yield* fs.readFileString(initial.artifacts[0].path)).not.toContain('--caller-cwd');
+              if (instructions !== undefined) {
+                expect(yield* fs.readFileString(instructions.path)).toContain(
+                  '`threadnote context brief --cwd <cwd> --task <task>`',
+                );
+                expect(yield* fs.readFileString(instructions.path)).not.toContain('--caller-cwd');
+              }
               expect((yield* agentAdapterStatus(config, adapter)).state).toBe('current');
               if (adapter.json!.unverifiedPolicyFile !== undefined) {
                 const enablementPath = path.join(initial.root, adapter.json!.unverifiedPolicyFile);
@@ -292,11 +313,12 @@ describe('agent catalog and adapter contracts', () => {
                   XDG_CONFIG_HOME: path.join(root, 'different-config'),
                 }),
               });
-              yield* fs.remove(initial.artifacts[0].path);
+              const repairableArtifact = instructions ?? initial.artifacts[0];
+              yield* fs.remove(repairableArtifact.path);
               yield* installAgentSurface(config, adapter.catalog.id, {apply: true}).pipe(
                 Effect.provideService(SystemInfo, changedSystem),
               );
-              expect(yield* fs.exists(initial.artifacts[0].path)).toBe(true);
+              expect(yield* fs.exists(repairableArtifact.path)).toBe(true);
               expect((yield* readAgentIntegrationRegistry(config))!.surfaces![adapter.catalog.id].root).toBe(
                 receipt.root,
               );

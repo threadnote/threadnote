@@ -15,6 +15,7 @@ import {kiloAdapter} from './kilo.js';
 import {windsurfAdapter} from './windsurf.js';
 import {opencodeAdapter} from './opencode.js';
 import {zenoAdapter} from './zeno.js';
+import {freebuffAdapter} from './freebuff.js';
 
 export const managedAgentAdapterDefinitions = [
   ...legacyAdapterDefinitions,
@@ -35,6 +36,7 @@ export const managedAgentAdapterDefinitions = [
   antigravityIdeAdapter,
   kiloAdapter,
   windsurfAdapter,
+  freebuffAdapter,
 ] as const;
 
 export {LEGACY_ARTIFACT_TARGETS} from './legacy.js';

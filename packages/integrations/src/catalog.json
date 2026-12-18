@@ -1487,6 +1487,64 @@
         "status": "unsupported",
         "reason": "No managed skill installation."
       }
+    },
+    {
+      "id": "freebuff",
+      "agentId": "freebuff",
+      "displayName": "Freebuff",
+      "tier": "experimental",
+      "aliases": ["freebuff-cli", "freebuff-desktop"],
+      "scopes": ["user", "project"],
+      "platforms": ["darwin", "linux", "win32"],
+      "capabilities": {
+        "mcp": {
+          "status": "managed"
+        },
+        "instructions": {
+          "status": "unsupported",
+          "reason": "Freebuff reads repository AGENTS.md (CLAUDE.md fallback) and has no managed global instruction file."
+        },
+        "skills": {
+          "status": "managed"
+        },
+        "hooks": {
+          "status": "unsupported",
+          "reason": "Hooks are approved in Freebuff Desktop settings and are not installed by this adapter."
+        }
+      },
+      "officialDocs": [
+        "https://docs.freebuff.page/mcp-servers/",
+        "https://docs.freebuff.page/project-rules/",
+        "https://docs.freebuff.page/skills/",
+        "https://docs.freebuff.page/cli/"
+      ],
+      "lastVerified": "2026-12-18",
+      "caveats": [
+        "User scope writes ~/.agents/mcp.json, which the Freebuff CLI trusts and reads from every directory. Freebuff Desktop reads the shared ~/.agents/mcp.json and requires approval under Integrations → Custom before the server runs.",
+        "Project scope writes .agents/mcp.json. The Freebuff CLI asks before trusting a project's .agents directory; use --trust-agents for non-interactive runs.",
+        "No global instruction file is managed; Freebuff reads repository AGENTS.md with CLAUDE.md as fallback. Skills install to .agents/skills for the CLI and project.",
+        "Freebuff Desktop restricts inherited environment variables and keeps its own approvals in ~/.freebuff/mcp.json. Restart Freebuff after installation."
+      ],
+      "setup": [
+        "Preview threadnote agents install freebuff; add --apply to install, then restart Freebuff.",
+        "Approve the Threadnote server in Freebuff Desktop under Integrations → Custom, or run the CLI with --trust-agents for a project-scoped server."
+      ],
+      "verification": "Official shared ~/.agents/mcp.json contract and upstream loader; isolated adapter fixtures cover install, repair, disablement, and removal. Live Freebuff smoke pending.",
+      "projectGuidance": {
+        "status": "managed",
+        "targetPath": "AGENTS.md"
+      },
+      "devSkills": {
+        "status": "managed",
+        "profile": "desktop",
+        "scopes": ["user", "project"],
+        "defaultScope": "user",
+        "platforms": ["darwin", "linux", "win32"],
+        "layout": "directory",
+        "root": {
+          "kind": "json-strategy"
+        }
+      }
     }
   ]
 }
