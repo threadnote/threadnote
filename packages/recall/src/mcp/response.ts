@@ -541,7 +541,7 @@ function renderStructuredContent(
     ...EffectArray.map(results, result => result.uri),
   ]).slice(0, NEXT_ACTION_URI_LIMIT);
   const confidence = renderConfidence(
-    refreshingIndexConfidence(logical.confidence, warnings),
+    refreshingIndexConfidence(logical.confidence, warnings, logical.results.length),
     actionableConnectionUris.length > 0,
     hasUnprojectedActionableConnection,
   );

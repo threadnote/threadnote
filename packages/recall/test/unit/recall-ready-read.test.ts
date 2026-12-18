@@ -290,19 +290,26 @@ describe('ready lexical readers', () => {
     expect(mergeRecallOperationalWarnings(queued, capped)).toEqual(capped);
   });
 
-  it('says to retry when a stale or missing index gives no answer', () => {
+  it('says to retry only when a refresh is queued and nothing was found', () => {
     const noAnswer = {level: 'no_answer', margin: 0.1, reason: 'below threshold', score: 0.2} as const;
     const answer = {level: 'medium', margin: 0.1, reason: 'useful', score: 0.6} as const;
-    const stale = recallReadStateWarnings({freshness: 'stale', maintenance: 'queued'});
+    const queued = recallReadStateWarnings({freshness: 'stale', maintenance: 'queued'});
+    const unconfirmed = recallReadStateWarnings({freshness: 'stale', maintenance: 'unavailable'});
     const missing = [lexicalIndexUnavailableWarning()];
-    const retry = (confidence: ReturnType<typeof refreshingIndexConfidence>) =>
-      confidence?.level === 'no_answer' && confidence.reason !== noAnswer.reason;
+    const reason = (confidence: ReturnType<typeof refreshingIndexConfidence>) => confidence?.reason;
 
-    expect(retry(refreshingIndexConfidence(noAnswer, stale))).toBe(true);
-    expect(retry(refreshingIndexConfidence(undefined, missing))).toBe(true);
-    expect(refreshingIndexConfidence(answer, stale)).toBe(answer);
-    expect(refreshingIndexConfidence(noAnswer, [])).toBe(noAnswer);
-    expect(refreshingIndexConfidence(noAnswer, [lexicalIndexUnavailableWarning('budget-exhausted')])).toBe(noAnswer);
+    expect(refreshingIndexConfidence(noAnswer, queued, 0)?.level).toBe('no_answer');
+    expect(reason(refreshingIndexConfidence(noAnswer, queued, 0))).not.toBe(noAnswer.reason);
+    expect(reason(refreshingIndexConfidence(undefined, missing, 0))).not.toBe(
+      reason(refreshingIndexConfidence(noAnswer, queued, 0)),
+    );
+    expect(reason(refreshingIndexConfidence(noAnswer, unconfirmed, 0))).toBe(
+      reason(refreshingIndexConfidence(undefined, missing, 0)),
+    );
+    expect(refreshingIndexConfidence(noAnswer, queued, 2)).toBe(noAnswer);
+    expect(refreshingIndexConfidence(answer, queued, 0)).toBe(answer);
+    expect(refreshingIndexConfidence(noAnswer, [], 0)).toBe(noAnswer);
+    expect(refreshingIndexConfidence(noAnswer, [lexicalIndexUnavailableWarning('budget-exhausted')], 0)).toBe(noAnswer);
   });
 
   effectIt.effect('fills the eligible ranked quota after date exclusion without counting pinned results', () =>

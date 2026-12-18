@@ -150,7 +150,7 @@ import {
   type RecallOperationalWarning,
 } from '@threadnote/recall/warning';
 import {recallOrderingVersion, type RecallConfidence, type RecallRankerVersion} from '@threadnote/recall/rank';
-import {parseRecallCliInput, projectRecallCliResponse, withRefreshingIndexAnswer} from '../recall/cli_response.js';
+import {parseRecallCliInput, projectRecallCliResponse} from '../recall/cli_response.js';
 import type {RecallMemoryConnectionsResult} from '@threadnote/recall/memory/connections';
 import type {
   CompactOptions,
@@ -191,6 +191,7 @@ import {
   exactRecallScopeIntents,
   exactRecallTerms,
   type RecallHit,
+  withRefreshingIndexAnswer,
 } from '@threadnote/recall/results';
 import {expandPath, getInvocationCwd} from '@threadnote/platform/paths';
 import {
