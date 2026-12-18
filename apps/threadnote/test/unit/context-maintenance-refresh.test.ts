@@ -550,6 +550,22 @@ describe('bounded selected relation maintenance refresh', () => {
     }).pipe(provideTestLayer(ApplicationLayer)),
   );
 
+  effectIt.effect('keeps a moved subject unavailable when two shared memories have its memory ID', () =>
+    Effect.gen(function* () {
+      const data = yield* fixture(true);
+      yield* data.fs.remove(data.fileFor(data.uri));
+      for (const team of ['first-team', 'second-team'])
+        yield* data.write(
+          memory(
+            Effect2.pipe(data.uri, EffectString.replace('/shared/default/', `/shared/${team}/`)),
+            data.record.metadata.relations,
+          ),
+        );
+      const result = yield* observeSelectedMaintenanceCase(data.config, data.state, data.item, data.home);
+      expect(result.outcome).toBe('unavailable');
+    }).pipe(provideTestLayer(ApplicationLayer)),
+  );
+
   effectIt.effect('keeps an unresolved selected identity alias inspectable as unknown, without retargeting it', () =>
     Effect.gen(function* () {
       const data = yield* fixture(false, [{type: 'depends_on', uri: 'threadnote://memory/tn_unresolved'}]);
