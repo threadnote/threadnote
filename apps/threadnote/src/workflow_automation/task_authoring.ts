@@ -397,8 +397,10 @@ export const nativePlanDocumentFromBusiness = (
     });
   });
 
-/** Business authoring over native receipts. Continuations are projections, not permissions or stored tickets. */
-/** `adoptedPlan` marks a recipient start from a shared plan; its approved content is not authored again. */
+/**
+ * Business authoring over native receipts. Continuations are projections, not permissions or stored tickets.
+ * `adoptedPlan` marks a recipient start from a shared plan; its approved content is not authored again.
+ */
 export const runNativeTaskAuthoring = (
   config: RuntimeConfig,
   input: unknown,
