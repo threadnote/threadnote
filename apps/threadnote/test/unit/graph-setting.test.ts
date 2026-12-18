@@ -8,6 +8,7 @@ import {captureMemoryCodeCitations} from '@threadnote/context/citation/capture';
 import {validateContextHealthCitationBatch} from '@threadnote/context/citation_validation';
 import {CodeGraphIndexer} from '@threadnote/graph/indexer';
 import {runCommandEffect} from '@threadnote/platform/command';
+import {errorMessage} from '@threadnote/platform/errors';
 import {SystemInfo} from '@threadnote/platform/system';
 import {installAgentIntegration, repairAgentIntegrations} from '@threadnote/threadnote/agent_integration/index';
 import {purgeAllCodeGraphData} from '../../src/code_graph/commands/purge_all.js';
@@ -157,8 +158,36 @@ describe('code graph setting', () => {
       );
       const indexer = yield* CodeGraphIndexer;
       const refused = yield* indexer.index({cwd: repo, ensureVectors: false, threadnoteHome: home}).pipe(Effect.flip);
-      expect(String(refused)).toContain('threadnote graph enable');
+      // Agents read this refusal, so it names no graph and no way to turn the graph on.
+      expect(errorMessage(refused)).not.toMatch(/graph/iu);
       expect(yield* fs.exists(path.join(home, 'indexes'))).toBe(false);
+    }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
+  );
+
+  effectIt.effect('tells only a person at a terminal how to turn the graph on', () =>
+    Effect.gen(function* () {
+      const {home, system} = yield* graphOffFixture();
+      const exitCodes: number[] = [];
+      const status = (terminal: boolean) =>
+        captureConsole(
+          cliEffect(['graph', 'status']).pipe(
+            Effect.provideService(
+              SystemInfo,
+              SystemInfo.of({
+                ...system,
+                environment: () => ({NO_COLOR: '1', THREADNOTE_CODE_GRAPH: 'off', THREADNOTE_HOME: home}),
+                setExitCode: code => void exitCodes.push(code),
+                stderrIsTTY: terminal,
+                stdoutIsTTY: terminal,
+              }),
+            ),
+          ),
+        ).pipe(Effect.map(result => result.output));
+      const agent = yield* status(false);
+      expect(agent).toContain('This command is not available in this setup.');
+      expect(agent).not.toMatch(/graph/iu);
+      expect(yield* status(true)).toContain('To turn it on, run: threadnote graph enable');
+      expect(exitCodes).toEqual([1, 1]);
     }).pipe(TestClock.withLive, provideTestLayer(ApplicationLayer)),
   );
 

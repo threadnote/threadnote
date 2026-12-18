@@ -10,7 +10,7 @@ import {getThreadnoteVersion} from '@threadnote/workspace/runtime-version';
 import {ApplicationError} from '@threadnote/platform/errors';
 import {codeGraphProjectRetryCommands} from './code_graph/commands/project_retry.js';
 import {CliError, inspectCliInvocation, normalizeCliArguments, threadnoteCommand} from './effect/cli.js';
-import {isCodeGraphOn} from './code_graph/setting.js';
+import {CODE_GRAPH_OFF_TERMINAL_HINT, CodeGraphOffError, isCodeGraphOn} from './code_graph/setting.js';
 import {graphAwareHelpPresenter} from './effect/cli/graph_help.js';
 import {unknownSubcommandHelpPresenter} from './effect/cli/help.js';
 import {initializeCliUi} from './cli_ui.js';
@@ -80,6 +80,8 @@ export const cliEffect = (arguments_: readonly string[]) => {
             yield* Console.error(errorMessage(cause));
             const {operation} = inspectCliInvocation(arguments_);
             const system = yield* SystemInfo;
+            if (Schema.is(CodeGraphOffError)(cause) && (system.stderrIsTTY ?? system.stdoutIsTTY))
+              yield* Console.error(CODE_GRAPH_OFF_TERMINAL_HINT);
             // Only these commands read `--project` as a graph project. The parent of an isolated builder reads its output.
             if (
               (operation !== 'graph' && operation !== 'context') ||
