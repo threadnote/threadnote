@@ -342,18 +342,32 @@ export const nativeWatchIdentityOf = (input: Readonly<Record<string, unknown>>):
 
 /**
  * A `workflow_task_watch_pr` operation over the caller's own watch identity and route proof; `work` restarts at
- * offset zero and `relay` carries no delivery reference.
+ * offset zero, `relay` carries no delivery reference, and `start` leaves only the host wakeup as a placeholder.
  */
 export const nativeWatchNext = (
   identity: NativeWatchIdentity,
-  operation: 'inspect' | 'renew' | 'work' | 'relay' | 'complete',
+  operation: 'start' | 'inspect' | 'renew' | 'work' | 'relay' | 'complete',
 ): WorkflowNextCommand => {
   const fields = nativeWatchIdentityOf(identity);
+  const start = operation === 'start';
   return nativeNextCommand(
     'workflow_task_watch_pr',
     operation,
-    {command: 'watch-pr', flags: {...fields, operation, ...(operation === 'work' ? {workOffset: '0'} : {})}},
-    {...fields, operation, ...(operation === 'work' ? {workOffset: 0} : {})},
+    {
+      command: 'watch-pr',
+      flags: {
+        ...fields,
+        operation,
+        ...(operation === 'work' ? {workOffset: '0'} : {}),
+        ...(start ? {host: nativeNextPlaceholder('host'), hostReference: nativeNextPlaceholder('hostReference')} : {}),
+      },
+    },
+    {
+      ...fields,
+      operation,
+      ...(operation === 'work' ? {workOffset: 0} : {}),
+      ...(start ? {wakeup: nativeNextPlaceholder('wakeup')} : {}),
+    },
   );
 };
 
